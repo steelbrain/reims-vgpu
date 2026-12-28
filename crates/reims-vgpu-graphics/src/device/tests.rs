@@ -168,6 +168,8 @@ struct TestHost {
     refreshes: Arc<AtomicU32>,
     seen: Arc<Mutex<Vec<Seen>>>,
     degraded: Arc<Mutex<Vec<RingDegradation>>>,
+    /// The types of the commands whose answers the device told as late.
+    late: Arc<Mutex<Vec<u32>>>,
     by_display: ByDisplay,
     scanout_log: Arc<Mutex<ScanoutLog>>,
 }
@@ -196,6 +198,9 @@ impl Host for TestHost {
     }
     fn ring_degraded(&self, kind: RingDegradation) {
         self.degraded.lock().push(kind);
+    }
+    fn answer_late(&self, kind: u32, _took_ns: u64) {
+        self.late.lock().push(kind);
     }
     fn present_surface(
         &self,
@@ -254,6 +259,8 @@ struct Rig {
     seen: Arc<Mutex<Vec<Seen>>>,
     /// What the device told the host of the control completion ring.
     degraded: Arc<Mutex<Vec<RingDegradation>>>,
+    /// The types of the commands whose answers the device told as late.
+    late: Arc<Mutex<Vec<u32>>>,
     /// What the host was handed, by display.
     by_display: ByDisplay,
     /// Display 0's screen shows the scanout (`Screen::shows_scanout`): true at first.
@@ -316,6 +323,7 @@ impl Rig {
         let refreshes = Arc::new(AtomicU32::new(0));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let degraded = Arc::new(Mutex::new(Vec::new()));
+        let late = Arc::new(Mutex::new(Vec::new()));
         let by_display = Arc::new(Mutex::new(Vec::new()));
         let scanout_log = Arc::new(Mutex::new(ScanoutLog::default()));
         let host = TestHost {
@@ -324,6 +332,7 @@ impl Rig {
             refreshes: Arc::clone(&refreshes),
             seen: Arc::clone(&seen),
             degraded: Arc::clone(&degraded),
+            late: Arc::clone(&late),
             by_display: Arc::clone(&by_display),
             scanout_log: Arc::clone(&scanout_log),
         };
@@ -333,6 +342,7 @@ impl Rig {
         rig.refreshes = refreshes;
         rig.seen = seen;
         rig.degraded = degraded;
+        rig.late = late;
         rig.by_display = by_display;
         rig.scanout_log = scanout_log;
         rig
@@ -436,6 +446,7 @@ impl Rig {
             refreshes: Arc::new(AtomicU32::new(0)),
             seen: Arc::new(Mutex::new(Vec::new())),
             degraded: Arc::new(Mutex::new(Vec::new())),
+            late: Arc::new(Mutex::new(Vec::new())),
             by_display: Arc::new(Mutex::new(Vec::new())),
             shows,
             settled,
@@ -2205,6 +2216,23 @@ fn a_full_control_ring_tells_its_spell_its_waited_posts_and_its_dropped_vblanks(
     assert_eq!((v.header.r#type, v.count), (RGFX_EVT_VBLANK, 4));
     assert_eq!(rig.degraded.lock().len(), told.len());
     assert_eq!(full_since(&rig), 0, "the spell is over");
+}
+
+/// A command answered as it is taken is timed from its take to its answer's post: none is late, and
+/// with nothing in time, each one's type is told to the host, once, and no event's
+#[test]
+fn a_late_answer_is_told_to_the_host() {
+    let mut rig = Rig::new();
+    rig.start();
+    let s = rig.send(vblank(1));
+    assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
+    assert_eq!(*rig.late.lock(), []);
+    let times = &rig.device.shared.control_times;
+    times.late_ns.store(0, Ordering::Relaxed);
+    let s = rig.send(vblank(0));
+    assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
+    assert!(eventually(|| !rig.late.lock().is_empty()), "none told");
+    assert_eq!(*rig.late.lock(), [RGFX_CMD_SET_VBLANK]);
 }
 
 /// The log's line of a full spell says how the control completion ring stands: the guest's `armed`,

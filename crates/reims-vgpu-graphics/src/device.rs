@@ -291,6 +291,7 @@ use std::time::Duration;
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use zerocopy::{FromBytes, IntoBytes};
 
+use crate::answer_times::AnswerTimes;
 use crate::clock::now_ns;
 use crate::control;
 use crate::device::backlog::Backlog;
@@ -1087,6 +1088,16 @@ pub trait Host: Send + Sync + 'static {
         let _ = (kind, took_ns);
     }
 
+    /// A command of ring 0's of type `kind` (`RGFX_CMD_*`) was answered `took_ns` after its take,
+    /// [`LATE_ANSWER_NS`] or longer, a present's among them: whichever thread gave the answer, on
+    /// it, right after the post, with none of the device's locks held of its own. A diagnostic.
+    /// The default does nothing.
+    ///
+    /// [`LATE_ANSWER_NS`]: crate::LATE_ANSWER_NS
+    fn answer_late(&self, kind: u32, took_ns: u64) {
+        let _ = (kind, took_ns);
+    }
+
     /// A driver of the guest read `VERSION` while the device was started (`STATUS` 1, as the
     /// option ROM or Ambrosia's module leaves it), and read or wrote no other register in the 60 s
     /// after: it left the device at its version check, as a kext of another wire version does, so
@@ -1349,6 +1360,8 @@ pub(crate) struct Shared {
     /// When the guest last took from the control completion ring and when its interrupt was last
     /// raised for a post, for the line of a full spell ([`Self::control_ring_filled`]).
     control_seen: ControlRingSeen,
+    /// How long ring 0's commands take to be answered ([`Host::answer_late`]).
+    control_times: AnswerTimes,
     /// The VideoToolbox ring ([`RGFX_FEATURE_VT_RING`]), held while a host message is written
     /// into it and its `VT_RING` posted, so the `VT_RING`s go out in the order of their counts.
     /// Taken before the control completion ring's locks, never while one is held.
@@ -2857,6 +2870,7 @@ impl Device {
             control_full_dropped: AtomicU64::new(0),
             control_posted: AtomicU64::new(0),
             control_seen: ControlRingSeen::default(),
+            control_times: AnswerTimes::new(),
             vt_ring: Mutex::new(vt_ring),
             vt_full: AtomicBool::new(false),
             control_handed: Mutex::new(Handed::default()),
@@ -5789,6 +5803,8 @@ impl Shared {
             if let Ok(Some(message)) = &next {
                 let through = submit.consumer.consumed();
                 submit.backlog.took(message, through);
+                let header = &message.header;
+                (self.control_times).taken(header.seqno, header.r#type, now_ns());
                 let obj_id = message
                     .bytes
                     .get(16..24)
@@ -6112,15 +6128,22 @@ impl Shared {
             }
         };
         drop(completion);
+        let mut late = None;
         if let Ok((header, _)) = RgfxMsgHeader::read_from_prefix(message) {
             let raised = u64::from(raise);
             (self.host).trace("r0post", &[u64::from(header.r#type), header.seqno, raised]);
+            if header.seqno != 0 {
+                late = self.control_times.posted(header.seqno, now_ns());
+            }
         }
         if raise {
             raise_through(&*self.host, RGFX_CONTROL_VECTOR);
         }
         if let Some((full_ns, dropped)) = full_ended {
             Self::control_ring_goes_on(full_ns, dropped);
+        }
+        if let Some((kind, took_ns)) = late {
+            self.host.answer_late(kind, took_ns);
         }
         Post::Done
     }

@@ -7422,6 +7422,10 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         slow_answers::slow(kind, took_ns);
     }
 
+    fn answer_late(&self, kind: u32, took_ns: u64) {
+        slow_answers::late(kind, took_ns);
+    }
+
     /// Counted on the rt platform's timed take parts' line, which a walk reads for how many of a
     /// boot's queues ran routed and how many plain doorbells each took through the device's
     /// write before its route.

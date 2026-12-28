@@ -23,6 +23,12 @@
 //!   the compute dispatches' waits for a state's main pipeline, for the make its finish started or
 //!   for one of their own (their share of rt's `Metrics::first_use_unfinished_waits`,
 //!   `rt-first-use-unfinished-waits`, which counts draws' too).
+//! - **Any late answer.** A command of ring 0's answered 100 ms or longer after its take
+//!   (reims-vgpu-graphics' `Host::answer_late`, `LATE_ANSWER_NS`), however it was answered, one
+//!   carried out as it was taken and a present among them, is counted, [`LATE_CODE`], with the
+//!   longest, [`LATE_MAX_NS_CODE`], and the first of each type is logged at info: the guest's
+//!   caller stood still for it. The slow answers above are those given through the device's
+//!   deferred answers alone, and one over no make and with no split has no line of theirs.
 //! - **The split.** A release-class answer marks its waits and its frees on rt's host clock as
 //!   they end, apart, so a line tells an answer that waited for the guest's command buffers, for
 //!   our own settles, or for a call of rt's that releases or frees memory (its name, its ms, the
@@ -69,8 +75,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use metal2vulkan_runtime as rt;
 use reims_vgpu_graphics::wire::{
     RGFX_CMD_BLOCK_RELEASE, RGFX_CMD_CONTEXT_CLOSE, RGFX_CMD_POOL_GIVE, RGFX_CMD_POOL_TAKE,
-    RGFX_CMD_PRIVATE_GIVE, RGFX_CMD_PRIVATE_TAKE, RGFX_CMD_SURFACE_DOWNLOAD,
-    RGFX_CMD_SURFACE_PAGES,
+    RGFX_CMD_PRESENT_SURFACE, RGFX_CMD_PRIVATE_GIVE, RGFX_CMD_PRIVATE_TAKE, RGFX_CMD_SET_CURSOR,
+    RGFX_CMD_SURFACE_DOWNLOAD, RGFX_CMD_SURFACE_PAGES,
 };
 use reims_vgpu_vulkan::answer::{Most, count_measure, count_measure_by};
 use reims_vgpu_vulkan::core::sync::Mutex;
@@ -88,6 +94,14 @@ pub(crate) const OVER_MAKE_MAX_NS_CODE: &str = "slow-answer-over-make-max-ns";
 pub(crate) const FIRST_USE_WAITS_CODE: &str = "slow-answer-first-use-waits";
 
 static OVER_MAKE_LONGEST: Most = Most::new(OVER_MAKE_MAX_NS_CODE);
+
+/// The code of the answers 100 ms or longer after their command's take. No degradation.
+pub(crate) const LATE_CODE: &str = "late-answer";
+
+/// The code of the longest of them, in nanoseconds, which its count rises to. No degradation.
+pub(crate) const LATE_MAX_NS_CODE: &str = "late-answer-max-ns";
+
+static LATE_LONGEST: Most = Most::new(LATE_MAX_NS_CODE);
 
 thread_local! {
     /// The split of the answer this thread is giving ([`answering`]).
@@ -506,6 +520,8 @@ impl CloseMarks {
 /// The command type `kind`'s name.
 fn name(kind: u32) -> &'static str {
     match kind {
+        RGFX_CMD_SET_CURSOR => "SET_CURSOR",
+        RGFX_CMD_PRESENT_SURFACE => "PRESENT_SURFACE",
         RGFX_CMD_BLOCK_RELEASE => "BLOCK_RELEASE",
         RGFX_CMD_POOL_GIVE => "POOL_GIVE",
         RGFX_CMD_POOL_TAKE => "POOL_TAKE",
@@ -537,6 +553,26 @@ pub(crate) fn slow(kind: u32, took_ns: u64) {
     if let Some(line) = counted(kind, took_ns, end, &makes, waits, split, thread) {
         log::info!(kind:% = of; "{line}");
     }
+}
+
+/// A ring-0 command of type `kind` was answered `took_ns` after its take, 100 ms or longer, on this
+/// thread just now (the module's docs, "Any late answer").
+pub(crate) fn late(kind: u32, took_ns: u64) {
+    count_measure(LATE_CODE);
+    LATE_LONGEST.told(took_ns);
+    let thread = std::thread::current();
+    let thread = thread.name().unwrap_or(UNNAMED);
+    log::info!(kind:% = format!("late answer {kind:#x}"); "{}", late_line(kind, took_ns, thread));
+}
+
+/// The log's line of a late answer given on the thread named `thread`.
+fn late_line(kind: u32, took_ns: u64, thread: &str) -> String {
+    format!(
+        "a {} (type {kind:#x}) was answered {:.1} ms after the device took it, on {thread}: the \
+         guest's caller stood still for that long",
+        name(kind),
+        took_ns as f64 / 1e6
+    )
 }
 
 /// The words of `makes`, the makes of rt's pool that ran during an answer asked at `start`.
@@ -609,6 +645,22 @@ mod tests {
 
     /// A millisecond of rt's host clock.
     const MS: u64 = 1_000_000;
+
+    /// A late answer is counted, with the longest, and its line names the command, its time and
+    /// the thread; one of a type with no name says its number
+    #[test]
+    fn a_late_answer_names_its_command() {
+        let before = counted(LATE_CODE);
+        late(RGFX_CMD_SET_CURSOR, 3_400 * MS);
+        assert!(counted(LATE_CODE) > before);
+        assert!(counted(LATE_MAX_NS_CODE) >= 3_400 * MS);
+        assert_eq!(
+            late_line(RGFX_CMD_SET_CURSOR, 3_412 * MS, "a-thread"),
+            "a SET_CURSOR (type 0x3) was answered 3412.0 ms after the device took it, on a-thread: \
+             the guest's caller stood still for that long"
+        );
+        assert!(late_line(0x200, 100 * MS, "t").starts_with("a ring-0 command (type 0x200) was"));
+    }
 
     /// A make of rt's pool of `len` bytes of `class` that began at `began` and ended at `ended`,
     /// made on a thread named `reims-vgpu.test-maker`, a quarter of it on a CPU at most.
