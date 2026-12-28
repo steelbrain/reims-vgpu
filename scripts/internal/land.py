@@ -26,7 +26,8 @@ and moves origin's development and master to it.
 5. Origin is read again. Where it moved, the tip is rebased, and a leg runs again only where what
    came in asks for it too. A leg both do not ask for keeps its result.
 6. With --push, development and master move to the tip in one push, without force, and are read
-   back. The main checkout's development follows where it is checked out and clean, tidy_disk.py removes
+   back. A commit of QEMU's that this checkout's vendor/qemu has goes to its fork right before.
+   The main checkout's development follows where it is checked out and clean, tidy_disk.py removes
    what landings and lanes leave on this machine's disk and says what is left, and the Windows
    host's tests run after it, but where a later landing that runs them too comes before they begin.
    Nothing waits for those, so a landing keeps a record that it owes them until they end green. The next
@@ -1243,8 +1244,30 @@ def ci_is_red(url):
     return ended[0] if ended and ended[0]["conclusion"] != "success" else None
 
 
-def published(tree, plan):
-    """Refuses a tip that names a commit of QEMU's or metal2vulkan's that nobody else can fetch."""
+def to_the_fork(main, tree, commit, url, push):
+    """Whether COMMIT, one of QEMU's that nobody can fetch yet, may go to QEMU's fork at URL with the landing of TREE:
+    MAIN's vendor/qemu has it, on top of the branch that .gitmodules names. With PUSH it goes there. The landing does
+    that last: a landing held or red then leaves the fork as it was, and the next one's QEMU goes on what was landed."""
+    here, tip = Path(main) / "vendor/qemu", git("rev-parse", "HEAD", cwd=tree)
+    if not here.is_dir() or git("cat-file", "-e", f"{commit}^{{commit}}", cwd=here, check=False).returncode != 0:
+        return False
+    branch = git("config", "--blob", f"{tip}:.gitmodules", "submodule.vendor/qemu.branch", cwd=tree)
+    git("fetch", "-q", "--no-tags", url, f"refs/heads/{branch}", cwd=here)
+    at = git("rev-parse", "FETCH_HEAD", cwd=here)
+    if git("merge-base", "--is-ancestor", at, commit, cwd=here, check=False).returncode != 0:
+        stop(f"vendor/qemu's {commit[:12]} is not on top of its fork's {branch}, which is at {at[:12]}", 1)
+    if push:
+        r = git("push", "--no-tags", "origin", f"{commit}:refs/heads/{branch}", cwd=here, check=False)
+        if r.returncode != 0:
+            stop(f"vendor/qemu's {commit[:12]} did not go to its fork: {r.stderr.strip()}", 1)
+    say(f"vendor/qemu's {commit[:12]} " + (f"is on its fork's {branch}" if push else
+                                           f"goes to its fork's {branch} right before the push"))
+    return True
+
+
+def published(main, tree, plan, push=False):
+    """Refuses a tip that names a commit of QEMU's or metal2vulkan's that nobody else can fetch, but one of QEMU's that
+    goes to its fork with the landing (to_the_fork())."""
     tip = git("rev-parse", "HEAD", cwd=tree)
     named = []
     if "vendor/qemu" in plan.paths:
@@ -1262,6 +1285,8 @@ def published(tree, plan):
         git("fetch", "-q", "--no-tags", "--filter=tree:0", url, f"+{heads}:{heads}", cwd=bare)
         on = git("for-each-ref", "--contains", commit, heads.rstrip("*"), cwd=bare, check=False)
         if on.returncode != 0 or not on.stdout:
+            if name == "vendor/qemu" and to_the_fork(main, tree, commit, url, push):
+                continue
             stop(f"{name}'s {commit[:12]} is not on {heads} of {url}: push it there first", 1)
 
 
@@ -1525,7 +1550,7 @@ def main():
     if plan.pin or o.after:  # the landing before may hold a pin
         landing.runtime = runtime(main_checkout, landing.head())
     elif o.push:
-        published(tree, plan)
+        published(main_checkout, tree, plan)
     only = None
     if checked:
         only = unchecked(tree, plan, landing.head(), checked, done) + (["boot"] if o.boot else [])
@@ -1543,8 +1568,7 @@ def main():
                     tell_untested()
                     say(f"every leg is green at {landing.head()}; --push lands it")
                     return 0
-                if plan.pin:
-                    published(tree, plan)
+                published(main_checkout, tree, plan, push=True)
                 owes = plan.windows and not any("windows-tests.sh" in command for command in o.boot)
                 if push(main_checkout, tree, url, owes):
                     if o.fixes_ci:

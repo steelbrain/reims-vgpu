@@ -295,6 +295,62 @@ class Fixes(FixBranch):
         self.assertEqual((helper, test), ([3, 4, 5, 6], [9, 10, 11, 12, 13, 14, 16, 17]))
 
 
+class Fork(FixBranch):
+    """A commit of QEMU's goes to its fork as the landing's last step before its own push."""
+
+    def setUp(self):
+        super().setUp()
+        self.fork, self.qemu = self.main.parent / "fork.git", self.main / "vendor/qemu"
+        self.git("init", "-q", "--bare", str(self.fork))
+        self.git("clone", "-q", str(self.fork), str(self.qemu))
+        (self.main / ".git/info/exclude").write_text("vendor\n")
+        self.first = self.qemu_commit("first")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/ours", cwd=self.qemu)
+        self.commit("The fork", {".gitmodules": f'[submodule "vendor/qemu"]\n\tpath = vendor/qemu\n\turl = {self.fork}\n'
+                                                "\tbranch = ours\n"})
+        self.move(self.first)
+        self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
+
+    def qemu_commit(self, name):
+        self.git("commit", "-q", "--allow-empty", "-m", name, cwd=self.qemu)
+        return self.git("rev-parse", "HEAD", cwd=self.qemu)
+
+    def move(self, commit):
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{commit},vendor/qemu")
+        self.git("commit", "-q", "-m", "QEMU")
+
+    def at(self):
+        return self.git("rev-parse", "ours", cwd=self.fork)
+
+    def lands_it(self, *words, **how):
+        return self.land("--push", "--no-boot", "a test", *words, "fix", **how)
+
+    def test_the_commit_goes_there_only_once_every_leg_is_green(self):
+        new, seen = self.qemu_commit("new"), []
+        self.move(new)
+        self.during = lambda: seen.append(self.at())
+        self.assertEqual(self.lands_it(), 0)
+        self.assertEqual((seen, self.at()), ([self.first], new))
+        self.assertLess(self.said.index("is on its fork's ours"), self.said.index("landed"))
+
+    def test_a_red_leg_or_a_call_without_a_push_leaves_the_fork_as_it_was(self):
+        self.move(self.qemu_commit("new"))
+        self.commit("and the library", {LIBRARY: "// more\n"})
+        self.assertEqual(self.lands_it(legs=lambda landing, name: (name, False)), 1)
+        self.assertEqual(self.land("--no-boot", "a test", "fix"), 0)
+        self.assertEqual(self.at(), self.first)
+
+    def test_one_that_another_landing_overtook_is_refused(self):
+        self.move(self.qemu_commit("new"))
+        self.git("checkout", "-q", "-b", "theirs", self.first, cwd=self.qemu)
+        theirs = self.qemu_commit("theirs")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/ours", cwd=self.qemu)
+        with self.assertRaises(SystemExit) as end, contextlib.redirect_stderr(io.StringIO()) as said:
+            self.lands_it()
+        self.assertEqual((end.exception.code, self.runs, self.at()), (1, [], theirs))
+        self.assertIn("is not on top of its fork's ours", said.getvalue())
+
+
 class Guards(FixBranch):
     """A `:bug:` commit of product code says what keeps its kind from coming back."""
 
