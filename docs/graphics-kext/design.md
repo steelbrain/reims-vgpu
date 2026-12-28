@@ -4362,6 +4362,17 @@ So the guest gets a mouse of its own, whose motion has no edge:
   times a second leaves the 32 KiB ring's room to the answers and `VBLANK`s of a
   guest that takes nothing for a while. A reset forgets the hidden cursor and
   the owed motion.
+- **A guest whose CPU is emulated** is sent motion alone at most every 4 ms
+  (`MOTION_HOLD_NS`): what moves meanwhile is owed and joins, and goes with the
+  first move after that, at a display's next refresh, or right before a press, a
+  release or scrolling, none of which waits. macOS works through each move in
+  several processes. Measured in two boots of macOS 26.6.2 under TCG on 6
+  vCPUs, with the same distance a second: at 1000 moves a second as they came,
+  WindowServer took 1.5 to 4.2 times the CPU time it took at 250, and the
+  process of the HID drivers 2.7 to 4.2 times. With the hold, 20 s of 1000 moves
+  a second went as 4,808 and 3,462 events, and both took about as much as at 250
+  without it. QEMU says so of its guest (`guest_cpu_emulated`); a guest on the
+  host's own CPU is sent every move as it comes.
 - **A guest that stands still.** The device counts how long the guest answers
   within a hide where a window asks (`PointerLink::settle`): it posts a
   `SUBMIT_ROOM` record, which the guest only has to take, looks at the ring's

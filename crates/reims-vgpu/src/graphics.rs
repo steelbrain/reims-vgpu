@@ -423,6 +423,9 @@ pub struct GraphicsConfig {
     /// The guest's architecture, which the device's answer of `isFramebufferReadSupported` follows
     /// (`device_info`'s `lane_flags`).
     pub guest_arch: GuestArch,
+    /// Whether the guest's CPU is emulated, not the host's own: the device then sends the guest a
+    /// fast mouse's motion in fewer, longer moves (`PointerLink::motion`).
+    pub guest_cpu_emulated: bool,
     /// The guest physical addresses the host can give the guest's Shared pool, with no RAM
     /// under them, which the device fills with blocks as the pool grows (`crate::pool`); `None`
     /// is no pool. The device takes from their start as many as its GPU's memory heaps hold,
@@ -904,6 +907,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let count = display_count(&config)?;
             let pool_host = pool_host(&config)?;
             let pool_host_memory = config.pool_host_memory;
+            let guest_cpu_emulated = config.guest_cpu_emulated;
             let size = usize::try_from(reims_vgpu_graphics::REGION_SIZE)
                 .map_err(|_| Error::HostResources)?;
             // A device with a connected state has the scanouts' tail past BAR 2: BAR 5.
@@ -1438,6 +1442,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 features_ext,
                 features_16k,
                 deferred_budget,
+                guest_cpu_emulated,
                 control: Arc::clone(&control),
                 vt,
                 vt_seen: Arc::default(),
@@ -7399,6 +7404,8 @@ struct CallbackHost<P: ApiPlatform> {
     /// The deferred blocks' budget ([`deferred_budget`]), read once at the device's make, so the
     /// kext's one read holds.
     deferred_budget: u64,
+    /// The guest's CPU is emulated ([`GraphicsConfig::guest_cpu_emulated`]).
+    guest_cpu_emulated: bool,
     /// The Metal decoder, fed the Metal messages of ring 0 and of the queues' rings.
     control: Arc<GraphicsControl<P>>,
     /// The host's side of VideoToolbox's paravirtual messages ([`paravirt`]), over the decoders
@@ -7607,6 +7614,10 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
 
     fn deferred_budget(&self) -> u64 {
         self.deferred_budget
+    }
+
+    fn guest_cpu_emulated(&self) -> bool {
+        self.guest_cpu_emulated
     }
 
     fn surface_pages(

@@ -38,6 +38,7 @@ fn config(callbacks: &RvgGraphicsCallbacks) -> RvgGraphicsDeviceConfig {
         headless_modes: std::ptr::null(),
         connected_displays: 0,
         loads_snapshot: 0,
+        guest_cpu_emulated: 0,
     }
 }
 

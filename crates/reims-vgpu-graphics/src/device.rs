@@ -678,6 +678,12 @@ pub trait Host: Send + Sync + 'static {
         0
     }
 
+    /// Whether the guest's CPU is emulated: it is then sent a fast mouse's motion in fewer,
+    /// longer moves ([`PointerLink::motion`]). The same for the device's life. The default is no.
+    fn guest_cpu_emulated(&self) -> bool {
+        false
+    }
+
     /// The bytes of the host GPU's memory the device caches of deferred blocks may hold
     /// ([`RGFX_FEATURE_SURFACE_DEFERRED`]), which `DEFERRED_BUDGET_LO` and `_HI` read: the same
     /// for the device's life, so the kext's one read at its start holds, and 0 where the host
@@ -1581,6 +1587,13 @@ fn keeps_order(last: &RgfxPointerMotion, by: (i32, i32), wheel: i32) -> bool {
 /// keeps its ring's room for its answers and `VBLANK`s, however long and fast the mouse moves.
 const POINTER_POSTED_MAX: usize = 32;
 
+/// How long after a `POINTER_MOTION` a guest whose CPU is emulated ([`Host::guest_cpu_emulated`])
+/// is sent no further one for motion alone, in nanoseconds: what moves meanwhile is held and
+/// joined, 250 moves a second in place of a mouse's 1,000. macOS works through each move in several
+/// processes, which takes such a guest much CPU time (docs/graphics-kext/design.md, "A pointer for
+/// games").
+const MOTION_HOLD_NS: u64 = 4_000_000;
+
 /// The most of the time between two answers counted as time the guest answered ([`Settle`]), in
 /// nanoseconds: over a refresh at 60 Hz, which looks where the pointer stands still, and far
 /// under the settle a window asks for, so a guest that stood still for any length and answers
@@ -1674,6 +1687,11 @@ struct Pointer {
     /// another thread, full, or behind answers handed over goes at the next motion or the next
     /// refresh of any display ([`Shared::pointer_motion`]).
     motion: VecDeque<RgfxPointerMotion>,
+    /// When the last `POINTER_MOTION` was posted, on the device's clock, and its buttons.
+    motion_sent: Option<(u64, u32)>,
+    /// Whether what is owed of the motion waits for [`MOTION_HOLD_NS`] alone, not for the ring
+    /// ([`Pointer::holds_motion`]).
+    motion_held: bool,
     /// The control completion ring's count through each event of the pointer's posted and not seen
     /// taken, oldest first, about [`POINTER_POSTED_MAX`] at most.
     posted: VecDeque<u64>,
@@ -1979,6 +1997,8 @@ impl Pointer {
                     looked_at: _,
                 },
             motion: _,
+            motion_sent: _,
+            motion_held: _,
             posted: _,
             stood: _,
             settle: _,
@@ -2064,6 +2084,20 @@ impl Pointer {
         });
         // Each says where every finger is, so the last is all there is to know.
         self.touches.drain(..self.touches.len().saturating_sub(1));
+    }
+
+    /// Whether the motion owed at `now` is held for more to join it: it is motion alone, with the
+    /// buttons the guest knows, nothing of it waits for the ring, and the guest was sent the last
+    /// under [`MOTION_HOLD_NS`] ago. `first` where nothing was owed before it.
+    fn holds_motion(&self, first: bool, now: u64) -> bool {
+        let (Some(motion), Some((at, buttons))) = (self.motion.front(), self.motion_sent) else {
+            return false;
+        };
+        (first || self.motion_held)
+            && self.motion.len() == 1
+            && motion.wheel == 0
+            && motion.buttons == buttons
+            && now.saturating_sub(at) < MOTION_HOLD_NS
     }
 
     /// Forgets the distances of the motion owed, for a window that let the pointer go: they were
@@ -2251,7 +2285,9 @@ impl PointerLink {
     /// [`RGFX_FEATURE_POINTER_MOTION`], it is sent `POINTER_MOTION` ([`RgfxPointerMotion`]).
     /// Waits for no other thread: motion that finds the ring held or full, or
     /// [`POINTER_POSTED_MAX`] events of the pointer's not taken yet, joins the next of the same
-    /// buttons, and goes with it, or at the next refresh. Whether the guest takes it: false,
+    /// buttons, and goes with it, or at the next refresh. So does motion alone that comes within
+    /// [`MOTION_HOLD_NS`] of the last sent, for a guest whose CPU is emulated
+    /// ([`Host::guest_cpu_emulated`]). Whether the guest takes it: false,
     /// and nothing sent, where the guest did not take the feature or is not started, and once the
     /// device has ended.
     pub fn motion(&self, dx: i32, dy: i32, wheel: i32, buttons: u32) -> bool {
@@ -5172,21 +5208,24 @@ impl Shared {
     }
 
     /// [`PointerLink::motion`]: the motion joins the last owed `POINTER_MOTION` where that loses no
-    /// order ([`keeps_order`]), else is owed after it, and the owed go out in order. Whether the guest
-    /// takes it.
+    /// order ([`keeps_order`]), else is owed after it, and the owed go out in order. For a guest whose
+    /// CPU is emulated, motion alone may be held ([`Pointer::holds_motion`]) until the motion that
+    /// comes after [`MOTION_HOLD_NS`], a press, a release or scrolling, each of which goes after
+    /// it, or the next refresh. Whether the guest takes it.
     pub(crate) fn pointer_motion(&self, dx: i32, dy: i32, wheel: i32, buttons: u32) -> bool {
         if !self.driver_took(RGFX_FEATURE_POINTER_MOTION) || !self.started() {
             return false;
         }
         let epoch = self.epoch.load(Ordering::Acquire);
         let taken = COMPLETE.taken(&self.region);
-        {
+        let held = {
             let mut pointer = self.pointer.lock();
             let pointer = pointer.at(epoch);
             if pointer.stood.is_none_or(|(at, _)| at != taken) {
                 pointer.stood = Some((taken, now_ns()));
             }
             let owed = &mut pointer.motion;
+            let first = owed.is_empty();
             let (full, apart) = (
                 owed.len() >= MOTION_OWED_MAX,
                 owed.len() < MOTION_OWED_APART,
@@ -5212,17 +5251,27 @@ impl Shared {
                     });
                 }
             }
+            pointer.motion_held =
+                self.host.guest_cpu_emulated() && pointer.holds_motion(first, now_ns());
+            pointer.motion_held
+        };
+        if !held {
+            self.post_motion(epoch, false);
         }
-        self.post_motion(epoch, false);
         self.wake_for_pointer();
         true
     }
 
     /// [`PointerLink::end_motion`]: holds the posts of the motion, each short, so none under way
-    /// takes back a distance forgotten.
+    /// takes back a distance forgotten. Motion held for more to join it goes first: the guest did
+    /// not keep it waiting.
     pub(crate) fn end_motion(&self) {
-        let _posting = self.motion_posting.lock();
         let epoch = self.epoch.load(Ordering::Acquire);
+        let held = self.pointer.lock().at(epoch).motion_held;
+        if held {
+            self.post_motion(epoch, false);
+        }
+        let _posting = self.motion_posting.lock();
         self.pointer.lock().at(epoch).forget_owed_motion();
     }
 
@@ -5468,7 +5517,13 @@ impl Shared {
             return;
         };
         loop {
-            let Some(event) = self.pointer.lock().at(epoch).motion.front().copied() else {
+            let owed = {
+                let mut pointer = self.pointer.lock();
+                let pointer = pointer.at(epoch);
+                pointer.motion_held = false;
+                pointer.motion.front().copied()
+            };
+            let Some(event) = owed else {
                 self.post_scroll(epoch, wait);
                 return;
             };
@@ -5482,7 +5537,9 @@ impl Shared {
                 return;
             }
             let mut pointer = self.pointer.lock();
-            let owed = &mut pointer.at(epoch).motion;
+            let pointer = pointer.at(epoch);
+            pointer.motion_sent = Some((now_ns(), event.buttons));
+            let owed = &mut pointer.motion;
             let Some(front) = owed.front_mut() else {
                 return;
             };

@@ -8,7 +8,11 @@ use super::*;
 
 /// A host that offers `POINTER_MOTION`, as one with a window does, and records what the device
 /// told it of the control completion ring.
-struct MotionHost(Arc<Mutex<Vec<RingDegradation>>>);
+struct MotionHost {
+    degraded: Arc<Mutex<Vec<RingDegradation>>>,
+    /// The guest's CPU is emulated.
+    emulated: bool,
+}
 
 impl Host for MotionHost {
     fn raise_interrupt(&self, _vector: u32) {}
@@ -16,14 +20,25 @@ impl Host for MotionHost {
         RGFX_FEATURE_POINTER_MOTION
     }
     fn ring_degraded(&self, kind: RingDegradation) {
-        self.0.lock().push(kind);
+        self.degraded.lock().push(kind);
+    }
+    fn guest_cpu_emulated(&self) -> bool {
+        self.emulated
     }
 }
 
 /// A rig of `count` displays whose host offers `POINTER_MOTION`.
 fn motion_rig(count: usize) -> Rig {
+    motion_rig_of(count, false)
+}
+
+/// [`motion_rig`], its guest's CPU `emulated` or the host's own.
+fn motion_rig_of(count: usize, emulated: bool) -> Rig {
     let degraded = Arc::new(Mutex::new(Vec::new()));
-    let host = MotionHost(Arc::clone(&degraded));
+    let host = MotionHost {
+        degraded: Arc::clone(&degraded),
+        emulated,
+    };
     let mut rig = Rig::with_displays(Box::new(host), Lanes::default(), count);
     rig.degraded = degraded;
     rig
@@ -689,12 +704,178 @@ fn held_back_motion_keeps_its_order_against_clicks_and_the_wheel() {
     );
 }
 
+/// A rig whose guest's CPU is emulated, or the host's own, and took `POINTER_MOTION`. The guest
+/// has been sent one move, whose hold a slow test does not outlive.
+fn sent_one(emulated: bool) -> Rig {
+    let mut rig = motion_rig_of(1, emulated);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    assert!(rig.device.pointer_link().motion(1, 1, 0, 0));
+    assert_eq!(motion(&mut rig), (1, 1, 0, 0), "the first goes at once");
+    sent_at(&rig, now_ns() + 60_000_000_000, 0);
+    rig
+}
+
+/// Has the last `POINTER_MOTION` posted at `at`, with `buttons`.
+fn sent_at(rig: &Rig, at: u64, buttons: u32) {
+    let shared = &rig.device.shared;
+    let epoch = shared.epoch.load(Ordering::Acquire);
+    shared.pointer.lock().at(epoch).motion_sent = Some((at, buttons));
+}
+
+/// An emulated guest is sent a fast mouse's moves joined, their sum exact, with the first after
+/// [`MOTION_HOLD_NS`], and what no move follows at the next refresh; one on the host's own CPU is
+/// sent each as it comes
+#[test]
+fn an_emulated_guest_is_sent_a_fast_mouses_moves_joined() {
+    let mut rig = sent_one(true);
+    let link = rig.device.pointer_link();
+    for by in [(3, -1), (-7, 2), (11, 5)] {
+        assert!(link.motion(by.0, by.1, 0, 0));
+    }
+    assert!(rig.event_now().is_none(), "held");
+    sent_at(&rig, now_ns().saturating_sub(MOTION_HOLD_NS), 0);
+    assert!(link.motion(100, 0, 0, 0));
+    assert_eq!(motion(&mut rig), (107, 6, 0, 0), "the hold is over");
+    sent_at(&rig, now_ns() + 60_000_000_000, 0);
+    assert!(link.motion(2, 0, 0, 0));
+    assert!(link.motion(3, 9, 0, 0));
+    assert!(rig.event_now().is_none(), "held again");
+    rig.refresh();
+    assert_eq!(motion(&mut rig), (5, 9, 0, 0), "the last");
+    assert!(rig.event_now().is_none(), "nothing more");
+
+    let mut rig = sent_one(false);
+    let link = rig.device.pointer_link();
+    for by in [(3, -1), (-7, 2), (11, 5)] {
+        assert!(link.motion(by.0, by.1, 0, 0));
+        assert_eq!(motion(&mut rig), (by.0, by.1, 0, 0), "each as it comes");
+    }
+}
+
+/// A press, a release, a notch and a trackpad's scrolling go to an emulated guest at once, each
+/// after the moves held before it
+#[test]
+fn what_an_emulated_guest_is_not_kept_from_sends_the_held_moves_first() {
+    let mut rig = sent_one(true);
+    let link = rig.device.pointer_link();
+    let left = RGFX_POINTER_BUTTON_LEFT;
+    let far = || now_ns() + 60_000_000_000;
+    assert!(link.motion(5, 6, 0, 0));
+    assert!(link.motion(0, 0, 0, left));
+    assert_eq!(motion(&mut rig), (5, 6, 0, 0));
+    assert_eq!(motion(&mut rig), (0, 0, 0, left), "a press");
+    sent_at(&rig, far(), left);
+    assert!(link.motion(7, 0, 0, left));
+    assert!(link.motion(8, 0, 0, left));
+    assert!(rig.event_now().is_none(), "a drag is held too");
+    assert!(link.motion(0, 0, 0, 0));
+    assert_eq!(motion(&mut rig), (15, 0, 0, left));
+    assert_eq!(motion(&mut rig), (0, 0, 0, 0), "a release");
+    sent_at(&rig, far(), 0);
+    assert!(link.motion(9, 0, 0, 0));
+    assert!(link.motion(0, 0, 1, 0));
+    assert_eq!(motion(&mut rig), (9, 0, 0, 0));
+    assert_eq!(motion(&mut rig), (0, 0, 1, 0), "a notch");
+    moved(&mut rig, scroll_devices(ALL_SCROLL_DEVICES));
+    sent_at(&rig, far(), 0);
+    assert!(link.motion(4, 0, 0, 0));
+    assert!(rig.event_now().is_none(), "held");
+    assert!(link.scroll(swiped((256, 0))));
+    assert_eq!(motion(&mut rig), (4, 0, 0, 0));
+    assert_eq!(
+        stepped(&mut rig).0,
+        (0, 0, 256, 0),
+        "a trackpad's scrolling"
+    );
+}
+
+/// The last moves before a pause reach an emulated guest with nothing after them, on a display that
+/// refreshes for nothing else, its `VBLANK` off and its refresh thread asleep with no timer: the
+/// held moves wake it, each time
+#[test]
+fn the_last_held_moves_before_a_pause_wake_an_idle_display() {
+    let host = Box::new(MotionHost {
+        degraded: Arc::default(),
+        emulated: true,
+    });
+    let mode = Mode {
+        refresh_mhz: 60_000,
+        ..MODE
+    };
+    let mut rig = Rig::made_of(host, Lanes::default(), 1, None, mode);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    let link = rig.device.pointer_link();
+    assert!(link.motion(1, 0, 0, 0));
+    assert_eq!(motion(&mut rig), (1, 0, 0, 0));
+    for n in 1..=5 {
+        let asleep = || rig.device.shared.displays[0].idle.load(Ordering::SeqCst) != 0;
+        assert!(eventually(asleep), "the display is idle");
+        sent_at(&rig, now_ns() + 60_000_000_000, 0);
+        assert!(link.motion(n, -n, 0, 0));
+        assert_eq!(motion(&mut rig), (n, -n, 0, 0), "pause {n}");
+        assert!(eventually(|| !rig.device.shared.pointer_owed()));
+    }
+}
+
+/// A window that lets the pointer go sends an emulated guest what is held first, so no motion is
+/// lost to the hold; what waits for the ring's room is forgotten, as for any guest
+#[test]
+fn the_pointer_let_go_sends_the_held_moves() {
+    let mut rig = sent_one(true);
+    let link = rig.device.pointer_link();
+    assert!(link.motion(5, 6, 0, 0));
+    assert!(rig.event_now().is_none(), "held");
+    link.end_motion();
+    assert_eq!(motion(&mut rig), (5, 6, 0, 0));
+    link.end_motion();
+    rig.refresh();
+    assert!(rig.event_now().is_none(), "nothing more");
+}
+
+/// A mouse moved at 1,000 Hz for seconds reaches an emulated guest whole, however the hold's end,
+/// the refreshes and the guest's reads fall between the moves
+#[test]
+fn no_count_is_lost_to_the_hold() {
+    let mut rig = motion_rig_of(1, true);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    let link = rig.device.pointer_link();
+    let (mut sent, mut got, mut events) = ((0, 0), (0, 0), 0);
+    let mut take = |rig: &mut Rig| {
+        while let Some(event) = rig.event_now() {
+            let m = RgfxPointerMotion::read_from_bytes(&event).unwrap();
+            got = (got.0 + m.dx, got.1 + m.dy);
+            events += 1;
+        }
+    };
+    for n in 0..2000 {
+        let by = (n % 7 - 2, 3 - n % 11);
+        assert!(link.motion(by.0, by.1, 0, 0));
+        sent = (sent.0 + by.0, sent.1 + by.1);
+        // 8 moves to each hold, however long the test takes over them.
+        let at = if n % 8 == 7 { 0 } else { now_ns() };
+        sent_at(&rig, at, 0);
+        if n % 100 == 99 {
+            rig.refresh();
+        }
+        if n % 3 == 0 {
+            take(&mut rig);
+        }
+    }
+    rig.refresh();
+    take(&mut rig);
+    assert_eq!(got, sent);
+    assert!(events < 600, "{events} events of 2000 moves");
+}
+
 /// What was held back goes once the guest has taken what lay on the ring, at display 0's next
 /// refresh, with no further move and with a display that is idle otherwise, its `VBLANK` off: its
 /// refresh thread keeps its beat while something is owed, and waits again once nothing is
 #[test]
 fn held_back_motion_goes_with_no_further_move() {
-    let host = Box::new(MotionHost(Arc::default()));
+    let host = Box::new(MotionHost {
+        degraded: Arc::default(),
+        emulated: false,
+    });
     let mode = Mode {
         refresh_mhz: 60_000,
         ..MODE

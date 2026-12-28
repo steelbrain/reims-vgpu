@@ -511,6 +511,12 @@ pub struct RvgGraphicsDeviceConfig {
     /// with 0 refuses a snapshot whose guest holds GPU memory. Refused (RVG_ERR_INVALID_ARGUMENT):
     /// any other value.
     pub loads_snapshot: u32,
+    /// Whether the guest's CPU is emulated (QEMU's TCG), not the host's own: 0 or 1. At 1 a guest
+    /// whose mouse the window drives is sent motion with no press, release or scrolling at most
+    /// every 4 ms, and at a refresh of its displays, what moved meanwhile added up: macOS works
+    /// through each move in several processes, which takes an emulated guest much CPU time. At
+    /// 0 it is sent each move as it comes. Refused (RVG_ERR_INVALID_ARGUMENT): any other value.
+    pub guest_cpu_emulated: u32,
 }
 
 // SAFETY: repr(C), a u32 first; pointers and u32s.
@@ -631,6 +637,11 @@ unsafe fn create(
         1 => true,
         _ => return RVG_ERR_INVALID_ARGUMENT,
     };
+    let guest_cpu_emulated = match c.guest_cpu_emulated {
+        0 => false,
+        1 => true,
+        _ => return RVG_ERR_INVALID_ARGUMENT,
+    };
     let pool_host_memory = match c.pool_host_memory {
         0 => false,
         1 => true,
@@ -706,6 +717,7 @@ unsafe fn create(
         display_windows: window_configs.collect(),
         memory_map,
         guest_arch,
+        guest_cpu_emulated,
         pool,
         pool_host_memory,
         headless_mode: Some((c.headless_mode_width, c.headless_mode_height)),

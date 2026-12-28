@@ -3992,6 +3992,10 @@ join it, so the guest has at most 250 a second. A press, a release and a scroll
 step are never held. reims-ctl asks QEMU for the property first
 (`runtime::tablet_holds`), as one without it would end at its start.
 
+While a game holds the pointer, the moves come from the device's own mouse, and
+the library joins them alike for a guest under TCG
+([graphics-kext/design.md](graphics-kext/design.md), "A pointer for games").
+
 A guest on the host's own CPU keeps every move. **Measured** under HVF with
 macOS 26.6.2, 1000 moves a second sent over QMP: without the hold the guest had
 935 to 999 a second, and at least 99.87 % of a 120 Hz display's refreshes would

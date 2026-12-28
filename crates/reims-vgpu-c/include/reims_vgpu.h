@@ -883,6 +883,12 @@ typedef struct {
   // with 0 refuses a snapshot whose guest holds GPU memory. Refused (RVG_ERR_INVALID_ARGUMENT):
   // any other value.
   uint32_t loads_snapshot;
+  // Whether the guest's CPU is emulated (QEMU's TCG), not the host's own: 0 or 1. At 1 a guest
+  // whose mouse the window drives is sent motion with no press, release or scrolling at most
+  // every 4 ms, and at a refresh of its displays, what moved meanwhile added up: macOS works
+  // through each move in several processes, which takes an emulated guest much CPU time. At
+  // 0 it is sent each move as it comes. Refused (RVG_ERR_INVALID_ARGUMENT): any other value.
+  uint32_t guest_cpu_emulated;
 } RvgGraphicsDeviceConfig;
 
 // `write(ctx, data, length)`: take the next `length` bytes of a snapshot, at `data`, which the
