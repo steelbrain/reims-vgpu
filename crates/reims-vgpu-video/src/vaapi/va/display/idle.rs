@@ -2,27 +2,97 @@
 //! other context lives is kept with its config and its pool, an idle epoch, for the next session
 //! of its shape to take back (`super::super::held`), so that a guest's sessions one after another
 //! make no context, config or surfaces each. The graphics device holds one for as long as its
-//! VA-API video lives.
+//! VA-API video lives. A thread of the cache's lets what is kept go once no session took it back
+//! for a while, or the host's memory runs short (`super::super::lifecycle::Driver::watch`).
+
+use std::ffi::c_void;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{DRIVER, Display};
+use crate::core::runtime::Runtime;
+
+/// The name of a cache's thread (ours).
+const THREAD_NAME: &str = "reims-vgpu-video.vaapi-idle";
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateMemoryResourceNotification(kind: i32) -> *mut c_void;
+    fn QueryMemoryResourceNotification(handle: *mut c_void, state: *mut i32) -> i32;
+    fn CloseHandle(handle: *mut c_void) -> i32;
+}
+
+/// `LowMemoryResourceNotification`.
+const LOW_MEMORY: i32 = 0;
+
+/// What Windows says of the host's memory: signalled while little of it is left.
+struct HostMemory(*mut c_void);
+
+impl HostMemory {
+    fn new() -> Self {
+        // SAFETY: a call with no pointers.
+        Self(unsafe { CreateMemoryResourceNotification(LOW_MEMORY) })
+    }
+
+    /// Whether little is left; no where Windows does not say.
+    fn is_short(&self) -> bool {
+        let mut short = 0;
+        // SAFETY: the handle is the notification's made above, or null, which the call refuses, and
+        // `short` is writable.
+        !self.0.is_null()
+            && unsafe { QueryMemoryResourceNotification(self.0, &raw mut short) } != 0
+            && short != 0
+    }
+}
+
+impl Drop for HostMemory {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: the handle made above, closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
 
 /// A display's decoder cache, held until it drops: then, where no context lives, everything the
 /// display kept is destroyed, and the configs and pools kept let go of the display.
 pub struct DecoderCache {
     display: Display,
+    /// Set as the cache goes, for its thread; `None` where none started, and nothing is kept.
+    gone: Option<Arc<AtomicBool>>,
     /// How many contexts the process's sessions had taken back as it was made.
     taken_before: u64,
 }
 
 impl Display {
     /// A decoder cache of this display's (module doc): the contexts kept while it is held are at
-    /// most `IDLE_MAX_ENTRIES` and `IDLE_MAX_BYTES` of their charge (`super::super::held`).
+    /// most `IDLE_MAX_BYTES` of their charge (`super::super::held`), and none where the thread that
+    /// lets them go does not start.
     pub fn cache_decoders(&self) -> DecoderCache {
-        DRIVER.hold_idle(&self.inner.line, |kept| {
-            (kept.display().owner(), kept.idle_bytes)
-        });
+        let gone = Arc::new(AtomicBool::new(false));
+        let started = {
+            let (runtime, gone) = (Arc::clone(self.runtime()), Arc::clone(&gone));
+            self.runtime().spawn(
+                THREAD_NAME,
+                Box::new(move || {
+                    let memory = HostMemory::new();
+                    DRIVER.watch(&*runtime, &gone, || memory.is_short());
+                }),
+            )
+        };
+        if let Err(error) = &started {
+            log::warn!(
+                "hardware video: VA-API: no thread {THREAD_NAME} starts, and no decoder is kept \
+                 for the next session: {error}"
+            );
+        } else {
+            DRIVER.hold_idle(&self.inner.line, |kept| {
+                (kept.display().owner(), kept.idle_bytes)
+            });
+        }
         DecoderCache {
             display: self.clone_ref(),
+            gone: started.is_ok().then_some(gone),
             taken_before: DRIVER.taken_back(),
         }
     }
@@ -38,7 +108,11 @@ impl Drop for DecoderCache {
                  kept, its config and surfaces with it"
             );
         }
-        DRIVER.release_idle(&self.display.inner.line);
+        if let Some(gone) = &self.gone {
+            DRIVER.release_idle(&self.display.inner.line);
+            gone.store(true, Ordering::Release);
+            DRIVER.cache_went();
+        }
     }
 }
 
@@ -125,6 +199,115 @@ mod tests {
             weak.upgrade().is_none(),
             "late frames left a context/display cycle"
         );
+    }
+
+    /// A decoder that takes back what the last session of its shape left decodes every picture of a
+    /// stream as the first decoder did, the first picture among them, in H.264 and in HEVC Main 10:
+    /// behind a session of other pictures, which ended in the middle of its stream too.
+    #[test]
+    #[ignore = "needs the Windows VA-API adapter"]
+    fn a_decoder_taken_back_decodes_as_a_new_one() {
+        use crate::known_streams as streams;
+        use crate::vaapi::va::frame::Frame;
+        use crate::vaapi::{H264Decoder, HevcDecoder};
+
+        fn samples(frames: &[Frame]) -> Vec<Vec<u8>> {
+            let of = |frame: &Frame| {
+                let (width, height) = (frame.width() as usize, frame.height() as usize);
+                let row = width * if frame.bit_depth() == 10 { 2 } else { 1 };
+                let mut pixels = vec![0; row * height * 3 / 2];
+                let (y, uv) = pixels.split_at_mut(row * height);
+                if frame.bit_depth() == 10 {
+                    frame.copy_p010_to(y, row, uv, row).expect("pixels");
+                } else {
+                    frame.copy_nv12_to(y, row, uv, row).expect("pixels");
+                }
+                pixels
+            };
+            frames.iter().map(of).collect()
+        }
+
+        let display = crate::vaapi::va::teardown::display();
+        let session = |hevc: bool, units: &[Vec<u8>]| {
+            let mut pictures = Vec::new();
+            if hevc {
+                let mut decoder = HevcDecoder::unchecked(&display);
+                for (id, unit) in (0..).zip(units) {
+                    pictures.extend(samples(&decoder.decode(unit, id).expect("a decode")));
+                }
+                pictures.extend(samples(&decoder.flush().expect("the flush")));
+            } else {
+                let mut decoder = H264Decoder::new_annex_b(&display);
+                for (id, unit) in (0..).zip(units) {
+                    pictures.extend(samples(&decoder.decode(unit, id).expect("a decode")));
+                }
+                pictures.extend(samples(&decoder.flush().expect("the flush")));
+            }
+            pictures
+        };
+        for hevc in [false, true] {
+            let [units, others] =
+                [streams::sample as streams::Sample, streams::flat_sample].map(|sample| {
+                    if hevc {
+                        streams::hevc_of(240, 144, 10, sample).units
+                    } else {
+                        streams::h264_of(240, 144, sample).units
+                    }
+                });
+            let alone = session(hevc, &units);
+            assert_eq!(alone.len(), units.len());
+            for cached in [false, true] {
+                let cache = cached.then(|| display.cache_decoders());
+                session(hevc, &others);
+                let before = DRIVER.taken_back();
+                for left in [others.len(), 2, 1] {
+                    let how = format!("hevc {hevc}, cached {cached}, behind {left} pictures");
+                    assert_ne!(session(hevc, &others[..left])[0], alone[0], "{how}");
+                    let decoded = session(hevc, &units);
+                    assert!(decoded == alone, "{how}");
+                }
+                let taken_back = DRIVER.taken_back() - before;
+                assert_eq!(taken_back, if cached { 6 } else { 0 }, "hevc {hevc}");
+                drop(cache);
+            }
+        }
+    }
+
+    /// 4K sessions of ten bits one after another, each of whose pictures is held until its end as a
+    /// player holds them, have one decoder between them, kept with every surface it made, where
+    /// each decoder made leaves its heap for good (docs/video/bugs.md, U31); and what is kept goes
+    /// back to the host once no session came for `IDLE_MOST`.
+    #[test]
+    #[ignore = "needs the Windows VA-API adapter"]
+    fn sessions_at_4k_one_after_another_have_one_decoder_which_goes_after_a_while() {
+        use std::time::Duration;
+
+        use crate::vaapi::HevcDecoder;
+        use crate::vaapi::va::lifecycle::IDLE_MOST;
+
+        let stream = crate::known_streams::hevc(3840, 2160, 10);
+        let display = crate::vaapi::va::teardown::display();
+        let _cache = display.cache_decoders();
+        let before = DRIVER.taken_back();
+        for session in 0..4 {
+            let mut decoder = HevcDecoder::unchecked(&display);
+            let mut frames = Vec::new();
+            for (id, unit) in (0..).zip(&stream.units) {
+                frames.extend(decoder.decode(unit, id).expect("a decode"));
+            }
+            frames.extend(decoder.flush().expect("the flush"));
+            assert_eq!(frames.len(), stream.units.len());
+            for frame in &frames {
+                frame.sync().expect("the picture done");
+            }
+            drop(decoder);
+            assert_eq!(DRIVER.taken_back() - before, session, "taken back so far");
+        }
+        let is_kept = || DRIVER.idle_epoch().is_some();
+        std::thread::sleep(IDLE_MOST / 2);
+        assert!(is_kept(), "kept for its time");
+        std::thread::sleep(IDLE_MOST / 2 + Duration::from_secs(1));
+        assert!(!is_kept(), "kept past its time");
     }
 
     /// `frame`'s NV12 samples, read back: its rows of luma, then of chroma.

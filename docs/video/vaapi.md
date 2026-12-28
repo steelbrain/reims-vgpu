@@ -922,22 +922,37 @@ no context is kept.
 as long as its VA-API video lives (`Display::cache_decoders`): while it
 does, the contexts kept when no context lives stay too, an idle epoch, for
 the next session of their shape, so that sessions one after another, as a
-guest's thumbnails and probes come, make no context, config or surfaces
-each. An epoch holds at most 16 contexts and at most 64 MiB of their
-charge (`src/vaapi/va/held.rs`, `idle_charge`): each context's pool's
-surfaces at their format's bits a pixel, and the context's own
-allocations at 34,905,201 bytes for 3840x2160 coded pixels, the growth of
-DXGI's local count measured above for each context kept with its surfaces
-and config destroyed, scaled by its coded pixels. The charge is an
-estimate of what the driver holds, not a bound of the GPU's memory. A
-teardown held has no charge, so an epoch that holds one is made as soon
-as no context lives. Past either bound, or once a display's last cache goes
-with no context living and a context of the display's kept, the whole epoch is made at once in the order it was
-let go: making part of it would destroy a context while others are kept,
-which the rule above keeps whole. The cache drops before the device's
-display, so the configs and pools kept let go of the display with it, and
-no thread of its own keeps anything. A session that takes a context back
-counts it, and the cache's end logs the count.
+guest's videos, thumbnails and probes come, make no context, config or
+surfaces each. That saves memory too: vaon12 leaves the heap of every
+decoder it makes until the process ends ([bugs.md](bugs.md), U31), and a
+decoder taken back makes none. The whole epoch is made at once, in the
+order it was let go (`src/vaapi/va/held.rs`, `lifecycle.rs`):
+- once it is 10 s old, counted from the last context let go, or within a
+  second of Windows saying that little memory is left
+  (`LowMemoryResourceNotification`), by a thread of the cache's;
+- past 320 MiB of its contexts' charge (`idle_charge`): each context's
+  pool's surfaces at their format's bits a pixel, and the context's own
+  allocations at 34,905,201 bytes for 3840x2160 coded pixels, the growth
+  of DXGI's local count measured above for each context kept with its
+  surfaces and config destroyed, scaled by its coded pixels. A 4K
+  decoder of ten bits fits with 12 surfaces of its own, where a guest's
+  videos had decoders of 5 to 7. The charge is an estimate of
+  what the driver holds, not a bound of the GPU's memory;
+- before a context of another shape is made, where it holds more than
+  128 MiB of charge: beside a live context nothing may be destroyed, so
+  what is kept then stays for as long as the new video plays;
+- once it holds a teardown, which has no charge;
+- once a display's last cache goes and a context of the display's is kept.
+
+Making part of it would destroy a context while others are kept, which
+the rule above keeps whole. The cache drops before the device's display,
+so the configs and pools kept let go of the display with it. A session
+that takes a context back counts it, and the cache's end logs the count.
+**Measured** on the UHD Graphics 630 (2026-12-28), 100 videos in a guest's
+Safari, 60 in one size and 40 each in a size of its own, half H.264 and
+half HEVC Main 10, with at most 64 MiB kept beside a video of another
+size, half of the bound there is now: 203 sessions made 53 decoders and
+took one back 150 times.
 
 Each context is counted live before the driver is asked to make it, and
 the count is taken back where the driver fails (`src/vaapi/va/lifecycle.rs`).

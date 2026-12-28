@@ -5,9 +5,11 @@
 //!
 //! While a decoder cache is held ([`super::display::Display::cache_decoders`]), the decoders'
 //! contexts kept when no context lives stay too, an idle epoch, for the next session of their
-//! shape to take back, within [`IDLE_MAX_ENTRIES`] contexts and [`IDLE_MAX_BYTES`] of their charge
-//! ([`idle_charge`]); past either, or once a cache goes and with it the last of a display whose
-//! contexts it keeps, the whole epoch is made at once.
+//! shape to take back, within [`IDLE_MAX_BYTES`] of their charge ([`idle_charge`]). The whole epoch
+//! is made at once past that, once it lasted its time or the host's memory runs short
+//! ([`Held::expire`]), before a context of another shape is made where it holds more than
+//! [`BESIDE_MAX_BYTES`] ([`Held::make_room`]), and once a cache goes and with it the last of a
+//! display whose contexts it keeps.
 //!
 //! The count is the process's and not a display's, as Direct3D 12 gives every display on an adapter
 //! one device, and so one instance of its video driver (`crate::driver_order`).
@@ -34,14 +36,20 @@ pub(super) struct Held<R, S> {
     idle_cost: Option<Charge<S>>,
     /// The contexts taken back by a decoder of their shape ([`Held::take`]).
     taken_back: u64,
+    /// How many idle epochs began or grew: the present one's name ([`Held::idle_epoch`]).
+    epochs: u64,
 }
 
-/// The most entries an idle epoch keeps, every one a context: one more, and the epoch is made.
-const IDLE_MAX_ENTRIES: usize = 16;
-
 /// The most bytes of charge ([`idle_charge`]) an idle epoch's contexts hold together: more, and
-/// the epoch is made.
-const IDLE_MAX_BYTES: u64 = 64 << 20;
+/// the epoch is made. A 4K decoder of ten bits fits with 12 surfaces of its own; a guest's videos
+/// had decoders of 5 to 7 (**measured**, macOS 26 on the UHD Graphics 630, 100 videos in Safari).
+const IDLE_MAX_BYTES: u64 = 320 << 20;
+
+/// The most bytes of charge an epoch may hold as a context of another shape is made, beside which
+/// it then stays for as long as that one lives: a film's length, so that a 4K video's memory goes
+/// back before a film of another size starts. Two decoders of 1080p and ten bits fit, or one and
+/// several smaller ones, as a page of videos of several sizes has.
+const BESIDE_MAX_BYTES: u64 = 128 << 20;
 
 /// The bytes a decoder's context held on its own, apart from its surfaces and its config:
 /// **measured** on the UHD Graphics 630 (vaon12, the churn test, potluck job 61642;
@@ -107,6 +115,7 @@ impl<R, S> Held<R, S> {
             idle_owners: Vec::new(),
             idle_cost: None,
             taken_back: 0,
+            epochs: 0,
         }
     }
 
@@ -125,6 +134,34 @@ impl<R, S> Held<R, S> {
             self.idle_owners.swap_remove(at);
         }
         self.keep_or_drain()
+    }
+
+    /// What is kept, made now before a context is made that takes none of it back, where no
+    /// context lives and it holds more than [`BESIDE_MAX_BYTES`]; nothing otherwise.
+    pub(super) fn make_room(&mut self) -> Vec<Kept<R, S>> {
+        if self.live > 0
+            || self
+                .idle_total()
+                .is_some_and(|bytes| bytes <= BESIDE_MAX_BYTES)
+        {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.kept)
+    }
+
+    /// The idle epoch there is, by a name no other has: another once a context was taken back or
+    /// let go since. `None` while a context lives, or nothing is kept.
+    pub(super) fn idle_epoch(&self) -> Option<u64> {
+        (self.live == 0 && !self.kept.is_empty()).then_some(self.epochs)
+    }
+
+    /// The end of the idle epoch `epoch`, where it is still the one there is: everything kept is
+    /// made now.
+    pub(super) fn expire(&mut self, epoch: u64) -> Vec<Kept<R, S>> {
+        if self.idle_epoch() != Some(epoch) {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.kept)
     }
 
     /// Reserves a live count before a context's driver call (`super::lifecycle`).
@@ -177,6 +214,7 @@ impl<R, S> Held<R, S> {
     fn ended(&mut self, it: Kept<R, S>) -> Asked<R, S> {
         // A context not counted (none is) leaves the count at 0, not below it.
         self.live = self.live.saturating_sub(1);
+        self.epochs += 1;
         self.held(it)
     }
 
@@ -195,48 +233,48 @@ impl<R, S> Held<R, S> {
         Asked::Now(std::mem::take(&mut self.kept))
     }
 
-    /// Whether what is kept is an idle epoch within its bounds: at least one context, contexts
-    /// alone (a teardown held owns what no charge counts), each of a display whose decoder cache is
-    /// held, at most [`IDLE_MAX_ENTRIES`] of them, and at most [`IDLE_MAX_BYTES`] of charge
-    /// together.
+    /// Whether what is kept is an idle epoch within its bound: of at most [`IDLE_MAX_BYTES`]
+    /// ([`Held::idle_total`]).
     fn idle_fits(&self) -> bool {
-        if self.kept.len() > IDLE_MAX_ENTRIES {
-            return false;
-        }
-        let Some(cost) = self.idle_cost else {
-            return false;
-        };
-        let mut total = 0;
-        let mut context = false;
+        self.idle_total()
+            .is_some_and(|bytes| bytes <= IDLE_MAX_BYTES)
+    }
+
+    /// The charge of what is kept together, where an idle epoch may hold it: at least one context,
+    /// contexts alone (a teardown held owns what no charge counts), each of a display whose decoder
+    /// cache is held. `None` otherwise.
+    fn idle_total(&self) -> Option<u64> {
+        let cost = self.idle_cost?;
+        let mut total = 0_u64;
         for it in &self.kept {
-            if matches!(it, Kept::Release(_)) {
-                return false;
+            let Kept::Context(kept) = it else {
+                return None;
+            };
+            let (owner, bytes) = cost(kept);
+            if !self.idle_owners.contains(&owner) {
+                return None;
             }
-            if let Kept::Context(kept) = it {
-                context = true;
-                let (owner, bytes) = cost(kept);
-                if !self.idle_owners.contains(&owner) {
-                    return false;
-                }
-                if bytes > IDLE_MAX_BYTES - total {
-                    return false;
-                }
-                total += bytes;
-            }
+            total = total.saturating_add(bytes);
         }
-        context
+        (!self.kept.is_empty()).then_some(total)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Asked, CONTEXT_BYTES, Held, IDLE_MAX_ENTRIES, Kept, Owner, Teardown, idle_charge};
+    use super::{
+        Asked, BESIDE_MAX_BYTES, CONTEXT_BYTES, Held, IDLE_MAX_BYTES, Kept, Owner, Teardown,
+        idle_charge,
+    };
 
     type Counted = Held<u32, &'static str>;
 
     /// The tests' display, and another.
     const ONE: Owner = Owner::Display(1);
     const OTHER: Owner = Owner::Display(2);
+
+    /// The surfaces a 4K decoder of ten bits is kept with at most ([`IDLE_MAX_BYTES`]).
+    const POOL_4K: usize = 12;
 
     #[test]
     fn the_idle_charge_is_the_pools_surfaces_at_their_format_and_the_contexts_own() {
@@ -256,13 +294,13 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_epoch_keeps_at_most_its_entries_then_makes_them_all_in_order() {
+    fn an_idle_epoch_keeps_at_most_its_bytes_then_makes_them_all_in_order() {
         let mut held = Counted::new();
-        held.hold_idle(ONE, |_| (ONE, 1));
-        let names: Vec<&'static str> = (0..=IDLE_MAX_ENTRIES)
+        held.hold_idle(ONE, |_| (ONE, IDLE_MAX_BYTES / 40));
+        let names: Vec<&'static str> = (0..=40)
             .map(|n| &*Box::leak(format!("decoder {n}").into_boxed_str()))
             .collect();
-        let (cap, past) = names.split_at(IDLE_MAX_ENTRIES);
+        let (cap, past) = names.split_at(40);
         for _ in cap {
             held.context_made();
         }
@@ -272,7 +310,7 @@ mod tests {
             assert_eq!(held.let_go(name), Asked::Kept);
         }
         assert_eq!(held.take(|name| *name == cap[0]), Some(cap[0]));
-        assert_eq!(held.let_go(cap[0]), Asked::Kept, "an epoch at its entries");
+        assert_eq!(held.let_go(cap[0]), Asked::Kept, "an epoch at its bytes");
         // One context more, let go with none living: past the cap, every entry is made, in the
         // order let go.
         held.context_made();
@@ -290,17 +328,65 @@ mod tests {
 
     #[test]
     fn idle_byte_budget_is_shared_by_all_contexts_and_flushes_them_together() {
+        const HALF: u64 = IDLE_MAX_BYTES / 2;
         let mut held = Held::<u32, u64>::new();
         held.hold_idle(ONE, |bytes| (ONE, *bytes));
         held.context_made();
         held.context_made();
-        assert_eq!(held.let_go(32 << 20), Asked::Kept);
-        assert_eq!(held.let_go(32 << 20), Asked::Kept);
-        assert_eq!(held.take(|_| true), Some(32 << 20));
+        assert_eq!(held.let_go(HALF), Asked::Kept);
+        assert_eq!(held.let_go(HALF), Asked::Kept);
+        assert_eq!(held.take(|_| true), Some(HALF));
         assert_eq!(
-            held.let_go((32 << 20) + 1),
-            Asked::Now(vec![Kept::Context(32 << 20), Kept::Context((32 << 20) + 1)])
+            held.let_go(HALF + 1),
+            Asked::Now(vec![Kept::Context(HALF), Kept::Context(HALF + 1)])
         );
+    }
+
+    /// A 4K decoder of ten bits a sample is kept with the surfaces it made, for the next video of
+    /// its shape.
+    #[test]
+    fn a_4k_decoder_and_its_surfaces_fit_an_idle_epoch() {
+        assert!(idle_charge(3840, 2160, 24, POOL_4K) <= IDLE_MAX_BYTES);
+    }
+
+    /// A context of another shape is made beside what is kept only where that is small: more goes
+    /// first, as it would stay for as long as the new one lives.
+    #[test]
+    fn what_is_kept_goes_before_another_context_where_it_holds_much() {
+        for (bytes, stays) in [(BESIDE_MAX_BYTES, true), (BESIDE_MAX_BYTES + 1, false)] {
+            let mut held = Held::<u32, u64>::new();
+            held.hold_idle(ONE, |bytes| (ONE, *bytes));
+            held.context_made();
+            assert_eq!(held.let_go(bytes), Asked::Kept);
+            let goes = held.make_room();
+            assert_eq!(goes.is_empty(), stays, "{bytes} bytes");
+            held.context_made();
+            assert_eq!(held.take(|_| true).is_some(), stays);
+            // Beside a live context nothing goes, however much it holds.
+            held.context_made();
+            assert_eq!(held.let_go(IDLE_MAX_BYTES), Asked::Kept);
+            assert_eq!(held.make_room(), []);
+        }
+    }
+
+    /// An idle epoch's end lets go of what is kept, but not where a decoder was taken back or let
+    /// go since it began.
+    #[test]
+    fn an_idle_epoch_ends_once_and_only_as_the_one_it_was() {
+        let mut held = Counted::new();
+        assert_eq!(held.idle_epoch(), None);
+        held.hold_idle(ONE, |_| (ONE, 1));
+        held.context_made();
+        assert_eq!(held.let_go("decoder"), Asked::Kept);
+        let first = held.idle_epoch().expect("an idle epoch");
+        assert_eq!(held.take(|_| true), Some("decoder"));
+        assert_eq!(held.idle_epoch(), None, "a context lives");
+        assert_eq!(held.expire(first), []);
+        assert_eq!(held.let_go("decoder"), Asked::Kept);
+        assert_eq!(held.expire(first), [], "another epoch");
+        let next = held.idle_epoch().expect("an idle epoch");
+        assert_eq!(held.expire(next), [Kept::Context("decoder")]);
+        assert_eq!(held.idle_epoch(), None);
     }
 
     #[test]
@@ -353,8 +439,8 @@ mod tests {
         held.hold_idle(ONE, |bytes| (ONE, *bytes));
         held.context_made();
         assert_eq!(
-            held.let_go((64 << 20) + 1),
-            Asked::Now(vec![Kept::Context((64 << 20) + 1)])
+            held.let_go(IDLE_MAX_BYTES + 1),
+            Asked::Now(vec![Kept::Context(IDLE_MAX_BYTES + 1)])
         );
     }
 

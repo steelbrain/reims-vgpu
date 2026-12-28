@@ -731,7 +731,7 @@ impl Display {
     /// a context's teardown is made ([`Display::release_teardown`]). A context kept holds what
     /// its decoder holds, and is taken back rather than another made beside it, so what the
     /// contexts kept hold while active is bounded by the most decoders of one shape that lived
-    /// at once; an idle epoch is bounded by its entries and their charge (`super::held`).
+    /// at once; an idle epoch is bounded by its charge (`super::held`).
     #[cfg(windows)]
     pub(crate) fn context_let_go(&self, context: KeptContext) {
         debug_assert!(
