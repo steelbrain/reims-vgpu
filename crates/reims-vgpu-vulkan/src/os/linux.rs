@@ -119,11 +119,19 @@ pub(crate) fn open_file_limit() -> u64 {
     }
 }
 
+/// The host's kernel's release, `7.3.8-1-cachyos`, read once; empty where /proc tells none.
+fn kernel_release() -> &'static str {
+    static RELEASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RELEASE.get_or_init(|| {
+        let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+        release.trim().to_owned()
+    })
+}
+
 /// The host's system as a lost device's lines name it: Linux with its kernel's release, `Linux
 /// 7.3.8-1-cachyos`, and `Linux` alone where /proc tells none. Not the host's name.
 pub fn host_version() -> String {
-    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-    format!("Linux {}", release.trim()).trim_end().to_owned()
+    format!("Linux {}", kernel_release()).trim_end().to_owned()
 }
 
 /// The registry ID the platform answers for the runtime's default device in place of its own:

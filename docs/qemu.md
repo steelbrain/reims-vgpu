@@ -663,6 +663,53 @@ and asks for it once more (`qemu_prealloc_mem_collapse`,
 are on huge pages, how long the longest band's collapse took, the number of
 threads, how long they took in all, and the first failure.
 
+Before Linux 7.3.5, QEMU takes that advice back once the RAM is filled
+(`qemu_ram_settle_shared_file`, `util/oslib-posix.c`; by
+`qemu_linux_release_collapses_files_safely`, `util/cutils.c`). With it,
+khugepaged may collapse the memfd's pages into huge ones for as long as the VM
+runs, and those kernels can lose bytes of a file in use as they do it:
+- `1f54708f40b8`: the collapse drops the dirty bit of pages a huge page was
+  split into, so reclaim can throw their new bytes away (on a host with swap);
+- `6ac69b444b85`: udmabuf can pin the page a collapse has just replaced, so the
+  GPU reads old bytes and what it writes is lost;
+- `8c4adb787f77`: a collapse that fails can leave a CPU a mapping of a page
+  already freed.
+
+7.3.5 has all three fixes; no 7.2 release has them, nor 7.3 to 7.3.4.
+**Measured** with a test on Linux 7.3.1, whose pages move by `MADV_COLLAPSE`:
+of 159,386 dma-bufs made over a block of a memfd just being collapsed, 1,323
+did not show the memfd's bytes, and never did again until they were freed. Of
+5,414 made anywhere in the file while its blocks moved, 34 did not. A page
+first touched by a read, then written and collapsed, lost its write each time;
+one first touched by a write, as the prealloc touches the RAM, lost none. That
+khugepaged does the same is read from the kernel's sources, and no loss in a VM
+is traced to it.
+
+The RAM, the region and the displays' scanouts take `MADV_NOHUGEPAGE` there,
+which refuses khugepaged whatever `shmem_enabled` says (without either advice
+it still takes a memfd's pages at `always` and `within_size`). The advice
+belongs to one mapping, so the library gives it to its own mappings of those
+files (`crates/reims-vgpu-vulkan/src/os/linux/vm.rs`, "No huge page made of
+them"). The Shared pool's pieces need none: they are the GPU driver's memory,
+which khugepaged can't take. The prealloc's own collapse stays, as no vCPU or
+device uses the RAM yet.
+
+**Measured** on Linux 7.3.1 (64 MiB of a memfd, `shmem_enabled` `advise`):
+after the advice every huge page is still there, KVM maps all of them at 2 MiB,
+and khugepaged may no longer take the mapping. Two things are lost: a huge page
+whose mapping goes, as a swapped one's does, comes back as 4 KiB pages, and the
+region and the scanouts, which nothing fills first, are on 4 KiB pages from the
+start.
+
+**Measured** on a Radeon 780M (macOS 26.7.2, 6 GiB, 3840 by 2160, one boot each
+of one build on Linux 7.3.8, the second told that it ran on 7.3.1): the RAM was
+on huge pages whole in both. Of the region, 44 to 46 MiB were ever touched, 44
+MiB of them on huge pages in the first boot and none in the second. While a
+Safari window was dragged at 60 frames a second, the 4 KiB pages cost nothing
+that showed: 27.8 ms of vCPU time a frame against 29.6, and 3.53 ms of GPU time
+against 3.56 (the means of five and six drags of 12 s; single drags of one boot
+are up to 20 % apart in vCPU time and 4 % in GPU time).
+
 The share depends on the host's free memory as the VM starts. **Measured** with
 8 GiB of guest RAM and the host's memory full of cached files, twenty starts:
 96.8 % of the RAM on huge pages at the median and 96.1 % in the worst start,
