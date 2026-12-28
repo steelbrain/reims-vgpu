@@ -1320,6 +1320,11 @@ impl crate::snapshot::checkpoint::Guest for Here<'_> {
         crate::suspend::fits(self.vm)
     }
 
+    fn could_keep(&self, kept: &[PathBuf]) -> Result<()> {
+        let args = crate::suspend::arguments(self.vm)?;
+        crate::suspend::could_keep(self.vm, &args, kept)
+    }
+
     fn free(&self) -> Result<u64> {
         reims_restore::pipeline::free_space(&self.vm.dir)
     }

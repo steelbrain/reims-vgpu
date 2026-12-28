@@ -849,15 +849,19 @@ fn take_suspended(
         memory: true,
         ..parts(vm)
     };
-    let kept = p.disks.iter().map(|(d, _)| d).chain(&p.files);
-    let mut kept: Vec<PathBuf> = kept.map(|f| vm.dir.join(f)).collect();
-    // The firmware's code, which nothing writes.
-    kept.extend(vm.config.q35.as_ref().map(|q| vm.path(&q.firmware_code)));
-    crate::suspend::unsettle(vm, &kept)?;
+    crate::suspend::unsettle(vm, &kept_of(vm, &p))?;
     let taken = take_parts(vm, &p, Some(name), progress, cancel);
     // Where this fails, its record goes on saying that its files are changed by reims-ctl.
     let _ = crate::suspend::settle(vm);
     taken
+}
+
+/// The files of `vm` that a snapshot of its parts `p` keeps, and its firmware's code, which nothing
+/// writes.
+fn kept_of(vm: &Vm, p: &Parts) -> Vec<PathBuf> {
+    let kept = p.disks.iter().map(|(d, _)| d).chain(&p.files);
+    let code = vm.config.q35.as_ref().map(|q| vm.path(&q.firmware_code));
+    kept.map(|f| vm.dir.join(f)).chain(code).collect()
 }
 
 /// Refuses a snapshot of an arm64 VM whose first boot is left ([`crate::first_boot::left`]): its

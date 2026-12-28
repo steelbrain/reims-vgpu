@@ -1150,6 +1150,7 @@ fn save(
     gone: &dyn Fn() -> bool,
 ) -> Result<()> {
     let name = vm.name();
+    could_be_whole(vm, &record).map_err(|e| runs_on_for(name, &format!("{e:#}")))?;
     // A shutdown of the computer waits for the save for a minute or two at most, then kills it.
     progress("saving: leave the computer on until this ends");
     let part = vm.dir.join(PART);
@@ -1181,6 +1182,28 @@ fn save(
              reims-ctl resume {name} tries again"
         )),
     }
+}
+
+/// Refuses, while the guest still runs, what would keep the save of `vm` with `record` from being
+/// whole once its memory is written: a file missing that a start would need, or whose state a
+/// record can't hold, and a socket QEMU can't write to. [`save_stopped`] asks the same again at its
+/// end, as minutes pass until then.
+fn could_be_whole(vm: &Vm, record: &Record) -> Result<()> {
+    record.names_what_is_there()?;
+    let files = stamps(vm, record)?;
+    toml::to_string(&Record {
+        files,
+        ..record.clone()
+    })?;
+    socket_uri(vm)?;
+    state_socket(vm).map(drop)
+}
+
+/// The files whose change `vm`, suspended with `record`, does not come back from, as they are now.
+fn stamps(vm: &Vm, record: &Record) -> Result<Vec<Stamp>> {
+    (files_of(vm, &record.args).iter())
+        .map(|f| Stamp::of(f))
+        .collect()
 }
 
 /// [`save`] once the VM stands still.
@@ -1234,9 +1257,7 @@ fn save_stopped(
     packing.finish()?;
     record.names_what_is_there()?;
     // QEMU has written the disks' last blocks and let go of them: nothing changes them now.
-    record.files = (files_of(vm, &record.args).iter())
-        .map(|f| Stamp::of(f))
-        .collect::<Result<_>>()?;
+    record.files = stamps(vm, &record)?;
     // The sync takes seconds on a slow disk, and looks at no cancel.
     progress("saving: writing it to the disk");
     // Windows writes a file out only through a handle that may write it, and renames no
@@ -1409,10 +1430,18 @@ fn runs_on(kept: &Path, exe: &Path, args: &[String]) -> bool {
 /// ([`Vm::files`]) and each other disk that `args` have QEMU write, as one of its extra arguments
 /// names, whose file system its guest holds in memory too. One it only reads is left out, and so
 /// is a device of the host's, whose file tells no change.
+///
+/// Two of an arm64 VM's own are none of them, and not every such VM has them: the auxiliary storage
+/// its restore left, as QEMU has the copy [`Vm::aux_trimmed`], and [`Vm::ambrosia_config`], which a
+/// boot alone reads.
 fn files_of(vm: &Vm, args: &[String]) -> Vec<PathBuf> {
     use crate::paths::real;
     let on = |a: &str, key: &str| option_value(a, key).is_some_and(|(_, v)| v == "on");
     let mut files = vm.files();
+    if let Some(a) = &vm.config.vmapple {
+        let unread = [vm.path(&a.aux), vm.ambrosia_config()];
+        files.retain(|f| !unread.contains(f));
+    }
     for a in args {
         if on(a, "readonly") || on(a, "read-only") || a.starts_with(LOADER) {
             continue;
@@ -1797,20 +1826,43 @@ pub fn put_in(vm: &Vm, from: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Refuses `files`, those whose change `vm` does not come back from, where one is none of `kept`, the
+/// VM's that a snapshot keeps: another disk's data.
+fn all_kept<'a>(
+    vm: &Vm,
+    files: impl IntoIterator<Item = &'a PathBuf>,
+    kept: &[PathBuf],
+) -> Result<()> {
+    let real = crate::paths::real;
+    let ours = |f: &Path| kept.iter().any(|k| real(k) == real(f));
+    match files.into_iter().find(|f| !ours(f)) {
+        None => Ok(()),
+        Some(f) => bail!(
+            "{} has {} too, which no snapshot keeps, and it would not fit its memory later",
+            vm.name(),
+            crate::paths::tilde(f)
+        ),
+    }
+}
+
+/// The arguments of the QEMU the running `vm` runs on.
+pub fn arguments(vm: &Vm) -> Result<Vec<String>> {
+    let pid = runtime::pid(vm).with_context(|| format!("{} is not running", vm.name()))?;
+    Ok(running_command(pid)?.1)
+}
+
+/// Refuses, before `vm`, which runs on `args`, is suspended for a snapshot, what [`unsettle`] would
+/// refuse once its memory is written: `kept` are the VM's files that the snapshot keeps.
+pub fn could_keep(vm: &Vm, args: &[String], kept: &[PathBuf]) -> Result<()> {
+    all_kept(vm, &files_of(vm, args), kept)
+}
+
 /// Says that reims-ctl changes the files of the suspended `vm` from now ([`Record::changing`]), for
 /// a snapshot of it. A file another disk's data is in, which no snapshot keeps, is refused: `kept`
 /// are the VM's that one keeps.
 pub fn unsettle(vm: &Vm, kept: &[PathBuf]) -> Result<()> {
     let mut r = read(vm)?;
-    let real = crate::paths::real;
-    let ours = |f: &Stamp| kept.iter().any(|k| real(k) == real(&f.path));
-    if let Some(f) = r.files.iter().find(|f| !ours(f)) {
-        bail!(
-            "{} has {} too, which no snapshot keeps, and it would not fit its memory later",
-            vm.name(),
-            crate::paths::tilde(&f.path)
-        );
-    }
+    all_kept(vm, r.files.iter().map(|f| &f.path), kept)?;
     r.changing = true;
     write_record(&vm.dir.join(DIR).join(RECORD), &r)
 }

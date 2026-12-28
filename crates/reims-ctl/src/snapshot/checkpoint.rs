@@ -17,6 +17,7 @@ use crate::reims_util::size;
 use crate::suspend;
 use crate::vm::Vm;
 use anyhow::{Context, Result, anyhow, bail};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A VM as a checkpoint works it.
@@ -25,6 +26,8 @@ pub trait Guest {
     fn runs(&self) -> bool;
     /// Refuses one that can never be suspended.
     fn refuse(&self) -> Result<()>;
+    /// Refuses one that has a file its memory must fit which is none of `kept`, those a snapshot keeps.
+    fn could_keep(&self, kept: &[PathBuf]) -> Result<()>;
     /// The bytes free where its state goes.
     fn free(&self) -> Result<u64>;
     /// Suspends it, or leaves it running.
@@ -64,6 +67,11 @@ fn ready(vm: &Vm, guest: &dyn Guest, times: u64) -> Result<u64> {
         );
         return Err(shut_down_first(vm, &why));
     }
+    let kept = super::kept_of(vm, &super::parts(vm));
+    (guest.could_keep(&kept)).map_err(|e| shut_down_first(vm, &e))?;
+    super::refuse_cut_off(vm)?;
+    super::others_off(vm, "take the snapshot")?;
+    super::migrations(vm)?;
     let one = suspend::needs(vm) + take_copy(vm)?.map_or(0, |c| c.bytes);
     let free = guest.free()?;
     if one * times > free {
