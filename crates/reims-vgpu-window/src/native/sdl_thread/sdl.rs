@@ -1075,6 +1075,28 @@ pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bo
             shell.input.wheel(wheel, &at);
             false
         }
+        #[cfg(target_os = "linux")]
+        k if (SDL_EVENT_PINCH_BEGIN.0..=SDL_EVENT_PINCH_END.0).contains(&k) => {
+            // SAFETY: a pinch's event.
+            let pinch = unsafe { event.pinch };
+            // SDL's nanoseconds; 0 would say none.
+            let time_us = ((pinch.timestamp / 1000) as u32).max(1);
+            if k == SDL_EVENT_PINCH_BEGIN.0 {
+                let (mut x, mut y) = (0.0, 0.0);
+                // SAFETY: two values to fill, on the thread SDL's video runs on.
+                unsafe { SDL_GetMouseState(&mut x, &mut y) };
+                let at = at(shell, (x, y));
+                shell.input.pinch_begins(&at, time_us);
+            } else if k == SDL_EVENT_PINCH_UPDATE.0 {
+                // SDL's header calls it the change since the last event; it passes on what Wayland
+                // and the X server give, the change since the pinch began (SDL 3.4.22's
+                // `handle_pinch_update` and `X11_HandleXinput2Event`).
+                shell.input.pinched(f64::from(pinch.scale), time_us);
+            } else {
+                shell.input.lift_fingers();
+            }
+            false
+        }
         k if k == SDL_EVENT_KEY_DOWN.0 || k == SDL_EVENT_KEY_UP.0 => {
             // SAFETY: a key event.
             let key = unsafe { event.key };

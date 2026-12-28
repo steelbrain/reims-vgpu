@@ -4680,12 +4680,13 @@ settings.
 - **When it is there.** A guest shows its Trackpad settings for as long as it
   has a trackpad, so the kext makes it only for a host that has a touchpad: at
   the first `TOUCHES`, one of no finger, which the window has sent as the
-  pointer first moves over it (`PointerLink::has_touchpad`), and which each
-  start of the guest gets again. Windows is asked for its touchpads as the
-  window opens: the first gesture on one plugged in later scrolls by the wheel,
-  and has the guest make its trackpad. The device then stays until the guest's
-  next start. Where macOS's driver has not taken it 30 s later the kext names
-  its devices again without it, and the host's scrolling goes to the scroller.
+  pointer first moves over it, on Linux once a touchpad has scrolled or
+  pinched there (`PointerLink::has_touchpad`), and which each start of the
+  guest gets again. Windows is asked for its touchpads as the window opens: the
+  first gesture on one plugged in later scrolls by the wheel, and has the guest
+  make its trackpad. The device then stays until the guest's next start. Where
+  macOS's driver has not taken it 30 s later the kext names its devices again
+  without it, and the host's scrolling goes to the scroller.
 - **Which fingers.** The window sends a gesture that began over the image, of
   two fingers or more, to its end, wherever the pointer goes meanwhile. A
   finger alone moves the pointer, which the host's does, and a click or a tap
@@ -4694,7 +4695,11 @@ settings.
   shell's keys (`crate::grab` in the window crate), wherever the pointer is. A
   finger goes as far in the guest as on the touchpad, and a gesture begins as
   near the trackpad's edge as it did the touchpad's (`touch.rs` in the window
-  crate).
+  crate). Linux tells of a pinch only how far its fingers have come apart
+  (Wayland's `zwp_pointer_gesture_pinch_v1`, the X server's
+  `XI_GesturePinchUpdate`, both by SDL): the window puts two fingers of its
+  own in the middle of the trackpad and moves them apart and together by as
+  much (`touch::apart`).
 - **Coasting.** macOS coasts on from the gesture by itself, until a finger
   touches the trackpad. The host's window knows how long that is from the speed
   the fingers lifted at (`Gesture::coast`, from times measured on 11.7.11, 14.8.9

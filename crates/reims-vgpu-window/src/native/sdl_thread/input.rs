@@ -102,7 +102,6 @@ use crate::input::Guest;
 pub(crate) use crate::input::{At, ToHost};
 use crate::keys::{CAPS_LOCK, KeyEvent, Modifiers, USAGE_CAPS_LOCK};
 use crate::scroll::POINTS_PER_LINE;
-#[cfg(any(target_os = "windows", test))]
 use crate::touch;
 
 /// What the window does after an event.
@@ -208,7 +207,6 @@ fn fixed(points: f64) -> i32 {
 }
 
 /// What the guest knows of a touchpad of the host's ([`Input::found_touchpad`]).
-#[cfg(any(target_os = "windows", test))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Touchpad {
     /// The host has none, or the window does not know of one yet.
@@ -243,8 +241,10 @@ pub(crate) struct Input {
     /// A finger rests on the guest's trackpad for one that touched the host's ([`Self::rests`]).
     #[cfg(any(target_os = "windows", test))]
     resting: bool,
+    /// The fingers of a pinch are on the guest's trackpad ([`Self::pinch_begins`]).
+    #[cfg(any(target_os = "linux", test))]
+    pinches: bool,
     /// What the guest knows of a touchpad of the host's.
-    #[cfg(any(target_os = "windows", test))]
     touchpad: Touchpad,
     /// A close's question is open over the window: nothing reaches the guest (the module doc).
     question: bool,
@@ -303,7 +303,6 @@ impl Input {
 
     /// The host has a touchpad: the guest is told as the pointer next moves over the window, and
     /// makes its trackpad ([`PointerMotion::has_touchpad`]).
-    #[cfg(any(target_os = "windows", test))]
     fn found_touchpad(&mut self) {
         if self.touchpad == Touchpad::None {
             self.touchpad = Touchpad::Found;
@@ -400,7 +399,6 @@ impl Input {
     /// The pointer moved ([`Guest::moved`]). A place SDL reports while the pointer is locked is
     /// SDL's own (the lock's warp): the pointer's moves are [`Self::moved_by`]'s.
     pub(crate) fn moved(&mut self, at: &At) {
-        #[cfg(any(target_os = "windows", test))]
         if self.touchpad == Touchpad::Found
             && let Some(motion) = &self.guest.motion
             && motion.has_touchpad()
@@ -464,6 +462,9 @@ impl Input {
     pub(crate) fn wheel(&mut self, mut wheel: Wheel, at: &At) {
         if self.is_elsewhere() {
             return;
+        }
+        if wheel.fingers {
+            self.found_touchpad();
         }
         let (Some(point), Some(_)) = (at.point, at.mode()) else {
             return;
@@ -567,7 +568,6 @@ impl Input {
     }
 
     /// Whether the guest has a trackpad and the input is the guest's.
-    #[cfg(any(target_os = "windows", test))]
     fn takes_touches(&self) -> bool {
         let motion = self.guest.motion.as_ref();
         !self.is_elsewhere() && motion.is_some_and(|motion| motion.takes_touches())
@@ -637,11 +637,41 @@ impl Input {
     /// The gesture the window took ends here, whatever its fingers do on the host's touchpad after
     /// it: they lift from the guest's trackpad.
     pub(crate) fn lift_fingers(&mut self) {
+        let mut lifted = false;
         #[cfg(any(target_os = "windows", test))]
-        if let Some(mut gesture) = self.touches.take()
-            && let (Some(told), Some(motion)) = (gesture.end(), &self.guest.motion)
+        if let Some(mut gesture) = self.touches.take() {
+            lifted = gesture.end().is_some();
+        }
+        #[cfg(any(target_os = "linux", test))]
         {
-            motion.touched(&told, 0);
+            lifted |= std::mem::take(&mut self.pinches);
+        }
+        if let (true, Some(motion)) = (lifted, &self.guest.motion) {
+            motion.touched(&[], 0);
+        }
+    }
+
+    /// Two fingers begin to pinch on the host's touchpad, with the pointer at `at`: over
+    /// the image, where the guest has a trackpad, it gets two fingers of its own there, which
+    /// [`Self::pinched`] moves. Linux's window systems tell how far the fingers have come apart and
+    /// not where they are.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn pinch_begins(&mut self, at: &At, time_us: u32) {
+        self.lift_fingers();
+        self.found_touchpad();
+        self.moved(at);
+        if !self.guest.is_locked() && at.over_image().is_some() && self.takes_touches() {
+            self.end_swipe(None);
+            self.pinches = true;
+            self.pinched(1.0, time_us);
+        }
+    }
+
+    /// The pinching fingers are `scale` times as far apart at `time_us` as they began.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn pinched(&mut self, scale: f64, time_us: u32) {
+        if let (true, Some(motion)) = (self.pinches, &self.guest.motion) {
+            motion.touched(&touch::apart(scale), time_us);
         }
     }
 
@@ -1644,6 +1674,46 @@ mod tests {
         assert!(plugged_in.take_touched().is_empty());
         let mut none = Input::new();
         assert!(!none.gesture_begins(&over));
+    }
+
+    /// A pinch over the image is two fingers on the guest's trackpad, as far apart as the host's have
+    /// come, and lifts as it ends or the window lets go; elsewhere, and for a guest with no trackpad,
+    /// it is nothing. The first scroll of a touchpad's fingers has the guest hear of the touchpad
+    #[test]
+    fn a_pinch_over_the_image_is_two_fingers_on_the_guest_s_trackpad() {
+        let told = |mouse: &Mouse| {
+            mouse
+                .told_touchpad
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let (mouse, mut input) = with_a_trackpad();
+        let over = at((10.0, 10.0));
+        input.moved(&over);
+        assert_eq!(told(&mouse), 0, "no touchpad known");
+        input.wheel(fingers(1.0, 0), &over);
+        input.moved(&over);
+        assert_eq!(told(&mouse), 2, "asked until the device is there");
+        input.pinch_begins(&at((120.0, 10.0)), 1);
+        input.pinched(2.0, 2);
+        input.lift_fingers();
+        assert!(mouse.take_touched().is_empty(), "off the image");
+        input.pinch_begins(&over, 1);
+        input.pinched(2.0, 2);
+        input.lift_fingers();
+        input.lift_fingers();
+        let apart: Vec<_> = mouse
+            .take_touched()
+            .iter()
+            .map(|on| on.last().map_or(0, |f| f.x - on[0].x))
+            .collect();
+        assert_eq!(apart, [4000, 8000, 0]);
+        input.pinch_begins(&over, 1);
+        input.closing();
+        assert_eq!(mouse.take_touched().last(), Some(&vec![]));
+        let (older_s, mut older) = scrolling();
+        older.pinch_begins(&over, 1);
+        older.pinched(2.0, 2);
+        assert!(older_s.take_touched().is_empty(), "no trackpad");
     }
 
     /// A gesture of the shell's goes to the guest's trackpad as the shell's keys go to the guest: while

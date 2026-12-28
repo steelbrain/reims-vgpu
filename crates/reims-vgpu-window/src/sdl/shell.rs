@@ -414,6 +414,9 @@ pub(crate) fn event(event: &SDL_Event) {
             event.button.windowID.0
         },
         k if k == SDL_EVENT_MOUSE_WHEEL.0 => unsafe { event.wheel.windowID.0 },
+        k if (SDL_EVENT_PINCH_BEGIN.0..=SDL_EVENT_PINCH_END.0).contains(&k) => unsafe {
+            event.pinch.windowID.0
+        },
         _ => return,
     };
     let Some(id) = window_of(sdl_id) else {

@@ -929,8 +929,15 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   `test: native::sdl_thread::input::the_shell_s_gestures_follow_the_shell_s_keys`, `manual` (an
   x86-64 guest on a Windows host: three fingers up open Mission Control, and Task View after the
   release chord)
+- On Linux, under Wayland and on an X server that tells of a touchpad's pinch, one that begins over
+  the image is two fingers on the same trackpad of the guest's, as far apart as the host's have come,
+  so apps zoom by it. Scrolling goes to the scroller there as before, as Linux tells how far fingers
+  scroll and not where they are.
+  `test: native::sdl_thread::input::a_pinch_over_the_image_is_two_fingers_on_the_guest_s_trackpad`,
+  `test: touch::a_pinch_s_fingers_stay_on_the_trackpad`, `manual` (a touchpad on a Linux host)
 - The guest has that trackpad, and its settings a Trackpad page, only where the
-  host has a precision touchpad.
+  host has a touchpad: a precision touchpad on Windows, and on Linux one that has scrolled or pinched
+  over the window.
   `test: native::sdl_thread::input::the_guest_hears_once_of_the_host_s_touchpad`,
   `test: reims-vgpu-graphics::device::tests::motion::a_host_s_touchpad_has_the_guest_make_its_trackpad`
 - Where the scroller is not up, a touchpad turns the mouse's wheel one notch

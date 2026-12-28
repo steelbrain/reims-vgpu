@@ -100,7 +100,7 @@ mod told;
 // are (`native/windows/touchpad.rs`). Its decisions are tested on every host.
 #[cfg_attr(
     not(target_os = "windows"),
-    allow(dead_code, reason = "only Windows tells a window its fingers")
+    allow(dead_code, reason = "a Mac's window tells nothing of them")
 )]
 mod touch;
 pub mod winsys;

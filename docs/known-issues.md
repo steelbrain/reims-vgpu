@@ -1007,8 +1007,10 @@ X11 session whose touchpad uses the libinput driver, the guest also learns when 
 ends, so pages stretch past their edge and spring back, and they coast on when you lift your fingers.
 We haven't tried the X11 part with a real touchpad yet. With another X11 touchpad driver, and where
 the VM's window goes through XWayland, scrolling stops as you lift your fingers, and pages stop at
-their edge. Pinching does nothing in the guest, and swiping sideways scrolls sideways but doesn't go
-back or forward in Safari or Chrome: use the browser's buttons, or Command-[ and Command-].
+their edge. Pinching zooms under Wayland and on an X server that reports it, once you've scrolled or
+pinched over the window since the guest started; we haven't tried that with a real touchpad yet. Swiping
+sideways scrolls sideways but doesn't go back or forward in Safari or Chrome: use the browser's
+buttons, or Command-[ and Command-].
 
 An Apple silicon (arm64) guest on a Linux host, Wayland included, learns only how far your fingers
 move: when you lift them, scrolling stops at once, and pages don't stretch past their edge. On a Mac

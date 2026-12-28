@@ -43,6 +43,22 @@ pub(crate) const REST: GuestTouch = GuestTouch {
 /// How long it rests there, in ms.
 pub(crate) const REST_MS: u32 = 500;
 
+/// How far apart a pinch's fingers begin on the guest's trackpad where the host tells only by how
+/// much they have come apart ([`apart`]): it can go to four times that and an eighth of it.
+#[cfg(any(target_os = "linux", test))]
+const PINCH: f64 = 4000.0;
+
+/// The two fingers of a pinch that are `scale` times as far apart as they began. macOS zooms by about
+/// how many times farther apart its trackpad's fingers are: 2.3 times where they went to 2.4 times as
+/// far (measured, 14.8.9).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn apart(scale: f64) -> [GuestTouch; 2] {
+    let half = f64::from(HALF_WIDTH);
+    // A scale that is no number is none.
+    let half = (PINCH / 2.0 * scale.max(0.0)).clamp(PINCH / 16.0, half) as i32;
+    [(1, -half), (2, half)].map(|(finger, x)| GuestTouch { finger, x, y: 0 })
+}
+
 /// How far back the speed the fingers lifted at looks, in microseconds, and how long before it the
 /// last place may be for them to have been moving still.
 const SPEED_US: u32 = 60_000;
@@ -279,6 +295,19 @@ mod tests {
         }
         assert_eq!(three.coast(64_000), None, "three fingers scroll nothing");
         assert_eq!(Gesture::default().coast(0), None);
+    }
+
+    /// A pinch's fingers stay on the guest's trackpad and apart, whatever the host says of them
+    #[test]
+    fn a_pinch_s_fingers_stay_on_the_trackpad() {
+        let half = |scale| {
+            let [left, right] = apart(scale);
+            assert_eq!((left.x, left.y, right.y), (-right.x, 0, 0));
+            right.x
+        };
+        assert_eq!([half(1.0), half(0.5), half(3.0)], [2000, 1000, 6000]);
+        assert_eq!([half(1e9), half(0.0)], [HALF_WIDTH, 250]);
+        assert_eq!([half(-1.0), half(f64::NAN)], [250, 250]);
     }
 
     /// A finger past what the guest's trackpad has stays at its edge, and a touchpad that says no
