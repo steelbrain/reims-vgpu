@@ -763,8 +763,7 @@ shows 3D models there.
 With an AMD or Intel GPU, a render with Cycles on the graphics card in Blender 3.6 waits for ever
 instead of starting. This happens with the nightly builds from December 25 to December 28, and with
 the weekly release of December 28 (2026-12-28.5b25cbd). The weekly release of December 22 doesn't
-have the problem. With an NVIDIA GPU you won't see it, because Blender 3.6 renders on the processor
-there.
+have the problem. We haven't tried those builds with an NVIDIA GPU, so you may see it there too.
 
 Until it's fixed, render on the processor: in Blender's Render Properties, set "Device" to "CPU".
 We're testing a fix.
