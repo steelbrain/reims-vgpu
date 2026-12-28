@@ -2207,6 +2207,56 @@ fn a_full_control_ring_tells_its_spell_its_waited_posts_and_its_dropped_vblanks(
     assert_eq!(full_since(&rig), 0, "the spell is over");
 }
 
+/// The log's line of a full spell says how the control completion ring stands: the guest's `armed`,
+/// both counts, and how long ago the guest last took from it and its interrupt was last raised
+#[test]
+fn a_full_control_ring_says_how_it_stands() {
+    let mut rig = Rig::new();
+    rig.start();
+    let stands = |rig: &Rig| {
+        let shared = &rig.device.shared;
+        let completion = shared.completion.lock();
+        (shared.control_seen).stands(&shared.region, completion.produced())
+    };
+    assert_eq!(
+        stands(&rig).to_string(),
+        "armed 0, producer 0, consumer 0, no take yet, no interrupt yet"
+    );
+
+    // An answer that raises, taken; then nothing is taken nor armed, and the ring fills.
+    rig.arm();
+    let s = rig.send(vblank(1));
+    assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
+    for _ in 0..1400u64 {
+        rig.send(vblank(1));
+    }
+    assert!(
+        eventually(|| !rig.degraded.lock().is_empty()),
+        "the ring never filled"
+    );
+    let full = stands(&rig);
+    assert_eq!((full.armed, full.consumer), (0, rig.consumed));
+    // Less room left than an answer's 24 bytes.
+    let used = full.producer - full.consumer;
+    assert!(used + 24 > RGFX_CONTROL_RING_DATA_SIZE as u64, "{used}");
+    // The next post saw the take, after the first one raised.
+    let (taken, raised) = (full.taken_ago.unwrap(), full.raised_ago.unwrap());
+    assert!(raised >= taken, "raised {raised}, taken {taken}");
+
+    let said = ControlRingStands {
+        armed: 0,
+        producer: 65_536,
+        consumer: 32_792,
+        taken_ago: Some(5_012_300_000),
+        raised_ago: Some(5_012_900_000),
+    };
+    assert_eq!(
+        said.to_string(),
+        "armed 0, producer 65536, consumer 32792, last take 5012.3 ms ago, last interrupt \
+         5012.9 ms ago"
+    );
+}
+
 /// A post waiting for room on ring 0's full completion ring, driven as the guest's kext drives
 /// ring 0, looks again at its poll and stops waiting at a reset: the kext's work loop takes the
 /// answers and rings nothing, and its posts ring the doorbell only where `consumer_idle` reads 1,

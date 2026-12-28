@@ -283,6 +283,7 @@
 //! until the reset.
 
 use std::collections::{HashMap, VecDeque};
+use std::mem::offset_of;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
@@ -1345,6 +1346,9 @@ pub(crate) struct Shared {
     /// held: what the guest has to take for it to have taken a message posted before
     /// ([`Shared::post_from_pointer`]).
     control_posted: AtomicU64,
+    /// When the guest last took from the control completion ring and when its interrupt was last
+    /// raised for a post, for the line of a full spell ([`Self::control_ring_filled`]).
+    control_seen: ControlRingSeen,
     /// The VideoToolbox ring ([`RGFX_FEATURE_VT_RING`]), held while a host message is written
     /// into it and its `VT_RING` posted, so the `VT_RING`s go out in the order of their counts.
     /// Taken before the control completion ring's locks, never while one is held.
@@ -2852,6 +2856,7 @@ impl Device {
             control_full_since: AtomicU64::new(0),
             control_full_dropped: AtomicU64::new(0),
             control_posted: AtomicU64::new(0),
+            control_seen: ControlRingSeen::default(),
             vt_ring: Mutex::new(vt_ring),
             vt_full: AtomicBool::new(false),
             control_handed: Mutex::new(Handed::default()),
@@ -3957,6 +3962,87 @@ fn raise_through(host: &dyn Host, vector: u32) {
     host.raise_interrupt(vector);
 }
 
+/// What the posts onto the control completion ring saw of the guest's takes and raised for them,
+/// at [`now_ns`], 0 for never: written with the ring held.
+#[derive(Default)]
+struct ControlRingSeen {
+    /// The guest's `consumer` count at the last post.
+    consumer: AtomicU64,
+    /// The first post that found it there, at most the time between two posts after the take.
+    taken_at: AtomicU64,
+    /// The last post that raised the ring's interrupt.
+    raised_at: AtomicU64,
+}
+
+impl ControlRingSeen {
+    /// A post reads the guest's count.
+    fn consumer(&self, region: &Region) {
+        let at = RGFX_CONTROL_COMPLETE_OFFSET + offset_of!(RgfxRingHeader, consumer) as u64;
+        let count = region.atomic_u64(at).load(Ordering::Relaxed);
+        if self.consumer.swap(count, Ordering::Relaxed) != count {
+            self.taken_at.store(now_ns(), Ordering::Relaxed);
+        }
+    }
+
+    /// A post raises the ring's interrupt.
+    fn raised(&self) {
+        self.raised_at.store(now_ns(), Ordering::Relaxed);
+    }
+
+    /// Nothing passed through the ring yet.
+    fn reset(&self) {
+        for word in [&self.consumer, &self.taken_at, &self.raised_at] {
+            word.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// The ring as it stands, `producer` the host's count.
+    fn stands(&self, region: &Region, producer: u64) -> ControlRingStands {
+        let now = now_ns();
+        let ago = |at: &AtomicU64| match at.load(Ordering::Relaxed) {
+            0 => None,
+            at => Some(now.saturating_sub(at)),
+        };
+        let armed = RGFX_CONTROL_COMPLETE_OFFSET + offset_of!(RgfxRingHeader, armed) as u64;
+        ControlRingStands {
+            armed: region.atomic_u32(armed).load(Ordering::Relaxed),
+            producer,
+            consumer: self.consumer.load(Ordering::Relaxed),
+            taken_ago: ago(&self.taken_at),
+            raised_ago: ago(&self.raised_at),
+        }
+    }
+}
+
+/// The control completion ring at a full spell's beginning, as the log says it: the guest's
+/// `armed`, both counts, and how long ago, in nanoseconds, the guest last took from the ring and its
+/// interrupt was last raised.
+struct ControlRingStands {
+    armed: u32,
+    producer: u64,
+    consumer: u64,
+    taken_ago: Option<u64>,
+    raised_ago: Option<u64>,
+}
+
+impl std::fmt::Display for ControlRingStands {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let last = |what: &str, ago: Option<u64>| match ago {
+            None => format!("no {what} yet"),
+            Some(ns) => format!("last {what} {:.1} ms ago", ns as f64 / 1e6),
+        };
+        write!(
+            f,
+            "armed {}, producer {}, consumer {}, {}, {}",
+            self.armed,
+            self.producer,
+            self.consumer,
+            last("take", self.taken_ago),
+            last("interrupt", self.raised_ago)
+        )
+    }
+}
+
 /// Whether this thread is inside a raise of the device's ([`raise_through`]): a call the host's
 /// raise makes into the device runs here.
 fn raising() -> bool {
@@ -4487,6 +4573,7 @@ impl Shared {
         // A full spell ends here with no line of its end: the guest took nothing more.
         self.control_full.store(false, Ordering::Relaxed);
         self.control_full_since.store(0, Ordering::Relaxed);
+        self.control_seen.reset();
         // Each display's scanout stays (the module doc): its screen is told nothing of it. Its
         // panel is on.
         let woken: Vec<bool> = (states.iter_mut())
@@ -5900,12 +5987,21 @@ impl Shared {
 
     /// The first post of a full spell of the control completion ring found no room for
     /// `message`, the guest having yet to take the messages `untaken`
-    /// ([`Producer::untaken_types`]).
-    fn control_ring_filled(&self, message: &[u8], untaken: &[(u32, u32)]) {
+    /// ([`Producer::untaken_types`]), the ring as `stands` says. The kext arms the ring right after
+    /// each take, so an interrupt raised since the last take is the usual end: it went out, and no
+    /// take followed it. With none since, and `armed` 0, the guest took and hasn't armed the ring
+    /// again.
+    fn control_ring_filled(
+        &self,
+        message: &[u8],
+        untaken: &[(u32, u32)],
+        stands: &ControlRingStands,
+    ) {
         let ty = RgfxMsgHeader::read_from_prefix(message).map_or(0, |(header, _)| header.r#type);
         log::warn!(
             "the control completion ring is full: a message of type {ty:#x} found no room, and \
-             ring 0's answers and events wait for the guest to take more; it has yet to take {}",
+             ring 0's answers and events wait for the guest to take more; it has yet to take {} \
+             ({stands})",
             named_untaken(untaken)
         );
         self.host.ring_degraded(RingDegradation::ControlRingFull);
@@ -5971,6 +6067,7 @@ impl Shared {
             return Post::Dropped;
         }
         let mut full_ended = None;
+        self.control_seen.consumer(&self.region);
         let raise = match completion.post(&self.region, message) {
             Posted::Yes { raise } => {
                 self.control_posted
@@ -5984,6 +6081,9 @@ impl Shared {
                         self.control_full_dropped.load(Ordering::Relaxed),
                     ));
                 }
+                if raise {
+                    self.control_seen.raised();
+                }
                 raise
             }
             Posted::NoRoom => {
@@ -5993,10 +6093,13 @@ impl Shared {
                     self.control_full_dropped.store(0, Ordering::Relaxed);
                     self.control_full_since.store(now_ns(), Ordering::Relaxed);
                 }
-                let untaken = began.then(|| completion.untaken_types(&self.region));
+                let full = began.then(|| {
+                    let stands = (self.control_seen).stands(&self.region, completion.produced());
+                    (completion.untaken_types(&self.region), stands)
+                });
                 drop(completion);
-                if let Some(untaken) = untaken {
-                    self.control_ring_filled(message, &untaken);
+                if let Some((untaken, stands)) = full {
+                    self.control_ring_filled(message, &untaken, &stands);
                 }
                 return Post::NoRoom;
             }
@@ -6448,10 +6551,15 @@ impl Shared {
             let through = submit.consumer.consumed();
             submit.backlog.took_unowned(through);
             self.control_done.store(through, Ordering::Release);
-            match completion.post(&self.region, answer.as_bytes()) {
+            self.control_seen.consumer(&self.region);
+            let raise = match completion.post(&self.region, answer.as_bytes()) {
                 Posted::Yes { raise } => raise,
                 Posted::NoRoom | Posted::Broken(_) => false,
+            };
+            if raise {
+                self.control_seen.raised();
             }
+            raise
         };
         if raise {
             raise_through(&*self.host, RGFX_CONTROL_VECTOR);
