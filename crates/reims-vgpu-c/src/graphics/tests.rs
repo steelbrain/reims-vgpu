@@ -992,7 +992,7 @@ fn the_host_hears_that_the_guest_sets_its_clock() {
             .unwrap()
             .push(sets);
     }
-    let said = Mutex::new(Vec::new());
+    let said = Mutex::new(Vec::<bool>::new());
     let cb = RvgGraphicsCallbacks {
         ctx: (&raw const said).cast_mut().cast(),
         guest_sets_clock: Some(heard),
