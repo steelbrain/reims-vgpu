@@ -318,8 +318,8 @@ where core may use `unsafe` and which lints it denies.
     bundle once a process per kind (`rgfxLogFirst`,
     `guest/bundle/src/RgfxLogOnce.hpp`); the kind is the site, and a status,
     selector or reason where the site has several. Their summaries (the
-    rings' room, the releases, the dormant blocks, the swaps, the surface
-    copies) come at most once a minute, and a bring-up trace logs its first
+    rings' room, the commands slow to be answered, the releases, the dormant
+    blocks, the swaps, the surface copies) come at most once a minute, and a bring-up trace logs its first
     calls alone.
     The bundle's os_log lines go to its own subsystem,
     `ai.aneesiqbal.reims-graphics`, category `bundle` (`RgfxLog.hpp`), so

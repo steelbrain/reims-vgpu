@@ -396,6 +396,7 @@ IOReturn ReimsGraphics::command(UInt32 type, const void *message, UInt32 size)
 	IOLockUnlock(stateLock);
 
 	UInt64 s = 0;
+	const uint64_t from = mach_absolute_time();
 	IOReturn r = post(type, message, size, &s, &w->seqno);
 	IOLockLock(stateLock);
 	while (r == kIOReturnSuccess && !w->done) {
@@ -411,7 +412,21 @@ IOReturn ReimsGraphics::command(UInt32 type, const void *message, UInt32 size)
 	w->seqno = 0;
 	// A slot freed: the free event is the shared array, the slot seekers'.
 	IOLockWakeup(stateLock, controlWaiters, false);
+	const uint64_t to = mach_absolute_time();
+	uint64_t ns = 0, nowNs = 0;
+	absolutetime_to_nanoseconds(to - from, &ns);
+	absolutetime_to_nanoseconds(to, &nowNs);
+	const RgfxSlowLine slow = slowAnswers.waited(type, ns, nowNs);
+	const RgfxSlowAnswers::Counts counts = slowAnswers.told;
 	IOLockUnlock(stateLock);
+	if (slow == RgfxSlowLine::First)
+		IOLog("ReimsGraphics: command %u (seqno %llu) waited %llu ms: its caller stopped for "
+		      "that long\n",
+		      type, s, ns / 1000000);
+	else if (slow == RgfxSlowLine::Count)
+		IOLog("ReimsGraphics: %u more commands waited 100 ms or longer, command %u the longest: "
+		      "%llu ms\n",
+		      counts.commands, counts.mostType, counts.mostNs / 1000000);
 
 	// Once per command type, and status, a boot.
 	if (r == kIOReturnTimeout) {
@@ -2412,6 +2427,7 @@ bool ReimsGraphics::start(IOService *provider)
 	boundsTold = {};
 	keptCursor = {};
 	keptRate = {};
+	slowAnswers = {};
 	displayCount = 0;
 	refreshes = {};
 	wranglerNotifier = nullptr;

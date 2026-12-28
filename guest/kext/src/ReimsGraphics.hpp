@@ -80,6 +80,7 @@ typedef graft_iomfb_word RgfxIOMFBWord;
 #include "RgfxRingRoom.hpp"
 #include "RgfxScanoutOwner.hpp"
 #include "RgfxSharedPipelines.hpp"
+#include "RgfxSlowAnswers.hpp"
 #include "RgfxVblankClock.hpp"
 #include "reims_graphics_wire.h"
 
@@ -743,6 +744,8 @@ private:
 	IOLock *stateLock;
 	RgfxScanoutOwner scanoutOwner;
 	ControlWaiter controlWaiters[kControlWaiters];
+	// Under stateLock too: the commands that waited long for their answer (RgfxSlowAnswers.hpp).
+	RgfxSlowAnswers slowAnswers;
 	LifecycleWaiter lifecycleWaiters[kLifecycleWaiters];
 	// The deferred creates' answers; its waiters (takeDeferred) sleep on it, and each answer or
 	// drop wakes them all.
