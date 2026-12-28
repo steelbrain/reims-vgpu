@@ -184,17 +184,53 @@ int main()
 			      "all of them lift at once, and nothing that waited is told");
 		check(reports == 3, "in three reports");
 	}
-	// The first move and the touch can arrive in the same host tick, or
-	// without a clock. The report of the touch keeps its own coordinates.
-	for (const uint32_t stamp : {0u, 1234u}) {
+	// A touch and the move behind it are of one time, as a host's are that stamps in milliseconds, or
+	// have none: the touch is told where it was, then the move.
+	for (const uint32_t at : {0u, 5000u}) {
 		RgfxTrackpadFingers fingers = {};
-		fingers.take(touched({{1, 0, 80}}, stamp));
-		fingers.take(touched({{1, 0, 220}}, stamp));
-		check(fingers.next(1'000'000, &r) && told(r).size() == 1 && told(r)[0].y == 40 &&
-		          told(r)[0].state == 3, "touch before a move at the same time");
-		check(fingers.next(1'000'000 + 3 * kPace, &r) && told(r).size() == 1 &&
-		          told(r)[0].y == 110 && told(r)[0].state == 4 && !fingers.has(),
-		      "the queued move is still delivered");
+		uint64_t now = 1'000'000;
+		fingers.take(touched({{1, 100, 80}, {2, 500, 80}}, at));
+		fingers.take(touched({{1, 100, 220}, {2, 500, 260}}, at));
+		check(fingers.next(now, &r), "a touch of the move's time");
+		const auto t = told(r);
+		check(t.size() == 2 && t[0].state == 3 && t[0].y == 40 && t[1].y == 40, "where it was");
+		check(fingers.next(now += 3 * kPace, &r), "the move");
+		const auto m = told(r);
+		check(m.size() == 2 && m[0].state == 4 && m[0].y == 110 && m[1].y == 130 && !fingers.has(),
+		      "where it went");
+		// And a lift of the time of the move before it.
+		fingers.take(touched({{1, 100, 300}, {2, 500, 300}}, at));
+		fingers.take(touched({}, at));
+		check(fingers.next(now += kPace, &r) && told(r)[0].state == 7 && told(r)[1].state == 7,
+		      "a lift of the move's time");
+	}
+	// Whatever times the words have, the same, none, or one before the last, every report is made, and
+	// the fingers all lift in the end.
+	{
+		RgfxTrackpadFingers fingers = {};
+		uint64_t now = 1'000'000;
+		uint32_t at = 0xffff0000u, random = 1;
+		const auto below = [&](uint32_t n) {
+			random = random * 1103515245 + 12345;
+			return (random >> 16) % n;
+		};
+		uint32_t reports = 0;
+		for (uint32_t i = 0; i < 200000; i++) {
+			const uint32_t step = below(5);
+			at += step == 0 ? 0 : step == 1 ? 1000 : step == 2 ? 0u - 3000 : below(20000);
+			std::vector<RgfxTouch> on;
+			for (uint32_t f = below(4); f; f--)
+				on.push_back({f, static_cast<int32_t>(below(16000)) - 8000,
+				              static_cast<int32_t>(below(10000)) - 5000});
+			fingers.take(touched(on, below(8) ? at : 0));
+			for (uint32_t n = below(3); n; n--)
+				reports += fingers.next(now += below(2) ? kPace : 3 * kPace, &r);
+		}
+		check(reports > 50000, "the reports go on");
+		fingers.take(touched({}, at));
+		for (uint32_t n = 0; n < 200 && fingers.has(); n++)
+			fingers.next(now += 3 * kPace, &r);
+		check(!fingers.has() && told(r).empty(), "and end");
 	}
 	// The host's messages come late and all at once, with no time in them: each touch and lift is told.
 	{

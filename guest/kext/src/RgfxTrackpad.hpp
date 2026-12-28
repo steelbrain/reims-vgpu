@@ -36,6 +36,7 @@
 #include <stdint.h>
 
 #include "RgfxDisplayTable.hpp"
+#include "RgfxQuotient.hpp"
 #include "reims_graphics_wire.h"
 
 // The numbers the driver's personality matches (above).
@@ -372,10 +373,7 @@ private:
 			to = passedUs;
 		toldUs = to;
 		RgfxTouched now = passed;
-		// A touch has a report of its own. A move with the same timestamp
-		// can still be waiting behind it. Keep the touch at its own position
-		// until the next step consumes the move.
-		if (waiting && words[0].atUs > passedUs && same(words[0].touched, passed))
+		if (waiting && same(words[0].touched, passed))
 			for (uint32_t i = 0; i < now.count; i++) {
 				RgfxTouch &finger = now.fingers[i];
 				const RgfxTouch *next = find(words[0].touched, finger.finger);
@@ -385,12 +383,15 @@ private:
 		put(now);
 	}
 
-	// Where a finger is at `toUs` that goes from `from` at the last word passed to `next` at the next.
+	// Where a finger is at `toUs` that goes from `from` at the last word passed to `next` at the next:
+	// still at `from` where both are of one time, as a touch and the move behind it are on a host that
+	// stamps them alike, or not at all.
 	int32_t between(int32_t from, int32_t next, uint64_t toUs) const
 	{
 		const int64_t way = static_cast<int64_t>(next) - from;
 		const int64_t took = static_cast<int64_t>(words[0].atUs - passedUs);
-		return static_cast<int32_t>(from + way * static_cast<int64_t>(toUs - passedUs) / took);
+		return static_cast<int32_t>(
+		    from + rgfxQuotient(way * static_cast<int64_t>(toUs - passedUs), took));
 	}
 
 	// The reports have come to the oldest word that waits.

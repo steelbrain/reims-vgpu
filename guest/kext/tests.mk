@@ -3,9 +3,12 @@
 # nothing the kext itself is built from belongs here.
 #
 # A test that reads the kext's sources finds them at RGFX_KEXT_SRC as it runs.
+#
+# A division by 0 ends a test, as it ends an x86-64 guest: an arm64 Mac answers 0 to one.
 
 WIRE = ../../crates/reims-vgpu-graphics/include
 TEST_CXX = xcrun clang++ -std=c++17 -Wall -Wextra -Werror '-DRGFX_KEXT_SRC="$(CURDIR)/src"' \
+	-fsanitize=integer-divide-by-zero -fsanitize-trap=integer-divide-by-zero \
 	$(TEST_FLAGS) -Isrc -I$(WIRE)
 TEST_DEPS = $(HEADERS) $(wildcard tests/*.hpp) $(WIRE)/reims_graphics_wire.h Makefile tests.mk
 
