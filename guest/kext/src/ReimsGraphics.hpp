@@ -62,6 +62,7 @@ typedef graft_iomfb_word RgfxIOMFBWord;
 
 #include "RgfxAnswerWait.hpp"
 #include "RgfxBootConsole.hpp"
+#include "RgfxBootPicture.hpp"
 #include "RgfxDeferredAnswers.hpp"
 #include "RgfxDisplayBounds.hpp"
 #include "RgfxDisplayModes.hpp"
@@ -617,6 +618,18 @@ private:
 	void setDisplayRate(UInt32 refreshMhz);
 	// The boot screen in the scanout, black, once the display first shows a surface (handleEvent).
 	void clearBootScreen();
+	// The boot screen's picture, out of the scanout before a mode lays it out anew, and back into
+	// it (RgfxBootPicture.hpp).
+	struct BootPictureMove {
+		RgfxRows from, to;
+		RgfxPictureBox box;
+		// The scanout's mapping, over the rows of both; and the picture meanwhile, null where it
+		// is black or there was no memory for it.
+		IOMemoryMap *map;
+		UInt32 *kept;
+	};
+	void liftBootPicture(const RgfxRows &to, BootPictureMove *move);
+	void layBootPicture(bool set, BootPictureMove *move);
 	// The scanout's room, zeroed for a task that is not its last owner (newUserClient): false
 	// where the kernel would not map it.
 	bool zeroScanoutRoom();
@@ -892,6 +905,8 @@ private:
 	UInt64 largestScanout;
 	UInt64 bootScreenSeqno;
 	bool bootScreenCleared;
+	// The picture in it, and the rows it has there (under stateLock).
+	RgfxBootPicture bootPicture;
 
 	// The host's pointer over another display (POINTER_OVER, ReimsGraphicsPointer.cpp), display
 	// 0's alone: the latest display, point and buttons the work loop took, under interruptLock,

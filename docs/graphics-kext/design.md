@@ -3580,6 +3580,25 @@ reads whether the firmware gave the OS a framebuffer from the registry, long
 after the kernel's message ring has wrapped: `ioreg -r -c ReimsGraphics -l |
 grep RgfxBootFramebuffer`. A boot with no GOP mode has an `Address` of 0.
 
+**The boot picture through a mode set.** The firmware's framebuffer is the
+scanout's head, in the size the display had as the firmware started. The first
+mode of an x86-64 guest is set as WindowServer opens the framebuffer
+(`enableController`), and has the size the display has by then: another one
+where the window was resized or maximized meanwhile. The display would then read
+the logo and progress bar with rows of another length, as stripes, until the
+first frame of the desktop: IOFramebuffer draws nothing over a black boot's
+picture (read from IOGraphics' open source). So a mode with other rows moves the
+picture (`guest/kext/src/RgfxBootPicture.hpp`): the kext copies it out of the
+scanout, at the size and place the window showed it at (its rule for a boot mode,
+reims-vgpu-window's `geometry::fit`), blanks the scanout, sends `SET_SCANOUT`,
+and copies the picture back. The display reads the picture, black, and the
+picture again. So does a mode WindowServer sets before it draws. Nothing else
+draws meanwhile, as IOFramebuffer has the kernel's console let go of the screen
+before the open, and gives it the new rows after. The first present of a surface
+ends this: the picture under it is blanked (`clearBootScreen`). The option ROM
+can't follow the window instead: macOS takes its one mode and framebuffer before
+the kernel starts. An arm64 guest's kext moves no picture yet.
+
 **QEMU's console.** `reims-graphics-pci`'s QEMU console carries the window's
 input, and shows what the display shows: at each of its updates the device asks
 the library for the display's frame (`rvg_graphics_device_display_frame_at`), the
