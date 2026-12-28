@@ -24,7 +24,7 @@ Arch = "x86_64"
 MinKernel = "20.0.0"
 MaxKernel = ""
 Comment = "The reims-graphics display, accelerator and device control"
-sha256 = "7197a32379d1a32fd74eaa1041c06bbdc6586a475c8f3d3e85549e884e2ccc3a"
+sha256 = "85619ee3673a2de1c741088a1ba6f6673779fc032da358b25b8954269f822b44"
 
 [[kext]]
 BundlePath = "RgfxGate.kext"
@@ -34,7 +34,7 @@ Arch = "x86_64"
 MinKernel = "20.0.0"
 MaxKernel = ""
 Comment = "Installs the reims-graphics Metal bundle and admits it"
-sha256 = "34fa75549fbbe44bc1620b1bbdfb93870c977ab7489913c82033f24fa0f4df3f"
+sha256 = "bba9daffca19317e4e746787734fe920aace921123b97c70feef580d32dfe572"
 
 [[kext]]
 BundlePath = "ReimsWlanAwdl.kext"
