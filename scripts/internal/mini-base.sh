@@ -5,17 +5,16 @@
 #
 #   scripts/internal/mini-base.sh seed [--nv]   before the job's build
 #   scripts/internal/mini-base.sh built         after a build that passed: that it is of this commit
-#   scripts/internal/mini-base.sh publish       in the base's refresh job, once its builds passed
+#   scripts/internal/mini-base.sh publish       in a job whose build passed: that it is the next base
 #   scripts/internal/mini-base.sh show          the base a job would copy
 #   scripts/internal/mini-base.sh failed        after a build that failed: says it was seeded
 #
-# The base is a potluck workspace of this repository that a refresh job built at development,
+# The base is a potluck workspace of this repository that was built at a commit of development,
 # held, and named in P:\rvg-minibase\2\current (`publish`). A tree from before the 2, whose seed
-# marked nothing as changed and so built the base's code for its own, finds no base. Each refresh
-# builds in a new workspace and publishes it last, and nothing builds in a published base again: the
-# refresh job is the base's one writer, a job only reads the base while it copies it and builds in
-# its own copy, and potluck's leases are the only lock. The harness that dispatches the refreshes
-# keeps the current and the previous base held.
+# marked nothing as changed and so built the base's code for its own, finds no base. Each run of
+# windows-tests.sh at a commit of development publishes its workspace last, and nothing builds in a
+# published base again: a job only reads the base while it copies it and builds in its own copy, and
+# potluck's leases are the only lock. windows-tests.sh keeps the base held.
 #
 # seed copies the base's target/, and with --nv the trees the harness's install-ctl.sh jobs keep
 # under nv/ (cache/reims-ctl/ctl-target, cargo, qemu-clone), with their files' timestamps. Cargo
