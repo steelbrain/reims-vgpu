@@ -5981,11 +5981,12 @@ owes for blocks named before, or less than 1 GiB of what the VM's GPU may hold o
 the host's memory, at most as much as the guest's RAM
 (`crates/reims-vgpu/src/graphics/decode/surface_pages/copy_room.rs`). Before
 that it lets go of the copies it keeps for no block, whose room then counts. The
-kext answers the bundle `kIOReturnCannotWire`, the bundle asks again for up to
-2 s, and the app's buffer is nil, as where the guest itself has too little memory left to wire. While the
-host stays short, the process's next buffers are asked for once each, with no
-wait, until the host makes one (`RgfxCopyAsks`, `RgfxWireRoom.hpp`). The host
-counts the refusals (`read-only-pages-no-memory`) and logs the first.
+kext answers the bundle `kIOReturnCannotWire`, the bundle asks again for half a
+second, and the app's buffer is nil, as where the guest itself has too little
+memory left to wire. The program's thread waits meanwhile, so the buffers refused
+after it are asked for once each, with no wait, until ten seconds have passed
+with no refusal (`RgfxCopyAsks`, `RgfxWireRoom.hpp`). The host counts the
+refusals (`read-only-pages-no-memory`) and logs the first.
 
 **Why such a file is copied, not read in place** (decided 2026-12-28). A block
 over a file on a writable volume could be imported as it lies and copied only

@@ -8349,18 +8349,25 @@ void test_wire_room()
 	CHECK(!room.take(memory, 2 * gib, gib));
 	// The next count tells what is wired: let go of, or its process ended, it is room again.
 	CHECK(room.take(memory, gib, 6 * gib));
-	// What the host had no memory to copy is asked again four times; while it stays short, the next
-	// buffers once each; and four times again once it made one in between.
+	// What the host had no memory to copy is asked again for half a second; the buffers refused soon
+	// after it once each, though the host made some between; and one refused after a while with no
+	// refusal for half a second again.
 	RgfxCopyAsks copies;
+	CHECK((RgfxCopyAsks::kAsks - 1) * RgfxCopyAsks::kBetween == 500000);
+	uint64_t now = 5;
 	for (int round = 0; round < 2; round++) {
-		for (int asks = 1; asks < RgfxCopyAsks::kAsks; asks++)
-			CHECK(copies.again(asks, true));
-		CHECK(!copies.again(RgfxCopyAsks::kAsks, true));
-		CHECK(!copies.again(1, true) && !copies.again(1, true));
-		CHECK(!copies.again(1, false));
+		for (int asks = 1; asks < RgfxCopyAsks::kAsks; asks++, now += 1000 * RgfxCopyAsks::kBetween)
+			CHECK(copies.again(asks, true, now));
+		CHECK(!copies.again(RgfxCopyAsks::kAsks, true, now));
+		for (int next = 0; next < 3; next++) {
+			CHECK(!copies.again(1, false, ++now));
+			now += RgfxCopyAsks::kQuiet - 2;
+			CHECK(!copies.again(1, true, now));
+		}
+		now += RgfxCopyAsks::kQuiet;
 	}
-	// Made at a later ask, the host is short no longer.
-	CHECK(copies.again(1, true) && !copies.again(2, false) && copies.again(1, true));
+	// Made at a later ask, it was still refused before, so the next refused waits for none.
+	CHECK(copies.again(1, true, now) && !copies.again(2, false, now) && !copies.again(1, true, now));
 }
 
 int main(int argc, char **argv)

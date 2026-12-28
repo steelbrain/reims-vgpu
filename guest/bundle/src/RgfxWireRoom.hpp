@@ -48,32 +48,32 @@ private:
 };
 
 /// How often one process asks again for a large buffer over read-only memory that its host had no
-/// memory to copy (RGFX_STATUS_NO_MEMORY). The first refused is asked again for 2 s, as the copies
-/// of buffers let go of go back once the host's GPU is done with them. While the host stays short,
-/// each later one is asked once, so a program that hands over hundreds hears at once of each; a
-/// buffer the host made ends that.
+/// memory to copy (RGFX_STATUS_NO_MEMORY). The first refused is asked again for half a second, as
+/// what work on the host's GPU still holds goes back once the work is done. The program's thread
+/// waits meanwhile, so no other is asked again until the host refused none for kQuiet: a program
+/// that hands over hundreds hears at once of each, and one that stays near what the host has,
+/// refused now and then, does not stop again and again.
 class RgfxCopyAsks {
 public:
 	/// How many times the first refused is asked.
-	static constexpr int kAsks = 5;
+	static constexpr int kAsks = 6;
 	/// The microseconds between two of its asks.
-	static constexpr unsigned kBetween = 500000;
+	static constexpr unsigned kBetween = 100000;
+	/// The nanoseconds without a refusal after which the next refused is a first again.
+	static constexpr uint64_t kQuiet = 10000000000ull;
 
 	/// Whether to wait kBetween and ask again, as ask number `asks` of a buffer, 1 the first, was
-	/// `refused` or not.
-	bool again(int asks, bool refused)
+	/// `refused` or not at `now`, in nanoseconds of a clock that never goes back.
+	bool again(int asks, bool refused, uint64_t now)
 	{
-		if (!refused) {
-			m_short.store(false, std::memory_order_relaxed);
+		if (!refused)
 			return false;
-		}
-		if (asks < kAsks && !m_short.load(std::memory_order_relaxed))
-			return true;
-		m_short.store(true, std::memory_order_relaxed);
-		return false;
+		const uint64_t last = m_last.exchange(now, std::memory_order_relaxed);
+		return asks < kAsks && (asks > 1 || last == 0 || now >= last + kQuiet);
 	}
 
 private:
-	/// The last large buffer over read-only memory was refused, asked again in vain.
-	std::atomic<bool> m_short{false};
+	/// When the host last refused one, 0 before the first.
+	std::atomic<uint64_t> m_last{0};
+};
 };
