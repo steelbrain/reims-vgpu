@@ -2139,9 +2139,10 @@ RGFX_ANSWERS(dispatch_group_t, rgfxCommittedGroup, _committedGroup)
 @end
 
 @interface RgfxCommandEncoder ()
-// The getter and endEncoding share a single strong slot. The synthesized atomic accessors
-// let an overlapping getter take its own reference before the encoder lets go of the buffer.
-@property(atomic, strong, nullable, setter=rgfxHoldCommandBuffer:) id<MTLCommandBuffer> commandBuffer;
+// The getter and endEncoding share a single strong slot. A concurrent getter takes its
+// own reference before the encoder lets go of the buffer.
+@property(atomic, readonly, nullable) id<MTLCommandBuffer> commandBuffer;
+- (void)rgfxHoldCommandBuffer:(nullable id<MTLCommandBuffer>)commandBuffer;
 // The command buffer that made it (commandBuffer), which it holds until its end, and what the
 // buffer tells of it.
 - (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
@@ -4963,7 +4964,9 @@ RGFX_ANSWERS(BOOL, sharedIndirectionTable, _sharedIndirectionTable)
 // retain and release of each argument is spent on every call.
 #pragma clang attribute push(__attribute__((objc_externally_retained)), apply_to = objc_method)
 
-@implementation RgfxCommandEncoder
+@implementation RgfxCommandEncoder {
+	os_unfair_lock _commandBufferLock;
+}
 
 RGFX_LOG_UNRECOGNIZED
 
@@ -4972,6 +4975,7 @@ RGFX_LOG_UNRECOGNIZED
 	self = [super init];
 	if (self) {
 		_enc = enc;
+		_commandBufferLock = OS_UNFAIR_LOCK_INIT;
 		_device = device;
 		_traceId = RgfxNextTraceObjectId();
 	}
@@ -5003,7 +5007,23 @@ RGFX_LOG_UNRECOGNIZED
 // and ends the process where it is not nil: "encoding in progress". A parallel pass's sub-encoder
 // answers its pass's buffer: Metal's answers a buffer of its own on the same queue (measured on the
 // M3 Max), which the bundle does not make.
-@synthesize commandBuffer = _commandBufferHold;
+- (id<MTLCommandBuffer>)commandBuffer
+{
+	os_unfair_lock_lock(&_commandBufferLock);
+	id<MTLCommandBuffer> buffer = _commandBufferHold;
+	os_unfair_lock_unlock(&_commandBufferLock);
+	return buffer;
+}
+
+- (void)rgfxHoldCommandBuffer:(id<MTLCommandBuffer>)commandBuffer
+{
+	os_unfair_lock_lock(&_commandBufferLock);
+	// Releasing the last reference can run the buffer's dealloc. Keep it until after unlocking.
+	__attribute__((objc_precise_lifetime)) id<MTLCommandBuffer> prior = _commandBufferHold;
+	_commandBufferHold = commandBuffer;
+	os_unfair_lock_unlock(&_commandBufferLock);
+	(void)prior;
+}
 
 // The encoder's trace id (RgfxInterop.h).
 RGFX_ANSWERS(uint64_t, globalTraceObjectID, _traceId)

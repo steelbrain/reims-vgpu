@@ -14375,6 +14375,33 @@ void test_encoder_owners()
 			CHECK(owner(held) == nil);
 		}
 		CHECK(watched == nil);
+
+		// A getter that took the buffer before the end can use it afterwards. Another
+		// getter on the same thread must see nil once the owner ends the encoder.
+		@autoreleasepool {
+			id<MTLCommandBuffer> cb = retained ? [f.queue commandBuffer] :
+			                                     [f.queue commandBufferWithUnretainedReferences];
+			watched = cb;
+			MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+			pass.colorAttachments[0].texture = handle(42);
+			held = [cb renderCommandEncoderWithDescriptor:pass];
+		}
+		dispatch_semaphore_t got = dispatch_semaphore_create(0);
+		dispatch_semaphore_t ended = dispatch_semaphore_create(0);
+		std::thread reader([held, got, ended, owner] {
+			@autoreleasepool {
+				id<MTLCommandBuffer> mine = owner(held);
+				CHECK(mine != nil);
+				dispatch_semaphore_signal(got);
+				CHECK(dispatch_semaphore_wait(ended, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) == 0);
+				CHECK(owner(held) == nil && mine.commandQueue != nil);
+			}
+		});
+		CHECK(dispatch_semaphore_wait(got, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) == 0);
+		[held endEncoding];
+		dispatch_semaphore_signal(ended);
+		reader.join();
+		CHECK(watched == nil);
 	}
 }
 
