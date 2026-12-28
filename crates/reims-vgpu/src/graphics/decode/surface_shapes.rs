@@ -3961,6 +3961,75 @@ mod tests {
         r.p.world().complete_all(CompleteOn::Caller);
     }
 
+    /// A whole-extent reconcile whose written span was cleared by a deferred full refill running
+    /// before its command buffer finishes still records that span in `cache.changed` at finish,
+    /// so a staged download copies the written bytes out instead of skipping them.
+    #[test]
+    fn a_deferred_refill_before_finish_does_not_drop_a_reconciled_shapes_changed_span() {
+        let mut r = shaped_staged();
+        let cache = cache_id(&r);
+        let _a = texture_image(&mut r, 21, 80, (32, 8));
+        over_buffer(&mut r, 30, (32, 8));
+        use_surfaces(&mut r, 1, 0x100, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        write(&mut r, 0x101, 21, (16, 4));
+        complete_staged(&r);
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 0, false)]);
+        complete_staged(&r);
+        assert!(!r.dec.caches().lacks(BLOCK));
+
+        let queue = r.device.new_command_queue().unwrap();
+        let other = r.device.new_command_queue().unwrap();
+        let writes_gen0 = [RgfxOpSurfaceUse {
+            flags: RGFX_SURFACE_USE_WRITES,
+            ..reading(BLOCK, 0)[0]
+        }];
+        let writes_gen1 = [RgfxOpSurfaceUse {
+            flags: RGFX_SURFACE_USE_WRITES,
+            ..reading(BLOCK, 1)[0]
+        }];
+
+        // Queue 1 holds an earlier command buffer open so queue 2's newer generation defers its
+        // full refill.
+        let first = queue.command_buffer().unwrap();
+        let (_, first_uses) = (r.dec.surface_caches)
+            .before(&r.device, &first, &writes_gen0, &NO_REACH)
+            .unwrap();
+
+        let writer = other.command_buffer().unwrap();
+        let (waits, writer_uses) = (r.dec.surface_caches)
+            .before(&r.device, &writer, &writes_gen1, &NO_REACH)
+            .unwrap();
+        assert!(waits, "the newer generation's refill is deferred");
+        let mut writer_uses = writer_uses.unwrap();
+        let shape = {
+            let entry = r.dec.entry(21).unwrap();
+            entry.shape.as_ref().unwrap().reference.clone_ref()
+        };
+        writer_uses.saw_shapes_written([(BLOCK, shape.clone_ref())]);
+        writer_uses.saw_shapes_in_buffer([(BLOCK, shape.id())]);
+
+        // Finishing `first` runs the deferred full refill, which clears `cache.changed` and
+        // retires the deferred entry before `writer` finishes.
+        (r.dec.surface_caches)
+            .finish(&r.device, 1, &first, first_uses.unwrap(), || first.commit())
+            .unwrap();
+        complete_staged(&r);
+
+        // Now `writer` finishes on the immediate `already_in_buffer && !cache.lacks` path.
+        (r.dec.surface_caches)
+            .finish(&r.device, 2, &writer, writer_uses, || writer.commit())
+            .unwrap();
+        complete_staged(&r);
+
+        let (back, out) = staged_download(&r, cache, 0x33);
+        assert!(back.is_empty(), "shape was already reconciled into buffer");
+        assert!(
+            !out.is_empty(),
+            "staged download must still copy the reconciled shape's span out"
+        );
+    }
+
     /// While a texture over the cache's buffer itself lives, a command buffer that uses the cache
     /// has the dirty shapes copied into the buffer before it runs, as a video one does, so its
     /// reads through that texture see their writes: here a write no encoder's end copied, one the
