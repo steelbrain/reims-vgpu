@@ -164,6 +164,172 @@ fn imports_past_the_capacity_drop_the_oldest() -> Result<(), ()> {
     Ok(())
 }
 
+fn compact_imports(primary: usize) -> DeviceImports<u64> {
+    DeviceImports::with_compact_lru(&StdRuntime::shared(), "test", primary, |bytes| *bytes)
+}
+
+fn sized(
+    imports: &DeviceImports<u64>,
+    memory: &Memory,
+    variant: u64,
+    size: u64,
+) -> Result<Arc<u64>, ()> {
+    imports.get_or_make(&memory.identity(), variant, || Ok(size), || ())
+}
+
+#[test]
+fn only_small_displaced_allocations_get_a_second_chance() -> Result<(), ()> {
+    let imports = compact_imports(2);
+    let memory = Memory::new(64);
+    let tiny = sized(&imports, &memory, 0, 1)?;
+    let limit = sized(&imports, &memory, 1, 768 * 1024)?;
+    let large = sized(&imports, &memory, 2, (768 * 1024) + 1)?;
+    let unknown = sized(&imports, &memory, 3, 0)?;
+    assert_eq!((imports.len(), imports.dropped()), (4, 0));
+    let hit = |variant| imports.get_or_make(&memory.identity(), variant, || Err(()), || ());
+    // Promotion displaces the large allocation, and the next the unknown one.
+    assert!(Arc::ptr_eq(&hit(0)?, &tiny));
+    assert_eq!((imports.len(), imports.dropped()), (3, 1));
+    assert!(Arc::ptr_eq(&hit(1)?, &limit));
+    assert_eq!((imports.len(), imports.dropped()), (2, 2));
+    assert!(hit(2).is_err() && hit(3).is_err());
+    assert_eq!(Arc::strong_count(&large), 1);
+    assert_eq!(Arc::strong_count(&unknown), 1);
+    Ok(())
+}
+
+#[test]
+fn compact_lru_is_exclusive_bounded_and_does_not_flush_on_a_large_import() -> Result<(), ()> {
+    let imports = compact_imports(64);
+    let memory = Memory::new(64);
+    let id = memory.identity();
+    for variant in 0..224 {
+        sized(&imports, &memory, variant, 768 * 1024)?;
+    }
+    let first = imports.get_or_make(&id, 0, || Err(()), || ())?;
+    assert_eq!((imports.len(), imports.dropped()), (224, 0));
+    {
+        let state = imports.shared.state.lock();
+        assert_eq!((state.entries.len(), state.secondary.len()), (64, 160));
+        assert!(state.entries.contains_key(&(id.key(), 0)));
+        assert!(state.secondary.contains_key(&(id.key(), 160)));
+        assert!(
+            state
+                .secondary
+                .keys()
+                .all(|key| !state.entries.contains_key(key))
+        );
+        assert_eq!(state.watched.len(), 1);
+    }
+    sized(&imports, &memory, 224, u64::MAX)?;
+    assert_eq!((imports.len(), imports.dropped()), (224, 1));
+    assert!(imports.get_or_make(&id, 1, || Err(()), || ()).is_err());
+    assert!(Arc::ptr_eq(&first, &sized(&imports, &memory, 0, 0)?));
+    // Walk large imports through both boundaries, never dropping more than one.
+    for variant in 225..384 {
+        let before = imports.dropped();
+        sized(&imports, &memory, variant, u64::MAX)?;
+        assert!(imports.dropped() - before <= 1);
+        assert!(imports.len() <= 224);
+    }
+    let state = imports.shared.state.lock();
+    assert_eq!(state.secondary.len(), 160);
+    assert!(
+        state
+            .secondary
+            .values()
+            .all(|item| *item.import == 768 * 1024)
+    );
+    Ok(())
+}
+
+#[test]
+fn compact_imports_follow_the_same_watch_drain_and_final_drop() -> Result<(), ()> {
+    let imports = compact_imports(1);
+    let (a, b) = (Memory::new(64), Memory::new(64));
+    let held = sized(&imports, &a, 0, 1)?;
+    sized(&imports, &a, 1, 2)?;
+    sized(&imports, &b, 0, 3)?;
+    sized(&imports, &a, 2, 4)?;
+    imports.drop_where(|&size| size.is_multiple_of(2));
+    assert_eq!((imports.len(), imports.dropped()), (2, 2));
+    // Refill the vacant primary under the existing watch.
+    sized(&imports, &a, 3, 5)?;
+    a.unmap();
+    assert!(eventually(|| imports.len() == 1 && imports.dropped() == 4));
+    assert!(eventually(|| Arc::strong_count(&held) == 1));
+    // After the gone notification a vacant primary accepts a promotion.
+    let other = sized(&imports, &b, 0, 0)?;
+    assert_eq!(*other, 3);
+    imports.drop_where(|_| true);
+    assert!(imports.is_empty());
+    assert_eq!(Arc::strong_count(&other), 1);
+    let one = sized(&imports, &b, 0, 6)?;
+    let two = sized(&imports, &b, 1, 7)?;
+    drop(imports);
+    assert_eq!((Arc::strong_count(&one), Arc::strong_count(&two)), (1, 1));
+    Ok(())
+}
+
+#[test]
+fn compact_imports_survive_a_second_make_and_a_demotion_before_publication() -> Result<(), ()> {
+    let imports = compact_imports(1);
+    let memory = Memory::new(64);
+    let identity = memory.identity();
+    // Force the race inside make: another caller publishes this key first,
+    // then a large import displaces it before the outer make returns.
+    let mut raced = None;
+    let made = imports.get_or_make(
+        &identity,
+        0,
+        || {
+            raced = Some(sized(&imports, &memory, 0, 24)?);
+            sized(&imports, &memory, 1, u64::MAX)?;
+            Ok(24)
+        },
+        || (),
+    )?;
+    let winner = raced.ok_or(())?;
+    assert!(!Arc::ptr_eq(&made, &winner));
+    assert!(Arc::ptr_eq(&sized(&imports, &memory, 0, 0)?, &winner));
+    assert_eq!((imports.len(), imports.dropped()), (1, 1));
+    assert_eq!(imports.shared.state.lock().watched.len(), 1);
+    let nested = imports.get_or_make(
+        &identity,
+        2,
+        || {
+            sized(&imports, &memory, 2, 42)?;
+            Ok(42)
+        },
+        || (),
+    )?;
+    assert!(Arc::ptr_eq(&sized(&imports, &memory, 2, 0)?, &nested));
+    assert_eq!((imports.len(), imports.dropped()), (2, 1));
+    memory.unmap();
+    assert!(eventually(|| imports.is_empty()));
+    assert_eq!(imports.dropped(), 3);
+    Ok(())
+}
+
+#[test]
+fn a_mapping_gone_during_a_compact_make_is_reaped() -> Result<(), ()> {
+    let imports = compact_imports(1);
+    let memory = Memory::new(64);
+    let one = imports.get_or_make(
+        &memory.identity(),
+        0,
+        || {
+            memory.unmap();
+            Ok(1)
+        },
+        || (),
+    )?;
+    assert!(eventually(|| imports.is_empty()));
+    assert_eq!(*one, 1);
+    assert_eq!(imports.dropped(), 1);
+    Ok(())
+}
+
 fn nv12(width: u32, height: u32, rows: [usize; 2], offsets: [usize; 2]) -> SurfaceLayout {
     SurfaceLayout {
         pixel_format: FourCc::new(*b"420v"),
