@@ -3958,7 +3958,7 @@ with other jobs: with and without signing SSH answered after 145 to 340 s.
 A saved state of QEMU's says how its guest's pointers were signed, and a QEMU
 that loads it goes on that way; one from before the property refuses a state
 saved with it (`VM subsection 'cpu/pauth-null' in 'cpu' does not exist`).
-reims-ctl suspends no arm64 VM.
+reims-ctl keeps the QEMU a VM was suspended on until its next boot.
 
 ### arm64 guests: the clock
 

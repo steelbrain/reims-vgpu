@@ -194,9 +194,10 @@ window has the button under **This computer**, and `B` opens the terminal interf
 
 ### Suspend a VM
 
-`reims-ctl suspend` writes a running x86-64 VM's memory to its directory, readable by you alone, and
-ends it. The next `reims-ctl start` brings it back as it was, its open apps and unsaved documents
-with it. It works on Linux with an AMD or Intel GPU; in the interface, `z` suspends the selected VM.
+`reims-ctl suspend` writes a running VM's memory to its directory, readable by you alone, and ends
+it. The next `reims-ctl start` brings it back as it was, its open apps and unsaved documents with it.
+It works on Linux with an AMD or Intel GPU, for Intel Mac guests and, on an x86-64 computer, for
+arm64 guests; in the interface, `z` suspends the selected VM.
 Where it can't save a VM it says why and what to do, and the VM runs on;
 [known issues](known-issues.md#some-vms-cant-be-suspended) lists the cases. Until the save is
 done, closing the window doesn't turn the VM off and `reims-ctl stop` waits; only `stop --force`

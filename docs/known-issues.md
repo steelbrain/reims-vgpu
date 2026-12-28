@@ -1230,8 +1230,9 @@ disk in the folder it deletes, and that disk would be lost.
 
 ## Some VMs can't be suspended
 
-`reims-ctl suspend` works for Intel Mac guests on Linux, with KVM and an AMD or Intel GPU. Where it
-can't save a VM it says why, and the VM runs on as it was. These are the usual cases:
+`reims-ctl suspend` works on Linux with an AMD or Intel GPU: for Intel Mac guests with KVM, and for
+arm64 guests on an x86-64 computer, which emulates their CPU. Where it can't save a VM it says why,
+and the VM runs on as it was. These are the usual cases:
 
 - **An NVIDIA GPU.** Its driver can't give a VM its graphics memory back where it was.
 - **An app is recording or playing a video that a suspend can't save.** A video that plays or is
