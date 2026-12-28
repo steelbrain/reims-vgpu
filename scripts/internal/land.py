@@ -57,6 +57,8 @@ and moves origin's development and master to it.
                 origin has TIP. Where that landing ends red, stop this one
   --leg LEG     run LEG alone, whatever the change asks for, on COMMIT as it is, and push nothing
   --again LEG   run LEG again though its job at this tip ended, or it was green on the same files
+  --priority N  the jobs' potluck priority, 5 unless said: lower for a trial of what is not to land yet, so
+                that it waits behind what is
   --dry-run     print the legs and their commands, and dispatch nothing
   --range A..B  with --dry-run, the legs of a range already in the history
 
@@ -534,10 +536,10 @@ def machines(repo):
             stop(f"git's configuration names no machine for land.{kind}, whose jobs potluck would place on any")
 
 
-def dispatch_line(leg, step, words):
+def dispatch_line(leg, step, words, priority=5):
     """The dispatch of STEP on the machine WORDS names: `gpu=ID`, or a fact as `--on` takes it."""
     line = [str(DISPATCH), "--json", "--timeout", f"{step.minutes}m", "--ram", str(step.ram),
-            "--cpu", str(step.cpu), "--priority", "5", "--kill-on-stall", "--without-submodule", "vendor/qemu"]
+            "--cpu", str(step.cpu), "--priority", str(priority), "--kill-on-stall", "--without-submodule", "vendor/qemu"]
     if len(leg.steps) > 1 or step.gpu:
         line += ["--hold", "1h"]
     for word in words:
@@ -727,7 +729,7 @@ class Landing:
 
         def send(words, copy=""):
             key = hashlib.sha256(" ".join([*words, text]).encode()).hexdigest()[:8]
-            return self.send([*dispatch_line(leg, step, words), *extra, *carry,
+            return self.send([*dispatch_line(leg, step, words, self.options.priority), *extra, *carry,
                               "--key", f"land-{tip[:12]}-{name}-{number}-{key}{again}", "--label", f"land={name}",
                               "--", "bash", "-lc", text], log.with_suffix(f".dispatch{copy}"))
 
@@ -875,7 +877,7 @@ class Landing:
         for kind in missing:
             say(f"{name}: NOT RUN on {kind}: git's configuration names no machine for it (land.{kind})")
         logs = self.out / f"{self.head()[:12]}-{name}"
-        code, log = self.here(name, ["env", "PRIORITY=5", f"OUT={logs}", f"LANE=land-{name}",
+        code, log = self.here(name, ["env", f"PRIORITY={self.options.priority}", f"OUT={logs}", f"LANE=land-{name}",
                                      *(f"CARRY={named}" for named in self.runtime), *line],
                               lambda log: self.cards_alone(name, leg, log))
         if code == 0:  # each card's is held for a run again of what failed
@@ -1456,6 +1458,7 @@ def main():
     p.add_argument("--after")
     p.add_argument("--checked")
     p.add_argument("--range")
+    p.add_argument("--priority", type=int, choices=range(1, 6), default=5)
     o = p.parse_args()
     repo = git("rev-parse", "--show-toplevel")
     if bool(o.range) == bool(o.branches) or (o.range and not o.dry_run):

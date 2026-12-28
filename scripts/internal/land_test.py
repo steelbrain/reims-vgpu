@@ -719,7 +719,7 @@ class Here(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def landing(self):
-        return land.Landing(self.root, self.root, types.SimpleNamespace(again=[]), "base")
+        return land.Landing(self.root, self.root, types.SimpleNamespace(again=[], priority=4), "base")
 
     def begin(self, landing, script, *mended):
         """LANDING's run of SCRIPT on a thread, and the list its exit code goes to."""
@@ -759,6 +759,19 @@ class Here(unittest.TestCase):
             for _ in range(100):  # init may take a moment to reap it
                 os.kill(int((self.root / "background").read_text()), 0)
                 time.sleep(0.05)
+
+    def test_every_job_of_a_landing_takes_its_priority(self):
+        landing = self.landing()
+        landing.options.card = []
+        landing.send = mock.Mock(side_effect=KeyboardInterrupt)  # what it was sent is all that is asked
+        landing.here = mock.Mock(return_value=(1, None))
+        with mock.patch.object(land, "git", lambda *_, **__: types.SimpleNamespace(stdout="")):
+            with self.assertRaises(KeyboardInterrupt):
+                landing.job("lints", 1, land.Leg("lints", []), land.Step("true", 1, 1), ["node=a"])
+            landing.archive("tests-gpus", land.LEGS["tests-gpus"])
+        line = landing.send.call_args.args[0]
+        self.assertEqual(line[line.index("--priority") + 1], "4")
+        self.assertIn("PRIORITY=4", landing.here.call_args.args[1])
 
     def test_a_second_call_waits_for_the_first_ones_cards_and_runs_none(self):
         script = f"echo ran >> '{self.root}/runs'; until [ -e '{self.root}/go' ]; do sleep 0.05; done"
