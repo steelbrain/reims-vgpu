@@ -4336,7 +4336,7 @@ impl Shared {
                     scanout,
                     vblank_since,
                     #[cfg(test)]
-                    vblank_time: _,
+                        vblank_time: _,
                     asleep,
                     refreshes,
                     told,
