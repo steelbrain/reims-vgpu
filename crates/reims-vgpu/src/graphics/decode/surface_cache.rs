@@ -5630,6 +5630,11 @@ impl<P: Platform> SurfaceCaches<P> {
                 since.written = true;
             } else if let Some(cache) = self.by_block.get_mut(block) {
                 if already_in_buffer && !cache.lacks {
+                    if let Some(s) = cache.shapes.iter().find(|s| s.id() == shape.id()) {
+                        cache.changed.add(s.key.span());
+                    } else {
+                        cache.changed = Changed::All;
+                    }
                     cache.written = true;
                 } else {
                     cache.written |= cache.shape_written(shape.id(), &mut self.counts.shapes);
