@@ -11,6 +11,7 @@
  * 750 MiB a new process took 5 s, with 490 MiB 15 s.
  */
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 
@@ -44,4 +45,35 @@ private:
 	std::mutex m_lock;
 	uint64_t m_wired = 0;
 	uint64_t m_taken = 0;
+};
+
+/// How often one process asks again for a large buffer over read-only memory that its host had no
+/// memory to copy (RGFX_STATUS_NO_MEMORY). The first refused is asked again for 2 s, as the copies
+/// of buffers let go of go back once the host's GPU is done with them. While the host stays short,
+/// each later one is asked once, so a program that hands over hundreds hears at once of each; a
+/// buffer the host made ends that.
+class RgfxCopyAsks {
+public:
+	/// How many times the first refused is asked.
+	static constexpr int kAsks = 5;
+	/// The microseconds between two of its asks.
+	static constexpr unsigned kBetween = 500000;
+
+	/// Whether to wait kBetween and ask again, as ask number `asks` of a buffer, 1 the first, was
+	/// `refused` or not.
+	bool again(int asks, bool refused)
+	{
+		if (!refused) {
+			m_short.store(false, std::memory_order_relaxed);
+			return false;
+		}
+		if (asks < kAsks && !m_short.load(std::memory_order_relaxed))
+			return true;
+		m_short.store(true, std::memory_order_relaxed);
+		return false;
+	}
+
+private:
+	/// The last large buffer over read-only memory was refused, asked again in vain.
+	std::atomic<bool> m_short{false};
 };

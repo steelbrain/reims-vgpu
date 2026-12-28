@@ -1153,6 +1153,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             }
             // The host's copies of a program's read-only pages leave it memory of its own.
             decoder.set_copy_room(copy_room::CopyRoom::new(
+                Arc::new(reims_vgpu_vulkan::os::free_memory),
                 Arc::new(reims_vgpu_vulkan::os::free_memory_beside_guest),
                 copy_room::kept(reims_vgpu_vulkan::os::host_memory()),
             ));

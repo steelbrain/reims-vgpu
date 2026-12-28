@@ -13,9 +13,11 @@
 //! which is the guest's to take (`reims_vgpu_vulkan::os::free_memory_beside_guest`), and less the
 //! copies of the blocks named before whose views are not made yet. To read it, the OS is asked of
 //! each page of the guest's RAM, so a reading serves the blocks of the [`READ_FOR`] after it, each
-//! taking its bytes off it, and a block it has no room for is held to a new one. Before a block is
-//! refused, the copies the views' cache keeps for no block go ([`Unheld`]), and the guest asks
-//! again a while later (`guest/bundle`'s `rgfxKextPagesBlock`).
+//! taking its bytes off it, and a block it has no room for is held to a new one. What the OS can give
+//! before the guest's RAM is counted off is asked first, at the cost of one read, so while the host
+//! stays short a block is refused with no look at that RAM. As a block is refused, the copies the
+//! views' cache keeps for no block go ([`Unheld`]), and the guest asks again a while later, or at
+//! once for its next (`guest/bundle`'s `rgfxKextPagesBlock`).
 //!
 //! Two blocks named at once on two threads may each miss the other's copy in a reading, which is
 //! what the host keeps for itself is ample for.
@@ -37,8 +39,8 @@ const READ_FOR: Duration = Duration::from_secs(1);
 /// The degradation of a block refused for want of room, counted once each.
 pub(crate) const REFUSED_CODE: &str = "read-only-pages-no-memory";
 
-/// What the host can give beside the guest's RAM now, in bytes; `None` where the OS does not say.
-pub(crate) type HostRoom = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
+/// Bytes the host can give now, `None` where the OS does not say.
+pub(crate) type HostBytes = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 
 /// What a host of `host` bytes of memory keeps for itself: 2 GiB and a sixteenth, as much as beside
 /// what a device whose GPU shares its memory may hold (the Vulkan crate's `rt_platform::device`).
@@ -66,7 +68,11 @@ pub(crate) trait Unheld {
 
 /// The host's room for copies of the guest's pages.
 pub(crate) struct CopyRoom {
-    host: HostRoom,
+    /// All the host can give, the guest's RAM not touched yet included: never less than `room`,
+    /// and cheap to ask.
+    free: HostBytes,
+    /// What it can give beside the guest's RAM, for which the OS is asked of each of its pages.
+    room: HostBytes,
     /// What the host keeps for itself ([`kept`]).
     keep: u64,
     /// The last reading: held while the OS is asked, so blocks named at once share it. Taken before
@@ -75,10 +81,11 @@ pub(crate) struct CopyRoom {
 }
 
 impl CopyRoom {
-    /// The room `host` reads, less `keep`.
-    pub(crate) fn new(host: HostRoom, keep: u64) -> CopyRoom {
+    /// The room `room` reads, never more than `free` does, less `keep`.
+    pub(crate) fn new(free: HostBytes, room: HostBytes, keep: u64) -> CopyRoom {
         CopyRoom {
-            host,
+            free,
+            room,
             keep,
             reading: Mutex::new(None),
         }
@@ -101,14 +108,21 @@ impl CopyRoom {
             return true;
         }
         let owed = views.owed();
-        let Some(room) = (self.host)() else {
+        let left = |has: u64| has.saturating_sub(self.keep).saturating_sub(owed);
+        let Some(mut has) = (self.free)() else {
             return true;
         };
-        let left = room.saturating_sub(self.keep).saturating_sub(owed);
-        let after = left.checked_sub(bytes);
+        if left(has) >= bytes {
+            let Some(room) = (self.room)() else {
+                return true;
+            };
+            has = room;
+        }
+        let after = left(has).checked_sub(bytes);
         *reading = Some(Reading {
             at: now,
-            left: after.unwrap_or(left),
+            // A refusal leaves nothing, so the next block is held to a new reading.
+            left: after.unwrap_or(0),
         });
         drop(reading);
         if after.is_none() {
@@ -116,10 +130,10 @@ impl CopyRoom {
             counted_warn!(
                 REFUSED_CODE,
                 "a program's read-only memory of {} MiB gets no buffer: the GPU would read it \
-                 through a copy in the host's memory, which has {} MiB left beside the guest's, {} \
-                 MiB of them for copies already promised and {} MiB the host's own to keep",
+                 through a copy in the host's memory, which has {} MiB left, {} MiB of them for \
+                 copies already promised and {} MiB the host's own to keep",
                 bytes >> 20,
-                room >> 20,
+                has >> 20,
                 owed >> 20,
                 self.keep >> 20
             );
@@ -154,10 +168,11 @@ mod tests {
         MonoTime::from_nanos(ms * 1_000_000)
     }
 
-    /// A room of `free` bytes, counting its reads, which keeps a GiB.
+    /// A room of `free` bytes, counting the looks at the guest's RAM, which keeps a GiB.
     fn room_of(free: &Arc<AtomicU64>, reads: &Arc<AtomicU64>) -> CopyRoom {
-        let (free, reads) = (Arc::clone(free), Arc::clone(reads));
+        let (all, free, reads) = (Arc::clone(free), Arc::clone(free), Arc::clone(reads));
         CopyRoom::new(
+            Arc::new(move || Some(all.load(Ordering::Relaxed))),
             Arc::new(move || {
                 reads.fetch_add(1, Ordering::Relaxed);
                 Some(free.load(Ordering::Relaxed))
@@ -188,12 +203,32 @@ mod tests {
         free.store((1 << 30) + LEAST, Ordering::Relaxed);
         views.owed.store(LEAST, Ordering::Relaxed);
         assert!(!room.take(LEAST, at(30), &views), "past the host's own");
-        assert_eq!(reads.load(Ordering::Relaxed), 2, "held to a new reading");
-        assert_eq!(views.let_go.load(Ordering::Relaxed), 1);
+        assert!(!room.take(2 * LEAST, at(31), &views), "and still");
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            1,
+            "refused with no look at the guest's RAM"
+        );
+        assert_eq!(views.let_go.load(Ordering::Relaxed), 2);
         assert!(room.take(LEAST - 1, at(31), &views), "a small one always");
         free.store((1 << 30) + 2 * LEAST, Ordering::Relaxed);
         assert!(room.take(LEAST, at(40), &views), "room given back");
-        assert_eq!(views.let_go.load(Ordering::Relaxed), 1);
+        assert_eq!(reads.load(Ordering::Relaxed), 2);
+        assert_eq!(views.let_go.load(Ordering::Relaxed), 2);
+    }
+
+    /// The guest's RAM not touched yet is not the host's to give, however much is free.
+    #[test]
+    fn the_guest_s_untouched_ram_is_no_room() {
+        let free = 64 << 30;
+        let room = CopyRoom::new(
+            Arc::new(move || Some(free)),
+            Arc::new(|| Some((1 << 30) + LEAST)),
+            1 << 30,
+        );
+        let views = Views::default();
+        assert!(room.take(LEAST, at(0), &views));
+        assert!(!room.take(LEAST + 1, at(1), &views));
     }
 
     /// A reading serves no block a second after it, and counts the copies still owed then.
@@ -216,7 +251,7 @@ mod tests {
     /// Where the OS does not say what it can give, every copy has room.
     #[test]
     fn an_os_that_does_not_say_refuses_nothing() {
-        let room = CopyRoom::new(Arc::new(|| None), u64::MAX);
+        let room = CopyRoom::new(Arc::new(|| None), Arc::new(|| None), u64::MAX);
         let views = Views::default();
         assert!(room.take(u64::MAX, at(0), &views));
         assert_eq!(views.let_go.load(Ordering::Relaxed), 0);

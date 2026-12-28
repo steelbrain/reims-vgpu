@@ -5972,7 +5972,9 @@ owes for blocks named before
 (`crates/reims-vgpu/src/graphics/decode/surface_pages/copy_room.rs`), and lets go
 of the copies it keeps for no block. The kext then answers the bundle
 `kIOReturnCannotWire`, the bundle asks again for up to 2 s, and the app's buffer
-is nil, as where the guest itself has too little memory left to wire. The host
+is nil, as where the guest itself has too little memory left to wire. While the
+host stays short, the process's next buffers are asked for once each, with no
+wait, until the host makes one (`RgfxCopyAsks`, `RgfxWireRoom.hpp`). The host
 counts the refusals (`read-only-pages-no-memory`) and logs the first.
 
 **Import addresses.** Where the guest took `IMPORT_ADDRESSES` (feature bit

@@ -8349,6 +8349,18 @@ void test_wire_room()
 	CHECK(!room.take(memory, 2 * gib, gib));
 	// The next count tells what is wired: let go of, or its process ended, it is room again.
 	CHECK(room.take(memory, gib, 6 * gib));
+	// What the host had no memory to copy is asked again four times; while it stays short, the next
+	// buffers once each; and four times again once it made one in between.
+	RgfxCopyAsks copies;
+	for (int round = 0; round < 2; round++) {
+		for (int asks = 1; asks < RgfxCopyAsks::kAsks; asks++)
+			CHECK(copies.again(asks, true));
+		CHECK(!copies.again(RgfxCopyAsks::kAsks, true));
+		CHECK(!copies.again(1, true) && !copies.again(1, true));
+		CHECK(!copies.again(1, false));
+	}
+	// Made at a later ask, the host is short no longer.
+	CHECK(copies.again(1, true) && !copies.again(2, false) && copies.again(1, true));
 }
 
 int main(int argc, char **argv)

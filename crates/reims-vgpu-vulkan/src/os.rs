@@ -28,6 +28,11 @@ pub(crate) mod compile_helper;
 pub fn free_memory_beside_guest() -> Option<u64> {
     compile_helper::room_of_host()
 }
+/// What the host can give now, in bytes, the guest's RAM not resident yet included, so never less
+/// than [`free_memory_beside_guest`], and read at once; `None` where the OS does not say.
+pub fn free_memory() -> Option<u64> {
+    compile_helper::free_memory()
+}
 /// The host's physical memory, in bytes; `None` where the OS does not say.
 pub fn host_memory() -> Option<u64> {
     compile_helper::host_memory()

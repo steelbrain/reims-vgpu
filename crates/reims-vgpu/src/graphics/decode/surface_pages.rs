@@ -6173,11 +6173,11 @@ pub(super) mod tests {
         });
         r.dec.set_view_imports(imports);
         let free = Arc::new(AtomicU64::new(KEEP + 2 * LEAST));
-        let host = Arc::clone(&free);
-        r.dec.set_copy_room(CopyRoom::new(
-            Arc::new(move || Some(host.load(Ordering::Relaxed))),
-            KEEP,
-        ));
+        let host = || {
+            let free = Arc::clone(&free);
+            Arc::new(move || Some(free.load(Ordering::Relaxed)))
+        };
+        (r.dec).set_copy_room(CopyRoom::new(host(), host(), KEEP));
         let read_only = RGFX_SURFACE_PAGES_PRIVATE | RGFX_SURFACE_PAGES_READ_ONLY;
         let refusable = read_only | RGFX_SURFACE_PAGES_REFUSABLE;
         let block = |n: u64| BLOCK + n * 0x8000;
