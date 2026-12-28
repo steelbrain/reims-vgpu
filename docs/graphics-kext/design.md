@@ -6875,6 +6875,12 @@ creates"): its buffer is answered at its take, and its walk waits for the pipeli
 (`a_surface_s_buffer_naming_an_equal_of_a_living_pipeline_is_answered_as_it_is_taken`). Apple's
 OpenGL renderer creates its copies' state anew for every copy between textures.
 
+Answering such a buffer at its take too, and holding only the present, was looked at and not
+built. The order of the surface's accesses would stay right, but the desktop would stand during
+each compile, as it did before this rule. An OpenGL swap gives us no present to hold: it commits by
+the same call as a copy in the middle of a frame, and then hands its surface to WindowServer with
+no call of ours.
+
 A guest whose bundle sends no such op never sees the event,
 and a bundle sends it only where the bit is set, which it reads in the device info's
 `features_lo`. What Metal does, on the M3, the 5300M and the 630
@@ -7339,7 +7345,9 @@ committed in. The bundle names the order instead, as it posts each buffer:
   slots: the buffers' waits run from later posts to earlier ones, and cannot
   meet in a cycle.
 - A buffer named that the host has not walked yet holds back the buffer that
-  names it until it is committed. The host takes each queue's ring on a thread
+  names it until it is prepared: its own begin has returned, and no buffer of
+  its queue up to it still holds a video op uncommitted, so one with a video op
+  is prepared only by its commit. The host takes each queue's ring on a thread
   of its own, so it may take a buffer before one it names on another queue is
   walked. Waiting on the GPU alone, the naming buffer could wait for itself:
   the named buffer's begin may fill a device cache the naming buffer uses (a
@@ -7349,7 +7357,7 @@ committed in. The bundle names the order instead, as it posts each buffer:
   named buffer's signal, which comes with that buffer's commit after its walk;
   and the walk's decode waits on the CPU for the fill. Seen on the Windows host,
   where a guest's video decodes stopped there. So the naming buffer's
-  begin waits, on its queue's thread, until the named buffer is committed,
+  begin waits, on its queue's thread, until the named buffer is prepared,
   before any of its uses counts among a cache's users and before it takes its
   ticket in the commit order ("Commit order", below); then it waits on the GPU
   as any other buffer. Only a queue the host holds, whose ring has published
