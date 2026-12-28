@@ -1146,6 +1146,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 decoder.set_region_imports(Arc::clone(&imports), unit);
                 decoder.set_view_imports(imports);
             }
+            if let Some(run_imports) = platform.view_run_imports() {
+                decoder.set_view_run_imports(run_imports);
+            }
             // Each texture over a device cache is a view of its shape's image, the platform's
             // (`ApiPlatform::shape_image`, `decode::surface_shapes`).
             let in_place = Arc::clone(&platform);
