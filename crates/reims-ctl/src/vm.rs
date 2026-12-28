@@ -4072,30 +4072,48 @@ pub(crate) mod tests {
     #[test]
     fn a_change_of_the_registry_waits_while_another_gets_its_own_done() {
         let _env = crate::testenv::Env::new("registry-long-changes");
+        // They go on past two whole waits, and say how many changes they made and the longest they
+        // went without one.
         let busy = |lets_go: Duration| {
+            let mut last = Instant::now();
             let lock = changing_by_another();
             std::thread::spawn(move || {
                 let since = Instant::now();
+                let mut longest = Duration::ZERO;
                 let mut reg = Registry::load().unwrap();
-                // Written with no wait for the drive, as `save` waits: that can take longer than
-                // the change below waits for one.
+                // Written with no wait for the drive, as `save` waits.
                 while since.elapsed() < lets_go {
                     std::thread::sleep(Duration::from_millis(100));
                     let name = format!("theirs{}", reg.vms.len());
                     reg.add(&name, Path::new("/vms/theirs")).unwrap();
                     let list = toml::to_string(&reg).unwrap();
                     std::fs::write(paths::registry_file(), list).unwrap();
+                    longest = longest.max(last.elapsed());
+                    last = Instant::now();
                 }
                 drop(lock);
-                reg.vms.len()
+                (reg.vms.len(), longest.max(last.elapsed()))
             })
         };
-        let other = busy(Duration::from_secs(5));
-        let wait = Some(Duration::from_secs(2));
-        let ours = |reg: &mut Registry| reg.add("ours", Path::new("/vms/ours"));
-        Registry::change_within(wait, &mut |_| (), ours).unwrap();
-        let theirs = other.join().unwrap();
-        assert_eq!(Registry::load().unwrap().vms.len(), theirs + 1);
+        // Where the host was so busy that they changed nothing for a whole wait, its refusal was
+        // right and the round says nothing: a longer one follows.
+        let waited = [2, 12, 48]
+            .map(Duration::from_secs)
+            .into_iter()
+            .any(|wait| {
+                let other = busy(wait * 5 / 2);
+                let ours = |reg: &mut Registry| reg.add("ours", Path::new("/vms/ours"));
+                let changed = Registry::change_within(Some(wait), &mut |_| (), ours);
+                let (theirs, longest) = other.join().unwrap();
+                if changed.is_err() && longest >= wait {
+                    std::fs::remove_file(paths::registry_file()).unwrap();
+                    return false;
+                }
+                changed.unwrap();
+                assert_eq!(Registry::load().unwrap().vms.len(), theirs + 1);
+                true
+            });
+        assert!(waited, "this host kept a file from being written for 48 s");
 
         // Let go of once the wait has said for whom it waits.
         let mut stuck = Some(changing_by_another());
