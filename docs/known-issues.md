@@ -1197,8 +1197,8 @@ read under it during the copy may see other bytes. We have seen no app do any of
 |---|---|
 | A Mac | each such texture |
 | Windows, with an integrated GPU | each such texture |
-| Linux, with an Intel integrated GPU | where it takes the memory by its address |
-| Linux, with an AMD integrated GPU | none we have seen: it takes the memory as a dma-buf |
+| Linux, with an Intel integrated GPU | few: those over memory in more than 1,024 pieces, and all of them where you have no access to `/dev/udmabuf` |
+| Linux, with an AMD integrated GPU | none we have seen |
 | A discrete GPU | none |
 
 ## A shader can still reach memory an app freed, for a few seconds

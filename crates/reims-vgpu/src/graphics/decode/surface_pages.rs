@@ -8087,9 +8087,34 @@ pub(super) mod tests {
     /// a `Managed` texture over its CPU copy there. The guest's bundle asks for each behind its
     /// create, or before the first write of its copy, and its thread waits for the answer, so its
     /// own writes come after the make. It copies on lavapipe, on KosmicKrisp and on Intel's
-    /// integrated GPUs, and on no discrete one or RADV's: the test says how many makes did
+    /// integrated GPUs, and on no discrete one or RADV's: the test says how many makes did. On
+    /// Linux the pages' address is taken first here, as where the host makes no dma-buf of them
     #[test]
     fn on_vulkan_a_write_after_a_texture_over_bytes_the_cpu_writes_was_made_is_kept() {
+        reims_vgpu_vulkan::rt_platform::buffer::take_pointers_first();
+        writes_after_makes_are_kept();
+    }
+
+    /// The same with the imports as the product makes them: on Linux, on a device of one memory, a
+    /// dma-buf of the pages goes first, where the host makes one, and no make copies bytes out and
+    /// back, so a write of the guest's during a make is kept too
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_vulkan_a_texture_over_bytes_the_cpu_writes_is_made_with_no_copy_of_them() {
+        let copied = writes_after_makes_are_kept();
+        let made = crate::platform::counted("rt-imports-dma-buf");
+        eprintln!("{made} dma-bufs imported, {copied} makes copied bytes");
+        if made == 0 {
+            eprintln!("skipped: the host makes no dma-buf of the pages, or the GPU takes none");
+            return;
+        }
+        assert_eq!(crate::platform::counted("rt-imports-pointer"), 0);
+        assert_eq!(copied, 0, "makes that copied bytes out and back");
+    }
+
+    /// Makes textures over bytes the CPU writes, of each kind the tests above name, and writes a
+    /// word of each once it is made, which has to stay; how many makes copied bytes out and back.
+    fn writes_after_makes_are_kept() -> u64 {
         use reims_vgpu_graphics::wire::{
             RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_MANAGED_BUFFER_CREATE,
             RGFX_CMD_MANAGED_TEXTURE_CREATE, RGFX_CMD_TEXTURE_FROM_BUFFER,
@@ -8166,6 +8191,7 @@ pub(super) mod tests {
             usage: 1,
             ..RgfxTextureDescriptor::default()
         };
+        let mut copied = 0;
         for (kind, buffer, laid, at) in [
             ("a Managed buffer over pages", 11, false, of_pages),
             ("a Shared buffer over the region", 20, false, of_region),
@@ -8221,13 +8247,15 @@ pub(super) mod tests {
                 send(&mut dec, destroy.as_bytes());
                 dec.end_message();
             }
-            let copied = restoring_makes_now().unwrap_or(0) - before;
-            eprintln!("over {kind}: {copied} of {MAKES} makes copied the bytes out and back");
+            let of_kind = restoring_makes_now().unwrap_or(0) - before;
+            eprintln!("over {kind}: {of_kind} of {MAKES} makes copied the bytes out and back");
+            copied += of_kind;
         }
         drop(dec);
         drop(lease);
         drop(ram);
         drop(platform);
+        copied
     }
 
     /// On the rt platform, with no view no block holds keeping its import ([`KEPT_IMPORTS`] set

@@ -140,6 +140,10 @@ pub(crate) use host_os::keep_thread_name;
 /// more is followed by a trim of the heap on another, which hands back to Linux the memory the
 /// make's translation left free (`os/linux/heap_trim.rs`). Nothing on other hosts.
 pub use host_os::make_ended;
+/// How many files the process may have open, which a dma-buf's import takes one of for as long as it
+/// lives (`os/linux.rs`).
+#[cfg(target_os = "linux")]
+pub(crate) use host_os::open_file_limit;
 /// The calling thread, one on the guest's wake path, asks the scheduler for the shortest CPU slice
 /// it grants, on Linux (`os/linux/hints.rs`, "The wake slice"); and the slice it asks.
 #[cfg(target_os = "linux")]

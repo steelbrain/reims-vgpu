@@ -105,6 +105,20 @@ pub fn install_process_services() {
     });
 }
 
+/// How many files the process may have open now (`RLIMIT_NOFILE`'s soft limit); 1,024, Linux's own
+/// default, where the kernel does not say.
+pub(crate) fn open_file_limit() -> u64 {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid rlimit to fill.
+    match unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } {
+        0 => limit.rlim_cur,
+        _ => 1024,
+    }
+}
+
 /// The host's system as a lost device's lines name it: Linux with its kernel's release, `Linux
 /// 7.3.8-1-cachyos`, and `Linux` alone where /proc tells none. Not the host's name.
 pub fn host_version() -> String {

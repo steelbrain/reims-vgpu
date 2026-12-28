@@ -120,6 +120,18 @@
 //! live a while are merged into few, their blocks and addresses as they were (`super::merge`), as
 //! amdgpu takes each live import in every submission.
 //!
+//! On a device of one memory the dma-buf goes first, and the pages' pointer only where the host
+//! makes none, the pages are more than one holds and the device binds no several, or rt refuses it:
+//! a texture in place over a pointer's import has its bytes copied out and back as rt makes it, so
+//! a write of the guest's CPU meanwhile is lost, and over a dma-buf's rt copies none
+//! (`Buffer::new_texture_in_place_fenced`'s docs), so nothing has to wait for it. **Measured** on
+//! an Iris Xe (ANV of Mesa 26.2.6), medians of two rounds: an import of 16 KiB takes 44 and 75 us
+//! as a dma-buf and 23 us by its pointer, one of 1 MiB 94 and 116 us against 18 and 40, and one of
+//! 64 MiB 1.9 and 2.4 ms against 0.04 and 0.06; the GPU copies 64 MiB out of either and into either
+//! as fast. A make that copies bytes out and back takes about 0.5 ms more. Each dma-buf keeps a
+//! file open while its import lives, so past a quarter of the process's limit pages go by their
+//! pointer first (`files_left`).
+//!
 //! **Pages no pin takes** (Linux). A view of a guest's pages of more than one run may be mapped
 //! through udmabuf's dma-bufs (`crate::os::linux`'s `vm` docs, "Views through dma-bufs"): a
 //! `VM_PFNMAP` mapping, which no kernel pin takes. Its pointer never goes to rt: NVIDIA's driver
@@ -2022,6 +2034,23 @@ pub(super) fn import_pages(
             return Some(made_import(sel, codes, made, first - start, &noted));
         }
     }
+    #[cfg(target_os = "linux")]
+    if device.rt().has_unified_memory() && !pointers_first() && files_left(live_dma_bufs()) {
+        let release = released_into(codes, &then, len);
+        let several = device.rt().dma_buf_granule().is_some();
+        match dma_buf(device, sel, (at, len), release, several) {
+            Ok(made) => {
+                dma_buf_made(sel, codes.made, len, &NO_COPY_BACK);
+                not_again(device, sel, codes, made.0.id);
+                return Some(made_import(sel, codes, made, first - start, &noted));
+            }
+            Err(DmaBufNo::Rt(error @ rt::Error::Quiesced)) => {
+                return import_refused(sel, codes.made, len, &error);
+            }
+            // By their pointer, below.
+            Err(_) => {}
+        }
+    }
     let made = by_pointer(device, sel, codes, (at, len), &then, held)?;
     #[cfg(target_os = "linux")]
     not_again(device, sel, codes, made.0.id);
@@ -2193,7 +2222,8 @@ fn unpinnable(
     held: Held,
 ) -> Option<(rt::Block, u64)> {
     let kind = codes.made;
-    let no = match dma_buf(device, sel, (at, len), released_into(codes, then, len)) {
+    let release = released_into(codes, then, len);
+    let no = match dma_buf(device, sel, (at, len), release, true) {
         Ok(made) => {
             dma_buf_made(sel, kind, len, &UNPINNABLE);
             return Some(made);
@@ -2267,6 +2297,51 @@ const UNPINNABLE: &str = "the pages lie in a view mapped through dma-bufs, whose
 /// take such an import again at its GPU address.
 #[cfg(target_os = "linux")]
 const TO_TAKE_AGAIN: &str = "a suspended VM's import is made again at its GPU address so";
+
+/// Why pages go to rt as a dma-buf before their pointer on a device of one memory
+/// ([`dma_buf_made`]).
+#[cfg(target_os = "linux")]
+const NO_COPY_BACK: &str = "on a GPU that shares the CPU's memory, a texture over it is made \
+                            with no copy of its bytes, which a write of the guest's could be \
+                            lost under";
+
+/// The imports made as dma-bufs live now ([`live_imports`]).
+#[cfg(target_os = "linux")]
+fn live_dma_bufs() -> u64 {
+    LIVE_BY_PATH[LivePath::DmaBuf as usize].load(Ordering::Relaxed)
+}
+
+/// Whether the process has files left for one more dma-buf beside `live` of them: each keeps one
+/// open while its import lives (**measured** on ANV: 1,000 imports, 1,000 files), where a pointer's
+/// import keeps none, so past a quarter of the process's limit, which it raises as it starts
+/// (`crate::os`'s `install_process_services`), pages go by their pointer first.
+#[cfg(target_os = "linux")]
+fn files_left(live: u64) -> bool {
+    static MOST: OnceLock<u64> = OnceLock::new();
+    live < *MOST.get_or_init(|| crate::os::open_file_limit() / 4)
+}
+
+/// Whether the imports of a device of one memory take the pages' pointer first, as where the host
+/// makes no dma-buf of them: a test's ([`take_pointers_first`]).
+#[cfg(target_os = "linux")]
+fn pointers_first() -> bool {
+    #[cfg(any(test, feature = "testkit"))]
+    return POINTERS_FIRST.load(Ordering::Relaxed);
+    #[cfg(not(any(test, feature = "testkit")))]
+    false
+}
+
+/// The process's imports take pointers first ([`pointers_first`]).
+#[cfg(all(target_os = "linux", any(test, feature = "testkit")))]
+static POINTERS_FIRST: AtomicBool = AtomicBool::new(false);
+
+/// Has the process's imports made from now on take their pages' pointer first, for a test of what
+/// a host that makes no dma-bufs of them does; off Linux, they do.
+#[cfg(any(test, feature = "testkit"))]
+pub fn take_pointers_first() {
+    #[cfg(target_os = "linux")]
+    POINTERS_FIRST.store(true, Ordering::Relaxed);
+}
 
 /// Why the pages of a view mapped through dma-bufs were refused with no pointer asked of rt: they
 /// could not all be mapped from their files, the views' budget near (`crate::os`'s
@@ -2424,7 +2499,8 @@ fn by_dma_buf(
     if matches!(error, rt::Error::Quiesced) {
         return import_refused(sel, kind, len, error);
     }
-    match dma_buf(device, sel, (at, len), released_into(codes, then, len)) {
+    let release = released_into(codes, then, len);
+    match dma_buf(device, sel, (at, len), release, true) {
         Ok(made) => {
             dma_buf_made(sel, kind, len, error);
             Some(made)
@@ -2508,13 +2584,15 @@ impl DmaBufNo {
 /// the pages' first byte in it, whose host address the device keeps for the block
 /// ([`HostMappings`]) until rt frees it; else why none was imported, `release` dropped unrun.
 /// Pages more than one dma-buf holds go as several bound behind one buffer ([`dma_bufs`]),
-/// counted there.
+/// counted there, but where `several` is false: they are refused as too large then, uncounted, as
+/// for pages whose pointer goes next on a device that binds no several.
 #[cfg(target_os = "linux")]
 fn dma_buf(
     device: &RtObj<RtDevice>,
     sel: &'static str,
     (at, len): (NonNull<u8>, u64),
     release: Released,
+    several: bool,
 ) -> Result<(rt::Block, u64), DmaBufNo> {
     use crate::os::LendRefusal;
     #[cfg(test)]
@@ -2536,6 +2614,9 @@ fn dma_buf(
                 most_bytes,
             };
             let too_large = DmaBufNo::TooLarge { path, bytes };
+            if !several {
+                return Err(too_large);
+            }
             return dma_bufs(device, sel, (at, len), release, too_large);
         }
         Err(LendRefusal::Refused(_)) => return Err(DmaBufNo::Refused),
@@ -2598,7 +2679,7 @@ pub fn import_host_block(
             drop(memory);
         })
     });
-    match dma_buf(device, "pool block", (at, len), release) {
+    match dma_buf(device, "pool block", (at, len), release, true) {
         // The memory's pages start its file, so the dma-buf starts at its first byte.
         Ok((block, 0)) => Ok(block),
         Ok((block, skip)) => {
@@ -4147,6 +4228,16 @@ mod tests {
     use crate::core::platform::values::{OptionSet, TextureDesc};
     use crate::core::testkit::DeallocatorWatch;
     use crate::rt_platform::RtRefusal;
+
+    /// The dma-bufs imported first keep a file each, so they go up to a quarter of the process's
+    /// limit of open files and no further: past it the pages' pointer goes first.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dma_bufs_go_first_while_three_quarters_of_the_files_are_left() {
+        let limit = crate::os::open_file_limit();
+        assert!(files_left(0) && files_left(limit / 4 - 1));
+        assert!(!files_left(limit / 4) && !files_left(limit));
+    }
 
     /// Each use a deferred buffer's memory is made for counts under the codes that name it: its
     /// place among the uses finds its codes, so a use that comes or goes takes its row along.

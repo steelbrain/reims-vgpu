@@ -781,10 +781,14 @@ mapping, which no kernel pin takes:
   listed, device-local, host-visible and host-coherent, type 1 on the Iris
   Xe of RPL-P (offered 0x7f, type 0 device-local only; before d122da6ae3 rt tried
   type 0 alone and refused, as NVIDIA's above). It imports a pointer to a
-  file's pages too, so a view of one run goes by its pointer, held as
-  below. It binds no several dma-bufs behind one buffer either, so a view
-  more than one dma-buf holds is mapped from its files from the first and
-  imported by its pointer (`vm.rs`, `past_one_dma_buf`), counted as above.
+  file's pages too, but a texture over such an import is made by copying its
+  bytes out and back, so on an integrated GPU a view of one run, whose pages
+  are mapped from their file, goes as a dma-buf as well (`buffer.rs`,
+  "Dma-bufs of the pages"), and by its pointer, held as below, only where the
+  host makes no dma-buf of it. It binds no several dma-bufs behind one buffer
+  either, so a view more than one dma-buf holds is mapped from its files from
+  the first and imported by its pointer (`vm.rs`, `past_one_dma_buf`), counted
+  as above.
 - **An import whose pages cannot be mapped so**, within 8,192 mappings of
   the budget, or whose pointer and dma-buf rt both refuse, is made over a
   copy: a Shared block of rt's own that holds the pages' bytes, synced by

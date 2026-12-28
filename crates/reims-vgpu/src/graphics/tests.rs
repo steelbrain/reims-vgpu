@@ -11738,7 +11738,8 @@ fn a_release_of_a_block_the_display_showed_before_is_answered_with_no_frame_draw
 /// no linear image of render-target usage over host memory, and refuses this texture's
 /// descriptor, of `ShaderRead | RenderTarget`, over the pages' pointer as `host-memory`. Measured
 /// there: the test makes no shape in place, counts that refusal alone, once, and counts the
-/// release as the own image's
+/// release as the own image's. The pages' address is taken first here, as where the host makes no
+/// dma-buf of them, so how they were imported says whether the GPU takes it
 #[test]
 fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it() {
     use crate::graphics::decode::surface_pages::guest_ram;
@@ -11750,6 +11751,7 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
     const HOLD_NO_WORD: &str = "rt-shape-hold-no-word";
     // The block: its header, its hold page, whose first word is its hold word, and its runs.
     const BLOCK_SIZE: u64 = 4 * RGFX_SURFACE_HOLD_ROOM;
+    reims_vgpu_vulkan::rt_platform::buffer::take_pointers_first();
     let platform = <DefaultPlatform as ApiPlatform>::process();
     let gpu = platform.metal_device(None).expect("a GPU device");
     let in_place = platform.shapes_in_place(&gpu);
