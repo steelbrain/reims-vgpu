@@ -129,7 +129,7 @@ fn ended(word: &str) -> &str {
 mod tests {
     use super::{of, sentence};
     use crate::disks::{HostDisk, fix, user};
-    use crate::host::{Arch, Host, Os, kvm_fix};
+    use crate::host::{Arch, Host, Os, Profile, kvm_fix};
     use crate::{install, runtime};
     use std::io::{Error, ErrorKind};
 
@@ -233,8 +233,8 @@ mod tests {
                 &["sudo usermod -aG render $USER"],
             );
         }
-        let note = runtime::map_count_note(65_530, 8192).unwrap();
-        let (_, raise) = runtime::max_map_count(8192);
+        let note = runtime::map_count_note(65_530, 8192, Profile::Q35X86_64).unwrap();
+        let (_, raise) = runtime::max_map_count(8192, Profile::Q35X86_64);
         names(
             &note,
             &[&format!("sudo sysctl -w vm.max_map_count={raise}")],

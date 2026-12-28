@@ -1197,16 +1197,38 @@ pub fn min_ttl_fix(off: bool) -> String {
     }
 }
 
-/// The `vm.max_map_count` at which an NVIDIA GPU takes all of a guest of `memory_mib` without
-/// copies, and the value to suggest raising it to; scripts/install-ctl.sh keeps the same rule.
-/// docs/qemu.md, "Linux hosts: vm.max_map_count": a view of an x86-64 guest's memory mapped from
-/// its files takes a mapping per 4 KiB page, which a GPU that pins a pointer's pages (NVIDIA's)
-/// needs; past the library's budget, the limit less 16,384 kept for the rest of the process and
-/// 8,192 more, its buffers are copied instead, which works and is slower. Other GPUs take the
-/// views through udmabuf, a mapping per 4 MiB, so the limit is only a speed-up, and only there.
-pub fn max_map_count(memory_mib: u64) -> (u64, u64) {
-    let want = memory_mib * 256 + 16_384 + 8_192;
+/// The `vm.max_map_count` at which an NVIDIA GPU takes all of a `guest` of `memory_mib` without
+/// copies, and the value to suggest raising it to; scripts/install-ctl.sh keeps the same rule for
+/// an x86-64 guest.
+/// docs/qemu.md, "Linux hosts: vm.max_map_count": a view of a guest's memory mapped from its files
+/// takes a mapping per page of the guest's at most ([`mappings_a_mib`]), which a GPU that pins a
+/// pointer's pages (NVIDIA's) needs; past the library's budget, the limit less 16,384 kept for the
+/// rest of the process and 8,192 more, its buffers are copied instead, which works and is slower.
+/// Other GPUs take the views through udmabuf, a mapping per 4 MiB, so the limit is only a speed-up,
+/// and only there.
+pub fn max_map_count(memory_mib: u64, guest: Profile) -> (u64, u64) {
+    let want = memory_mib * mappings_a_mib(guest) + 16_384 + 8_192;
     (want, want.next_power_of_two().max(1 << 20))
+}
+
+/// The most mappings a view of a MiB of a `guest`'s memory takes, one a page: an x86-64 macOS's
+/// pages are 4 KiB, an arm64 macOS's 16 KiB.
+fn mappings_a_mib(guest: Profile) -> u64 {
+    match guest {
+        Profile::Q35X86_64 => 256,
+        Profile::VmappleArm64 => 64,
+    }
+}
+
+/// The guest of `vms`, each its RAM in MiB and its kind, that asks the highest `vm.max_map_count`
+/// ([`max_map_count`]); `new`, a new VM's, where there are none.
+pub fn most_mapped(
+    vms: impl IntoIterator<Item = (u64, Profile)>,
+    new: (u64, Profile),
+) -> (u64, Profile) {
+    (vms.into_iter())
+        .max_by_key(|&(memory_mib, guest)| max_map_count(memory_mib, guest))
+        .unwrap_or(new)
 }
 
 /// What keeps the library from opening `/dev/udmabuf`, which every Linux host needs: the guest's
@@ -1347,14 +1369,14 @@ pub fn host_has_nvidia() -> bool {
 
 /// What `vm.max_map_count` costs a host whose GPU is NVIDIA's, for `reims-ctl doctor`: where
 /// `/dev/udmabuf` opens (else [`udmabuf_problem`] says what to do) and the limit falls short of
-/// [`max_map_count`] for a guest of `memory_mib`, how much of it stays uncopied and the value
+/// [`max_map_count`] for a `guest` of `memory_mib`, how much of it stays uncopied and the value
 /// that keeps all of it so. A speed-up only: the guest works either way.
-pub fn map_count_note(n: u64, memory_mib: u64) -> Option<String> {
-    let (want, raise) = max_map_count(memory_mib);
+pub fn map_count_note(n: u64, memory_mib: u64, guest: Profile) -> Option<String> {
+    let (want, raise) = max_map_count(memory_mib, guest);
     if n >= want {
         return None;
     }
-    let uncopied = n.saturating_sub(16_384 + 8_192) / 256;
+    let uncopied = n.saturating_sub(16_384 + 8_192) / mappings_a_mib(guest);
     Some(format!(
         "on an NVIDIA GPU, past about {uncopied} MB of a {} GB guest's memory the GPU gets \
          copies of it, which is slower; sudo sysctl -w vm.max_map_count={raise}, and a file in \
@@ -6199,16 +6221,45 @@ mod tests {
     /// past the library's 16,384 and 8,192, as the library's own line names it
     #[test]
     fn the_suggested_max_map_count_covers_a_guest_in_4k_pages() {
-        assert_eq!(max_map_count(16 * 1024), (4_218_880, 8_388_608));
-        assert_eq!(max_map_count(4096), (1_073_152, 2_097_152));
-        assert_eq!(max_map_count(2048), (548_864, 1_048_576));
-        assert!(map_count_note(8_388_608, 16 * 1024).is_none());
-        let note = map_count_note(65_530, 16 * 1024).unwrap();
+        let x86 = Profile::Q35X86_64;
+        assert_eq!(max_map_count(16 * 1024, x86), (4_218_880, 8_388_608));
+        assert_eq!(max_map_count(4096, x86), (1_073_152, 2_097_152));
+        assert_eq!(max_map_count(2048, x86), (548_864, 1_048_576));
+        assert!(map_count_note(8_388_608, 16 * 1024, x86).is_none());
+        let note = map_count_note(65_530, 16 * 1024, x86).unwrap();
         assert!(
             note.contains("past about 159 MB of a 16 GB guest's memory"),
             "{note}"
         );
         assert!(note.contains("vm.max_map_count=8388608"), "{note}");
+    }
+
+    /// An arm64 guest's pages are 16 KiB, so it takes a quarter of the mappings an x86-64 guest of
+    /// as much RAM does, and the note names no higher limit than that
+    #[test]
+    fn the_suggested_max_map_count_covers_an_arm64_guest_in_16k_pages() {
+        let arm64 = Profile::VmappleArm64;
+        assert_eq!(max_map_count(16 * 1024, arm64), (1_073_152, 2_097_152));
+        assert_eq!(max_map_count(8 * 1024, arm64), (548_864, 1_048_576));
+        assert!(map_count_note(1_048_576, 8 * 1024, arm64).is_none());
+        let note = map_count_note(1_048_576, 16 * 1024, arm64).unwrap();
+        assert!(
+            note.contains("past about 16000 MB of a 16 GB guest's memory"),
+            "{note}"
+        );
+        assert!(note.contains("vm.max_map_count=2097152"), "{note}");
+    }
+
+    /// The limit is told for the VM that needs the most mappings, which is not always the one with
+    /// the most RAM, and for a new VM only where there are none
+    #[test]
+    fn the_guest_that_needs_the_most_mappings_sets_the_max_map_count() {
+        let (x86, arm64) = (Profile::Q35X86_64, Profile::VmappleArm64);
+        let new = (16 * 1024, x86);
+        let vms = [(16 * 1024, arm64), (8 * 1024, x86), (4096, x86)];
+        assert_eq!(most_mapped(vms, new), (8 * 1024, x86));
+        assert_eq!(most_mapped([(8 * 1024, arm64)], new), (8 * 1024, arm64));
+        assert_eq!(most_mapped([], new), new);
     }
 
     /// A start QEMU ended on a host port it could not forward, where QEMU names only the rule,

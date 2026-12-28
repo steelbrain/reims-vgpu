@@ -4564,15 +4564,12 @@ fn doctor_on(
             line(udmabuf, "/dev/udmabuf", detail);
             if let Some(n) = runtime::host_max_map_count() {
                 // A speed-up only, on NVIDIA where udmabuf opens (runtime::max_map_count): for
-                // the largest VM, or a new one.
-                let memory_mib = vms
-                    .iter()
-                    .map(|vm| vm.config.memory_mib)
-                    .max()
-                    .unwrap_or(0)
-                    .max(create::default_memory_mib());
+                // the VM that needs the most, or a new one.
+                let guests = (vms.iter()).map(|vm| (vm.config.memory_mib, vm.config.profile));
+                let new = (create::default_memory_mib(), profile);
+                let (memory_mib, guest) = runtime::most_mapped(guests, new);
                 let note = (udmabuf && runtime::host_has_nvidia())
-                    .then(|| runtime::map_count_note(n, memory_mib))
+                    .then(|| runtime::map_count_note(n, memory_mib, guest))
                     .flatten();
                 line(
                     true,
