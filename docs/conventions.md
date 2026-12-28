@@ -245,7 +245,10 @@ where core may use `unsafe` and which lints it denies.
     it waits for, and one line at its end (`OpenWait`,
     `crates/reims-vgpu-graphics/src/open_wait.rs`), each kind of wait at
     most once a minute. So the log of a VM ended by force says what it stood
-    on. New code that waits with no bound for another thread's work waits
+    on: a pipeline's or a library's create its process waits for among them.
+    An app whose command buffers stand on the GPU while others' complete is
+    said too, each context once and then counted (`context-standstills`,
+    `crates/reims-vgpu/src/graphics/standstill.rs`). New code that waits with no bound for another thread's work waits
     through it.
   - QEMU's `reims-graphics-pci` says a failure the guest can repeat with
     `error_report_once`.

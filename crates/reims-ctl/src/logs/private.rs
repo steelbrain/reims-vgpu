@@ -858,6 +858,23 @@ mod tests {
         );
     }
 
+    /// The library's lines of what stands reach a report whole.
+    #[test]
+    fn a_report_keeps_the_lines_of_what_stands() {
+        let p = Private::from_sources(Sources::default());
+        for line in [
+            "2026-01-02T03:04:05.678901Z reims-vgpu INFO reims_vgpu::graphics: a wait is open for \
+             2.0 s so far: context 20's create of compute pipeline 0x140000000011 waits for its \
+             reply: its functions are translated",
+            "2026-01-02T03:04:05.678901Z reims-vgpu INFO reims_vgpu::graphics: context 20 \
+             completed no command buffer for 2.0 s while others' completed: the oldest of its own \
+             the GPU may run is 0x140000000011 on queue 0x140000000001, committed 2.1 s ago. Its \
+             work runs long, or never ends",
+        ] {
+            assert_eq!(String::from_utf8_lossy(&p.scrub_log(line.as_bytes())), line);
+        }
+    }
+
     /// A USB device's short serial, which every device of its model may have, stays, and with it
     /// every number of the log that holds it.
     #[test]

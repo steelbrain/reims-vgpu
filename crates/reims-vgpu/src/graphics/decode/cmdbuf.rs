@@ -813,6 +813,8 @@ pub(super) struct InFlight {
     stands: Arc<Standstill>,
     /// Its number there from its commit, where it is a whole buffer's.
     stood: Option<u64>,
+    /// The context whose buffer it is a part of, where it is one committed before the last.
+    part_of: Option<u32>,
     committed: bool,
     /// Its queue's buffers committed and not completed as it was committed, for the trip
     /// ([`trip::idle`]).
@@ -833,6 +835,7 @@ impl InFlight {
             out: Arc::clone(out),
             stands: Arc::clone(stands),
             stood: None,
+            part_of: None,
             committed: false,
             depth: 0,
         }
@@ -852,6 +855,13 @@ impl InFlight {
         self
     }
 
+    /// [`Self::commits`], of a part before the last of a buffer of `context`'s: its completion is
+    /// one of the context's.
+    fn commits_part(mut self, context: u32) -> InFlight {
+        self.part_of = Some(context);
+        self.commits()
+    }
+
     /// [`Self::commits`], of the guest's buffer `buffer` itself or its last part: from now on it is
     /// one of those the GPU stands still on ([`Standstill`]).
     fn commits_whole(mut self, buffer: Committed) -> InFlight {
@@ -864,7 +874,7 @@ impl Drop for InFlight {
     fn drop(&mut self) {
         if self.committed {
             self.out.fetch_sub(1, Ordering::AcqRel);
-            self.stands.completed(self.stood);
+            self.stands.completed(self.stood, self.part_of);
         }
         self.count.fetch_sub(1, Ordering::AcqRel);
     }
@@ -3836,7 +3846,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             Arc::clone((s.parts).get_or_insert_with(|| Arc::new(Parts::on(Arc::clone(&s.rate)))));
         // The part's own place among its queue's command buffers, until its completion; the
         // buffer's goes on to its last part.
-        let place = InFlight::new(&s.in_flight, &s.out, &s.stands).commits();
+        let place = InFlight::new(&s.in_flight, &s.out, &s.stands).commits_part(s.context);
         let part = (std::mem::take(&mut s.work).part(walk), clock.now_mono());
         cb.add_completion_seen_handler(parts.part_handler(place, Some(part)));
         self.name_firsts();
@@ -4511,7 +4521,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             };
             let place = (place
                 .unwrap_or_else(|| InFlight::new(&deal.in_flight, &deal.out, &deal.stands)))
-            .commits();
+            .commits_part(s.context);
             let parts = Arc::clone(
                 (s.parts).get_or_insert_with(|| Arc::new(Parts::on(Arc::clone(&s.rate)))),
             );

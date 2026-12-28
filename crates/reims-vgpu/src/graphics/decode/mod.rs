@@ -4875,6 +4875,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 *holder = None;
             }
         }
+        self.shared.stands.closed(context);
         let mut dropped = 0;
         let mut objects = Vec::new();
         let queues = self.shared.surface_order.lock().queues_of(context);
