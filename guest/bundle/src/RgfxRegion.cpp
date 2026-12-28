@@ -104,28 +104,16 @@ void RgfxRegion::setSurfacePagesSource(SurfacePagesFn acquire, uint64_t alignmen
 	m_pagesContext = context;
 }
 
-void RgfxRegion::setSurfacePagesLookSource(SurfacePagesLookFn look)
-{
-	std::lock_guard<std::mutex> guard(m_lock);
-	m_pagesLook = look;
-}
-
 RgfxRegion::SurfaceBlock RgfxRegion::acquireSurfacePages(const void *base, uint64_t length,
                                                          uint64_t size, uint32_t surfaceId,
                                                          bool cacheable,
                                                          const RgfxSurfacePagesLayout *layout,
-                                                         PagesAnswer *answer, bool *look)
+                                                         PagesAnswer *answer)
 {
 	SurfaceBlock out = {};
 	uint64_t offset = 0, serial = 0;
 	bool fresh = false, cached = false;
-	const bool looks = *look && m_pagesLook != nullptr;
-	*look = false;
-	bool looked = false;
 	auto ask = [&] {
-		if (looks)
-			return m_pagesLook(m_pagesContext, base, length, size, surfaceId, cacheable, layout,
-			                   &offset, &serial, &fresh, &cached, &looked);
 		return m_pagesAcquire(m_pagesContext, base, length, size, surfaceId, cacheable, layout,
 		                      &offset, &serial, &fresh, &cached);
 	};
@@ -141,7 +129,6 @@ RgfxRegion::SurfaceBlock RgfxRegion::acquireSurfacePages(const void *base, uint6
 		*answer = kPagesRefused;
 		return out;
 	}
-	*look = looked;
 	out.block = {offset, m_base + offset, size, true, 0, false};
 	out.serial = serial;
 	out.fresh = fresh;

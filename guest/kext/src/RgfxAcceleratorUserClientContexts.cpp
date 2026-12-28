@@ -28,6 +28,9 @@
 
 #include "RgfxGpuTime.hpp"
 
+static_assert(static_cast<IOReturn>(kRgfxReturnListResident) == iokit_vendor_specific_err(1),
+              "the bundle's request for a list is a vendor's IOReturn, none of IOKit's");
+
 // The kext imports no ml_gpu_stat_update, the kernel's charge of a thread's GPU counter: it is no
 // KPI a third-party kext links, and a weak kernel import is none OpenCore can bind absent
 // (docs/lessons.md; it keeps the kext out of a kernel that lacks it, and one bound to 0 is rebased
@@ -329,10 +332,11 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		return waitCompletionsMethod(a);
 	case kRgfxAccelMethodSurfaceBlock: {
 		// Three inputs ask for a copy block; a fourth of 1, for one in place; a fifth and a
-		// sixth name the surface and whether it may be cached, and a struct input with them is
-		// the surface's layout, followed by the surface's resident pages the asker found in
-		// its mapping where it lists them (RgfxDeferCarry.hpp). A fifth output says whether
-		// it is.
+		// sixth name the surface and whether it may be cached, and whether the asker lists its
+		// resident pages where asked to (kRgfxSurfaceCacheableLists), and a struct input with
+		// them is the surface's layout, followed by the surface's resident pages the asker found
+		// in its mapping where it lists them (RgfxDeferCarry.hpp). A fifth output says whether
+		// it is cached.
 		const UInt32 inputs = a->scalarInputCount;
 		RgfxSurfacePagesLayout given = {};
 		RgfxSurfaceResident resident = {};
@@ -350,10 +354,11 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		bool inPlace = inputs >= 4 && in[3] != 0;
 		if (inputs >= 4 && in[3] > 1)
 			return kIOReturnBadArgument;
-		if (inputs == 6 && (in[4] > UINT32_MAX || in[5] > 1))
+		if (inputs == 6 && (in[4] > UINT32_MAX || in[5] > kRgfxSurfaceCacheableLists))
 			return kIOReturnBadArgument;
 		const uint32_t surfaceId = inputs == 6 ? static_cast<uint32_t>(in[4]) : 0;
 		const bool cacheable = inputs == 6 && in[5] != 0;
+		const bool lists = inputs == 6 && in[5] == kRgfxSurfaceCacheableLists;
 		// An ask, so no hold is made for a context releaseContext has closed: every hold of the
 		// client's goes in its dropSurfaceBlocks.
 		UInt32 ctx = 0;
@@ -362,7 +367,8 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 		IOReturn r = ask.begun ? owner->acquireSurfaceBlock(this, ctx, task, in[0], in[1], in[2],
 		                                                    inPlace, surfaceId, cacheable,
 		                                                    laidOut ? &given : nullptr,
-		                                                    listed ? &resident : nullptr, &block)
+		                                                    listed ? &resident : nullptr,
+		                                                    lists, &block)
 		                       : kIOReturnBadArgument;
 		if (r != kIOReturnSuccess)
 			return r;

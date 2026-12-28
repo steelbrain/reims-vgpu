@@ -2609,7 +2609,7 @@ IOReturn RgfxAccelerator::acquireSurfaceBlock(RgfxAcceleratorUserClient *client,
                                              task_t task, UInt64 address, UInt64 length,
                                              UInt64 size, bool inPlace, uint32_t surfaceId,
                                              bool cacheable, const RgfxSurfacePagesLayout *layout,
-                                             const RgfxSurfaceResident *resident,
+                                             const RgfxSurfaceResident *resident, bool lists,
                                              SurfaceBlock *block)
 {
 	if (!contextLock)
@@ -2688,8 +2688,13 @@ IOReturn RgfxAccelerator::acquireSurfaceBlock(RgfxAcceleratorUserClient *client,
 			        rgfxSurfaceDeferFits(table, length, deferredBudget);
 			if (defer && !counted) {
 				IOLockUnlock(contextLock);
-				fresh = rgfxSurfaceLocksFresh(asker.object, length, listed);
+				bool wantsList = false;
+				fresh = rgfxSurfaceLocksFresh(asker.object, length, listed, &wantsList);
 				counted = true;
+				// A few pages resident, and an asker that would list them: it looks, and asks
+				// again. The ask holds nothing yet.
+				if (lists && !resident && deferCarries && wantsList)
+					return kRgfxReturnListResident;
 				continue;
 			}
 			defer = defer && fresh;
@@ -2796,7 +2801,8 @@ IOReturn RgfxAccelerator::acquireSurfaceBlock(RgfxAcceleratorUserClient *client,
 			    !count && defer && rgfxSurfaceDeferFits(table, length, deferredBudget);
 			if (fits && !countedHere) {
 				IOLockUnlock(contextLock);
-				fresh = rgfxSurfaceLocksFresh(asker.object, length, listed);
+				bool wantsList = false;
+				fresh = rgfxSurfaceLocksFresh(asker.object, length, listed, &wantsList);
 				IOLockLock(contextLock);
 				countedNow = true;
 				continue;

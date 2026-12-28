@@ -589,12 +589,11 @@ bool rgfxKextSurfaceBlock(void *context, const void *plane, uint64_t length, uin
 
 // The resident pages of the surface the process maps at `base`, `length` bytes, in the task's
 // pages, which are the kernel's: true where 1 to kRgfxCarryPagesMost are, listed in `resident`
-// (RgfxDeferCarry.hpp); false where none or more are, or the query fails, which leaves `*looked`
-// false. It stops at the first page past those.
-bool rgfxResidentPagesAt(const void *base, uint64_t length, RgfxSurfaceResident *resident,
-                         bool *looked)
+// (RgfxDeferCarry.hpp); false where none or more are, or the query fails. It stops at the first
+// page past those. It goes through every page of an empty surface, about 0.2 ms for each 4 MiB, so
+// it is made only where the kext asks for the list (rgfxAskCarrying).
+bool rgfxResidentPagesAt(const void *base, uint64_t length, RgfxSurfaceResident *resident)
 {
-	*looked = false;
 	const uint64_t page = vm_page_size;
 	const uint64_t pages = (length + page - 1) / page;
 	constexpr uint64_t kBatch = 1024;
@@ -609,12 +608,9 @@ bool rgfxResidentPagesAt(const void *base, uint64_t length, RgfxSurfaceResident 
 			return false;
 		for (uint64_t i = 0; i < count; i++)
 			if ((dispositions[i] & VM_PAGE_QUERY_PAGE_PRESENT) != 0 &&
-			    !rgfxResidentAdd(*resident, (at + i) * page, page)) {
-				*looked = true;
+			    !rgfxResidentAdd(*resident, (at + i) * page, page))
 				return false;
-			}
 	}
-	*looked = true;
 	return resident->count != 0;
 }
 
@@ -622,37 +618,51 @@ bool rgfxResidentPagesAt(const void *base, uint64_t length, RgfxSurfaceResident 
 // block every process that holds the surface gets, found by the whole allocation it maps at
 // `base`, the device's GPU using those pages, and cached where the kext made it so (six inputs,
 // the surface's IOSurfaceID and whether it may be cached; a fifth output), the surface's layout
-// its struct input where given, followed by the surface's resident pages where `resident` lists
-// them. Unsupported where the device lacks the feature or refused the pages; no room where the
-// kext had none, in the region (kIOReturnNoSpace) or its tables (kIOReturnNoResources); refused
-// for any other answer, among them a kext that takes fewer inputs.
-RgfxRegion::PagesAnswer rgfxKextSurfacePagesListing(void *context, const void *base,
-                                                    uint64_t length, uint64_t size,
-                                                    uint32_t surfaceId, bool cacheable,
-                                                    const RgfxSurfacePagesLayout *layout,
-                                                    const RgfxSurfaceResident *resident,
-                                                    uint64_t *offset, uint64_t *serial,
-                                                    bool *fresh, bool *cached)
+// its struct input where given. Unsupported where the device lacks the feature or refused the
+// pages; no room where the kext had none, in the region (kIOReturnNoSpace) or its tables
+// (kIOReturnNoResources); refused for any other answer, among them a kext that takes fewer inputs.
+//
+// A cacheable ask with its layout offers to list the surface's resident pages, for a deferral that
+// carries them (RGFX_FEATURE_SURFACE_DEFERRED_CARRY): only where the kext asks for them does the
+// process look at them, and it asks again with 1 to kRgfxCarryPagesMost of them, which the kext
+// proves (rgfxAskCarrying, RgfxDeferCarry.hpp). Measured, VTDecoderXPCService writes page 0 of each
+// new decoder output before its first decode, the rest not resident; a window's new surface has
+// none resident, and its look, made at each process's first ask, was a quarter of Chess's main
+// thread's time as its window was resized at 3840 by 2160.
+RgfxRegion::PagesAnswer rgfxKextSurfacePages(void *context, const void *base, uint64_t length,
+                                             uint64_t size, uint32_t surfaceId, bool cacheable,
+                                             const RgfxSurfacePagesLayout *layout,
+                                             uint64_t *offset, uint64_t *serial, bool *fresh,
+                                             bool *cached)
 {
 	io_connect_t conn = rgfxKextConn(context);
-	uint64_t in[6] = {reinterpret_cast<uintptr_t>(base), length, size, 1, surfaceId,
-	                  cacheable ? 1u : 0u};
 	uint64_t out[5] = {};
 	uint32_t outCount = 5;
-	uint8_t given[sizeof(RgfxSurfacePagesLayout) + sizeof(RgfxSurfaceResident)] = {};
-	size_t givenSize = 0;
-	if (layout != nullptr) {
-		memcpy(given, layout, sizeof(*layout));
-		givenSize = sizeof(*layout);
-		if (resident != nullptr) {
-			memcpy(given + sizeof(*layout), resident, sizeof(*resident));
-			givenSize += sizeof(*resident);
+	auto ask = [&](bool offers, const RgfxSurfaceResident *resident) {
+		const uint64_t caches = !cacheable                    ? 0u
+		                        : offers && layout != nullptr ? kRgfxSurfaceCacheableLists
+		                                                      : kRgfxSurfaceCacheable;
+		uint64_t in[6] = {reinterpret_cast<uintptr_t>(base), length, size, 1, surfaceId, caches};
+		uint8_t given[sizeof(RgfxSurfacePagesLayout) + sizeof(RgfxSurfaceResident)] = {};
+		size_t givenSize = 0;
+		if (layout != nullptr) {
+			memcpy(given, layout, sizeof(*layout));
+			givenSize = sizeof(*layout);
+			if (resident != nullptr) {
+				memcpy(given + sizeof(*layout), resident, sizeof(*resident));
+				givenSize += sizeof(*resident);
+			}
 		}
-	}
-	kern_return_t kr =
-	    IOConnectCallMethod(conn, kRgfxAccelMethodSurfaceBlock, in, 6,
-	                        givenSize != 0 ? given : nullptr, givenSize, out, &outCount,
-	                        nullptr, nullptr);
+		outCount = 5;
+		return IOConnectCallMethod(conn, kRgfxAccelMethodSurfaceBlock, in, 6,
+		                           givenSize != 0 ? given : nullptr, givenSize, out, &outCount,
+		                           nullptr, nullptr);
+	};
+	const kern_return_t kr =
+	    rgfxAskCarrying(static_cast<kern_return_t>(kRgfxReturnListResident), ask,
+	                    [&](RgfxSurfaceResident *resident) {
+		                    return rgfxResidentPagesAt(base, length, resident);
+	                    });
 	if (kr == kIOReturnUnsupported)
 		return RgfxRegion::kPagesUnsupported;
 	if (kr == kIOReturnNoSpace || kr == kIOReturnNoResources)
@@ -669,38 +679,6 @@ RgfxRegion::PagesAnswer rgfxKextSurfacePagesListing(void *context, const void *b
 	*fresh = out[3] != 0;
 	*cached = out[4] != 0;
 	return RgfxRegion::kPagesGiven;
-}
-
-RgfxRegion::PagesAnswer rgfxKextSurfacePages(void *context, const void *base, uint64_t length,
-                                             uint64_t size, uint32_t surfaceId, bool cacheable,
-                                             const RgfxSurfacePagesLayout *layout,
-                                             uint64_t *offset, uint64_t *serial, bool *fresh,
-                                             bool *cached)
-{
-	return rgfxKextSurfacePagesListing(context, base, length, size, surfaceId, cacheable, layout,
-	                                   nullptr, offset, serial, fresh, cached);
-}
-
-// As rgfxKextSurfacePages, where a deferral may carry its surface's resident pages
-// (RGFX_FEATURE_SURFACE_DEFERRED_CARRY): a cacheable ask with its layout lists them, where 1 to
-// kRgfxCarryPagesMost are, and the kext defers the surface fresh but for them where it proves
-// them (RgfxDeferCarry.hpp). Measured, VTDecoderXPCService writes page 0 of each new decoder
-// output before its first decode, the rest not resident. `*looked`: the pages were looked at, to
-// the last or to the first past those a deferral carries.
-RgfxRegion::PagesAnswer rgfxKextSurfacePagesCarrying(void *context, const void *base,
-                                                     uint64_t length, uint64_t size,
-                                                     uint32_t surfaceId, bool cacheable,
-                                                     const RgfxSurfacePagesLayout *layout,
-                                                     uint64_t *offset, uint64_t *serial,
-                                                     bool *fresh, bool *cached, bool *looked)
-{
-	RgfxSurfaceResident resident = {};
-	*looked = false;
-	const bool listed = cacheable && layout != nullptr &&
-	                    rgfxResidentPagesAt(base, length, &resident, looked);
-	return rgfxKextSurfacePagesListing(context, base, length, size, surfaceId, cacheable, layout,
-	                                   listed ? &resident : nullptr, offset, serial, fresh,
-	                                   cached);
 }
 
 // The region's ways of a pages block's memory are the kext's (kRgfxAccelMethodPagesBlock's third
@@ -1381,10 +1359,6 @@ RGFX_LOG_UNRECOGNIZED
 	_region->setSurfaceSource(&rgfxKextSurfaceBlock, &rgfxKextSurfaceRelease, connContext);
 	_region->setSurfacePagesSource(&rgfxKextSurfacePages, _caps.linearTextureAlignment(),
 	                               connContext);
-	// Its first ask for a surface lists the surface's few resident pages where a deferral may
-	// carry them.
-	if ((_caps.features() & RGFX_FEATURE_SURFACE_DEFERRED_CARRY) != 0)
-		_region->setSurfacePagesLookSource(&rgfxKextSurfacePagesCarrying);
 	_region->setSurfaceWriteSource(&rgfxKextSurfaceWrites, &rgfxKextSurfaceRetire, connContext);
 	// A copy synced while a CPU held its surface locked for writing syncs again at the unlock,
 	// where the kext reads IOSurface's unlock seed (RgfxIOSurface.h).

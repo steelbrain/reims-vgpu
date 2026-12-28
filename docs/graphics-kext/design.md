@@ -875,14 +875,16 @@ It was built in stages, which the sections are named after:
         in Safari, macOS 26, the other pages never resident), so a test of no
         page resident named each one's 12 MiB at once, wired and filled with
         zeros (5 to 7 ms of the guest's each). Where the kext took
-        `RGFX_FEATURE_SURFACE_DEFERRED_CARRY`, the bundle's cacheable ask lists
-        after the layout the surface's resident pages it finds in its mapping
-        (`mach_vm_page_range_query`), 16 at most, until the kext has given the
-        process a block for an ask that looked for them: the look takes about
-        0.2 ms for each 4 MiB of the surface, and the kext uses it only to make
-        a block, so the process's later asks go without it (a mark on its
-        object of the surface, `guest/bundle/src/RgfxIOSurface.mm`). The kext
-        defers a surface
+        `RGFX_FEATURE_SURFACE_DEFERRED_CARRY` and counts 1 to 16 pages resident,
+        it answers a cacheable ask that offers it with a request for a list
+        (`kRgfxReturnListResident`), making no block: the bundle asks again, and
+        lists after the layout the surface's resident pages it finds in its
+        mapping (`mach_vm_page_range_query`), 16 at most. An empty surface is
+        not looked at: the look goes through every page, about 0.2 ms for each
+        4 MiB, and the kernel's count takes 10 us. **Measured** on the 780M,
+        macOS 26.7.2: with a look at each process's first ask, a Chess window
+        resized at 3840 by 2160, whose every new surface is empty, spent 23 % of
+        the app's main thread's running time in it. The kext defers a surface
         fresh but for them: under the same read, the fresh test's own verdict on
         its counts with as many pages resident as listed and none compressed or
         paged out (so where nothing is counted nothing is carried), the listed
@@ -2285,8 +2287,8 @@ only where no negotiation can carry it.
   and the why from bit 8, where the kext sets `UnchangingPages`, and
   `kRgfxPagesSoleHolder` where it sets `SoleHolderPages`).
 - Bit 32, `SURFACE_DEFERRED_CARRY`: Decided 14, *Deferred pages*. The bundle
-  lists the resident pages after the layout of its 0x109 call, and the kext
-  proves them under its read of the surface.
+  lists the resident pages after the layout of its 0x109 call where the kext
+  asks for them, and the kext proves them under its read of the surface.
 - Bit 33, `SCHEDULED_ASK`: "Scheduled", below. The bundle posts it from
   `waitUntilScheduled` on the rings it writes itself, so the kext takes the bit
   with nothing of its own to do.
@@ -5156,13 +5158,15 @@ and are granted, and posts `SURFACE_PAGES`; other asks for the surface wait
 for its answer. A refusal frees the block as a share not posted does, and the
 ask answers `kIOReturnUnsupported`, so the process copies the surface. Where
 the device has `RGFX_FEATURE_SURFACE_CACHE`, 0x109's fifth and sixth inputs
-(the surface's IOSurfaceID, and 1 where the process asks it cached) have the
+(the surface's IOSurfaceID, and 1 where the process asks it cached, or 2 where
+it also lists the surface's resident pages if the kext asks) have the
 kext mark a block it makes cached in its `SURFACE_PAGES`, and a fifth output
 answers whether the block is, whichever ask made it. A struct input with the
 six (`RgfxSurfacePagesLayout`) is the surface's layout, which the kext sends
 with a cached block's pages; the surface's resident pages may follow the layout
 (`RgfxSurfaceResident`), where the kext took `RGFX_FEATURE_SURFACE_DEFERRED_CARRY`,
-for a deferral that carries them. The kext then writes the
+for a deferral that carries them, and answered the ask before, which offered
+the list, `kRgfxReturnListResident`. The kext then writes the
 surface's CPU generation at offset 16 of the block, and asks `SURFACE_DOWNLOAD`
 (block offset) at a CPU lock that follows a GPU write, answered once the
 surface's pages hold the host's device cache (Decided 14, "The device cache").

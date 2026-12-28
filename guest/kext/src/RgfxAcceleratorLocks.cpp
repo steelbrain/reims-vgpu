@@ -1109,7 +1109,7 @@ RgfxSurfacePageCounts rgfxSurfaceLocksPageCounts(OSObject *surface)
 	return counts;
 }
 
-bool rgfxSurfaceLocksFresh(OSObject *surface, UInt64 length, uint64_t listed)
+bool rgfxSurfaceLocksFresh(OSObject *surface, UInt64 length, uint64_t listed, bool *wantsList)
 {
 	// Called out of the contexts' lock (acquireSurfaceBlock), whose holder would hold every
 	// process's block allocations and surface asks for the count, which took up to 81.8 ms
@@ -1118,9 +1118,14 @@ bool rgfxSurfaceLocksFresh(OSObject *surface, UInt64 length, uint64_t listed)
 	// walks the surface's memory through IOKit and the VM, never IOSurface.
 	const uint32_t seed = rgfxIOSurfaceLockSeed(surface);
 	IOMemoryDescriptor *md = OSDynamicCast(IOMemoryDescriptor, rgfxIOSurfaceMemory(surface));
-	return md && length <= md->getLength() &&
-	       rgfxDeferRead(true, seed, rgfxSurfaceLocksPageCounts(surface), listed) !=
-	           kRgfxDeferReadStale;
+	*wantsList = false;
+	if (!md || length > md->getLength())
+		return false;
+	const RgfxSurfacePageCounts counts = rgfxSurfaceLocksPageCounts(surface);
+	if (rgfxDeferRead(true, seed, counts, listed) != kRgfxDeferReadStale)
+		return true;
+	*wantsList = rgfxDeferWantsList(seed, counts);
+	return false;
 }
 
 namespace {

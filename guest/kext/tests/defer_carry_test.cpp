@@ -7,7 +7,8 @@
 // list's, a wire refused, a page faulted in, or runs that cannot be made, names its pages at once.
 // The runs carry each listed page at its guest address, merged where they follow in the surface
 // and in guest RAM, every other byte of the surface zeros, a kernel page of 16 KiB as four of the
-// device's.
+// device's. The bundle looks for resident pages only where the kext asks for them: never at an
+// empty surface, once at one with a few pages resident, as a video decoder's output has.
 #include "RgfxDeferCarry.hpp"
 #include "check.hpp"
 
@@ -246,10 +247,85 @@ void runs()
 	          out[1].address == RGFX_PAGE_RUN_ZEROS && out[1].length == kBigPage,
 	      "a 16 KiB page's four device pages, one run");
 }
+
+// The kext as an ask meets it, a surface with the counts and seed of `reads`: what it was asked,
+// and the bundle's looks.
+struct Kext {
+	uint32_t seed;
+	RgfxSurfacePageCounts reads;
+	uint32_t asks = 0, looks = 0;
+	uint64_t listed = 0; // the pages the last ask listed
+	bool offered = false; // whether the last ask offered a list
+
+	enum Answer { kDeferred, kNamed, kWantsList };
+
+	Answer ask(bool offers, const RgfxSurfaceResident *resident)
+	{
+		asks++;
+		offered = offers;
+		listed = resident ? rgfxResidentPages(*resident, kLength, kPage) : 0;
+		if (rgfxDeferRead(true, seed, reads, listed) != kRgfxDeferReadStale)
+			return kDeferred;
+		return offers && !resident && rgfxDeferWantsList(seed, reads) ? kWantsList : kNamed;
+	}
+
+	// The bundle's ask, its look finding the first `found` pages.
+	Answer asked(uint64_t found)
+	{
+		return rgfxAskCarrying(
+		    kWantsList,
+		    [this](bool offers, const RgfxSurfaceResident *resident) {
+			    return ask(offers, resident);
+		    },
+		    [&](RgfxSurfaceResident *resident) {
+			    looks++;
+			    for (uint64_t p = 0; p < found; p++)
+				    if (!rgfxResidentAdd(*resident, p * kPage, kPage))
+					    return false;
+			    return found != 0;
+		    });
+	}
+};
+
+void looksOnlyWhereAsked()
+{
+	const RgfxSurfacePageCounts empty = {true, 0, 0}, one = {true, 1, 0},
+	                            most = {true, kRgfxCarryPagesMost, 0},
+	                            many = {true, kRgfxCarryPagesMost + 1, 0},
+	                            swapped = {true, 1, 1}, uncounted = {false, 1, 0};
+	check(!rgfxDeferWantsList(0, empty), "no page resident: no list asked for");
+	check(rgfxDeferWantsList(0, one), "one page resident: its list asked for");
+	check(rgfxDeferWantsList(0, most), "as many as a deferral carries: asked for");
+	check(!rgfxDeferWantsList(0, many), "one more: not");
+	check(!rgfxDeferWantsList(0, swapped), "a page compressed or paged out: not");
+	check(!rgfxDeferWantsList(0, uncounted), "its pages not counted: not");
+	check(!rgfxDeferWantsList(1, one), "the seed moved: not");
+
+	Kext window = {0, empty};
+	check(window.asked(0) == Kext::kDeferred && window.asks == 1 && window.looks == 0,
+	      "an empty surface: deferred at its first ask, never looked at");
+	Kext output = {0, one};
+	check(output.asked(1) == Kext::kDeferred && output.asks == 2 && output.looks == 1 &&
+	          output.listed == 1,
+	      "a decoder's output, page 0 written: looked at once, deferred listing it");
+	Kext filled = {0, many};
+	check(filled.asked(kRgfxCarryPagesMost + 1) == Kext::kNamed && filled.asks == 1 &&
+	          filled.looks == 0,
+	      "a surface full of bytes: named at its first ask, not looked at");
+	Kext gone = {0, one};
+	check(gone.asked(0) == Kext::kNamed && gone.asks == 2 && gone.looks == 1 && gone.listed == 0 &&
+	          !gone.offered,
+	      "a look that finds none: asked again without a list, and without offering one");
+	Kext grown = {0, one};
+	check(grown.asked(kRgfxCarryPagesMost + 1) == Kext::kNamed && grown.asks == 2 &&
+	          grown.looks == 1 && grown.listed == 0,
+	      "a look that finds too many: the same");
+}
 } // namespace
 
 int main()
 {
+	looksOnlyWhereAsked();
 	lists();
 	listsTaken();
 	reads();

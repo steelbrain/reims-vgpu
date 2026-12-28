@@ -354,6 +354,9 @@ enum {
 	// resident pages the process found in its mapping, where the kext took
 	// RGFX_FEATURE_SURFACE_DEFERRED_CARRY: a new block of a surface fresh but for those is
 	// deferred carrying them, where the kext's read proves them; elsewhere the list is ignored.
+	// A sixth input of kRgfxSurfaceCacheableLists is 1 from a process that would list them: where
+	// the surface has a few resident pages and the ask listed none, the kext makes no block and
+	// answers kRgfxReturnListResident, and the process looks at its mapping and asks again.
 	kRgfxAccelMethodSurfaceBlock = 0x109,
 	// The device info the host wrote at RGFX_DEVICE_INFO_OFFSET (RgfxDeviceInfo): no input;
 	// struct out, exactly sizeof(RgfxDeviceInfo) bytes, or those and the video caps after them
@@ -443,6 +446,20 @@ enum {
 	kRgfxPagesWiredAlready = 1 << 4,
 	kRgfxPagesWhyShift = 8,
 	kRgfxPagesWhyMask = 0xf << kRgfxPagesWhyShift,
+};
+
+// kRgfxAccelMethodSurfaceBlock's sixth input past 0, which asks no cache: 1, the block may be
+// cached; kRgfxSurfaceCacheableLists, and the process lists the surface's resident pages if asked.
+enum {
+	kRgfxSurfaceCacheable = 1,
+	kRgfxSurfaceCacheableLists = 2,
+};
+
+// The kext's request for that list, in place of a block: an IOReturn of our own,
+// iokit_vendor_specific_err(1), 0xe3ff8001 (checked where IOKit's headers are,
+// RgfxAcceleratorUserClientContexts.cpp), which IOKit and the call's other answers never return.
+enum {
+	kRgfxReturnListResident = -0x1c007fff,
 };
 
 // PagesChunked's (12) chunk, 64 KiB, each at a multiple of 64 KiB of guest RAM

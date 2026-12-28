@@ -4,13 +4,19 @@
 // A surface no CPU lock has touched (its seed 0) may still have a few resident pages, written by a
 // process without a lock: measured, VTDecoderXPCService writes page 0 of each new decoder output
 // before its first decode, the output's other pages never resident before it. Deferred as a fresh
-// surface is, its cache of zeros would lose those bytes. So the bundle lists, at a process's first
-// ask for the surface, the surface's resident pages it finds in its own mapping
-// (mach_vm_page_range_query), at most kRgfxCarryPagesMost of them, and the kext proves the list
-// under its read of the surface (rgfxSurfaceLocksDefer): the surface's memory holds exactly as
-// many resident pages as listed and none compressed or paged out (rgfxSurfaceHoldsOnlyResident,
-// the fresh test's own verdict, over the kernel's counts: where they cannot be taken, nothing is
-// deferred), the listed runs wire with no fault, and its counts are the same after the wire. The
+// surface is, its cache of zeros would lose those bytes. So where the kext counts a few pages of
+// the surface resident (rgfxDeferWantsList), it answers the ask with a request for them, and the
+// bundle lists the surface's resident pages it finds in its own mapping
+// (mach_vm_page_range_query), at most kRgfxCarryPagesMost of them, and asks again
+// (rgfxAskCarrying). An empty surface, as each new one of a resized window is, is asked for once
+// and never looked at: the bundle's look goes through every page, about 0.2 ms for each 4 MiB,
+// where the kernel's count takes 10 us.
+//
+// The kext proves the list under its read of the surface (rgfxSurfaceLocksDefer): the surface's
+// memory holds exactly as many resident pages as listed and none compressed or paged out
+// (rgfxSurfaceHoldsOnlyResident, the fresh test's own verdict, over the kernel's counts: where they
+// cannot be taken, nothing is deferred), the listed runs wire with no fault, and its counts are the
+// same after the wire. The
 // deferral then names those pages, every other run of the surface's bytes RGFX_PAGE_RUN_ZEROS, and
 // the host fills its cache from them as a new cache's first fill. The kext holds them wired until
 // the block's pages are named, or its release is answered. Anything else, a list that is not
@@ -131,6 +137,31 @@ inline bool rgfxDeferCarried(bool wired, uint32_t seed, const RgfxSurfacePageCou
                              uint64_t listed)
 {
 	return wired && listed != 0 && rgfxSurfaceHoldsOnlyResident(true, seed, after, listed);
+}
+
+// Whether an ask whose process would list its surface's resident pages, and listed none, is
+// answered with the request for them: the surface's seed 0, and its pages counted, a few of them
+// resident, kRgfxCarryPagesMost at most, none compressed or paged out, so a deferral that lists
+// them may carry them. Not where none is resident, as it is then fresh without a list.
+inline bool rgfxDeferWantsList(uint32_t seed, const RgfxSurfacePageCounts &counts)
+{
+	return seed == 0 && counts.counted && counts.swapped == 0 && counts.resident != 0 &&
+	       counts.resident <= kRgfxCarryPagesMost;
+}
+
+// The bundle's ask for a surface's block in place that may be deferred: `ask(offers, resident)`
+// asks the kext, first offering to list the surface's resident pages (`offers`), with no list. Only
+// where the kext answers `wants`, its request for them, does `look(&resident)` go through the
+// surface, and the second ask lists what it found; where it found none, or too many, the second
+// ask lists nothing. That one offers no list, so its answer is the ask's.
+template <typename Answer, typename Ask, typename Look>
+Answer rgfxAskCarrying(Answer wants, Ask ask, Look look)
+{
+	const Answer first = ask(true, static_cast<const RgfxSurfaceResident *>(nullptr));
+	if (first != wants)
+		return first;
+	RgfxSurfaceResident resident = {};
+	return ask(false, look(&resident) ? &resident : nullptr);
 }
 
 // How a deferral of a surface whose ask listed resident pages ended, as the kext counts them.
