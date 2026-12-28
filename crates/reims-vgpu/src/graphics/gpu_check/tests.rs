@@ -103,12 +103,7 @@ fn a_line_tells_what_did_not_run_from_what_failed() {
 /// holds on such a host, and what the check's line ends in there. A user's line says them as any
 /// other. One that turns right fails the test below until it leaves the list, so none outlives its
 /// fault.
-const KNOWN: [(&str, [&str; 2], &str); 1] = [(
-    "compute-store-after-branches",
-    ["(10de:1e87)", "driver 620.85.02"],
-    // Both ways with mixed bits are wrong: one that turns right would stand here too.
-    "; right: colours, colours in a loop",
-)];
+const KNOWN: [(&str, [&str; 2], &str); 0] = [];
 
 /// Every check on the host's device: it is right or says why it did not run, and one altered word
 /// of any of its answers turns its line to `wrong`, naming the word: of its halves, one that is a

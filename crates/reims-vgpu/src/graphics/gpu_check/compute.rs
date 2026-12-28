@@ -178,10 +178,11 @@ fn dispatch_order(gpu: &Gpu) -> Answer {
 }
 
 /// A store of a word that one of the kernel's branches works out: one a thread, and one in each of
-/// four trips of a loop. The compiler of NVIDIA's Linux driver 620.85.02 loses the store on a Turing
-/// GPU where the branch mixes the place's bits, of 4032 words of 4096 where a thread stores one and of
-/// 3968 in the loop, and keeps it where the word is a colour (measured). A compiler may lose the one
-/// and keep the other.
+/// four trips of a loop. The compiler of NVIDIA's Linux driver 620.85.02 loses it on a Turing GPU
+/// where a path of the module reads a variable that no store of the path's came before: of 4096 words
+/// it left 4032 unwritten where a thread stores one, and 3968 in the loop, while the branch mixed the
+/// place's bits, and none where the word was a colour (measured). metal2vulkan starts each such
+/// variable at 0, in a loop's every trip. A compiler may lose the one and keep the other.
 fn store_after_branches(gpu: &Gpu) -> Answer {
     const MIXED: u32 = 3;
     const COLORS: u32 = 0;
