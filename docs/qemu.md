@@ -2238,6 +2238,13 @@ the frame for one of two seconds ago. **Measured** in a 26.7.2 guest with
 45 to 57 % of their sound, with gaps of up to 2.5 s; with the mend none of 33
 lost more than 10 %.
 
+A vCPU reads that counter without the BQL, which the main loop can hold for
+milliseconds. It takes the BQL only where a wrap's event is due and not posted
+yet (`/xhci/pci/mfindex-wrap/vcpu`, a real vCPU that reads it without pause).
+**Measured**: no gain. In a 26.7.2 guest with `usb-audio`, macOS's
+"USBFrameTimeCorrelater preemption limit exceeded", which it logs where such a
+read takes it more than 80 µs, came no less often with this than without.
+
 **A USB camera.** macOS queues an isochronous TD that crosses a page as an
 Isoch TRB with ISP and Chain, then a Normal TRB with ISP and IOC, and waits for
 the Normal TRB's event after a short packet. `qemu-xhci` posts both
