@@ -146,14 +146,18 @@ if [ -n "$job" ]; then
   fi
   args=()
   for p in "${packages[@]}"; do args+=(-p "$p"); done
-  # The build's mark, which the tests' job needs: it holds the GPU, and builds nothing.
+  # The build's mark, which the tests' job needs: it holds the GPU, and builds nothing. Nextest runs the
+  # programs that the build lists, and never asks cargo whether they are current: git's index has another
+  # time by then, for which reims-vgpu-c's build script, and the crate with it, would be built again.
   built=target/windows-tests.built
+  programs=target/windows-tests.programs.json metadata=target/windows-tests.metadata.json
   start=$(date +%s)
   case $job in
     build)
       rm -f "$built"
       bash scripts/internal/mini-base.sh seed || exit 1
-      cargo nextest run --target "$target" "${args[@]}" --no-run &&
+      cargo nextest list --target "$target" "${args[@]}" --list-type binaries-only --message-format json > "$programs" &&
+        cargo metadata --format-version 1 > "$metadata" &&
         bash scripts/internal/mini-base.sh built && git rev-parse HEAD > "$built"
       ;;
     test)
@@ -170,12 +174,12 @@ if [ -n "$job" ]; then
       for _ in $(seq 1 60); do [ -s "$mark" ] && break; sleep 1; done
       echo "== windows-tests: the screen is $(cat "$mark" 2>/dev/null || echo unknown)"
       own_temp
-      cargo nextest run --target "$target" "${args[@]}" --no-fail-fast "$@"
+      tests=(cargo nextest run --cargo-metadata "$metadata" --binaries-metadata "$programs" --no-fail-fast)
+      "${tests[@]}" "$@"
       rc=$?
       if [ $# = 0 ]; then
         echo "== windows-tests: the Vulkan tests again, on the shaders the driver kept"
-        cargo nextest run --target "$target" "${args[@]}" --no-fail-fast --no-tests=pass \
-          -E 'test(/vulkan/)' || rc=$?
+        "${tests[@]}" --no-tests=pass -E 'test(/vulkan/)' || rc=$?
       fi
       kill "$screen" 2>/dev/null
       left_none "$rc"

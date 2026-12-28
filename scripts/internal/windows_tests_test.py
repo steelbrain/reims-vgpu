@@ -18,7 +18,8 @@ TOOLS = {
     # What the script has there and a Linux or a Mac has not.
     "cygpath": 'shift; echo "$1"',
     # The tests: TESTS, run once, where cargo is to run and not only build them.
-    "cargo": 'case " $* " in *" --no-run "*) ;; *reims-restore*|*"(/vulkan/)"*) eval "$TESTS" ;; esac',
+    "cargo": '''echo "$*" >> "$CALLS"
+        case " $* " in *" --no-run "*) ;; *reims-restore*|*"(/vulkan/)"*) eval "$TESTS" ;; esac''',
     # The screen's state, into the file it is given last.
     "powershell": 'for at; do :; done; echo on > "$at"',
 }
@@ -32,6 +33,7 @@ class Left(unittest.TestCase):
             root = Path(made).resolve()
             env = {**os.environ, "PATH": f"{root}/tools:{os.environ['PATH']}", "TMPDIR": f"{root}/temp",
                    "USERPROFILE": f"{root}/user", "TESTS": tests, "POTLUCK_GPUS": "uhd", "MINIBASE_DIR": f"{root}/base",
+                   "CALLS": f"{root}/calls",
                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
             for name in ("GIT_DIR", "GIT_WORK_TREE", "POTLUCK_MIRROR_metal2vulkan"):
                 env.pop(name, None)
@@ -56,6 +58,7 @@ class Left(unittest.TestCase):
                                  env=env, capture_output=True, text=True)
             self.assertFalse((root / "temp/t").exists())
             self.assertEqual((root / "base/current").exists(), "--publish" in words, ran.stdout + ran.stderr)
+            self.calls = (root / "calls").read_text().splitlines()
             return ran.returncode, ran.stdout + ran.stderr
 
     def test_tests_that_leave_nothing_pass(self):
@@ -79,6 +82,19 @@ class Left(unittest.TestCase):
     def test_tests_that_fail_keep_their_code(self):
         code, said = self.job('touch "$TEMP/kept"; exit 7')
         self.assertEqual(code, 7, said)
+
+    def test_the_job_that_holds_the_card_has_cargo_build_nothing(self):
+        """Nextest builds what is not current, but where it is given the programs."""
+        code, said = self.job("true", "build")
+        self.assertEqual(code, 0, said)
+        listed = [call for call in self.calls if "--list-type binaries-only" in call]
+        self.assertEqual(len(listed), 1, self.calls)
+        self.assertIn("-p reims-vgpu-c ", listed[0])
+        code, said = self.job("true", "test")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(len(self.calls), 2, self.calls)
+        for call in self.calls:
+            self.assertRegex(call, "^nextest run .*--binaries-metadata ")
 
     def test_a_build_is_published_whatever_its_tests_found(self):
         for tests, ends in (("true", 0), ("exit 7", 7)):
