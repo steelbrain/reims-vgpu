@@ -1,4 +1,4 @@
-// The native test of RgfxResumed.hpp: the x86-64 kext takes the bit, a RESUMED event has RgfxGate
+// The native test of RgfxResumed.hpp: the kexts take the bit, a RESUMED event has RgfxGate
 // set the clock each time one comes, and the two kexts name the platform function the same.
 #include "RgfxResumed.hpp"
 #include "check.hpp"
@@ -36,7 +36,7 @@ std::string upTo(const std::string &text, size_t from, const char *end)
 
 int main()
 {
-	check(kRgfxResumedTaken == RGFX_FEATURE_EXT_RESUMED, "the x86-64 kext takes bit 8");
+	check(kRgfxResumedTaken == RGFX_FEATURE_EXT_RESUMED, "both kexts take bit 8");
 	check(RGFX_EVT_RESUMED == 265, "the event is 0x109");
 
 	const std::string kext = source("ReimsGraphics.cpp");

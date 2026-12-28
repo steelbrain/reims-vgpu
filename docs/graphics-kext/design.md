@@ -4796,15 +4796,7 @@ the clock its firmware keeps. The resume does the same:
 - **The second.** The machine's clock counts whole seconds, so a guest that
   reads it is up to a second behind. QEMU tells it once more as the host's next
   second begins, after a load, a stop and a wake alike.
-- **arm64 guests** are told nothing: an arm64 kernel's `clock_wakeup_calendar`
-  takes the time asleep from the counter itself (read from xnu's source), so
-  QEMU has the counter count it. Under HVF the counter follows
-  `mach_continuous_time`, which counts the host's sleep, and runs on while the
-  VM is stopped (`target/arm/hvf/hvf.c`); under KVM the host's counter runs on
-  through a sleep, and `vmapple` keeps KVM's from standing still at a stop
-  (`kvm-no-adjvtime`). The guest's uptime counts that time too. Under TCG a
-  guest's clock stays behind by both.
-- **The kext.** The x86-64 kext takes the bit. At each `RESUMED` it enters one
+- **The kext.** Both kexts take the bit. At each `RESUMED` a kext enters one
   thread call, which asks RgfxGate (`callPlatformFunction`, `rgfx-resumed`)
   with no lock of the kext's held, as reading the machine's clock may wait for
   it. RgfxGate calls the kernel's
@@ -4814,6 +4806,26 @@ the clock its firmware keeps. The resume does the same:
   RgfxGate looks it up by name through Graft at the call; the x86-64 kernels of
   macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2 define it. Where it
   is not found, the clock stays behind until the guest's time service sets it.
+- **arm64 guests.** An arm64 kernel has the function and no name for it (read
+  from the code of macOS 27.0.1's `kernel.release.vmapple`). It names the one
+  function that calls it, `IOPMrootDomain::powerChangeDone`, in which the step
+  is the call right before that of `clock_get_calendar_microtime`, also named.
+  RgfxGate looks there once, at the guest's start, and takes the place only
+  where it is the only one and the function there has the step's own signs
+  (`guest/rgfxgate/src/rgfx_wake.h`): a wrong call would panic the kernel. On
+  any doubt it logs one line, and the clock is left alone. There the function
+  takes what the VM's clock chip (`kern.monotonicclock_usecs`) has gained on
+  the time counter as time asleep, to the microsecond.
+- **Where an arm64 guest's counter stands still.** Under TCG it follows the
+  VM's virtual clock, which stands still over a suspend, a stop and the host's
+  sleep. It is not moved on by that time instead, as the guest's waits follow
+  it too: Safari ends a WebGL page whose wait for its GPU process passes 15
+  seconds by that clock (read from WebKit's source). Under HVF the counter
+  follows `mach_continuous_time`, which counts the host's sleep, and runs on
+  while the VM is stopped (`target/arm/hvf/hvf.c`); under KVM the host's
+  counter runs on through a sleep, and `vmapple` keeps KVM's from standing
+  still at a stop (`kvm-no-adjvtime`). A guest under either is told all the
+  same, and finds no time to add.
 
 ## The stop request
 

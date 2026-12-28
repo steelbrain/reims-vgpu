@@ -1,7 +1,7 @@
 // RgfxResumed: the kext's side of the device's RESUMED (RGFX_FEATURE_EXT_RESUMED, design.md, "The
 // resume").
 //
-// A guest whose VM was suspended to disk goes on where it stopped, its time counter with it, so its
+// A guest whose VM was suspended to disk, or stopped, goes on where it stopped, its time counter with it, so its
 // wall clock is behind by the time in between. macOS does not put that right by itself within
 // minutes (docs/lessons.md): its time service counts on by the same counter. So where the host says
 // the VM came back (RGFX_EVT_RESUMED), the kext has the kernel do what it does at a wake from
@@ -20,13 +20,9 @@
 
 #include <stdint.h>
 
-#ifndef RGFX_GUEST_ARM64
-#define RGFX_GUEST_ARM64 0
-#endif
-
-// The RESUMED bit the kext takes in DRIVER_FEATURES_EXT where the host offers it: the x86-64
-// kext's. The arm64e kext takes none, as an arm64 VM is not suspended.
-constexpr uint32_t kRgfxResumedTaken = RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_RESUMED;
+// The RESUMED bit the kext takes in DRIVER_FEATURES_EXT where the host offers it, on x86-64 and
+// arm64e.
+constexpr uint32_t kRgfxResumedTaken = RGFX_FEATURE_EXT_RESUMED;
 
 // The platform function the kext calls on RgfxGate's service (callPlatformFunction) at a RESUMED,
 // with no parameters: RgfxGate names it the same.

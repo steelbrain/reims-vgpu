@@ -54,7 +54,7 @@ constexpr uint32_t kRgfxHoldWaitMs = 1;
 // QUEUE_CREATE carries the count of command buffers the bundle holds it to (rgfxQueueTail,
 // RgfxFeatures.hpp); TEXTURE_CREATOR (bit 7), both kexts, with which the bundle names each
 // texture over a buffer's creator and tells the host every tiled texture's changes
-// (rgfxCreatorKextWord); RESUMED (bit 8, kRgfxResumedTaken), the x86-64 kext alone, by which the
+// (rgfxCreatorKextWord); RESUMED (bit 8, kRgfxResumedTaken), both kexts, by which the
 // host says the VM came back from a suspend (RgfxResumed.hpp); MANAGED_PLACE (bit 10), both
 // kexts, with which the host picks which Managed textures are two copies and the bundle asks it
 // which a texture is (rgfxManagedPlaceKextWord); MANAGED_OWN_COPY (bit 12), both kexts, with

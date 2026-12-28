@@ -3,6 +3,10 @@
 #include <libkern/version.h>
 #include "RgfxGate.hpp"
 #include "rgfx_gpu_stat.h"
+#if defined(__arm64e__)
+#include "rgfx_wake.h"
+#include <ptrauth.h>
+#endif
 
 namespace rgfxgate {
 void publishedClientState(char *out, size_t size)
@@ -41,7 +45,6 @@ using t_ml_gpu_stat_update = void (*)(uint64_t);
 // release store, and read with an acquire load.
 t_ml_gpu_stat_update gGpuStatUpdate = nullptr;
 
-#if defined(__x86_64__)
 // Looks `symbol`, a function no KPI exports, up by name through Graft (graft_kernel_symbol),
 // leaving the client's published state (GraftClient.<id> on the registry root, "<state>:
 // <reason>") as it was: a miss would set it to "refused", naming the symbol, though the client's
@@ -65,17 +68,56 @@ uint64_t lookUpKeepingState(const char *what, const char *symbol)
                                       : "not looked up, no client state to keep");
     return address;
 }
+
+#if defined(__arm64e__)
+// The kernel's step at a wake from sleep, signed as a C function pointer; null where the kernel
+// showed any doubt (findWakeCalendar). Written once, at the client's initialization, with a release
+// store, and read with an acquire load; never published, as gGpuStatUpdate.
+void (*gWakeCalendar)(void) = nullptr;
+
+// Finds the kernel's step at a wake, which an arm64 kernel does not name (rgfx_wake.h), once, at the
+// client's initialization, and logs what did not agree where it is not found: a suspended guest's
+// clock is then left alone.
+void findWakeCalendar()
+{
+    const auto address = [](const char *symbol) { return lookUpKeepingState("resume", symbol); };
+    const rgfx_wake_names names = {address(kRgfxWakeDone), address(kRgfxWakeReader),
+                                   address(kRgfxWakeSysctl), address(kRgfxWakeLock),
+                                   address(kRgfxWakeUnlock)};
+    const char *why = "";
+    const uint64_t step = rgfx_wake_find(
+        names, [](uint64_t at) { return *reinterpret_cast<const volatile uint32_t *>(at); }, &why);
+    if (step == 0) {
+        graft_client_log(rgfxgate::kClientID,
+                         "resume: this kernel's step at a wake was not found (%s): a suspended "
+                         "VM's clock stays behind",
+                         why);
+        return;
+    }
+    // Signed as installHooks signs the functions it looks up (RgfxGateHooks.cpp).
+    __atomic_store_n(&gWakeCalendar,
+                     reinterpret_cast<void (*)(void)>(ptrauth_sign_unauthenticated(
+                         reinterpret_cast<void *>(step), ptrauth_key_function_pointer, 0)),
+                     __ATOMIC_RELEASE);
+    graft_client_log(rgfxgate::kClientID, "resume: this kernel's step at a wake was found");
+}
 #endif
 
 // Sets the wall clock forward to the machine's clock with clock_wakeup_calendar, the kernel's own
-// step at a wake from sleep: it reads the clock the firmware keeps, which ran on while the VM was
-// suspended, moves the wall clock forward to it and never back, counts the time in between as time
-// asleep, and tells every process that asked about a change of the clock. That is its branch for a
-// machine with no kern.monotonicclock_usecs, which AppleSMCRTC alone registers, for the ACPI000E
-// clock no VM of ours has; it compares the machine's clock with the wall clock and keeps no mark of
-// a last sleep, so it holds for a guest that never slept (docs/lessons.md). Looked up at the call,
-// so a guest that is never suspended looks nothing up; x86-64 kernels from macOS 11 to 26 define
-// it. False where it is not found, and nothing is changed.
+// step at a wake from sleep: it reads the clock the firmware or the machine keeps, which ran on while
+// the VM was suspended, moves the wall clock forward to it and never back, counts the time in between
+// as time asleep, and tells every process that asked about a change of the clock. False where it is
+// not found, and nothing is changed.
+//
+// On x86-64 it takes its branch for a machine with no kern.monotonicclock_usecs, which AppleSMCRTC
+// alone registers, for the ACPI000E clock no VM of ours has; it compares the machine's clock with the
+// wall clock and keeps no mark of a last sleep, so it holds for a guest that never slept
+// (docs/lessons.md). Looked up at the call, so a guest that is never suspended looks nothing up;
+// x86-64 kernels from macOS 11 to 26 define it.
+//
+// On arm64e it reads kern.monotonicclock_usecs, the VM's clock chip, and takes what that has gained on
+// the time counter since boot, or since the step before, as time asleep, so a RESUMED where no time
+// was lost changes nothing. An arm64 kernel has no name for it: findWakeCalendar.
 bool wakeCalendar()
 {
 #if defined(__x86_64__)
@@ -83,10 +125,13 @@ bool wakeCalendar()
     if (address == 0)
         return false;
     reinterpret_cast<void (*)(void)>(address)();
-    return true;
 #else
-    return false;
+    void (*step)(void) = __atomic_load_n(&gWakeCalendar, __ATOMIC_ACQUIRE);
+    if (!step)
+        return false;
+    step();
 #endif
+    return true;
 }
 
 // Looks ml_gpu_stat_update up from Darwin 25 (macOS 26) on. ml_gpu_stat_update is no KPI a
@@ -178,7 +223,10 @@ void graft_client_initialize() {
     rgfxgate::installVmPresent();
 #endif
     // After the hooks, whose routing publishes the client's state, which a look-up that misses
-    // puts back (lookUpGpuStat), and before the installer, which publishes it on arm64e.
+    // puts back (lookUpKeepingState), and before the installer, which publishes it on arm64e.
     lookUpGpuStat();
+#if defined(__arm64e__)
+    findWakeCalendar();
+#endif
     rgfxgate::startInstaller();
 }

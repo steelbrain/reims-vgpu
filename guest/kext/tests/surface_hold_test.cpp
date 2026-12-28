@@ -53,11 +53,10 @@ int main()
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_TEXTURE_CREATOR) ==
 	          RGFX_FEATURE_EXT_TEXTURE_CREATOR,
 	      "the creator taken where offered, by both kexts");
-	// The resume (bit 8), taken where offered by the x86-64 kext alone (RgfxResumed.hpp).
+	// The resume (bit 8), taken where offered by both kexts (RgfxResumed.hpp).
 	check(RGFX_FEATURE_EXT_RESUMED == (1u << 8), "the resume is bit 8");
-	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_RESUMED) ==
-	          (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_RESUMED),
-	      "the resume taken where offered, by the x86-64 kext alone");
+	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_RESUMED) == RGFX_FEATURE_EXT_RESUMED,
+	      "the resume taken where offered, by both kexts");
 	// The host's pick of which Managed textures are two copies, asked of it (bit 10), taken where
 	// offered by both kexts (rgfxManagedPlaceKextWord).
 	check(RGFX_FEATURE_EXT_MANAGED_PLACE == (1u << 10), "the host's pick is bit 10");
@@ -78,7 +77,7 @@ int main()
 	          (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
 	           RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT |
 	           RGFX_FEATURE_EXT_TEXTURE_CREATOR |
-	           (RGFX_GUEST_ARM64 ? 0u : RGFX_FEATURE_EXT_RESUMED) |
+	           RGFX_FEATURE_EXT_RESUMED |
 	           RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY |
 	           RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES),
 	      "no unknown bit taken");

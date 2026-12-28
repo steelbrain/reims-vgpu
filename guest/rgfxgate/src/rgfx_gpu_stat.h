@@ -1,6 +1,7 @@
 // RgfxGate's look-up of a kernel function no KPI exports, ml_gpu_stat_update,
 // which charges a thread GPU time, and clock_wakeup_calendar, which sets the
-// wall clock after a suspend (RgfxGate.cpp): each is looked up by name through
+// wall clock after a suspend, or on arm64 the names that lead to it (rgfx_wake.h,
+// RgfxGate.cpp): each is looked up by name through
 // Graft's graft_kernel_symbol, whose miss sets the client's published state
 // (GraftClient.<id> on the registry root, "<state>: <reason>") to "refused",
 // naming the symbol. Neither is needed for the client's hooks, which are
