@@ -993,12 +993,21 @@ struct Mapped {
     /// What takes it at its GPU address again in a later process, for a dma-buf import made for
     /// that (the module's docs, "An address taken again"); `None` for any other.
     again: Option<ImportCapture>,
+    /// Whether `first` is the copy's own, of pages that lie nowhere one after another
+    /// ([`import_known_runs`]): its bytes are the pages' only as of the last commit that used it.
+    of_runs: bool,
 }
 
 impl HostMappings {
     /// The host address of the first byte of the dma-buf import `id`, where it is one.
     fn of(&self, id: rt::BlockId) -> Option<u64> {
         self.live.lock().get(&id).map(|mapped| mapped.first)
+    }
+
+    /// Whether the host address `at` lies in a live copy of runs ([`Mapped::of_runs`]).
+    fn in_copy_of_runs(&self, at: u64) -> bool {
+        (self.live.lock().values())
+            .any(|m| m.of_runs && at.checked_sub(m.first).is_some_and(|from| from < m.len))
     }
 
     /// The import `id` is about to be freed, its pages mapped until this returns: it is merged no
@@ -1802,6 +1811,21 @@ fn no_copy(
     let (block, offset, deallocator, known) = match pin.filter(|_| !two_copies).and_then(at) {
         Some((block, offset)) => (block, offset, Some(Arc::clone(slot)), true),
         None => {
+            // Only the address names a copy of runs, whose bytes are no pages': an import of them
+            // would be a copy of the copy, and show the GPU nothing written since. The caller makes
+            // the buffer over the pages, mapped.
+            if device
+                .known_blocks()
+                .homes
+                .in_copy_of_runs(first.addr().to_u64())
+            {
+                log::debug!(
+                    target: TARGET,
+                    "{sel}: {length} bytes of a copy of scattered pages, in no block the device \
+                     knows at the pin: not made"
+                );
+                return Err(NilCause::Other);
+            }
             if let Some(pin) = pin
                 && copy.is_none()
             {
@@ -2538,10 +2562,15 @@ fn dma_buf(
             let first = at.as_ptr().addr().to_u64().wrapping_sub(skip);
             let again = None;
             let len = block.len;
-            mapped
-                .live
-                .lock()
-                .insert(block.id, Mapped { first, len, again });
+            mapped.live.lock().insert(
+                block.id,
+                Mapped {
+                    first,
+                    len,
+                    again,
+                    of_runs: false,
+                },
+            );
             Ok((block, skip))
         }
         Err(refusal) => Err(DmaBufNo::Rt(refusal)),
@@ -2630,10 +2659,15 @@ fn dma_bufs(
             let _ = id.set(block.id);
             let first = at.as_ptr().addr().to_u64();
             let again = None;
-            mapped
-                .live
-                .lock()
-                .insert(block.id, Mapped { first, len, again });
+            mapped.live.lock().insert(
+                block.id,
+                Mapped {
+                    first,
+                    len,
+                    again,
+                    of_runs: false,
+                },
+            );
             crate::answer::count_measure(IMPORTS_DMA_BUFS);
             if first_time!() {
                 log::info!(
@@ -2693,10 +2727,15 @@ fn dma_bufs_bound(
     let _ = id.set(block.id);
     let first = at.as_ptr().addr().to_u64();
     let again = super::again::capture_of(&block);
-    mapped
-        .live
-        .lock()
-        .insert(block.id, Mapped { first, len, again });
+    mapped.live.lock().insert(
+        block.id,
+        Mapped {
+            first,
+            len,
+            again,
+            of_runs: false,
+        },
+    );
     if !several {
         let now = crate::os::OsClock::new().now_mono().as_nanos();
         mapped.merges.made(block.id, (first, len), now);
@@ -2851,7 +2890,15 @@ fn copied(
             let _ = id.set(block.id);
             let first = at.as_ptr().addr().to_u64();
             let again = None;
-            (homes.live.lock()).insert(block.id, Mapped { first, len, again });
+            (homes.live.lock()).insert(
+                block.id,
+                Mapped {
+                    first,
+                    len,
+                    again,
+                    of_runs: false,
+                },
+            );
             super::diag::copy_made(block.id);
             counted!(
                 info, IMPORTS_COPIED, target: TARGET,
@@ -2970,6 +3017,7 @@ fn try_copy_runs(
                     first,
                     len: length,
                     again: None,
+                    of_runs: true,
                 },
             );
             super::diag::copy_made(block.id);
@@ -10764,9 +10812,17 @@ mod tests {
             "GPU write dropped on subsequent read"
         );
 
+        // Once the device knows the block no more, no buffer is made over the copy's own bytes,
+        // which would be a copy of the copy, pinned or not. The buffer over it keeps the copy.
+        drop(device.known_blocks().forget(block.id));
+        for pin in [Some(Pin { at, block: None }), None] {
+            // SAFETY: the copy's bytes, mapped while `pinned` lives.
+            let range = unsafe { HostRange::new(copy_ptr, total) };
+            let made = over_host_memory(&device, "test", range, total, READ_ONLY, None, pin, None);
+            assert!(matches!(made, Err(NilCause::Other)), "a copy of the copy");
+        }
         drop(pinned);
         drop(out);
-        drop(device.known_blocks().forget(block.id));
         drop(block);
     }
 }

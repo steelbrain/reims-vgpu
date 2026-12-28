@@ -551,12 +551,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         let zero_from = read_at::<RgfxManagedBufferZero>(message, RGFX_MANAGED_BUFFER_ZERO_OFFSET)
             .map(|zero| zero.zero_from)
             .filter(|&from| from < m.length);
-        let (Some(ObjHandle::Buffer(cpu)), Some(bytes)) = (
-            self.named(m.cpu_buffer_obj_id),
-            self.bytes_of(m.cpu_buffer_obj_id),
-        ) else {
+        let Some(ObjHandle::Buffer(cpu)) = self.named(m.cpu_buffer_obj_id) else {
             return Err(DecodeError::BadReference.into());
         };
+        let bytes = self.copy_bytes("MANAGED_BUFFER_CREATE", m.cpu_buffer_obj_id)?;
         if m.length > bytes.length {
             return Err(DecodeError::BadReference.into());
         }
@@ -773,6 +771,20 @@ impl<P: Platform> GraphicsDecoder<P> {
         bytes
     }
 
+    /// Where the CPU copy `cpu_buffer`, a buffer, has its bytes for the `Managed` object `name`
+    /// makes: refused for one over read-only pages with no address of their own, as one over any
+    /// is ([`Self::copy_admitted`]); a bad reference for a buffer that is not over the guest's
+    /// memory.
+    fn copy_bytes(&self, name: &str, cpu_buffer: u64) -> Result<GuestBytes, DecodeError> {
+        match self.bytes_of(cpu_buffer) {
+            Some(bytes) => Ok(bytes),
+            None if !self.copy_admitted(name, self.span_of(cpu_buffer)) => {
+                Err(DecodeError::Refused)
+            }
+            None => Err(DecodeError::BadReference),
+        }
+    }
+
     /// Whether a `Managed` object `name` makes may take the CPU copy that lies over `span` (its
     /// buffer's block): not where that is a block of pages its process maps read-only, whose
     /// copies (a synchronize, a texture's writes over its CPU copy) would write them
@@ -848,12 +860,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             return Err(DecodeError::Refused.into());
         }
         let layout = LinearLayout::of(&m).ok_or(DecodeError::Malformed)?;
-        let (Some(ObjHandle::Buffer(cpu)), Some(bytes)) = (
-            self.named(m.cpu_buffer_obj_id),
-            self.bytes_of(m.cpu_buffer_obj_id),
-        ) else {
+        let Some(ObjHandle::Buffer(cpu)) = self.named(m.cpu_buffer_obj_id) else {
             return Err(DecodeError::BadReference.into());
         };
+        let bytes = self.copy_bytes("MANAGED_TEXTURE_CREATE", m.cpu_buffer_obj_id)?;
         if layout.size() > bytes.length {
             return Err(DecodeError::BadReference.into());
         }
