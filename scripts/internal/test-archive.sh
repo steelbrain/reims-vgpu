@@ -21,7 +21,7 @@
 # The archive goes from the build to the runs over network storage every Linux node mounts at the
 # same path (DIR/test-archives below), in a directory of the run's own, where it stays only until
 # each card's job has copied it into its workspace: the last to do so removes the directory. A job
-# that never gets there leaves it, and the next build removes any older than two days. Each half
+# that never gets there leaves it, and the next build removes any older than six hours. Each half
 # first checks that a network share is mounted there, and stops with the node's name where none is,
 # so that no archive lands on a node's own disk.
 #
@@ -105,7 +105,7 @@ if [ "${1:-}" = --job ]; then
     build)
       need_share
       # Directories of runs that ended before every card took its copy.
-      find "$root" -mindepth 1 -maxdepth 1 -type d -mmin +2880 -exec rm -r {} + 2> /dev/null
+      find "$root" -mindepth 1 -maxdepth 1 -type d -mmin +360 -exec rm -r {} + 2> /dev/null
       SECONDS=0
       cargo nextest archive --workspace --archive-file "$file" || die "the build failed"
       built=$SECONDS
