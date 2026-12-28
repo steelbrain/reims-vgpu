@@ -6244,9 +6244,6 @@ esac
         let ours = std::fs::File::open(vm.dir.join(VMAPPLE_DISK)).unwrap();
         assert_eq!(theirs.len(), ours.metadata().unwrap().len());
         let ranges = theirs.ranges().unwrap();
-        let held: u64 = ranges.iter().map(|(a, b)| b - a).sum();
-        let data = copy::data_bytes(&vm.dir.join(VMAPPLE_DISK)).unwrap();
-        assert!(data <= held, "{data} bytes of data for {held}");
         crate::import::testkit::has_holes(&vm.dir.join(VMAPPLE_DISK));
         for (from, to) in ranges {
             let (mut a, mut b) = (vec![0; (to - from) as usize], vec![1; (to - from) as usize]);

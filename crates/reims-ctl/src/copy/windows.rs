@@ -14,13 +14,19 @@ pub(crate) fn data_ranges(_f: &File, len: u64) -> Vec<(u64, u64)> {
     if len == 0 { Vec::new() } else { vec![(0, len)] }
 }
 
-/// The bytes the sparse file `p` takes on its volume, its holes left out; None where it isn't
-/// sparse, and a copy may write all of it.
+/// The bytes the sparse file `p` takes on its volume, its holes left out; None where a copy may
+/// write all of it: where it isn't sparse, and where what was just written to it can't be put on
+/// the drive first. NTFS counts nothing for that until it is there, and such a file would seem
+/// empty. That takes a handle that may write the file, and writes nothing to it.
 pub(super) fn held(p: &Path) -> std::io::Result<Option<u64>> {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SPARSE_FILE;
     let m = std::fs::metadata(p)?;
     if m.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE == 0 {
+        return Ok(None);
+    }
+    let out = OpenOptions::new().write(true).open(p);
+    if out.and_then(|f| f.sync_all()).is_err() {
         return Ok(None);
     }
     crate::os::bytes_on_disk(p).map(Some)

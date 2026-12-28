@@ -641,6 +641,12 @@ mod tests {
         let d = dir(&std::env::temp_dir(), "image");
         let bytes = sparse_file(&d.join("src"), 4 << 20);
         let need = data_bytes(&d.join("src")).unwrap();
+        assert!(
+            need >= 300_000,
+            "{need} bytes, without what was just written"
+        );
+        // APFS fills holes as small as these.
+        #[cfg(not(target_os = "macos"))]
         assert!(need < bytes.len() as u64, "{need} bytes, with its holes");
         // One whose holes were filled may be written whole.
         #[cfg(windows)]
@@ -799,9 +805,11 @@ mod tests {
                         )),
                         "{said}"
                     );
+                    // What it reads: on Windows all of it (windows::data_ranges).
+                    let read = if cfg!(windows) { size(4 << 20) } else { total };
                     assert_eq!(
                         seen.last().unwrap(),
-                        &format!("copying src in full ({a} makes no reflinks): 100% of {total}")
+                        &format!("copying src in full ({a} makes no reflinks): 100% of {read}")
                     );
                 }
                 std::fs::remove_file(&dst).unwrap();
