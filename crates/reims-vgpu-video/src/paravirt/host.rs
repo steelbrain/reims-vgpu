@@ -706,6 +706,7 @@ mod tests {
     #[test]
     fn a_decoder_list_reads_the_driver_s_libraries_ahead() {
         use crate::core::runtime::StdRuntime;
+        use crate::library_pages::testkit::DriverLibrary;
 
         /// A backend that makes no decoder.
         struct NoDecoder;
@@ -717,14 +718,14 @@ mod tests {
                 Err(status::COULD_NOT_FIND_VIDEO_DECODER)
             }
         }
-        let library = crate::library_pages::testkit::DriverLibrary::loaded();
-        crate::library_pages::remember_used();
-        library.take_back();
-        let host = Host::with_backend(decoders(), Arc::new(NoDecoder), StdRuntime::shared());
-        let mut decs = request(b"decs");
-        decs.u32(names::VERSION, 6);
-        one_reply(&host.deliver(&decs.finish()), b"decs");
-        assert!(library.comes_in());
+        assert!(DriverLibrary::is_read_in(|library| {
+            crate::library_pages::remember_used();
+            library.take_back();
+            let host = Host::with_backend(decoders(), Arc::new(NoDecoder), StdRuntime::shared());
+            let mut decs = request(b"decs");
+            decs.u32(names::VERSION, 6);
+            one_reply(&host.deliver(&decs.finish()), b"decs");
+        }));
     }
 
     /// `decs` lists each decoder, its profiles and its level, as the module doc of `lists` says.
