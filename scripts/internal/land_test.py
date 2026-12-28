@@ -678,6 +678,23 @@ class Place(Origin):
         self.assertEqual(self.place([99, 99, 0], [(0, 60, 5, False), (2, 1, 4, True)]), ("n2", True))
 
 
+class WithTheSuite(unittest.TestCase):
+    """The video crate's tests on hardware run in the jobs of tests-gpus, on the card of their vendor."""
+
+    def test_the_video_legs_go_with_the_suite_that_builds_for_them(self):
+        both = ["lints", "tests-gpus", "video-amd", "video-nvidia", "conformance"]
+        self.assertEqual(land.with_the_suite(both), ["video-amd", "video-nvidia"])
+        self.assertEqual(land.with_the_suite(["video-amd"]), [], "alone, it builds for itself")
+        with mock.patch.object(land, "git",
+                               lambda *_, **__: types.SimpleNamespace(stdout="node=a gpu=1002:1900")), \
+                mock.patch.object(land, "place", lambda *_: (["node=a"], True)):
+            line, _ = land.archive_line(land.LEGS["tests-gpus"], None, folded=["video-amd", "video-nvidia"])
+        given = [line[n + 1].partition("=") for n, word in enumerate(line) if word == "--ignored"]
+        self.assertEqual([vendor for vendor, _, _ in given], ["1002", "10de"])
+        self.assertIn("test(/^vaapi::/)", given[0][2])
+        self.assertIn("test(/^nvidia::/)", given[1][2])
+
+
 class Here(unittest.TestCase):
     """A leg whose script runs beside land.py and sends its jobs itself."""
 

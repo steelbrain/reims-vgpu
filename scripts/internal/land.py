@@ -288,11 +288,16 @@ class Plan:
 
     def show(self, repo):
         print(f"{len(self.paths)} changed paths")
+        folded = with_the_suite(self.legs)
         for name in self.legs:
             leg = LEGS[name]
+            if name in folded:
+                print(f"\n{name} (with tests-gpus, on its card)")
+                continue
             if isinstance(leg, Archive):
+                suite = {"repeat": self.repeat, "folded": folded} if name == "tests-gpus" else {}
                 print(f"\n{name} (after the cheap ones; one build, then {', '.join(leg.kinds)})\n  "
-                      + shlex.join(archive_line(leg, repo, repeat=self.repeat if name == "tests-gpus" else None)[0]))
+                      + shlex.join(archive_line(leg, repo, **suite)[0]))
                 continue
             print(f"\n{name} ({'cheap, first' if leg.cheap else 'after the cheap ones'}; {leg.kind})")
             for step in leg.steps:
@@ -634,9 +639,18 @@ def runtime(main, tip):
     return [f"{beside}@{rev}"] if here else []
 
 
-def archive_line(leg, repo, cards=(), repeat=None):
+VENDORS = {"amd": "1002", "nvidia": "10de", "intel": "8086"}
+
+
+def with_the_suite(legs):
+    """The legs of ignored tests among LEGS that tests-gpus runs in its own jobs, after the suite of their card: the
+    archive has their tests, so they need no build and no unpacking of their own."""
+    return [name for name in legs if name in ("video-amd", "video-nvidia")] if "tests-gpus" in legs else []
+
+
+def archive_line(leg, repo, cards=(), repeat=None, folded=()):
     """(the call of test-archive.sh for LEG, the kinds that no machine is named for). It is given every machine
-    of a kind, but where CARDS (--card) names one, that with room now first."""
+    of a kind, but where CARDS (--card) names one, that with room now first. The legs FOLDED run with it."""
     def machines(kind, ram, form):
         choices = [v.split() for v in git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).stdout.splitlines()]
         first = place(kind, ram, repo)[0]
@@ -652,6 +666,9 @@ def archive_line(leg, repo, cards=(), repeat=None):
         else:
             missing.append(kind)
     line += ["--repeat", repeat] if repeat else []
+    for other in (LEGS[name] for name in folded):
+        for kind in other.kinds:
+            line += ["--ignored", f"{VENDORS[kind]}={other.arguments[-1]}"]
     return line + (["--", *leg.arguments] if leg.arguments else []), missing
 
 
@@ -685,7 +702,7 @@ class Landing:
         self.stopping = threading.Event()
         self.lock = threading.Lock()
         self.live = set()
-        self.repeat = None
+        self.repeat, self.folded = None, []
         self.ctl_green = False  # reims-ctl's tests, and nothing that asks for them came in since
 
     def head(self):
@@ -845,7 +862,8 @@ class Landing:
 
     def archive(self, name, leg):
         """(exit code, log) of one of test-archive.sh's legs."""
-        line, missing = archive_line(leg, self.repo, self.options.card, self.repeat if name == "tests-gpus" else None)
+        suite = {"repeat": self.repeat, "folded": self.folded} if name == "tests-gpus" else {}
+        line, missing = archive_line(leg, self.repo, self.options.card, **suite)
         for kind in missing:
             say(f"{name}: NOT RUN on {kind}: git's configuration names no machine for it (land.{kind})")
         logs = self.out / f"{self.head()[:12]}-{name}"
@@ -860,7 +878,7 @@ class Landing:
     def cards_alone(self, name, leg, log):
         """Whether every card that LOG says is red had a few failures alone, and those pass when run once more by
         themselves, in the workspace that has the archive."""
-        ignored = " --run-ignored all" if "--run-ignored" in leg.arguments else ""
+        ignored = " --run-ignored all" if "--run-ignored" in leg.arguments or self.folded else ""
         cards = re.findall(r"^FAIL (\S+?)/(\S+) \(exit \d+\).*, log (\S+)$", log.read_text(errors="replace"), re.M)
         passed = []
         for gpu, node, at in cards:
@@ -918,7 +936,8 @@ class Landing:
             named = {c.partition("=")[0] for c in self.options.card}
             kinds = [k for k in leg.kinds if k in named
                      or git("config", "--get-all", f"land.{k}", cwd=self.repo, check=False).stdout.strip()]
-            runs = [*kinds, *self.options.card, *leg.arguments, name == "tests-gpus" and self.repeat or ""]
+            runs = [*kinds, *self.options.card, *leg.arguments]
+            runs += [self.repeat or "", *self.folded] if name == "tests-gpus" else [""]
         else:
             runs = [step.body.replace("$LAND_BASE", self.base) for step in leg.steps] + driver(self.repo)
         what = json.dumps([git("rev-parse", "HEAD^{tree}", cwd=self.tree), name, *runs])
@@ -976,6 +995,8 @@ class Landing:
         """Whether the legs of PLAN (those in ONLY alone, where given) are green."""
         self.repeat = plan.repeat
         legs = [name for name in plan.legs if only is None or name in only]
+        self.folded = with_the_suite(legs)
+        legs = [name for name in legs if name not in self.folded]
         self.boots = {}
         if only is None or "boot" in only:
             self.boots = {f"boot-{n}": command for n, command in enumerate(self.options.boot, 1)}
@@ -987,7 +1008,8 @@ class Landing:
                 rest.append("ctl-tests")
             if not names:
                 continue
-            say(f"{stage}: {', '.join(names)}")
+            say(f"{stage}: {', '.join(names)}"
+                + (f" (with {', '.join(self.folded)})" if self.folded and "tests-gpus" in names else ""))
             green = True
             with ThreadPoolExecutor(len(names)) as pool:
                 for done in [pool.submit(self.finish, name, stage == "legs") for name in names]:

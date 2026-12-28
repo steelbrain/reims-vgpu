@@ -4,7 +4,7 @@
 # unpacks it and runs the tests on that card, compiling nothing:
 #
 #   scripts/internal/test-archive.sh --build-on NODE[,NODE...] CARD[/NODE][,CARD[/NODE]...]...
-#     [--repeat FILTER] [-- NEXTEST-ARGS...]
+#     [--repeat FILTER] [--ignored VENDOR=FILTER]... [-- NEXTEST-ARGS...]
 #
 # CARD is what `potluck dispatch --gpu` takes, best a vendor:device, and /NODE the machine it must
 # be in, where several have one. With several joined by commas, the first to have room does the
@@ -12,7 +12,8 @@
 # job wants to itself is not asked where another is named. NEXTEST-ARGS go to `cargo nextest run`
 # in each card's job (`-E 'package(reims-vgpu-vulkan)'`, `--run-ignored only`). The tests of nextest's
 # FILTER run up to 20 times more, two minutes at most, on one card whose tests passed, an NVIDIA one where
-# there is one: what fails in some runs alone passes a suite that runs once. It runs from a clean
+# there is one: what fails in some runs alone passes a suite that runs once. The ignored tests of FILTER
+# run after the tests on each card of VENDOR (10de), in the same job. It runs from a clean
 # checkout, at its HEAD, prints each card's result and fails where the build or a card's tests did.
 # A test that lacks what it needs on a card says `skipped: ` and why, and passes: the result has how
 # many did, and the reasons. One whose process died by a signal is named with it, and with the kernel's
@@ -38,7 +39,7 @@
 # for a run again of what failed; the script prints the command.
 #
 # In a job it runs as `test-archive.sh --job build DIR` or `--job run DIR CARD/CARDS [--repeat FILTER]
-# [NEXTEST-ARGS...]`,
+# [--ignored FILTER] [NEXTEST-ARGS...]`,
 # the job for the CARDth of CARDS, each of which copies the archive.
 set -uo pipefail
 
@@ -114,9 +115,10 @@ if [ "${1:-}" = --job ]; then
       say "built $head in $built s, $(($(wc -c < "$file") / 1048576)) MiB, copied in $((SECONDS - built)) s"
       ;;
     run)
-      card=${1:?--job run DIR CARD/CARDS} repeat=
+      card=${1:?--job run DIR CARD/CARDS} repeat= ignored=
       shift
       [ "${1:-}" != --repeat ] || { repeat=${2:?--repeat FILTER}; shift 2; }
+      [ "${1:-}" != --ignored ] || { ignored=${2:?--ignored FILTER}; shift 2; }
       SECONDS=0
       if [ ! -f "$file" ]; then # a run again in the same workspace has it
         need_share
@@ -162,6 +164,12 @@ if [ "${1:-}" = --job ]; then
         --target-dir-remap target/tests/target --workspace-remap . --profile "$profile" --no-fail-fast)
       "${tests[@]}" --success-output immediate "$@" 2>&1 | said_skipped
       rc=${PIPESTATUS[0]}
+      if [ -n "$ignored" ]; then # whatever the others gave: a red of each is worth knowing at once
+        say "the ignored tests: $ignored"
+        "${tests[@]}" --success-output immediate --run-ignored only -E "$ignored" 2>&1 | said_skipped
+        was=${PIPESTATUS[0]}
+        [ $rc != 0 ] || rc=$was
+      fi
       if [ $rc = 0 ] && [ -n "$repeat" ]; then
         # Not nextest's --stress-count, whose exit code is the last round's (docs/lessons.md).
         # No round starts that would end past two minutes, by the time the last one took.
@@ -188,15 +196,16 @@ fi
 # ---------------------------------------------------------------------------------------------
 # Where it was started.
 usage() {
-  echo "usage: scripts/internal/test-archive.sh --build-on NODE[,NODE...] CARD[/NODE][,CARD[/NODE]...]... [--repeat FILTER] [-- NEXTEST-ARGS...]" >&2
+  echo "usage: scripts/internal/test-archive.sh --build-on NODE[,NODE...] CARD[/NODE][,CARD[/NODE]...]... [--repeat FILTER] [--ignored VENDOR=FILTER]... [-- NEXTEST-ARGS...]" >&2
   exit 2
 }
 build_on= repeat=
-cards=()
+cards=() ignored=()
 while [ $# -gt 0 ]; do
   case $1 in
     --build-on) build_on=${2:-}; shift; shift || usage ;;
     --repeat) repeat=${2:-}; shift; shift || usage ;;
+    --ignored) case ${2:-} in ?*=?*) ignored+=("$2") ;; *) usage ;; esac; shift 2 ;;
     --) shift; break ;;
     -*) usage ;;
     *) cards+=("$1"); shift ;;
@@ -302,6 +311,9 @@ for card in "${cards[@]}"; do
   name=$number-${card//[^A-Za-z0-9]/-}
   more=
   [ -z "$repeat" ] || [ $number != $repeats ] || more=$(printf ' %q' --repeat "$repeat")
+  for tests in ${ignored[@]+"${ignored[@]}"}; do
+    case $card in "${tests%%=*}":*) more+=$(printf ' %q' --ignored "${tests#*=}") ;; esac
+  done
   (
     job "$name" "$card" --timeout 30m --ram "${TEST_RAM:-6}" --cpu 16 --hold 1h -- \
       bash -lc "exec $script --job run '$dir' $number/${#cards[@]}$more$args"
@@ -316,9 +328,9 @@ for card in "${cards[@]}"; do
   name=$number-${card//[^A-Za-z0-9]/-}
   rc=$(cat "$out/$name.rc")
   card=$(cat "$out/$name.place" 2> /dev/null || echo "$card")
-  summary=$(grep -a 'Summary \[' "$out/$name.log" 2> /dev/null | tail -1 | sed 's/^ *//')
+  summary=$(grep -a 'Summary \[' "$out/$name.log" 2> /dev/null | sed 's/^ *//' | paste -sd ';' - | sed 's/;/; ignored ones: /')
   workspace=$(sed -n 's/^test-archive: run .*, workspace //p' "$out/$name.log" 2> /dev/null | head -1)
-  skipped=$(sed -n 's/^test-archive: \([0-9]*\) of the tests that passed skipped themselves$/\1/p' "$out/$name.log" 2> /dev/null)
+  skipped=$(sed -n 's/^test-archive: \([0-9]*\) of the tests that passed skipped themselves$/\1/p' "$out/$name.log" 2> /dev/null | paste -sd + -)
   [ -z "$skipped" ] || summary="$summary, of them $skipped skipped themselves"
   if [ "$rc" = 0 ]; then
     echo "PASS $card: $summary"
