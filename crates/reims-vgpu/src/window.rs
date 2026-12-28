@@ -118,6 +118,12 @@ impl PointerMotion for GuestMouse {
         self.link.get().is_some_and(PointerLink::settled)
     }
 
+    fn end(&self) {
+        if let Some(link) = self.link.get() {
+            link.end_motion();
+        }
+    }
+
     fn unanswered_for(&self) -> u64 {
         self.link.get().map_or(0, PointerLink::unanswered_for)
     }

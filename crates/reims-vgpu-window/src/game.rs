@@ -25,8 +25,8 @@
 //! ([`TYPED_SETTLE_NS`]). The window knows the keys, so a hide that began as the person typed
 //! ([`Game::typed`]) settles for longer, and in time the pointer moved alone. One that takes nothing for [`UNANSWERED_NS`] while the pointer
 //! drives its mouse has the pointer let go ([`Game::moved`]): its picture stands, and the pointer
-//! is the person's to do something else with. The hide goes on as a game's: once the guest answers
-//! again, the pointer drives its mouse again at the moves after, as at a hide's start.
+//! is the person's to do something else with. The rest of that hide is the tablet's, as after the
+//! release chord: a hide typing began ends as the guest goes on.
 //! Once the guest shows its cursor again ([`Game::shown`]), the pointer is the window's again, the
 //! host's pointer let go over the guest's cursor where it shows on the window's display, else
 //! where it was held; the release chord, the keyboard lost and the window's end let it go where it
@@ -242,7 +242,8 @@ pub struct Game {
     /// The person's last stretch of typing ([`Self::typed`]).
     typing: Option<Typing>,
     /// How long the guest had hidden its cursor when the person pressed the release chord while
-    /// the pointer drove the guest's mouse ([`Self::released`]): the rest of that hide is the
+    /// the pointer drove the guest's mouse ([`Self::released`]), or when the guest had taken
+    /// nothing for [`UNANSWERED_NS`] of it ([`Self::moved`]): the rest of that hide is the
     /// tablet's. `None` once the guest shows its cursor, or its hide reads shorter than it did then
     /// (a later hide). [`Self::end`] leaves it: every show and hide of the guest's reaches [`Self::shown`] (the
     /// window asks at each), so it never outlives its hide.
@@ -282,9 +283,9 @@ impl Game {
     /// (the caller's to check): the guest has hidden its cursor on every display and kept it
     /// hidden for [`SETTLE_NS`] past the hide's first move, in which it answered for as long
     /// ([`PointerMotion::settled`]), or for [`TYPED_SETTLE_NS`] of moving where the hide began as
-    /// the person typed, the person did not press the release
-    /// chord on this hide while the pointer drove the guest's mouse, and the OS did not refuse the
-    /// lock since [`Self::end`] last ran. Where it does, the host's pointer is held there
+    /// the person typed; while the pointer drove the guest's mouse in this hide, the person did not
+    /// press the release chord, nor did the guest stand still; and the OS did not refuse the lock
+    /// since [`Self::end`] last ran. Where it does, the host's pointer is held there
     /// ([`Hold::Raw`]). Where it does not, the move is the window's, as while the guest shows its
     /// cursor: the hide's first move goes to the tablet, and a cursor hidden until the mouse
     /// moves shows at it.
@@ -368,6 +369,7 @@ impl Game {
                 UNANSWERED_NS / 1_000_000_000
             );
             let held = self.held.take()?;
+            self.released_hide = motion.hidden_for();
             return Some(Hold::Unlock(held.end("the guest stands still")));
         }
         self.shown(motion, cursor)
@@ -502,6 +504,8 @@ pub(crate) mod tests {
         pub(crate) ended: AtomicU32,
         pub(crate) stands: AtomicBool,
         pub(crate) unanswered: AtomicU64,
+        /// How often the motion was ended.
+        pub(crate) motion_ended: AtomicU32,
         /// The settle asked for: its length, and how long the cursor was hidden then.
         settle: Mutex<Option<(u64, u64)>>,
     }
@@ -510,11 +514,21 @@ pub(crate) mod tests {
         fn settle(&self, ns: u64) {
             *self.settle.lock() = (*self.hidden.lock()).map(|hidden| (ns, hidden));
         }
+        /// A look that finds the guest standing still starts the count again, as the device counts
+        /// next to nothing of the time a guest did not answer in.
         fn settled(&self) -> bool {
             let hidden = *self.hidden.lock();
-            let settle = *self.settle.lock();
-            !self.stands.load(Ordering::Relaxed)
-                && (hidden.zip(settle)).is_some_and(|(now, (ns, then))| now >= then + ns)
+            let mut settle = self.settle.lock();
+            let (Some(now), Some((ns, since))) = (hidden, settle.as_mut()) else {
+                return false;
+            };
+            if self.stands.load(Ordering::Relaxed) {
+                *since = now;
+            }
+            now >= *since + *ns
+        }
+        fn end(&self) {
+            self.motion_ended.fetch_add(1, Ordering::Relaxed);
         }
         fn unanswered_for(&self) -> u64 {
             self.unanswered.load(Ordering::Relaxed)
@@ -664,13 +678,15 @@ pub(crate) mod tests {
         mouse.hide_for(10 * SETTLE_NS);
         assert_eq!(game.begin(&mouse, at), None, "standing");
         mouse.stands.store(false, Ordering::Relaxed);
+        assert_eq!(game.begin(&mouse, at), None, "it has only just gone on");
+        mouse.hide_for(11 * SETTLE_NS);
         assert_eq!(game.begin(&mouse, at), Some(Hold::Raw));
         assert_eq!(mouse.take(), vec![]);
     }
 
     /// A guest that takes nothing for [`UNANSWERED_NS`] while the pointer drives its mouse has the
-    /// pointer let go where it was held, not at a shorter hitch; the same hide drives the mouse
-    /// again once the guest answers, after a first move of the tablet's and the settle
+    /// pointer let go where it was held, not at a shorter hitch; the rest of that hide is the
+    /// tablet's, the guest answering again or not, and the next one drives the mouse again
     #[test]
     fn a_guest_that_stops_answering_has_the_pointer_let_go() {
         let mouse = Mouse::default();
@@ -696,7 +712,13 @@ pub(crate) mod tests {
         assert_eq!(game.begin(&mouse, (5.0, 5.0)), None, "standing");
         mouse.stands.store(false, Ordering::Relaxed);
         mouse.unanswered.store(0, Ordering::Relaxed);
-        assert_eq!(game.begin(&mouse, (5.0, 5.0)), Some(Hold::Raw));
+        mouse.hide_for(400 * SETTLE_NS);
+        assert_eq!(game.begin(&mouse, (5.0, 5.0)), None, "answering");
+        mouse.hide_for(500 * SETTLE_NS);
+        assert_eq!(game.begin(&mouse, (5.0, 5.0)), None, "long answering");
+        mouse.show();
+        assert_eq!(game.shown(&mouse, None), None);
+        assert_eq!(begun(&mut game, &mouse, (5.0, 5.0)), Some(Hold::Raw));
         assert_eq!(game.moved(&mouse, (1.0, 0.0), None), None);
     }
 

@@ -642,6 +642,60 @@ fn a_mouse_never_fills_the_ring_of_a_guest_that_takes_nothing() {
     assert_eq!((right, down, buttons), (4000, -4000, 0));
 }
 
+/// A guest that took nothing for 5.6 s of a mouse at 1,000 Hz, each of its `VBLANK`s posted, and
+/// whose window then let the pointer go: it gets the motions that lay on the ring, no distance
+/// besides, so its cursor goes nowhere by what the pointer did meanwhile, and every one of 200
+/// presses and releases in their order
+#[test]
+fn motion_ended_moves_a_guest_that_goes_on_no_further() {
+    let mut rig = hidden_rig();
+    let link = rig.device.pointer_link();
+    let (left, right) = (RGFX_POINTER_BUTTON_LEFT, RGFX_POINTER_BUTTON_RIGHT);
+    let mut pressed = Vec::new();
+    for ms in 0..5_600 {
+        assert!(link.motion(7, -3, 0, 0) && link.motion(0, 0, 1, 0));
+        if ms % 56 == 55 {
+            let button = [left, right][pressed.len() / 2 % 2];
+            assert!(link.motion(0, 0, 0, button) && link.motion(0, 0, 0, 0));
+            pressed.extend([button, 0]);
+        }
+        if ms * 60 / 1000 != (ms + 1) * 60 / 1000 {
+            rig.refresh();
+        }
+    }
+    assert_eq!(pressed.len(), 200);
+    assert_eq!(*rig.degraded.lock(), [], "the ring had room for all of it");
+    link.end_motion();
+    let (mut moved, mut buttons, mut edges, mut blanks) = ((0, 0, 0), 0, Vec::new(), 0);
+    let mut drained = 0;
+    while drained < 3 {
+        let Some(event) = rig.event_now() else {
+            let owed = !rig.device.shared.pointer.lock().motion.is_empty();
+            drained = if owed { 0 } else { drained + 1 };
+            rig.refresh();
+            continue;
+        };
+        let (header, _) = RgfxMsgHeader::read_from_prefix(&event).unwrap();
+        blanks += u32::from(header.r#type == RGFX_EVT_VBLANK);
+        if let Ok(m) = RgfxPointerMotion::read_from_bytes(&event)
+            && header.r#type == RGFX_EVT_POINTER_MOTION
+        {
+            moved = (moved.0 + m.dx, moved.1 + m.dy, moved.2 + m.wheel);
+            if m.buttons != buttons {
+                buttons = m.buttons;
+                edges.push(buttons);
+            }
+        }
+    }
+    // Some of the posted ones may hold two moves, where another thread had the ring.
+    let most = 2 * POINTER_POSTED_MAX as i32;
+    assert!((7..=7 * most).contains(&moved.0), "{} right", moved.0);
+    assert_eq!(moved.1 * 7, moved.0 * -3);
+    assert!((0..=most).contains(&moved.2), "{} notches", moved.2);
+    assert_eq!(edges, pressed);
+    assert!(blanks >= 336, "{blanks} of 336 VBLANKs");
+}
+
 /// Scrolling, a look at the hidden cursor's place and a crossing share the motion's bound: each
 /// is the host's pointer's
 #[test]

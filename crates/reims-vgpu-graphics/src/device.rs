@@ -1521,7 +1521,10 @@ struct HiddenPlace {
 /// one, and motion joins the last. A guest that takes none for that long has the last take the
 /// next buttons too, so that what it is sent once it takes them again ends where the host's
 /// buttons are.
-const MOTION_OWED_MAX: usize = 64;
+///
+/// More than the presses and releases of a person who clicks as fast as they can for the 5 s a
+/// window keeps the pointer of a guest that takes nothing.
+const MOTION_OWED_MAX: usize = 256;
 
 /// The most events of the host's pointer posted and not taken by the guest
 /// ([`Shared::post_from_pointer`]): 32 `POINTER_MOTION`s are 1 KiB of the 32 KiB control completion
@@ -1967,6 +1970,17 @@ impl Pointer {
         });
     }
 
+    /// Forgets the distances of the motion owed, for a window that let the pointer go: they were
+    /// the guest's mouse's, and the pointer is where the tablet puts it now. Each press and
+    /// release owed stays, in its order; the first owed may be one.
+    fn forget_owed_motion(&mut self) {
+        let mut buttons = None;
+        self.motion.retain_mut(|motion| {
+            (motion.dx, motion.dy, motion.wheel) = (0, 0, 0);
+            buttons.replace(motion.buttons) != Some(motion.buttons)
+        });
+    }
+
     /// The `POINTER_OVER` told of display `display` is posted: where the guest reports where its
     /// hidden cursor goes and hides it on every display, in a hide that is no game's, it is the
     /// crossing carried out, the cursor on `display` and the pointer's positions over it going
@@ -2170,6 +2184,15 @@ impl PointerLink {
     /// to take: 0 where it took something since the last [`Self::motion`].
     pub fn unanswered_for(&self) -> u64 {
         (self.shared.upgrade()).map_or(0, |shared| shared.unanswered_for())
+    }
+
+    /// The pointer drives the guest's mouse no longer: the distances of [`Self::motion`] the guest
+    /// has not been sent are forgotten, so a guest that took nothing for a while does not move its
+    /// cursor away from the pointer once it goes on. The presses and releases still go.
+    pub fn end_motion(&self) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared.end_motion();
+        }
     }
 
     /// The host scrolled by `step`: where the guest's devices take scrolling (`SCROLL_DEVICES`),
@@ -4939,6 +4962,14 @@ impl Shared {
         self.post_motion(epoch, false);
         self.wake_for_pointer();
         true
+    }
+
+    /// [`PointerLink::end_motion`]: holds the posts of the motion, each short, so none under way
+    /// takes back a distance forgotten.
+    pub(crate) fn end_motion(&self) {
+        let _posting = self.motion_posting.lock();
+        let epoch = self.epoch.load(Ordering::Acquire);
+        self.pointer.lock().at(epoch).forget_owed_motion();
     }
 
     /// [`PointerLink::unanswered_for`].

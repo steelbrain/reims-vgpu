@@ -4320,7 +4320,7 @@ So the guest gets a mouse of its own, whose motion has no edge:
   the guest has yet to take 32 events of the pointer's, the owed wait in
   order for the next refresh, a motion of the same buttons joining the last
   owed and a change of buttons owed after it, so a press or a release is
-  never merged into a move; past 64 owed, the last takes the new buttons. The
+  never merged into a move; past 256 owed, the last takes the new buttons. The
   32 count every event the pointer makes (`POINTER_MOTION`, `SCROLL`,
   `SCROLL_STEP`, `POINTER_LOOK`, `POINTER_OVER`), so a mouse that reports
   1,000 times a second leaves the 32 KiB ring's room to the answers and
@@ -4357,11 +4357,14 @@ So the guest gets a mouse of its own, whose motion has no edge:
   lock as well, and so does a guest that takes nothing off the ring for 5 s
   while there is motion to take (`PointerLink::unanswered_for`), as long as a
   desktop waits before it calls a program not responding: a game that hitches or
-  compiles leaves its guest's kernel taking events. The same hide locks the
-  pointer again once the guest answers. A button comes up by the route it went
-  down by. How: `crates/reims-vgpu-window/src/game.rs`. On a device of several
-  displays, a pointer gone past a shared edge ("A drag across displays") drives
-  the guest's mouse from there once the guest hides its cursor.
+  compiles leaves its guest's kernel taking events. The rest of that hide is the
+  tablet's, as after the release chord. However a lock ends, the device forgets
+  the distances it still owes (`PointerLink::end_motion`), so a guest that goes
+  on does not move its cursor away from the pointer; the presses and releases
+  owed still go. A button comes up by the route it went down by. How:
+  `crates/reims-vgpu-window/src/game.rs`. On a device of several displays, a
+  pointer gone past a shared edge ("A drag across displays") drives the guest's
+  mouse from there once the guest hides its cursor.
 - **The hidden cursor's place.** A hide whose cursor the tablet does not move is
   no game's. macOS hides the hardware cursor for as long as the guest's screen
   is recorded and draws the cursor into the recording itself: the framebuffer

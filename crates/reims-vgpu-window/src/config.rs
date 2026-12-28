@@ -143,6 +143,10 @@ pub trait PointerMotion: Send + Sync {
     /// [`Self::settle`] asked for: a guest that stands still hides its cursor for longer than it
     /// means to.
     fn settled(&self) -> bool;
+    /// The pointer drives the guest's mouse no longer: the distances of [`Self::moved`]'s the guest
+    /// has yet to be sent are forgotten, and each press and release still goes, so the guest's
+    /// cursor stays where the pointer puts it.
+    fn end(&self);
     /// How long, in nanoseconds, the guest has taken nothing while there was motion of
     /// [`Self::moved`]'s for it to take; 0 where it takes what it is sent.
     fn unanswered_for(&self) -> u64;

@@ -660,14 +660,16 @@ Unset or unparsable values give the defaults below.
   back in the window in a game's hide, the pointer drives the guest's mouse as
   before. A guest that takes nothing for 5 s while the pointer drives its
   mouse has the pointer let go where it was held, so a guest that has stopped
-  keeps nobody's mouse; a shorter hitch does not, and once the guest answers
-  again the same hide drives its mouse again. The log says when each of the
-  first ten locks of a run began and ended and why, and the counts how many
-  there were (`pointer-locks`), the longest one's time (`pointer-lock-max-ns`)
-  and how many a guest that took nothing lost (`pointer-lock-unanswered`). On
-  the desktop, and with a guest whose kext does not take `POINTER_MOTION` (one
-  built before it, the option ROM, Ambrosia's module), the pointer is the
-  absolute one only.
+  keeps nobody's mouse; a shorter hitch does not. That hide is then the
+  absolute pointer's until the guest shows its cursor, as after the release
+  chord. However the lock ends, what the guest was not sent of the motion is
+  forgotten, so its cursor stays under the pointer. The log says when each of
+  the first ten locks of a run began and ended and why, and the counts how
+  many there were (`pointer-locks`), the longest one's time
+  (`pointer-lock-max-ns`) and how many a guest that took nothing lost
+  (`pointer-lock-unanswered`). On the desktop, and with a guest whose kext
+  does not take `POINTER_MOTION` (one built before it, the option ROM,
+  Ambrosia's module), the pointer is the absolute one only.
   `test: game::the_guest_s_mouse_is_driven_once_its_cursor_stays_hidden`,
   `test: game::a_hide_a_move_ends_drives_nothing`,
   `test: game::a_new_hide_starts_the_count_over`,
@@ -676,6 +678,10 @@ Unset or unparsable values give the defaults below.
   `test: game::a_hide_typing_began_waits_for_longer`,
   `test: game::a_game_begun_by_a_key_locks_after_the_longer_settle`,
   `test: input::a_key_that_types_makes_the_hide_after_it_wait`,
+  `test: input::a_guest_gone_for_seconds_after_typing_takes_no_pointer`,
+  `test: input::a_guest_gone_for_seconds_in_a_lock_gives_the_pointer_back`,
+  `test: input::every_end_of_a_lock_ends_the_motion`,
+  `test: reims-vgpu-graphics::device::tests::motion::motion_ended_moves_a_guest_that_goes_on_no_further`,
   `test: game::locks_are_counted_and_the_first_logged`,
   `test: game::the_person_s_release_leaves_the_rest_of_that_hide_to_the_tablet`,
   `test: game::moves_go_to_the_guest_s_mouse_until_it_shows_its_cursor`,

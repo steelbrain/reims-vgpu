@@ -395,8 +395,17 @@ impl Guest {
         if let Some(motion) = self.motion.clone()
             && let Some(hold) = self.game.moved(motion.as_ref(), by, at.cursor_point())
         {
-            self.hold = Some(hold);
+            self.game_ended(hold);
         }
+    }
+
+    /// The pointer drives the guest's mouse no longer, however that ended: it is let go as `hold`
+    /// says, and the motion the guest has yet to be sent is not to move its cursor away from it.
+    fn game_ended(&mut self, hold: Hold) {
+        if let Some(motion) = &self.motion {
+            motion.end();
+        }
+        self.hold = Some(hold);
     }
 
     /// The pointer gone past the image's edge moved by `by`, in the window's points as the host
@@ -440,7 +449,7 @@ impl Guest {
         if let Some(motion) = self.motion.clone()
             && let Some(hold) = self.game.shown(motion.as_ref(), at.cursor_point())
         {
-            self.hold = Some(hold);
+            self.game_ended(hold);
         }
     }
 
@@ -448,7 +457,7 @@ impl Guest {
     /// was held.
     pub(crate) fn lock_refused(&mut self) {
         if let Some(hold) = self.game.refused() {
-            self.hold = Some(hold);
+            self.game_ended(hold);
             return;
         }
         self.let_go_away();
@@ -495,7 +504,7 @@ impl Guest {
     pub(crate) fn let_go(&mut self) {
         self.lift();
         if let Some(hold) = self.game.end() {
-            self.hold = Some(hold);
+            self.game_ended(hold);
         }
         self.let_go_away();
     }
@@ -517,7 +526,7 @@ impl Guest {
     pub(crate) fn release(&mut self) {
         self.lift_keys();
         if let Some(hold) = self.game.released(self.motion.as_deref()) {
-            self.hold = Some(hold);
+            self.game_ended(hold);
         }
         self.let_go_away();
     }
@@ -525,6 +534,8 @@ impl Guest {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::atomic::Ordering;
+
     use reims_vgpu_vulkan::core::sync::Mutex;
 
     use super::*;
@@ -1053,6 +1064,108 @@ pub(crate) mod tests {
             mouse.hide_for(SETTLE_NS);
             input.moved(&at((31.0, 10.0)), true);
             assert_eq!(input.take_hold(), Some(Hold::Raw), "{held:#x} held");
+        }
+    }
+
+    /// `input`'s pointer moves each ms from `from` to `to` ms into a hide of the guest's cursor, one
+    /// point a move there and back, or drives `mouse` where it does; whether it drove it at any.
+    fn moves_at_1000_hz(input: &mut Guest, mouse: &Mouse, from: u64, to: u64) -> bool {
+        let mut drove = false;
+        for ms in from..to {
+            mouse.hide_for(ms * 1_000_000);
+            let at = at((20.0 + (ms % 40) as f64, 10.0));
+            if input.game.is_on() {
+                drove = true;
+                input.drive((1.0, 0.0), &at);
+            } else {
+                input.moved(&at, true);
+            }
+        }
+        drove
+    }
+
+    /// The person types, the guest hides its cursor for it and takes nothing for 5.6 s, the mouse
+    /// moving 1,000 times a second all the while; then it goes on and shows the cursor. Nothing
+    /// locks the pointer: each place goes to the tablet, the last the host's own, and the guest's
+    /// mouse is sent nothing
+    #[test]
+    fn a_guest_gone_for_seconds_after_typing_takes_no_pointer() {
+        let mouse = Arc::new(Mouse::default());
+        let mut input = linked(Some(Arc::clone(&mouse)));
+        input.send_keys([KeyEvent::down(0x04), KeyEvent::up(0x04)]);
+        mouse.stands.store(true, Ordering::Relaxed);
+        assert!(!moves_at_1000_hz(&mut input, &mouse, 0, 5_600));
+        // It goes on, and shows the cursor within the second an answering guest may take.
+        mouse.stands.store(false, Ordering::Relaxed);
+        assert!(!moves_at_1000_hz(&mut input, &mouse, 5_600, 5_700));
+        mouse.show();
+        input.cursor_changed(&at((39.0, 10.0)));
+        assert_eq!(input.take_hold(), None, "the pointer was never held");
+        assert_eq!(mouse.take(), vec![]);
+        let places = sent(&mut input);
+        assert_eq!(places.last(), Some(&pointer(2 * (20 + 5_699 % 40), 20, 0)));
+    }
+
+    /// A guest that takes nothing any more while the pointer drives its mouse has it let go 5 s
+    /// later, and what it was not sent of the motion forgotten; the tablet has the pointer from
+    /// there, for the rest of that hide, the guest standing or going on, to the host's own place.
+    /// The guest's next hide is a game's
+    #[test]
+    fn a_guest_gone_for_seconds_in_a_lock_gives_the_pointer_back() {
+        let mouse = Arc::new(Mouse::default());
+        let mut input = linked(Some(Arc::clone(&mouse)));
+        assert!(!moves_at_1000_hz(&mut input, &mouse, 0, 50));
+        assert!(moves_at_1000_hz(&mut input, &mouse, 50, 100));
+        assert_eq!(input.take_hold(), Some(Hold::Raw));
+        mouse.stands.store(true, Ordering::Relaxed);
+        for ms in 0..5_000 {
+            mouse.unanswered.store(ms * 1_000_000, Ordering::Relaxed);
+            moves_at_1000_hz(&mut input, &mouse, 100 + ms, 101 + ms);
+            assert_eq!(input.take_hold(), None, "{ms} ms");
+        }
+        mouse.unanswered.store(5_000_000_000, Ordering::Relaxed);
+        moves_at_1000_hz(&mut input, &mouse, 5_100, 5_101);
+        assert!(matches!(input.take_hold(), Some(Hold::Unlock(_))));
+        assert_eq!(mouse.motion_ended.load(Ordering::Relaxed), 1);
+        (sent(&mut input), mouse.take());
+        assert!(!moves_at_1000_hz(&mut input, &mouse, 5_101, 5_700));
+        // It goes on and keeps its cursor hidden for a while.
+        mouse.stands.store(false, Ordering::Relaxed);
+        mouse.unanswered.store(0, Ordering::Relaxed);
+        assert!(!moves_at_1000_hz(&mut input, &mouse, 5_700, 8_000));
+        let places = sent(&mut input);
+        assert_eq!(places.last(), Some(&pointer(2 * (20 + 7_999 % 40), 20, 0)));
+        mouse.show();
+        input.cursor_changed(&at((59.0, 10.0)));
+        assert_eq!(input.take_hold(), None);
+        assert_eq!(mouse.take(), vec![], "nothing for its mouse to jump by");
+        assert!(
+            moves_at_1000_hz(&mut input, &mouse, 0, 100),
+            "the next hide"
+        );
+    }
+
+    /// However a lock ends, the motion the guest was not sent is forgotten: at its show, the
+    /// release chord, a refused lock and the keyboard's loss
+    #[test]
+    fn every_end_of_a_lock_ends_the_motion() {
+        let ends: [fn(&mut Guest, &Mouse); 4] = [
+            |input, mouse| {
+                mouse.show();
+                input.cursor_changed(&at((30.0, 10.0)));
+            },
+            |input, _| input.release(),
+            |input, _| input.lock_refused(),
+            |input, _| input.let_go(),
+        ];
+        for (n, end) in ends.into_iter().enumerate() {
+            let mouse = Arc::new(Mouse::default());
+            let mut input = linked(Some(Arc::clone(&mouse)));
+            assert!(moves_at_1000_hz(&mut input, &mouse, 0, 100));
+            assert_eq!(mouse.motion_ended.load(Ordering::Relaxed), 0);
+            end(&mut input, &mouse);
+            assert!(!input.is_locked());
+            assert_eq!(mouse.motion_ended.load(Ordering::Relaxed), 1, "end {n}");
         }
     }
 
