@@ -535,10 +535,18 @@ is its transport:
   a stop in which a save was made and refused or given up, after a stop for a
   disk that does not answer, and, in a VM with reims-graphics, after any other,
   a pause of hours among them (`kvm_hold_tsc`, `target/i386/kvm/kvm.c`,
-  `qtest/load-tsc-test`). The guest's time of day is behind by the stop, until
-  the device has the guest set its clock
+  `qtest/load-tsc-test`). It is read by the first handler of a stop and set back
+  by the last one of a run, so the guest counts none of what QEMU does between
+  them: after a save given up, the end of the dirty log alone takes up to 60 ms
+  on a busy host (**measured**). The guest's time of day is behind by the stop,
+  until the device has the guest set its clock
   ([graphics-kext/design.md](graphics-kext/design.md), "The resume"). A VM
   without the device has nothing that sets it, so its counter counts a pause.
+  When suspend comes to Windows hosts, `whpx_cpu_update_state` has to stop the
+  guest's time (`WHvSuspendPartitionTime`) at every stop, not only at one for a
+  disk. This does not carry over to an arm64 guest: macOS there takes its time of
+  day from the counter alone, so a counter that stood still would leave the clock
+  behind for good.
 - **The machine:** macOS places every 64-bit prefetchable BAR below 4 GiB,
   where a 1 GiB BAR needs the window to start at or below 0x4000_0000. So a
   q35 machine with the device keeps at most 1 GiB of the guest's RAM below
