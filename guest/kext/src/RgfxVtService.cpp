@@ -586,6 +586,7 @@ bool AppleVideoToolboxParavirtualizationUserClient::initWithTask(task_t owningTa
 	portSet = false;
 	port = MACH_PORT_NULL;
 	kept = nullptr;
+	reader = RgfxVtReader();
 	gone = false;
 	routesGone = false;
 	lock = nullptr;
@@ -716,7 +717,10 @@ IOReturn AppleVideoToolboxParavirtualizationUserClient::externalMethod(
 		return sendMessage(a);
 	case kVtReadyForMessages:
 		IOLockLock(lock);
-		deliverKept();
+		if (takeBackLeft()) {
+			deliverKept();
+			reader.queued(*queue);
+		}
 		IOLockUnlock(lock);
 		return kIOReturnSuccess;
 	default:
@@ -877,6 +881,24 @@ void AppleVideoToolboxParavirtualizationUserClient::deliver(const uint8_t *messa
 		}
 	}
 	IOLockUnlock(lock);
+}
+
+bool AppleVideoToolboxParavirtualizationUserClient::takeBackLeft()
+{
+	if (!queue->peek())
+		return reader.readAll();
+	uint8_t *bytes = static_cast<uint8_t *>(IOMalloc(RGFX_VT_HOST_MESSAGE_MAX));
+	if (!bytes)
+		return false;
+	const bool taken = reader.ready(*queue, bytes, RGFX_VT_HOST_MESSAGE_MAX,
+	                                [this](uint32_t at, const uint8_t *message, uint32_t length) {
+		                                OSData *copy = OSData::withBytes(message, length);
+		                                const bool held = copy && kept->setObject(at, copy);
+		                                OSSafeReleaseNULL(copy);
+		                                return held;
+	                                });
+	IOFree(bytes, RGFX_VT_HOST_MESSAGE_MAX);
+	return taken;
 }
 
 void AppleVideoToolboxParavirtualizationUserClient::deliverKept()

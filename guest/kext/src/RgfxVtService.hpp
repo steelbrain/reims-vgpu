@@ -22,7 +22,8 @@
  *    task), and answers the host's status for it, as its output and its return. A surface the
  *    task cannot see, or more lends than the service holds, answers kVTParameterErr, posting
  *    nothing;
- *  - 4: moves the host messages kept while the queue was full into it.
+ *  - 4: moves the host messages kept while the queue was full into it, and queues again those
+ *    the process's reader left in it, which rings it for them (RgfxVtReader).
  * Its notification port, type 0, is the queue's.
  *
  * A lent surface is held, retained and its memory wired, from the send until the host's `rels`
@@ -169,6 +170,9 @@ public:
 private:
 	IOReturn sizeBuffer(IOExternalMethodArguments *a);
 	IOReturn sendMessage(IOExternalMethodArguments *a);
+	// Takes the messages the process's reader left in the queue back, before those kept: whether
+	// those kept may be queued. Under lock.
+	bool takeBackLeft();
 	// Moves the kept messages into the queue while it has room. Under lock.
 	void deliverKept();
 	// Lets go of the service's routes, once.
@@ -192,6 +196,7 @@ private:
 	bool portSet;
 	mach_port_t port;
 	OSArray *kept;
+	RgfxVtReader reader;
 	bool gone;
 	// Under the service's lock: whether the client's routes were let go of, for good
 	// (RgfxVtRoutes::closeClient).
