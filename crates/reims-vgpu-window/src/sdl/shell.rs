@@ -545,7 +545,8 @@ impl Shell {
     /// Sends what the input queued to the host's callbacks, while the window has them
     /// ([`Window::send_each`]), each pointer event telling the window first
     /// ([`Window::pointer_sent`]), and has the OS hold the host's pointer as the input asks
-    /// (`os::apply_hold`).
+    /// (`os::apply_hold`) and, on Windows, the shell's touchpad gestures follow
+    /// (`os::gestures_follow`).
     pub(crate) fn flush(&mut self) {
         self.window
             .send_each(self.input.take(), |callbacks, event| {
@@ -555,6 +556,8 @@ impl Shell {
                 crate::input::send(callbacks, event);
             });
         os::apply_hold(self);
+        #[cfg(windows)]
+        os::gestures_follow(self);
     }
 
     /// The keyboard's grab or the window's focus changed: the OS asks for the grab or lets it go

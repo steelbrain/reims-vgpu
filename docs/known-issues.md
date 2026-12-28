@@ -995,8 +995,9 @@ itself. We checked that on macOS 27.3, at 3840x2160.
 
 On Windows 11, a precision touchpad's two-finger gestures reach an x86-64 macOS guest as they would
 from a Mac's own trackpad: pages stretch and coast, you zoom by pinching and turn by twisting, and a
-sideways swipe goes back and forward in Safari. The guest's Trackpad settings apply. Windows
-keeps gestures of three and four fingers for itself, so those don't reach the guest. This needs a
+sideways swipe goes back and forward in Safari. The guest's Trackpad settings apply. While
+the VM's window has the keyboard, gestures of three and four fingers go to macOS too, for Mission
+Control and spaces; press Ctrl+Alt+Win and they are Windows' again, like its shortcuts. This needs a
 Windows 11 with Microsoft's touchpad calls for apps. We checked it on 26H2, with touchpad input that
 Windows can simulate, not yet with a real touchpad. On an older Windows a touchpad only scrolls the
 guest, and pages stop at their edge.

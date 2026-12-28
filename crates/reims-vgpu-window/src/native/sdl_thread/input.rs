@@ -573,6 +573,28 @@ impl Input {
         !self.is_elsewhere() && motion.is_some_and(|motion| motion.takes_touches())
     }
 
+    /// Whether the guest gets the touchpad's gestures the host's own shell acts on, of three fingers
+    /// and four: as it gets the shell's keys, while the window has the keyboard and holds its grab
+    /// ([`Self::holds_keyboard`]).
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) fn takes_shell_gestures(&self) -> bool {
+        self.focused && self.holds_keyboard() && self.takes_touches()
+    }
+
+    /// Such a gesture begins, wherever the pointer is: whether the window takes it for
+    /// the guest's trackpad.
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) fn shell_gesture_begins(&mut self) -> bool {
+        self.lift_fingers();
+        self.rests(false);
+        let takes = self.takes_shell_gestures();
+        if takes {
+            self.end_swipe(None);
+            self.touches = Some(Default::default());
+        }
+        takes
+    }
+
     /// The fingers of the gesture the window took are at `fingers` on the host's touchpad, `pad`
     /// wide and high in 1/100 mm, at `time_us`: the guest's trackpad has them, or none where they
     /// lifted. Nothing where the window has ended the gesture itself. How long the guest coasts on,
@@ -1622,6 +1644,34 @@ mod tests {
         assert!(plugged_in.take_touched().is_empty());
         let mut none = Input::new();
         assert!(!none.gesture_begins(&over));
+    }
+
+    /// A gesture of the shell's goes to the guest's trackpad as the shell's keys go to the guest: while
+    /// the window has the keyboard, until the release chord, wherever the pointer is
+    #[test]
+    fn the_shell_s_gestures_follow_the_shell_s_keys() {
+        let (mouse, mut input) = with_a_trackpad();
+        assert!(!input.shell_gesture_begins(), "no keyboard yet");
+        input.focus_gained();
+        assert!(input.takes_shell_gestures() && input.shell_gesture_begins());
+        let three = [1, 2, 3].map(|id| touch::Finger {
+            id,
+            at: (2000 * id as i32, 3000),
+        });
+        input.fingers(&three, (10_000, 6_000), 8_000);
+        input.focus_lost();
+        let told = mouse.take_touched();
+        let on: Vec<_> = told.iter().map(Vec::len).collect();
+        assert_eq!(on, [3, 0], "lifted as the window loses the keyboard");
+        assert!(!input.takes_shell_gestures());
+        input.focus_gained();
+        for usage in [0xE0, 0xE2, 0xE3] {
+            input.key(usage, true, false);
+        }
+        assert!(!input.holds_keyboard() && !input.takes_shell_gestures());
+        let (_, mut older) = scrolling();
+        older.focus_gained();
+        assert!(!older.takes_shell_gestures(), "no trackpad");
     }
 
     /// A host's touchpad is told to the guest's device as the pointer moves, until the device is there

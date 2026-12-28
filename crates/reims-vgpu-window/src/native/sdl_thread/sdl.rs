@@ -193,6 +193,13 @@ pub(crate) fn gesture_begins(hwnd: *mut std::ffi::c_void, point: (f32, f32)) -> 
     .unwrap_or(false)
 }
 
+/// A gesture of the shell's begins for that window: whether it takes it
+/// ([`input::Input::shell_gesture_begins`]).
+#[cfg(target_os = "windows")]
+pub(crate) fn shell_gesture_begins(hwnd: *mut std::ffi::c_void) -> bool {
+    with_window(hwnd, |shell| shell.input.shell_gesture_begins()).unwrap_or(false)
+}
+
 /// The fingers of the gesture that window took are at `fingers` ([`input::Input::fingers`]): how long
 /// the guest coasts on where they lifted, in ms.
 #[cfg(target_os = "windows")]
@@ -1323,6 +1330,19 @@ pub(crate) fn keys_follow(shell: &Shell) {
     let close = close_on_alt_f4(shell.input.holds_keyboard());
     // SAFETY: both are NUL-terminated strings SDL copies.
     unsafe { SDL_SetHint(c"SDL_WINDOWS_CLOSE_ON_ALT_F4".as_ptr(), close.as_ptr()) };
+}
+
+/// Windows gives the window the touchpad's gestures its shell acts on while the guest gets them
+/// ([`input::Input::takes_shell_gestures`]), and keeps them from there on, where fingers still on the
+/// guest's trackpad lift.
+#[cfg(target_os = "windows")]
+pub(crate) fn gestures_follow(shell: &mut Shell) {
+    let takes = shell.input.takes_shell_gestures();
+    // SAFETY: SDL's window, open, on the UI thread, which made it.
+    let hwnd = unsafe { super::super::windows::handle_of(shell.sdl) };
+    if super::super::windows::take_shell_gestures(hwnd, takes) && !takes {
+        shell.input.lift_fingers();
+    }
 }
 
 /// What asking for the keyboard grab (`wanted`) or letting it go left: whether SDL then holds it

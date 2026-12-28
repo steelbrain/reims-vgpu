@@ -922,6 +922,13 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   `manual` (`make -C guest test` runs the kext's own test,
   `guest/kext/tests/trackpad_test.cpp`; an x86-64 guest on a Windows host: a
   pinch and a swipe in Safari)
+- Such a gesture of three fingers or four goes to the guest's trackpad too, so macOS opens Mission
+  Control and changes spaces by it, wherever the pointer is, while the guest gets the shell's keys:
+  from the window's gaining the keyboard until the release chord or another program's window comes in
+  front. Windows' shell does nothing of it then. Its taps stay Windows'.
+  `test: native::sdl_thread::input::the_shell_s_gestures_follow_the_shell_s_keys`, `manual` (an
+  x86-64 guest on a Windows host: three fingers up open Mission Control, and Task View after the
+  release chord)
 - The guest has that trackpad, and its settings a Trackpad page, only where the
   host has a precision touchpad.
   `test: native::sdl_thread::input::the_guest_hears_once_of_the_host_s_touchpad`,

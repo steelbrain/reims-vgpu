@@ -21,20 +21,33 @@
 //!   clicks. So the window says that it coasts while the guest does (`ReportWindowContentInertia`,
 //!   for as long as `touch::Gesture::coast` says), and Windows then tells it of the touch that is to
 //!   stop it (`WM_STOPINERTIA`, `WM_ENDINERTIA`), and makes no click of a tap that does.
+//! - **Three fingers and four.** Windows' shell acts on those (Task View, another desktop), and gives
+//!   them to a process that asks, while one of its windows is in front
+//!   (`Windows.UI.Input.TouchpadGesturesController`). A window asks while the guest gets the shell's
+//!   keys too ([`take_shell_gestures`]): the shell then does nothing of them. Each event names one
+//!   finger, and [`frames`] reads them all from it as from a message. Measured on Windows 11 26H2 with
+//!   simulated fingers: Task View stays shut then, and opens with the controller off or another
+//!   program's window in front. The events come on the window's thread, which has COM as a
+//!   single-threaded apartment, only where it has a dispatcher queue ([`gives_a_queue`]): without one
+//!   Windows keeps the gestures from its shell and tells no one.
 //! - **Where Windows has no such calls** (before a late Windows 11), nothing is registered and the
 //!   touchpad scrolls by the wheel as ever. Microsoft calls them subject to change, so both are
 //!   looked up in user32 at run time.
 //!
 //! What Windows documents of them is "Precision Touchpad" in its Win32 documentation.
 
-use std::cell::Cell;
-use std::ffi::CStr;
+use std::cell::{Cell, OnceCell};
+use std::ffi::{CStr, c_void};
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 
+use windows::Foundation::TypedEventHandler;
+use windows::UI::Core::PointerEventArgs;
+use windows::UI::Input::{TouchpadGesturesController, TouchpadGlobalGestureKinds};
+use windows::core::Ref;
 use windows_sys::Win32::Foundation::{FALSE, HWND, POINT, RECT, TRUE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Performance::QueryPerformanceFrequency;
 use windows_sys::Win32::UI::Input::Pointer::{
     GetPointerDeviceRects, GetPointerType, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
@@ -231,38 +244,157 @@ fn gesture(hwnd: HWND, message: u32, wparam: WPARAM) -> bool {
     let Some(frames) = calls().and_then(|calls| frames(calls.history, pointer)) else {
         return GESTURE.get() == Whose::Ours;
     };
-    if message == WM_POINTERDOWN
-        && let Some(first) = frames.first()
-        && (GESTURE.get() == Whose::Nobodys || first.all_new)
-    {
+    let ours = told(hwnd, &frames, message == WM_POINTERDOWN, |first| {
         // The pointer's place, on the desktop, as the window's.
         let mut at = first.pointer;
         // SAFETY: a window of this thread's, and a point to change.
         unsafe { ScreenToClient(hwnd, &mut at) };
-        let ours = sdl::gesture_begins(hwnd, (at.x as f32, at.y as f32));
-        GESTURE.set(if ours { Whose::Ours } else { Whose::Windows });
+        sdl::gesture_begins(hwnd, (at.x as f32, at.y as f32))
+    });
+    if ours {
+        // The other fingers' messages of this frame hold no more than this one's.
+        // SAFETY: the pointer whose message this thread handles.
+        unsafe { SkipPointerFrameMessages(pointer) };
     }
-    let whose = GESTURE.get();
-    if whose == Whose::Ours {
-        for frame in &frames {
+    ours
+}
+
+/// The window whose handle is `hwnd` was told of `frames` of a gesture, as a finger of it touched the
+/// touchpad (`touched`) or later: whether the gesture is the window's, which `begins` says of a new one
+/// by its first frame.
+fn told(hwnd: HWND, frames: &[Frame], touched: bool, begins: impl FnOnce(&Frame) -> bool) -> bool {
+    if touched
+        && let Some(first) = frames.first()
+        && (GESTURE.get() == Whose::Nobodys || first.all_new)
+    {
+        GESTURE.set(if begins(first) {
+            Whose::Ours
+        } else {
+            Whose::Windows
+        });
+    }
+    let ours = GESTURE.get() == Whose::Ours;
+    if ours {
+        for frame in frames {
             let coast = sdl::fingers(hwnd, &frame.fingers, frame.pad, frame.time_us);
             if coast.is_some() {
                 coasts(hwnd, coast);
             }
         }
-        // The other fingers' messages of this frame hold no more than this one's.
-        // SAFETY: the pointer whose message this thread handles.
-        unsafe { SkipPointerFrameMessages(pointer) };
     }
     if frames.last().is_some_and(|last| last.fingers.is_empty()) {
         GESTURE.set(Whose::Nobodys);
     }
-    whose == Whose::Ours
+    ours
+}
+
+thread_local! {
+    /// The window that asked for the shell's gestures, or null: the one with the keyboard.
+    static ASKS: Cell<HWND> = const { Cell::new(null_mut()) };
+    /// Windows' giver of them, once a window asked, where it has one.
+    static SHELL_S: OnceCell<Option<TouchpadGesturesController>> = const { OnceCell::new() };
+    /// The last frame of theirs, which each finger's event tells again.
+    static LAST: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Has Windows give the window whose handle is `hwnd` the gestures its shell acts on (`takes`), or the
+/// shell again (the module doc): whether that changed.
+pub(super) fn take_shell_gestures(hwnd: HWND, takes: bool) -> bool {
+    if takes == (ASKS.get() == hwnd) {
+        return false;
+    }
+    ASKS.set(if takes { hwnd } else { null_mut() });
+    SHELL_S.with(|controller| {
+        if let Some(controller) = controller.get_or_init(shell_s) {
+            // Refused, the shell keeps them.
+            let _ = controller.SetEnabled(takes);
+        }
+    });
+    true
+}
+
+/// Windows' giver of the shell's gestures, telling [`shell_gesture`] of each finger's events, off yet.
+fn shell_s() -> Option<TouchpadGesturesController> {
+    calls()?;
+    if !gives_a_queue() {
+        return None;
+    }
+    let made = || -> windows::core::Result<TouchpadGesturesController> {
+        let controller = TouchpadGesturesController::CreateForProcess()?;
+        let tells = |touched: bool| {
+            TypedEventHandler::new(move |_, event: Ref<PointerEventArgs>| {
+                shell_gesture(event.ok()?.CurrentPoint()?.PointerId()?, touched);
+                Ok(())
+            })
+        };
+        controller.PointerPressed(&tells(true))?;
+        controller.PointerMoved(&tells(false))?;
+        controller.PointerReleased(&tells(false))?;
+        controller.SetSupportedGestures(
+            TouchpadGlobalGestureKinds::ThreeFingerManipulations
+                | TouchpadGlobalGestureKinds::FourFingerManipulations,
+        )?;
+        Ok(controller)
+    };
+    made()
+        .inspect_err(|refused| {
+            log::info!(
+                "this Windows keeps the touchpad's gestures of three fingers and four: {refused}"
+            );
+        })
+        .ok()
+}
+
+/// Gives this thread a dispatcher queue, which Windows' events come through as the thread takes its
+/// messages, for as long as it runs: whether it has one.
+fn gives_a_queue() -> bool {
+    /// `DispatcherQueueOptions`, for the thread that calls (`DQTYPE_THREAD_CURRENT`), whose COM stays
+    /// as it is (`DQTAT_COM_NONE`).
+    #[repr(C)]
+    struct Options {
+        size: u32,
+        thread: i32,
+        apartment: i32,
+    }
+    type Create = unsafe extern "system" fn(Options, *mut *mut c_void) -> i32;
+    let options = Options {
+        size: size_of::<Options>() as u32,
+        thread: 2,
+        apartment: 0,
+    };
+    // The queue's controller, whose reference is never given back: the queue ends with it.
+    let mut queue = null_mut();
+    // SAFETY: NUL-terminated names; the export of that name has the documented signature, and gets
+    // the options it reads and a pointer to fill.
+    unsafe {
+        let module = LoadLibraryW(wide("CoreMessaging.dll").as_ptr());
+        let name = c"CreateDispatcherQueueController";
+        !module.is_null()
+            && GetProcAddress(module, name.as_ptr().cast())
+                .map(|found| std::mem::transmute::<Found, Create>(found))
+                .is_some_and(|create| create(options, &mut queue) >= 0)
+    }
+}
+
+/// The shell's gesture told of the finger `pointer`, as it touched the touchpad (`touched`) or later.
+fn shell_gesture(pointer: u32, touched: bool) {
+    let hwnd = ASKS.get();
+    let Some(frames) = calls().and_then(|calls| frames(calls.history, pointer)) else {
+        return;
+    };
+    let new = frames
+        .last()
+        .is_some_and(|last| LAST.replace(last.id) != last.id);
+    if !hwnd.is_null() && new {
+        told(hwnd, &frames, touched, |_| sdl::shell_gesture_begins(hwnd));
+    }
 }
 
 /// The gesture's fingers at one time.
 #[derive(Default)]
 struct Frame {
+    /// Its number, Windows' own.
+    id: u32,
     /// Those on the touchpad.
     fingers: Vec<Finger>,
     /// Whether each of them touches it only now, and there is one: a gesture's beginning.
@@ -314,6 +446,7 @@ fn frame(read: &[POINTER_TOUCH_INFO]) -> Frame {
     // empty where it refuses.
     unsafe { GetPointerDeviceRects(first.sourceDevice, &mut pad, &mut desktop) };
     Frame {
+        id: first.frameId,
         fingers: on()
             .map(|finger| Finger {
                 id: finger.pointerId,
@@ -377,7 +510,7 @@ mod tests {
         kind: i32,
         fingers: u32,
         feedback: u32,
-        monitor: *mut std::ffi::c_void,
+        monitor: *mut c_void,
         width: u32,
         height: u32,
         options: u32,

@@ -386,6 +386,13 @@ pub(super) unsafe fn take_gestures(hwnd: *mut c_void) {
     unsafe { touchpad::register(hwnd) };
 }
 
+/// Has Windows give the window whose handle is `hwnd` the touchpad gestures of three fingers and
+/// four its shell acts on (`takes`), or the shell again (`touchpad`'s module doc): whether that
+/// changed.
+pub(super) fn take_shell_gestures(hwnd: *mut c_void, takes: bool) -> bool {
+    touchpad::take_shell_gestures(hwnd, takes)
+}
+
 /// Whether the host has a touchpad whose gestures a window is given ([`touchpad`]).
 pub(super) fn touchpad_is_there() -> bool {
     touchpad::is_there()

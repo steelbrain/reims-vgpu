@@ -4687,11 +4687,14 @@ settings.
   next start. Where macOS's driver has not taken it 30 s later the kext names
   its devices again without it, and the host's scrolling goes to the scroller.
 - **Which fingers.** The window sends a gesture that began over the image, of
-  two fingers or more, to its end, wherever the pointer goes meanwhile. A finger
-  alone moves the pointer, which the host's does, and a click or a tap is the
-  host's own too, so neither is sent. A finger goes as far in the guest as on the
-  touchpad, and a gesture begins as near the trackpad's edge as it did the
-  touchpad's (`touch.rs` in the window crate).
+  two fingers or more, to its end, wherever the pointer goes meanwhile. A
+  finger alone moves the pointer, which the host's does, and a click or a tap
+  is the host's own too, so neither is sent. The gestures of three fingers and
+  four that the host's shell acts on go the same way while the guest gets the
+  shell's keys (`crate::grab` in the window crate), wherever the pointer is. A
+  finger goes as far in the guest as on the touchpad, and a gesture begins as
+  near the trackpad's edge as it did the touchpad's (`touch.rs` in the window
+  crate).
 - **Coasting.** macOS coasts on from the gesture by itself, until a finger
   touches the trackpad. The host's window knows how long that is from the speed
   the fingers lifted at (`Gesture::coast`, from times measured on 11.7.11, 14.8.9
