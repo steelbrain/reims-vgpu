@@ -5976,10 +5976,10 @@ device offers `PAGES_NO_MEMORY`. The host answers one of 16 MiB or more
 sixteenth of its memory, past the guest's RAM not touched yet and the copies it
 owes for blocks named before, or less than 1 GiB of what the VM's GPU may hold of
 the host's memory, at most as much as the guest's RAM
-(`crates/reims-vgpu/src/graphics/decode/surface_pages/copy_room.rs`). It then
-lets go of the copies it keeps for no block. The kext answers the bundle
-`kIOReturnCannotWire`, the bundle asks again for up to 2 s, and the app's buffer
-is nil, as where the guest itself has too little memory left to wire. While the
+(`crates/reims-vgpu/src/graphics/decode/surface_pages/copy_room.rs`). Before
+that it lets go of the copies it keeps for no block, whose room then counts. The
+kext answers the bundle `kIOReturnCannotWire`, the bundle asks again for up to
+2 s, and the app's buffer is nil, as where the guest itself has too little memory left to wire. While the
 host stays short, the process's next buffers are asked for once each, with no
 wait, until the host makes one (`RgfxCopyAsks`, `RgfxWireRoom.hpp`). The host
 counts the refusals (`read-only-pages-no-memory`) and logs the first.

@@ -1210,12 +1210,12 @@ impl<P: Platform> copy_room::Unheld for ViewsLock<P> {
             .sum()
     }
 
-    fn let_go(&self) {
+    fn let_go(&self) -> u64 {
         let mut v = self.lock();
-        let copies: Vec<cache::Turn> = (v.cache.imported())
+        let (copies, bytes): (Vec<cache::Turn>, Vec<u64>) = (v.cache.imported())
             .filter(|(_, c)| c.idle() && c.access.read_only())
-            .map(|(turn, _)| turn)
-            .collect();
+            .map(|(turn, c)| (turn, c.view.length().to_u64()))
+            .unzip();
         let dropped: Vec<_> = (copies.into_iter())
             .filter_map(|turn| v.cache.drop_import(turn))
             .collect();
@@ -1225,6 +1225,7 @@ impl<P: Platform> copy_room::Unheld for ViewsLock<P> {
         if !dropped.is_empty() {
             worker.drop_later_unbounded(AGED, 0, dropped);
         }
+        bytes.iter().sum()
     }
 }
 
@@ -6246,6 +6247,26 @@ pub(super) mod tests {
             RGFX_STATUS_NO_MEMORY
         );
         assert_eq!(r.dec.views_of_surfaces().cache.kept().imports, 0);
+
+        // A copy whose block went makes room for the next block's, though the host has no more than
+        // before.
+        free.store(KEEP + 3 * LEAST + page, Ordering::Relaxed);
+        let made_before = made.load(Ordering::Relaxed);
+        assert_eq!(
+            r.pages_flagged(block(5), 0, &of(2), LEAST, refusable),
+            RGFX_STATUS_OK
+        );
+        assert_ne!(r.dec.pages_address(&r.device, block(5)), 0);
+        assert_eq!(made.load(Ordering::Relaxed), made_before + 1);
+        release(&r, block(5));
+        free.fetch_sub(LEAST, Ordering::Relaxed);
+        assert_eq!(
+            r.pages_flagged(block(5), 0, &of(0), LEAST, refusable),
+            RGFX_STATUS_OK,
+            "the kept copy's room"
+        );
+        assert_eq!(r.dec.views_of_surfaces().cache.kept().imports, 0);
+        release(&r, block(5));
 
         // With all the host's memory free, the GPU's device has room beside the two owed and the
         // small one's page, or not, by a byte.

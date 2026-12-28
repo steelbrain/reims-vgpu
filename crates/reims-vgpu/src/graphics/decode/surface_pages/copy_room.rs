@@ -22,9 +22,11 @@
 //! guest's RAM (`ApiPlatform::limit_host_memory`), beside everything else it holds there. A block
 //! whose copy would leave it less than [`DEVICE_KEEPS`] is refused as well: a copy the device
 //! refused later would fail the program's command buffers, and with the limit reached no other
-//! program's memory would be made either. As a block is refused, the copies the
-//! views' cache keeps for no block go ([`Unheld`]), and the guest asks again a while later, or at
-//! once for its next (`guest/bundle`'s `rgfxKextPagesBlock`).
+//! program's memory would be made either.
+//!
+//! Before a block is refused, the copies the views' cache keeps for no block go ([`Unheld`]), and
+//! their room counts. The guest asks for a refused one again a while later, or once for its next
+//! (`guest/bundle`'s `rgfxKextPagesBlock`).
 //!
 //! Two blocks named at once on two threads may each miss the other's copy in a reading, which is
 //! what the host keeps for itself is ample for.
@@ -77,8 +79,9 @@ struct Short {
 pub(crate) trait Unheld {
     /// The bytes of the copies still to be made for the blocks named before.
     fn owed(&self) -> u64;
-    /// Lets go of the copies kept for no block.
-    fn let_go(&self);
+    /// Lets go of the copies kept for no block: their bytes, which come back once the teardown has
+    /// freed them.
+    fn let_go(&self) -> u64;
 }
 
 /// The host's room for copies of the guest's pages.
@@ -108,9 +111,12 @@ impl CopyRoom {
 
     /// Whether there is room at `now` for a copy of `bytes`, beside those `views` owes, in the
     /// host's memory and in the `device` bytes the GPU's device may still hold of it (`None`, no
-    /// limit), which the copy then takes; else the block is counted, the first logged, and what
-    /// `views` keeps for no block is let go of, for a later ask. A copy of less than [`LEAST`] has
-    /// room, as has every copy in a memory whose bytes nobody says.
+    /// limit), which the copy then takes. Where there is none, what `views` keeps for no block is let
+    /// go of, and the copy has room if its bytes make it: a program that gives buffers back for
+    /// another finds the room they took, though it asks before their copies are freed. No more of
+    /// them count than [`DEVICE_KEEPS`], so the copies pass no limit meanwhile. Else the block is
+    /// counted, and the first logged. A copy of less than [`LEAST`] has room, as has every copy in a
+    /// memory whose bytes nobody says.
     pub(crate) fn take(
         &self,
         bytes: u64,
@@ -130,7 +136,13 @@ impl CopyRoom {
             return true;
         }
         let owed = views.owed();
-        let left = self.left_past(bytes.saturating_add(owed), device);
+        let copies = bytes.saturating_add(owed);
+        let left = self.left_past(copies, device, 0).or_else(|short| {
+            match views.let_go().min(DEVICE_KEEPS) {
+                0 => Err(short),
+                freed => self.left_past(copies, device, freed),
+            }
+        });
         *reading = Some(Reading {
             at: now,
             // A refusal leaves nothing, so the next block is held to a new reading.
@@ -140,7 +152,6 @@ impl CopyRoom {
         let Err(short) = left else {
             return true;
         };
-        views.let_go();
         counted_warn!(
             REFUSED_CODE,
             "a program's read-only memory of {} MiB gets no buffer: the GPU would read it through \
@@ -155,10 +166,11 @@ impl CopyRoom {
         false
     }
 
-    /// What `bytes` of copies leave for others, or the memory that is short of them: the device's,
-    /// which is asked for free, then the host's.
-    fn left_past(&self, bytes: u64, device: Option<u64>) -> Result<u64, Short> {
+    /// What `bytes` of copies leave for others with `freed` bytes on their way back, or the memory
+    /// that is short of them: the device's, which is asked for free, then the host's.
+    fn left_past(&self, bytes: u64, device: Option<u64>, freed: u64) -> Result<u64, Short> {
         let past = |whose, has: u64, keep: u64| {
+            let has = has.saturating_add(freed);
             (has.checked_sub(keep.saturating_add(bytes))).ok_or(Short { whose, has, keep })
         };
         let device = device.map_or(Ok(u64::MAX), |has| {
@@ -179,10 +191,11 @@ mod tests {
 
     use super::*;
 
-    /// Views that owe some bytes and count their let-goes.
+    /// Views that owe some bytes, keep some for no block and count their let-goes.
     #[derive(Default)]
     struct Views {
         owed: AtomicU64,
+        kept: AtomicU64,
         let_go: AtomicU64,
     }
 
@@ -190,8 +203,9 @@ mod tests {
         fn owed(&self) -> u64 {
             self.owed.load(Ordering::Relaxed)
         }
-        fn let_go(&self) {
+        fn let_go(&self) -> u64 {
             self.let_go.fetch_add(1, Ordering::Relaxed);
+            self.kept.swap(0, Ordering::Relaxed)
         }
     }
 
@@ -318,6 +332,36 @@ mod tests {
         assert!(room.take(LEAST, at(4), left(1), &views));
         assert!(!room.take(LEAST, at(5), Some(0), &views));
         assert!(room.take(LEAST, at(6), None, &views), "no limit");
+    }
+
+    /// The copies kept for no block make room for the next one as they are let go of, in the
+    /// device's memory and the host's, up to what the device keeps, and only once.
+    #[test]
+    fn copies_kept_for_no_block_make_room_at_once() {
+        const KEEP: u64 = 3 << 30;
+        let room_with = |free: u64| {
+            CopyRoom::new(
+                Arc::new(move || Some(free)),
+                Arc::new(move || Some(free)),
+                KEEP,
+            )
+        };
+        let keeps = |bytes: u64| Views {
+            kept: AtomicU64::new(bytes),
+            ..Views::default()
+        };
+        let ample = 64 << 30;
+        for (free, device) in [(ample, DEVICE_KEEPS), (KEEP, ample)] {
+            let (room, views) = (room_with(free), keeps(2 * LEAST));
+            assert!(room.take(2 * LEAST, at(0), Some(device), &views));
+            assert!(!room.take(LEAST, at(1), Some(device), &views), "once");
+            assert!(!room_with(free).take(LEAST + 1, at(0), Some(device), &keeps(LEAST)));
+        }
+        let most = DEVICE_KEEPS;
+        for (bytes, let_in) in [(most, true), (most + 1, false)] {
+            let took = room_with(ample).take(bytes, at(0), Some(most), &keeps(2 * most));
+            assert_eq!(took, let_in, "a copy of {bytes}");
+        }
     }
 
     /// Where the OS does not say what it can give, every copy has room.
