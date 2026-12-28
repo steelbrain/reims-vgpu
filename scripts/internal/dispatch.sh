@@ -29,6 +29,13 @@
 # barred card, and it is shown the drivers of the other cards alone. A job that asks for a card elsewhere
 # sees what a user's programs see.
 #
+# The card that a job's --gpu names goes to it in JOB_GPU, as VENDOR:DEVICE@ADDRESS (several with commas
+# between), and that is what a script takes its card from. Not POTLUCK_GPUS: an --exclusive job holds the
+# whole machine, so potluck lists every card there, and the first need not be the one asked for. So
+# --exclusive is refused on a machine with several cards our jobs may use where --gpu names none of them, or
+# can mean more than one. A job without --exclusive whose --gpu can mean several gets no JOB_GPU: it holds
+# one, which only potluck's own variable can say.
+#
 # A machine that a person works at takes one job of ours at a time. git's configuration names it, one
 # value each:
 #
@@ -44,7 +51,7 @@ refuse() { echo "dispatch: refused: $*" >&2; exit 64; }
 
 never=$(git config --get-all land.never) || refuse "git's configuration names no land.never (or none): the machines that take no job of ours"
 nodes=() gpus=() system='' exclusive='' drivers='' ram='' key='' workspace=''
-args=("$@") options=()
+options=()
 while [ $# -gt 0 ]; do
   value=
   case $1 in
@@ -176,7 +183,34 @@ if [ ${#gpus[@]} -eq 0 ] && [ -z "$exclusive" ]; then
   [ -z "$barred" ] || options+=(--env "__EGL_VENDOR_LIBRARY_FILENAMES=$none")
   exec potluck dispatch "${options[@]}" "$@"
 fi
-[ -n "$barred" ] || exec potluck dispatch "${args[@]}"
+
+# The cards the job uses: a line `card ID` each, or one that says why --exclusive leaves that open.
+said=$(potluck nodes --json | python3 -I -c '
+import json, sys
+node, barred, exclusive, *asked = sys.argv[1:]
+said = json.load(sys.stdin)
+said = said.get("nodes", said) if isinstance(said, dict) else said
+cards = [g for n in said for g in n.get("facts", n).get("gpus") or [] if n.get("facts", n)["node"].lower() == node.lower()]
+makers = {"10de": "nvidia", "1002": "amd", "8086": "intel"}
+def called(card, name):
+    vendor = card["vendor"].lower()
+    return name.lower() in ("any", vendor, makers.get(vendor), card["alias"].lower(), card["id"].lower(),
+                            card["id"].split("@")[0].lower())
+free = [c for c in cards if c["vendor"].lower() not in barred.split()]
+named = [[c for c in cards if called(c, name)] for name in asked] or [free]
+if exclusive and any(len(those) > 1 for those in named):
+    print("open", ", ".join(c["alias"] for c in next(t for t in named if len(t) > 1)))
+elif all(len(those) == 1 for those in named):
+    print("card", ",".join(dict.fromkeys(those[0]["id"] for those in named)))
+' "${nodes[0]}" "$barred" "$exclusive" ${gpus[@]+"${gpus[@]}"}) || refuse "potluck did not say which cards ${nodes[0]} has"
+case $said in
+  open\ *)
+    refuse "an --exclusive job holds every card of ${nodes[0]}, and this one can mean ${said#open }: name the one" \
+      "it uses with --gpu VENDOR:DEVICE"
+    ;;
+  card\ *) options+=(--env "JOB_GPU=${said#card }") ;;
+esac
+[ -n "$barred" ] || exec potluck dispatch "${options[@]}" "$@"
 
 if [ ${#gpus[@]} -gt 0 ]; then
   # What --gpu can call them by: any, their vendor's name, their id, with or without the address, and alias.

@@ -18,6 +18,10 @@ NODES = [{"facts": {"node": "both", "os": "linux", "gpus": [
     {"alias": "stuck", "id": "10de:2204@0000:0a:00.0", "vendor": "10de"}]}},
     {"facts": {"node": "plain", "os": "linux", "gpus": [
         {"alias": "stuck", "id": "10de:1e87@0000:66:00.0", "vendor": "10de"}]}},
+    {"facts": {"node": "pair", "os": "linux", "gpus": [
+        {"alias": "big", "id": "1002:744c@0000:03:00.0", "vendor": "1002"},
+        {"alias": "small", "id": "1002:15bf@0000:c8:00.0", "vendor": "1002"},
+        {"alias": "2080", "id": "10de:1e87@0000:66:00.0", "vendor": "10de"}]}},
     {"facts": {"node": "desk", "os": "macos", "gpus": []}}]
 POTLUCK = """#!/bin/sh
 [ "$1" = nodes ] && { cat "$SAID/nodes"; exit; }
@@ -139,10 +143,30 @@ class Dispatch(unittest.TestCase):
             sent = self.sent("--on=node=plain", *form, "--", "true")
             self.assertEqual(sent, ["--on=node=plain", *form, "--env", "CUDA_VISIBLE_DEVICES=-1", "--", "true"])
 
-    def test_a_job_with_a_card_is_sent_as_it_is(self):
+    def test_a_job_is_told_its_card_and_sent_as_it_is(self):
         for asked in (["--gpu", "stuck"], ["--gpu=10de:1e87"], ["--exclusive"]):
-            words = ["--on", "node=plain", *asked, "--", "true"]
-            self.assertEqual(self.sent(*words), words)
+            words = ["--on", "node=plain", *asked]
+            self.assertEqual(self.sent(*words, "--", "true"),
+                             [*words, "--env", "JOB_GPU=10de:1e87@0000:66:00.0", "--", "true"])
+
+    def test_an_exclusive_job_is_told_the_card_it_named_not_the_first(self):
+        """It holds every card, which POTLUCK_GPUS lists: boots on the first ran on the wrong one (12-27)."""
+        for name in ("small", "1002:15bf", "1002:15BF@0000:C8:00.0"):
+            for form in (["--gpu", name, "--exclusive"], ["--exclusive", f"--gpu={name}"]):
+                sent = self.sent("--on", "node=pair", *form, "--", "true")
+                self.assertEqual(self.given(sent), {"JOB_GPU": "1002:15bf@0000:c8:00.0"})
+        sent = self.sent("--on", "node=pair", "--exclusive", "--gpu", "small", "--gpu", "nvidia", "--", "true")
+        self.assertEqual(self.given(sent), {"JOB_GPU": "1002:15bf@0000:c8:00.0,10de:1e87@0000:66:00.0"})
+
+    def test_an_exclusive_job_names_its_card_where_there_are_several(self):
+        self.assertIn("big, small, 2080", self.refused("--on", "node=pair", "--exclusive", "--", "true"))
+        for name in ("amd", "any", "1002"):
+            self.assertIn("name the one", self.refused("--on", "node=pair", "--exclusive", "--gpu", name, "--", "true"))
+        # Without the whole machine it holds one, which potluck picks.
+        self.assertEqual(self.given(self.sent("--on", "node=pair", "--gpu", "amd", "--", "true")), {})
+        # A card that no job may touch is none to choose from.
+        self.assertEqual(self.given(self.sent("--on", "node=both", "--exclusive", "--", "true")),
+                         {"JOB_GPU": "1002:744c@0000:03:00.0"})
 
     def test_a_card_that_no_job_may_touch_is_refused(self):
         for name in ("any", "nvidia", "stuck", "10de:2204", "10de:2204@0000:0a:00.0", "10DE:ffff"):

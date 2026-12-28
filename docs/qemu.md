@@ -4441,7 +4441,8 @@ are `guest/prebuilt-arm64e` (`make -C guest prebuilt-arm64e`):
   holds (`POTLUCK_GPUS`), which it then names there; it stops where neither
   names one GPU, since on a host with several GPUs the library takes its
   own pick ([lessons.md](lessons.md)). An `--exclusive` run's lease lists every
-  GPU of the node, so it names its card: `--env
+  GPU of the node, and `dispatch.sh` gives the job the one its `--gpu` named
+  in `JOB_GPU`; the script doesn't read that, so the run names its card: `--env
   MESA_VK_DEVICE_SELECT=1002:1900!` for the 780M.
 - **The whole machine**, for a run that gates a change: `--exclusive
   --hold-line`, as for any boot whose timings decide its verdict ("Booting a

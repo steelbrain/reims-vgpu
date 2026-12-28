@@ -16,7 +16,14 @@ set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 tools=crates/reims-vgpu-video/tools
-node=$(readlink -f "/dev/dri/by-path/pci-${POTLUCK_GPUS#*@}-render")
+# dispatch.sh names the card asked for; an exclusive job holds every card of the machine.
+card=${JOB_GPU:-${POTLUCK_GPUS:-}}
+case $card in
+  *,*) echo "conformance: the job holds several GPUs ($card), and none is named as the one to test" >&2; exit 1 ;;
+  *@*) ;;
+  *) echo "conformance: the job holds no GPU" >&2; exit 1 ;;
+esac
+node=$(readlink -f "/dev/dri/by-path/pci-${card#*@}-render")
 ready=
 if [ -n "${STREAMS:-}" ]; then
   ready=$STREAMS/$(cat "$tools/h264-check.sh" "$tools/hevc-check.sh" | sha256sum | cut -c1-12)

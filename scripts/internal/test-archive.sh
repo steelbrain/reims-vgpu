@@ -129,7 +129,7 @@ if [ "${1:-}" = --job ]; then
       fi
       copied=$SECONDS
 
-      gpu=${POTLUCK_GPUS:-}
+      gpu=${JOB_GPU:-${POTLUCK_GPUS:-}} # dispatch.sh names the card asked for; an exclusive job holds them all
       case $gpu in
         *,*) die "the job holds several GPUs ($gpu): it must hold the one to test" ;;
         *:*@*) ;;
