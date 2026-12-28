@@ -592,6 +592,26 @@ pub fn suspend(
     ))
 }
 
+/// What a save says first: all that could refuse it did not, and the guest stands still next.
+pub(crate) const SAVING: &str = "saving: leave the computer on until this ends";
+
+/// `progress` for a suspend that is a part of something larger, which is told `begins` once the save
+/// begins, and nothing of it where the suspend is refused before.
+pub fn once_it_saves<'a>(
+    begins: String,
+    progress: &'a mut dyn FnMut(&str),
+) -> impl FnMut(&str) + 'a {
+    let mut begins = Some(begins);
+    move |line| {
+        if line == SAVING
+            && let Some(begins) = begins.take()
+        {
+            progress(&begins);
+        }
+        progress(line);
+    }
+}
+
 /// What works on a VM as it is suspended, given where to tell of it ([`suspend_while`]).
 pub type Meanwhile<'a> = dyn FnMut(&mut dyn FnMut(&str)) + 'a;
 
@@ -1152,7 +1172,7 @@ fn save(
     let name = vm.name();
     could_be_whole(vm, &record).map_err(|e| runs_on_for(name, &format!("{e:#}")))?;
     // A shutdown of the computer waits for the save for a minute or two at most, then kills it.
-    progress("saving: leave the computer on until this ends");
+    progress(SAVING);
     let part = vm.dir.join(PART);
     // Where `stop`'s answer is lost, the guest can stand still all the same.
     let saved = (q.execute("stop", None))

@@ -37,7 +37,8 @@ constexpr uint32_t rgfxDisplaySerial(uint32_t displayId)
 constexpr uint32_t kRgfxDisplayPointsPerInch = 110;
 constexpr uint32_t rgfxDisplayPixelsPerInch(uint32_t scale120ths)
 {
-	return scale120ths ? (kRgfxDisplayPointsPerInch * scale120ths + 60) / 120
+	return scale120ths ? static_cast<uint32_t>(
+	                         (uint64_t{kRgfxDisplayPointsPerInch} * scale120ths + 60) / 120)
 	                   : kRgfxDisplayPointsPerInch;
 }
 
@@ -52,8 +53,9 @@ constexpr bool rgfxDisplayHighDensity(uint32_t scale120ths)
 // pixels per inch, rounded to nearest.
 constexpr uint32_t rgfxDisplayMillimetres(uint32_t pixels, uint32_t scale120ths)
 {
-	return (pixels * 254 + rgfxDisplayPixelsPerInch(scale120ths) * 5) /
-	       (rgfxDisplayPixelsPerInch(scale120ths) * 10);
+	// Not 0: `perInch * 10`, 10 at least, and in 64 bits, so no scale the host may say wraps it.
+	const uint64_t perInch = rgfxDisplayPixelsPerInch(scale120ths);
+	return static_cast<uint32_t>((uint64_t{pixels} * 254 + perInch * 5) / (perInch * 10));
 }
 
 // sRGB's primaries and D65 white, the display's colours, in ten-thousandths of CIE 1931 x

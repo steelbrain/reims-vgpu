@@ -71,6 +71,7 @@ inline bool rwlnReadAwdlSequence(const void *data, RwlAwdlSequence &sequence)
 	if (entries == 0 ||
 	    kRwlnAwdlSequenceEntries + entries * kRwlnAwdlEntrySize > kRwlnAwdlSequenceSize)
 		return false;
+	// Not 0: `entries`, asked above.
 	for (uint32_t i = 0; i < RWL_AWDL_WINDOWS; i++) {
 		const size_t at = kRwlnAwdlSequenceEntries + i % entries * kRwlnAwdlEntrySize;
 		sequence.windows[i] =

@@ -2,7 +2,8 @@
 # Makefile and no source of the prebuilt sets, so nothing RgfxGate itself is built from belongs
 # here.
 #
-# A test that reads RgfxGate's sources finds them at RGFX_GATE_SRC as it runs.
+# A test that reads RgfxGate's sources finds them at RGFX_GATE_SRC as it runs. A division by 0 ends a
+# test, as it ends an x86-64 guest: an arm64 Mac answers 0 to one.
 
 sigproof: $(BUILD)/xstate_sigproof-x86_64
 
@@ -18,6 +19,7 @@ test: sigproof
 	@mkdir -p $(BUILD)/obj
 	@for t in $(TESTS); do \
 		xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror '-DRGFX_GATE_SRC="$(CURDIR)/src"' \
+			-fsanitize=integer-divide-by-zero -fsanitize-trap=integer-divide-by-zero \
 			-Isrc -I../kext/src -I../kext/tests -I../../crates/reims-vgpu-graphics/include tests/$$t.cpp \
 			-framework CoreFoundation -o $(BUILD)/obj/$$t && $(BUILD)/obj/$$t || exit 1; \
 	done

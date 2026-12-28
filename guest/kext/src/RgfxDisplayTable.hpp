@@ -46,6 +46,7 @@ inline uint32_t rgfxFramebuffersOf(uint32_t driven, uint32_t nodes)
 // one display, 64 MiB each for two, 0x2aa_0000 bytes each for three and 32 MiB each for four.
 inline uint64_t rgfxScanoutRoomOf(uint32_t count)
 {
+	// Not 0: `count ? count : 1`.
 	const uint64_t room = RGFX_SCANOUT_SPAN / (count ? count : 1);
 	return room - room % RGFX_SCANOUT_ROOM_ALIGN;
 }

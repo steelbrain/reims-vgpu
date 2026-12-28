@@ -32,6 +32,7 @@ constexpr uint64_t kRgfxSurfaceRunMaxBytes = 16ull << 20;
 inline bool rgfxSurfaceBlockShapeValid(uint64_t address, uint64_t length, uint64_t size,
                                        bool inPlace, uint64_t page, uint64_t blockPage)
 {
+	// Not 0: `page` and `blockPage`, refused before they divide.
 	if (!page || !blockPage || (blockPage & (blockPage - 1)) || !length || !size || size % page ||
 	    size > 2 * kRgfxSurfaceCopyMaxBytes)
 		return false;

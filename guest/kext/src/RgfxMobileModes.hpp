@@ -185,6 +185,7 @@ inline RgfxIOAVTimingData rgfxIOAVTimingData(const RgfxModeTiming &t, uint32_t r
 	d.axis[0].syncWidth = t.hSync;
 	d.axis[0].backPorch = t.hBlank - t.hFront - t.hSync;
 	d.axis[0].frontPorch = t.hFront;
+	// Not 0: `hTotal * 1000ull`, asked here, in 64 bits.
 	d.axis[0].preciseSyncRate =
 	    hTotal ? static_cast<int32_t>(((clock << 16) + hTotal * 500ull) / (hTotal * 1000ull)) : 0;
 	d.axis[1].total = vTotal;

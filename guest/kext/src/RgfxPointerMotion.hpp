@@ -175,6 +175,7 @@ struct RgfxScrollDispatch {
 // holds.
 inline RgfxScrollDispatch rgfxScrollDispatch(int32_t up, int32_t right, int32_t per)
 {
+	// Not 0: `per`, 10 or 1 (RgfxPointerScroll.cpp).
 	const auto fixed = [per](int64_t parts) {
 		const int64_t f = parts * 65536 / per;
 		return static_cast<int32_t>(f > INT32_MAX ? INT32_MAX : (f < INT32_MIN ? INT32_MIN : f));

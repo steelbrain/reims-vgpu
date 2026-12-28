@@ -27,6 +27,16 @@ constexpr uint32_t kIds[] = {0, 1, 7};
 // Window widths the tests cover.
 constexpr uint32_t kWidths[] = {1024, 3888, 7680};
 
+// No scale a host may say divides by 0: 32 bits held each of the first two times 110 or more as under
+// 120, which made no pixel an inch.
+void anyScale()
+{
+	for (uint32_t scale : {39045157u, 78090314u, 0x80000000u, 0xffffffffu, 1u}) {
+		check(rgfxDisplayPixelsPerInch(scale) >= 1, "a pixel an inch at least", "scale");
+		check(rgfxDisplayMillimetres(3840, scale) <= 3840 * 26u, "a size", "scale");
+	}
+}
+
 // The EDID is a valid EDID 1.4 base block saying who the display is: our manufacturer, product,
 // a serial per display, the year, the product's name, sRGB, and no timings or extensions.
 void edidBlock()
@@ -161,6 +171,7 @@ int main()
 {
 	gamma();
 	connectionFlags();
+	anyScale();
 	edidBlock();
 	edidSize();
 	edidIdentity();

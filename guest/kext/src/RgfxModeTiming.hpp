@@ -34,6 +34,7 @@ inline RgfxModeTiming rgfxModeTiming(const RgfxMode &mode)
 	t.vSync = 8;
 	const uint64_t blankPart = static_cast<uint64_t>(mode.refreshMhz) * 460;
 	const uint64_t activePart = 1000000000ull > blankPart ? 1000000000ull - blankPart : 1;
+	// Not 0: `activePart`, 1 at least.
 	uint64_t vBlank = (static_cast<uint64_t>(mode.height) * blankPart + activePart - 1) / activePart;
 	if (vBlank < 8 + 6 + 1)
 		vBlank = 8 + 6 + 1;

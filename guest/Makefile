@@ -51,7 +51,8 @@
 #       is checked between its own MinKernel and MaxKernel. The
 #       collections are the guests' own, copied out of a guest, kept local
 #       and never committed (docs/development.md, Testing)
-#   make test   the parts' own tests: kext/, rgfxgate/, wlan/ (for x86-64, and again
+#   make test   that nothing in the kexts divides by what can be 0 (tools/divisors.py);
+#               the parts' own tests: kext/, rgfxgate/, wlan/ (for x86-64, and again
 #               for arm64) and bundle/, and on an
 #               Apple-silicon Mac bundle/'s again for arm64, natively, in a
 #               build of their own (bundle/build/arm64): the arm64 guest's
@@ -128,6 +129,7 @@ kc-check:
 APPLE_SILICON := $(filter arm64,$(shell uname -m))
 
 test:
+	python3 -I -B tools/divisors.py kext/src rgfxgate/src wlan/src
 	$(MAKE) -C kext test
 	$(MAKE) -C rgfxgate test
 	$(MAKE) -C wlan test

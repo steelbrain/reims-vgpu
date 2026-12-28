@@ -1180,11 +1180,12 @@ fn finish_left(
             paths::tilde(dir)
         )
     };
-    let trimmed = vm.aux_trimmed();
+    // Its start makes these where they are gone and its macOS needs them, and not every VM has them.
+    let made_at_a_start = [vm.aux_trimmed(), vm.ambrosia_config()];
     if let Some(gone) = vm
         .files()
         .iter()
-        .find(|f| **f != trimmed && !steps::is_file(f))
+        .find(|f| !made_at_a_start.contains(f) && !steps::is_file(f))
     {
         bail!(
             "{}, and its {} is not there, so it can't be used: delete that folder, and create \
@@ -2509,9 +2510,9 @@ fn make_q35(
     // The disk.
     let (disk, disk_format) = match spec.disk.clone() {
         Some(DiskSource::New { size_mib }) => {
-            progress("creating the disk");
             // With no QEMU here the VM would not start.
             install::qemu_img(Profile::Q35X86_64)?;
+            progress("creating the disk");
             crate::new_disk::make(&dir.join("disk.qcow2"), size_mib << 20)?;
             (PathBuf::from("disk.qcow2"), ImageFormat::Qcow2)
         }
@@ -5619,12 +5620,18 @@ esac
         let done = serde_json::json!({ "event": "done", "result": {
             "installer": { "version": "26.6.2" }, "image": image } });
         let done = crate::testenv::sh_text(&done.to_string());
-        let script = format!("#!/bin/sh\nprintf '%s\\n' {done}\n");
+        // It makes no OpenCore image, so the create fails there, after the download and its disk.
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in *opencore.qcow2*) exit 1;; esac\nprintf '%s\\n' {done}\n"
+        );
         let util = crate::testenv::program(&env.root.join("reims-util"), &script);
         env.set("REIMS_CTL_UTIL", &util);
-        // No QEMU, so the create fails at its disk, after the download.
-        let qemu = env.root.join("none").join("qemu-system-x86_64");
-        env.set("REIMS_CTL_QEMU", &qemu);
+        let bin = env.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for img in ["qemu-img", "qemu-img.exe"] {
+            std::fs::write(bin.join(img), b"").unwrap();
+        }
+        env.set("REIMS_CTL_QEMU", bin.join("qemu-system-x86_64"));
         let mut spec = Spec::new("t");
         spec.profile = Some(Profile::Q35X86_64);
         spec.disk = Some(DiskSource::New { size_mib: 1024 });
@@ -5642,8 +5649,7 @@ esac
                 tried = Some(crate::downloads::delete(name).map_err(|e| e.to_string()));
             }
         });
-        let e = format!("{:#}", r.unwrap_err());
-        assert!(e.contains("is missing"), "{e}");
+        r.unwrap_err();
         let refused = tried.expect("a create that got to its disk").unwrap_err();
         assert!(refused.contains("in use"), "{refused}");
         assert!(image.exists());
@@ -6768,6 +6774,29 @@ esac
         (spec, linux_x86_64())
     }
 
+    /// A create says that it makes the disk once it does, and not where no QEMU is installed
+    #[test]
+    fn a_create_with_no_qemu_does_not_say_that_it_makes_the_disk() {
+        for there in [true, false] {
+            let env = crate::testenv::Env::new("create-no-qemu");
+            let (spec, host) = spec_of(Making::New, &env);
+            if !there {
+                for img in ["qemu-img", "qemu-img.exe"] {
+                    std::fs::remove_file(env.root.join("bin").join(img)).unwrap();
+                }
+            }
+            let mut said = Vec::new();
+            let say = &mut |s: &str| said.push(s.to_string());
+            let made = create_with(spec, host, say, &Fake::Succeeds, &false.into());
+            assert_eq!(made.is_ok(), there);
+            assert_eq!(
+                said.iter().any(|s| s == "creating the disk"),
+                there,
+                "{said:?}"
+            );
+        }
+    }
+
     /// What is wrong with the VM `t`, which a create ended with in `dir`: None where it is on the
     /// list, and holds all that `making` makes and nothing else.
     fn wrong_with_t(making: Making, dir: &Path) -> Option<String> {
@@ -6969,6 +6998,40 @@ esac
         (listed.is_err() || marked).then(|| format!("{listed:?}, marked: {marked}"))
     }
 
+    /// An arm64 VM that a stopped create made is put on the list without a configuration of its own
+    /// for the firmware: a copy of another app's VM never has one, and the start of a restored one
+    /// makes it again
+    #[test]
+    fn an_arm64_vm_a_stopped_create_made_is_listed_without_its_configuration() {
+        for copied in [true, false] {
+            let env = crate::testenv::Env::new("create-finished-arm64");
+            let (dir, spec, host) = if copied {
+                let theirs = env.root.join("Mac.utm");
+                crate::import::testkit::utm(
+                    &theirs,
+                    &reims_restore::import::testkit::Made::default(),
+                );
+                let spec = utm_spec(&env, &theirs);
+                create_with(
+                    spec.clone(),
+                    arm64(),
+                    &mut |_| {},
+                    &Fake::Fails,
+                    &false.into(),
+                )
+                .unwrap();
+                (unlist(&spec, None), spec, arm64())
+            } else {
+                let made = made_and_not_listed(Making::Restored, &env);
+                std::fs::remove_file(made.0.join("config.cpio")).unwrap();
+                made
+            };
+            assert!(!dir.join("config.cpio").exists());
+            create_with(spec, host, &mut |_| {}, &Fake::Fails, &false.into()).unwrap();
+            assert_eq!(wrong_with_its_files(&dir), None);
+        }
+    }
+
     /// A VM that a stopped create made and one of whose files is gone since is not put on the list:
     /// the refusal names the file.
     #[test]
@@ -6977,7 +7040,6 @@ esac
             (Making::Copied, "disk.img"),
             (Making::Copied, "OVMF_CODE.fd"),
             (Making::Restored, "aux.img"),
-            (Making::Restored, "config.cpio"),
         ] {
             let env = crate::testenv::Env::new("create-unfinished");
             let (dir, spec, host) = made_and_not_listed(making, &env);

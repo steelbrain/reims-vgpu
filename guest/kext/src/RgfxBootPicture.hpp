@@ -65,6 +65,7 @@ inline RgfxPictureFit rgfxPictureFit(const RgfxRows &from, const RgfxRows &to)
 	const uint64_t apart = high > wide ? high - wide : wide - high;
 	if (apart < static_cast<uint64_t>(kRgfxModeHeightStep) * to.width)
 		return {0, 0, to.width, to.height};
+	// Not 0: `from.width` and `from.height`, a picture's that is held (RgfxBootPicture::boots).
 	uint32_t width = to.width, height = to.height;
 	if (high <= wide)
 		height = static_cast<uint32_t>((high + from.width / 2) / from.width);
@@ -87,6 +88,7 @@ struct RgfxPictureBox {
 // the first of the two, and in `*part` how far it is to the next, of 256.
 inline uint32_t rgfxPictureSample(uint32_t at, uint32_t size, uint32_t count, uint32_t *part)
 {
+	// Not 0: `count`, a fitted side, 1 at least (rgfxPictureFit).
 	const uint64_t step = (static_cast<uint64_t>(size) << 32) / count;
 	const uint64_t middle = (2 * static_cast<uint64_t>(at) + 1) * step / 2, half = 1ull << 31;
 	const uint64_t from = middle > half ? middle - half : 0;
@@ -119,6 +121,7 @@ inline RgfxPictureBox rgfxPictureBox(const uint8_t *scanout, const RgfxRows &fro
 	if (!right)
 		return {};
 	// Each side one source pixel out, whose blend reaches in, and rounded outward.
+	// Not 0: `size`, a side of the picture, which has a pixel that is not black.
 	const auto low = [](uint32_t at, uint32_t size, uint32_t count) {
 		return at ? static_cast<uint32_t>(static_cast<uint64_t>(at - 1) * count / size) : 0;
 	};

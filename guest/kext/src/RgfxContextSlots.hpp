@@ -111,6 +111,7 @@ inline bool rgfxContextSlotsTake(RgfxContextSlots &s, uint32_t units, bool mayRe
 		return false;
 	if (s.freeUnits < units || (!mayReserve && s.freeUnits - units < kRgfxContextReservedUnits))
 		return false;
+	// Not 0: `units`, refused above, and `runs`, as `units` is at most what it divides.
 	const uint32_t runs = kRgfxContextUnits / units;
 	const uint32_t start = ((s.next + units - 1) / units) % runs;
 	for (uint32_t i = 0; i < runs; i++) {

@@ -171,6 +171,7 @@ static inline bool rgfx_bplist_read(const uint8_t *s, size_t len, struct RgfxBpl
 		return false;
 	if (b->objects == 0 || b->top >= b->objects || b->table < 9 || b->table > len - 32)
 		return false;
+	// Not 0: `b->offset_size`, asked above.
 	return (len - 32 - b->table) / b->offset_size >= b->objects;
 }
 
@@ -211,6 +212,7 @@ static inline bool rgfx_bplist_dict(const uint8_t *s, const struct RgfxBplist *b
 	uint64_t at = rgfx_bplist_at(s, b, b->top);
 	if (at == 0 || (s[at] & 0xf0) != 0xd0 || !rgfx_bplist_count(s, b, at, count, refs))
 		return false;
+	// Not 0: `2u * b->ref_size`, as rgfx_bplist_read asks.
 	return *count <= (b->table - *refs) / (2u * b->ref_size);
 }
 

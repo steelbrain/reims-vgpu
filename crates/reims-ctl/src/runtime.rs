@@ -2007,9 +2007,21 @@ impl AskedDriver {
     }
 }
 
-/// What QEMU's command reads of the host for `vm`, with its GPU's driver as `asked` answers.
-fn context(vm: &Vm, host: Host, asked: AskedDriver) -> Result<Ctx> {
-    let ctx = context_but_gpu(vm, host)?;
+/// What the QEMU command of `vm` is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    /// A boot.
+    Boot,
+    /// A suspended VM's way back, on the arguments it ran on: what a boot alone reads, an arm64 VM's
+    /// [`Vm::ambrosia_config`], is not looked at, so nothing wrong with it keeps the state from
+    /// coming back.
+    WayBack,
+}
+
+/// What QEMU's command, `to` boot or bring back `vm`, reads of the host, with its GPU's driver as
+/// `asked` answers.
+fn context(vm: &Vm, host: Host, to: Purpose, asked: AskedDriver) -> Result<Ctx> {
+    let ctx = context_but_gpu(vm, host, to)?;
     Ok(Ctx {
         webcam: crate::webcam::take(vm, host),
         gpu_driver: asked.answer(vm),
@@ -2019,7 +2031,7 @@ fn context(vm: &Vm, host: Host, asked: AskedDriver) -> Result<Ctx> {
 }
 
 /// [`context`] with every GPU driver loaded ([`Ctx::gpu_driver`], [`Ctx::without_nvidia`]).
-fn context_but_gpu(vm: &Vm, host: Host) -> Result<Ctx> {
+fn context_but_gpu(vm: &Vm, host: Host, to: Purpose) -> Result<Ctx> {
     let qemu = crate::install::qemu_binary(vm.config.profile)?;
     let backends = crate::install::audio_backends(&qemu);
     if vm.config.audio.enabled {
@@ -2052,18 +2064,19 @@ fn context_but_gpu(vm: &Vm, host: Host) -> Result<Ctx> {
     let accel = vm.config.profile.accel(host);
     let wireless = crate::wireless::given(vm, host);
     let bundle = match vm.config.profile {
-        Profile::VmappleArm64 => {
+        Profile::VmappleArm64 if to == Purpose::Boot => {
             let drivers = WifiDrivers::of(vm.config.wireless, wireless.airdrop);
             crate::prebuilt::ambrosia_bundle(vm, accel, drivers)?
         }
-        Profile::Q35X86_64 => PathBuf::new(),
+        _ => PathBuf::new(),
     };
     let rom = graphics_rom(vm)?;
     Ok(context_of(vm, host, qemu, &backends, wireless, bundle, rom))
 }
 
 /// [`context_but_gpu`] of a VM on `qemu`, built with the audio `backends`, that is given `wireless`
-/// of the host's, with its arm64 `bundle`, empty for an x86-64 VM, and its option `rom`.
+/// of the host's, with its arm64 `bundle`, empty for an x86-64 VM and a [`Purpose::WayBack`], and its
+/// option `rom`.
 fn context_of(
     vm: &Vm,
     host: Host,
@@ -2371,7 +2384,7 @@ pub fn started_for_print(vm: &Vm, host: Host, headless: bool) -> Result<(Invocat
         crate::gpu::probes_with(vm.config.gpu.driver_file.as_deref())
     });
     let vm = &started;
-    let ctx = context_but_gpu(vm, host).unwrap_or_else(|_| {
+    let ctx = context_but_gpu(vm, host, Purpose::Boot).unwrap_or_else(|_| {
         let qemu = crate::install::qemu_binary_or_default(vm.config.profile);
         let accel = vm.config.profile.accel(host);
         let wireless = crate::wireless::given(vm, host);
@@ -3439,7 +3452,7 @@ pub fn start_after(
     let first_boot = vm.config.profile == Profile::VmappleArm64 && crate::first_boot::left(vm);
     let ctx = Ctx {
         headless,
-        ..context(vm, host, asked)?
+        ..context(vm, host, Purpose::Boot, asked)?
     };
     // A VM asking for more vCPUs than this host has gets the host's count, said once; its
     // settings keep what it asks for.
@@ -3498,7 +3511,7 @@ fn bring_back(
     preflight(vm, host)?;
     let ctx = Ctx {
         headless: saved.headless(),
-        ..context(vm, host, asked)?
+        ..context(vm, host, Purpose::WayBack, asked)?
     };
     let inv = Invocation {
         program: saved.program(),
@@ -3785,7 +3798,7 @@ pub fn prepare_start(
     let vm = &ready.vm;
     let ctx = Ctx {
         headless,
-        ..context(vm, host, asked)?
+        ..context(vm, host, Purpose::Boot, asked)?
     };
     script_is_current(vm, &qemu::invocation(vm, &ctx)?, written_from, headless)?;
     // A VM asking for more vCPUs than this host has gets the host's count, said as a start says
@@ -8708,6 +8721,35 @@ mod tests {
                 vm.name()
             )
         );
+        assert!(crate::suspend::saved(&vm));
+    }
+
+    /// A suspended arm64 VM comes back whatever its own configuration for the firmware holds, which a
+    /// boot alone reads: its start gets as far as running the QEMU it ran on
+    #[test]
+    fn a_way_back_does_not_read_what_a_boot_alone_does() {
+        let env = crate::testenv::Env::new("way-back-config");
+        let bin = env.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let qemu = bin.join("qemu-system-aarch64");
+        std::fs::write(&qemu, b"").unwrap();
+        env.set("REIMS_CTL_QEMU", &qemu);
+        let mut vm = crate::snapshot::tests::arm64_vm(&env);
+        vm.config.graphics = Some(Graphics::ReimsVgpu);
+        vm.config.audio.enabled = false;
+        std::fs::write(vm.ambrosia_config(), b"not a bundle").unwrap();
+        let refused = |to| {
+            let ctx = context_but_gpu(&vm, arm64_mac(), to);
+            ctx.err().map(|e| format!("{e:#}"))
+        };
+        assert_eq!(refused(Purpose::WayBack), None);
+        assert!(refused(Purpose::Boot).is_some());
+        // Its QEMU doesn't run.
+        crate::suspend::tests::leave_with(&vm, "open");
+        let none = StartExtras::default();
+        let e = start(&vm, arm64_mac(), false, &none, &mut |_| {}).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(!e.contains("config.cpio") && e.contains("is kept"), "{e}");
         assert!(crate::suspend::saved(&vm));
     }
 

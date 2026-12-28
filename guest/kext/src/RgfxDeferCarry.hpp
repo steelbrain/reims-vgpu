@@ -60,6 +60,7 @@ inline bool rgfxResidentAdd(RgfxSurfaceResident &r, uint64_t offset, uint64_t pa
 {
 	if (page == 0)
 		return false;
+	// Not 0: `page`, refused above.
 	uint64_t pages = 0, end = 0;
 	for (uint32_t i = 0; i < r.count; i++) {
 		pages += r.runs[i].length / page;
@@ -84,6 +85,7 @@ inline uint64_t rgfxResidentPages(const RgfxSurfaceResident &r, uint64_t length,
 {
 	if (page == 0 || r.count == 0 || r.count > kRgfxCarryPagesMost)
 		return 0;
+	// Not 0: `page`, refused above.
 	uint64_t pages = 0, end = 0;
 	for (uint32_t i = 0; i < r.count; i++) {
 		const RgfxResidentRun &run = r.runs[i];
@@ -225,6 +227,7 @@ inline uint32_t rgfxCarryRuns(const RgfxSurfaceResident &r, const uint64_t *addr
 {
 	if (rgfxResidentPages(r, length, page, UINT64_MAX) == 0)
 		return 0;
+	// Not 0: `page`, of which rgfxResidentPages counts none where it is.
 	const uint64_t whole = (length + page - 1) / page * page;
 	uint32_t n = 0;
 	uint64_t at = 0, next = 0;

@@ -288,6 +288,7 @@ fn download(
     // The new release unpacked takes about what the installed one does.
     let unpacked = size(&tree.root.join("bin")) + size(&tree.qemu());
     let need = len.saturating_sub(have) + unpacked + unpacked / 8 + SPARE;
+    room(host, &tree.root, need)?;
     println!(
         "Downloading {version}, the newest {} release ({}). The update needs about {} free in {} \
          while it runs.",
@@ -296,7 +297,6 @@ fn download(
         crate::downloads::size(need),
         tilde(&tree.root)
     );
-    room(host, &tree.root, need)?;
     let mut shown = Progress::new(len);
     let fetched = site.fetch(&tag, &name, len, &to, &mut |have| shown.show(have));
     shown.end();
