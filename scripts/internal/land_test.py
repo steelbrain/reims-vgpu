@@ -4,7 +4,8 @@ landing would run are noted instead. What runs again after a rebase, and where a
 comes next, and what a push says of those that ended red or never ended. When a red run of GitHub's stops one.
 Which fixes it refuses for want of a test or a guard. Which tests it repeats. That a push has the disk tidied, and
 holds the landing meanwhile. How a leg waits for a machine of one job. And a leg's script run here: its jobs where
-the landing is stopped, and a second call beside it. xtask's tests run it."""
+the landing is stopped, and a second call beside it. Which legs a landing takes from another that was green on the
+same files, and which paths ask for the Mac's. xtask's tests run it."""
 
 import contextlib
 import importlib.util
@@ -77,7 +78,8 @@ class Origin(unittest.TestCase):
 
     def tidy(self, main):
         """In tidy_disk.py's place, which cleans the machine it runs on: the landings that it would find held."""
-        self.tidied.append([out.name for out in Path(main, "target/land").iterdir() if not self.free(out / "lock")])
+        self.tidied.append([out.name for out in Path(main, "target/land").iterdir()
+                            if out.name != land.GREEN and not self.free(out / "lock")])
 
     def free(self, lock):
         with open(lock) as f:
@@ -401,6 +403,59 @@ class ReachesCtl(Origin):
         self.assertEqual(self.land_with({WINDOW: "// other\n", CTL: "// other\n"}).count("ctl-tests"), 2)
 
 
+class GreenAlready(Origin):
+    """The legs that a call takes from one before it."""
+
+    def legs_of(self, *words, red=()):
+        """The legs that ran, as the landing's machines answer: each green but those of RED."""
+        ran = []
+
+        def anew(landing, name):
+            ran.append(name)
+            (landing.out / f"{landing.head()[:12]}-lints-1.log").touch()
+            return name, name not in red, "the log"
+
+        with mock.patch.object(land.Landing, "run_anew", anew), mock.patch.object(land, "runtime", lambda *_: []):
+            self.code = self.land(*words, legs=land.Landing.run_leg)
+        return sorted(ran)
+
+    def test_a_leg_run_alone_is_taken_by_the_landing(self):
+        self.assertEqual(self.legs_of("--leg", "tests-gpus", "change"), ["tests-gpus"])
+        self.assertEqual(self.git("ls-remote", self.origin, "development").split()[0],
+                         self.git("rev-parse", "origin/development"))
+        self.assertEqual(self.legs_of("--push", "change"), sorted([*CHEAP, "tests-mac"]))
+        self.assertEqual(self.code, 0)
+        self.assertRegex(self.said, r"tests-gpus: green already on these files: [0-9a-f]{12}, .*the log")
+
+    def test_other_files_other_cards_a_red_and_again_take_none(self):
+        self.legs_of("--leg", "tests-gpus", "change", red=["tests-gpus"])
+        self.assertEqual(self.code, 1)
+        self.assertEqual(self.legs_of("--leg", "tests-gpus", "--card", "amd=1/n0", "change"), ["tests-gpus"])
+        self.assertEqual(self.legs_of("--leg", "tests-gpus", "change"), ["tests-gpus"])
+        self.assertEqual(self.legs_of("--leg", "tests-gpus", "change"), [])
+        self.assertEqual(self.legs_of("--leg", "tests-gpus", "--again", "tests-gpus", "change"), ["tests-gpus"])
+        self.git("config", "--add", "land.amd", "node=n0 gpu=1")
+        self.assertEqual(self.legs_of("--leg", "tests-gpus", "change"), ["tests-gpus"])
+        self.commit("more", {LIBRARY: "// more\n"})
+        self.assertEqual(self.legs_of("--leg", "tests-gpus", "change"), ["tests-gpus"])
+
+    def test_it_pushes_nothing_and_names_a_leg(self):
+        for words in (("--push", "--leg", "lints", "change"), ("--leg", "lint", "change"), ("--leg", "lints", "change", "other")):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.land(*words)
+
+    def test_what_copies_files_asks_for_the_mac_s_tests(self):
+        for path, asked in (("crates/reims-ctl/src/copy.rs", True), ("crates/reims-ctl/src/copy/unix.rs", True),
+                            ("crates/reims-restore/src/sys/unix.rs", True), ("crates/reims-ctl/src/os.rs", True),
+                            ("crates/reims-ctl/src/outbox/fat.rs", True), ("crates/reims-ctl/src/outbox.rs", False),
+                            ("crates/reims-ctl/src/created.rs", False), (CTL, False)):
+            base = self.git("rev-parse", "HEAD")
+            self.commit(path, {path: f"// {path}\n"})
+            legs = land.Plan(self.main, base, "HEAD").legs
+            self.assertIn("ctl-tests", legs)
+            self.assertEqual("ctl-tests-mac" in legs, asked, path)
+
+
 class Windows(Origin):
     """The Windows host's tests of three landings, one after the other."""
 
@@ -718,6 +773,7 @@ class Here(unittest.TestCase):
         (self.root / "bin/potluck").write_text(f"#!/bin/sh\necho $$ > {self.root}/removes\nexec sleep 300\n")
         landing = self.landing()
         landing.job, landing.boots = mock.Mock(return_value=(0, self.root / "log", "w1")), {}
+        landing.record = lambda name: None
         with mock.patch.object(land, "place", lambda *_: (["node=n0"], True)):
             begun = time.monotonic()
             self.assertEqual(landing.run_leg("ctl-lints"), ("ctl-lints", True))

@@ -338,13 +338,15 @@ tests `#[ignore]` keeps for a hardware host stay ignored everywhere.
 
 What a landing runs in the lab beside it (`scripts/internal/land.py`, AGENTS.md, "Checking a
 change"): the lints and rustdoc, which take a few minutes and would make this red; the library's
-tests on real GPUs; and reims-ctl's tests on one Linux host. The rest is this workflow's alone.
+tests on real GPUs; and reims-ctl's tests on one Linux host, and on a Mac too where the change is to
+what copies files or sets their lengths and holes, which each system does by calls of its own. The
+rest is this workflow's alone.
 Those tests need a `qemu-img`: `REIMS_CTL_TEST_QEMU_IMG` names one, else it is the PATH's or the
 installed reims-ctl's, and without one they fail. `REIMS_CTL_TEST_QEMU_IMG=none` leaves out those
 that run it.
-reims-ctl's tests stay on one host because most of this workflow's red runs came from them, on every
-system at once: tests that hold its code to a file elsewhere in the tree, which one host finds
-before the push.
+Otherwise reims-ctl's tests stay on one host because most of this workflow's red runs came from them,
+on every system at once: tests that hold its code to a file elsewhere in the tree, which one host
+finds before the push.
 
 What stays in the lab: the tests ignored for a hardware host (VA-API, NVDEC and NVENC,
 VideoToolbox, Direct3D 11, and their streams); the device tests on real GPUs, the Windows host's

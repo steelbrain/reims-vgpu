@@ -38,6 +38,11 @@ starts none.
   green is pushed with `--checked TIP`, never with a `--skip` that says so: the
   script compares TIP's tree with the one it pushes, after the last rebase, and
   runs the cheap checks again where they differ.
+- **A check runs once on the same files.** `--leg LEG COMMIT` runs one check of
+  a commit ahead of its landing, and a landing takes each check that was green
+  on the same files with the same commands, whichever call ran it, and says
+  whose log it goes by. So a check run early is run through `land.py`, never by
+  a job of one's own that no landing can find.
 - **After the push, GitHub's CI** runs what the landing left to it
   ([development.md](development.md), "CI"). Read its run when it ends. A red one
   is mended forward at once, before the next landing: `--push` refuses while

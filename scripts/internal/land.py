@@ -3,6 +3,7 @@
 and moves origin's development and master to it.
 
   scripts/internal/land.py [--push] [--boot CMD]... BRANCH...
+  scripts/internal/land.py --leg LEG... COMMIT
   scripts/internal/land.py --dry-run BRANCH... | --range BASE..TIP
 
 1. Freeze: BRANCHes are rebased, in their order, on origin's development, in a worktree of their
@@ -54,10 +55,13 @@ and moves origin's development and master to it.
                 the tests on the GPUs of KIND run on that card alone, for a change that is about it
   --after TIP   stack on TIP, the tip of a landing still under way, and check now: the push waits until
                 origin has TIP. Where that landing ends red, stop this one
-  --again LEG   run LEG again though its job at this tip ended
+  --leg LEG     run LEG alone, whatever the change asks for, on COMMIT as it is, and push nothing
+  --again LEG   run LEG again though its job at this tip ended, or it was green on the same files
   --dry-run     print the legs and their commands, and dispatch nothing
   --range A..B  with --dry-run, the legs of a range already in the history
 
+A leg that was green runs no more on the same files with the same commands, whichever call ran it, a --leg
+included: the later one says which log it goes by.
 A second call for the same branches on the same development joins the jobs the first queued. A call that is
 stopped (SIGINT, SIGTERM) or meets a red leg cancels its jobs; one that is killed leaves them to a second call.
 Exit: 0 landed (or green, without --push); 1 a red leg, or a push refused; 2 nothing started;
@@ -107,6 +111,13 @@ WINDOWS = "x86_64-pc-windows-gnullvm"
 CTL = ("crates/reims-ctl", "crates/reims-ctl-gui", "crates/reims-restore")
 
 
+# The tests' files are in a folder with a space, an apostrophe and letters outside ASCII in its name, as a person's
+# may be, and as in GitHub's runs of them (.github/odd-host.sh).
+CTL_TESTS = "\n".join([
+    'export TMPDIR="${TMPDIR:?}/Zoë Łuk\'s VMs"; mkdir -p "$TMPDIR"',
+    *(f"cargo nextest run --no-fail-fast --manifest-path {w}/Cargo.toml --workspace" for w in CTL)])
+
+
 class Step:
     """One potluck job of a leg: its shell lines, and what it reserves: about twice the RAM it was seen to
     take out of kache's store, as what a machine has free decides when it starts."""
@@ -149,12 +160,9 @@ LEGS = {
         f"{RUSTDOC} --features {DOC_FEATURES} --target {WINDOWS}",
         20, 5)], cheap=True),
     "ctl-lints": Leg("linux", [Step("scripts/internal/mac-lints.sh ctl", 25, 6)], cheap=True),
-    # The tests' files are in a folder with a space, an apostrophe and letters outside ASCII in its name, as a
-    # person's may be, and as in GitHub's runs of them (.github/odd-host.sh).
-    "ctl-tests": Leg("linux", [Step("\n".join([
-        'export TMPDIR="${TMPDIR:?}/Zoë Łuk\'s VMs"; mkdir -p "$TMPDIR"',
-        *(f"cargo nextest run --no-fail-fast --manifest-path {w}/Cargo.toml --workspace" for w in CTL)]),
-        30, 10)]),
+    "ctl-tests": Leg("linux", [Step(CTL_TESTS, 30, 10)]),
+    # Its peak there was 4.5 GiB, in 4 minutes.
+    "ctl-tests-mac": Leg("mac", [Step(CTL_TESTS, 30, 9, cpu=8)]),
     "tests-mac": Leg("mac", [
         Step("scripts/internal/mac-tests.sh build", 40, 7),
         Step("scripts/internal/mac-tests.sh device", 20, 8, gpu=True),
@@ -183,6 +191,10 @@ RULES = [(re.compile(pattern), legs) for pattern, legs in (
     (r"^(crates/reims-(ctl|ctl-gui|restore)/|Makefile$)", ("ctl-lints", "ctl-tests")),
     (r"^(crates/reims-vgpu-(wireless|awdl|awdl-radio|bt-arbiter)/|crates/reims-vgpu-graphics/include/"
      r"|guest/(prebuilt|prebuilt-arm64e|wlan)/|firmware/|scripts/[^/]*$|rust-toolchain\.toml)", ("ctl-tests",)),
+    # What copies files, or sets their lengths and holes: each system's own calls do that, and the Mac's answer
+    # otherwise than Linux's, as APFS does.
+    (r"^crates/reims-(ctl/src/(compact|copy|create|disc|import|os|outbox/fat|resize|snapshot)|restore/src/(asif|import"
+     r"|pipeline|sys))(/|\.rs$)", ("ctl-tests-mac",)),
     # The records of the prebuilt ROM and kext sets, which prove that they build, and README.md.
     (r"^(guest/|firmware/|README\.md$)", ("lints",)),
     # This script and those beside it, whose tests xtask's run.
@@ -660,6 +672,9 @@ KACHE = re.compile(r"^kache: the existing OUT_DIR for \S+ links to a sealed buil
 ONE_JOB, ASKS_AGAIN = re.compile(r"^dispatch: refused: .*\(land\.onejob\), and (.*? there)\.", re.M), 15
 
 
+GREEN = "green"  # the directory beside the landings' with what Landing.record() names
+
+
 class Landing:
     """The legs of one frozen tip."""
 
@@ -893,8 +908,36 @@ class Landing:
                 green.touch()
         return code, log
 
+    def record(self, name):
+        """The file that says that the leg NAME was green on the tree of the tip by the same commands, for this call
+        or another; None for a guest's boot, whose command may be anything."""
+        leg = LEGS.get(name)
+        if not leg:
+            return None
+        if isinstance(leg, Archive):
+            named = {c.partition("=")[0] for c in self.options.card}
+            kinds = [k for k in leg.kinds if k in named
+                     or git("config", "--get-all", f"land.{k}", cwd=self.repo, check=False).stdout.strip()]
+            runs = [*kinds, *self.options.card, *leg.arguments, name == "tests-gpus" and self.repeat or ""]
+        else:
+            runs = [step.body.replace("$LAND_BASE", self.base) for step in leg.steps] + driver(self.repo)
+        what = json.dumps([git("rev-parse", "HEAD^{tree}", cwd=self.tree), name, *runs])
+        return self.out.parent / GREEN / hashlib.sha256(what.encode()).hexdigest()[:24]
+
     def run_leg(self, name):
-        """(NAME, whether it is green)."""
+        """(NAME, whether it is green), which it is where it was on the same tree already, unless it is to run again."""
+        record = self.record(name)
+        if record and record.exists() and name not in self.options.again:
+            say(f"{name}: green already on these files: {record.read_text().strip()}")
+            return name, True
+        _, green, log = self.run_anew(name)
+        if record and green:
+            record.parent.mkdir(exist_ok=True)
+            record.write_text(f"{self.head()[:12]}, {time.strftime('%Y-%m-%d %H:%M')}, {log}\n")
+        return name, green
+
+    def run_anew(self, name):
+        """(NAME, whether it is green, its log)."""
         start = time.time()
         log, code = None, 0
         if name in self.boots:
@@ -927,7 +970,7 @@ class Landing:
             print("    " + "\n    ".join(reds(log)), flush=True)
         else:
             say(f"{name}: green, {minutes:.1f} min")
-        return name, code == 0
+        return name, code == 0, log
 
     def run(self, plan, only=None):
         """Whether the legs of PLAN (those in ONLY alone, where given) are green."""
@@ -973,6 +1016,15 @@ class Landing:
         if not green and stops:
             self.stopping.set()
         return green
+
+    def stop_with_the_script(self):
+        """A stop of the script ends its jobs too, and first, as the legs' threads wait for them."""
+        def end(number, frame):
+            self.stopping.set()
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, end)
+        signal.signal(signal.SIGINT, end)
 
     def cancel(self):
         self.stopping.set()
@@ -1338,13 +1390,36 @@ def leave_out(plan, skips):
     return plan
 
 
+def legs_alone(repo, main_checkout, url, options):
+    """The exit code of --leg: the legs named, on the one commit as it is. A landing of the same files takes them."""
+    commit = options.branches[0]
+    git("fetch", "-q", "--no-tags", url, "development", cwd=repo)
+    base = git("merge-base", options.after or "FETCH_HEAD", commit, cwd=repo)
+    out, base = freeze(repo, main_checkout, url, [commit], base)
+    landing = Landing(repo, out, options, base)
+    say(f"{landing.head()} on {base[:12]}, {out}")
+    landing.runtime = runtime(main_checkout, landing.head())
+    plan = Plan(landing.tree, base, landing.head())
+    plan.legs = [name for name in LEGS if name in options.leg]
+    landing.ctl_green = True  # the lints add no leg
+    landing.stop_with_the_script()
+    try:
+        green = landing.run(plan)
+    except KeyboardInterrupt:
+        landing.cancel()
+        say("stopped, its jobs cancelled")
+        return 1
+    # A landing of this commit alone has the same directory and may run now: tidy_disk.py removes what is left.
+    return 0 if green else 1
+
+
 def main():
     p = argparse.ArgumentParser(usage="land.py [--push] [--boot CMD]... BRANCH...", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("branches", nargs="*")
     for flag in ("--push", "--fixes-ci", "--dry-run"):
         p.add_argument(flag, action="store_true")
-    for flag in ("--boot", "--again", "--card", "--skip", "--behind"):
+    for flag in ("--boot", "--again", "--card", "--skip", "--behind", "--leg"):
         p.add_argument(flag, action="append", default=[])
     p.add_argument("--no-boot")
     p.add_argument("--no-guard")
@@ -1357,6 +1432,9 @@ def main():
         p.error("branches to land, or --dry-run --range BASE..TIP")
     if any(leg not in (*LEGS, "windows") or not why.strip() for leg, _, why in (x.partition("=") for x in o.skip)):
         p.error("--skip LEG=WHY, LEG one of " + ", ".join((*LEGS, "windows")))
+
+    if o.leg and (o.push or o.dry_run or len(o.branches) != 1 or not set(o.leg) <= set(LEGS)):
+        p.error("--leg LEG... COMMIT, without --push, LEG one of " + ", ".join(LEGS))
 
     if o.dry_run:
         if o.range:
@@ -1378,6 +1456,8 @@ def main():
     machines(repo)
     main_checkout = checkout(repo)
     url = git("remote", "get-url", "--push", "origin", cwd=main_checkout)
+    if o.leg:
+        return legs_alone(repo, main_checkout, url, o)
     explain(main_checkout, o.behind)
     tell_behind(main_checkout, refuse=o.push)
     if o.push and not o.fixes_ci:
@@ -1417,13 +1497,7 @@ def main():
     if checked:
         only = unchecked(tree, plan, landing.head(), checked, done) + (["boot"] if o.boot else [])
         say(f"checked at {checked[:12]}; to run: {', '.join(only) or 'nothing, the tree is the same'}")
-    # A stop of the script ends its jobs too, and first, as the legs' threads wait for them.
-    def end(number, frame):
-        landing.stopping.set()
-        raise KeyboardInterrupt
-
-    signal.signal(signal.SIGTERM, end)
-    signal.signal(signal.SIGINT, end)
+    landing.stop_with_the_script()
     try:
         while True:
             if not landing.run(plan, only):
