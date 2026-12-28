@@ -2233,7 +2233,11 @@ impl Service {
         if Frame::acts(&bytes)
             && used.radio.at() == (6, 2437)
             && used.seat.as_ref().is_some_and(|s| s.driver == shown::AX200)
-            && used.may.iter().chain(&used.planned).all(|p| *p == (6, 2437))
+            && used
+                .may
+                .iter()
+                .chain(&used.planned)
+                .all(|p| *p == (6, 2437))
         {
             frame::offer_one_stream(&mut bytes);
         }
