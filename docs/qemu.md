@@ -544,9 +544,8 @@ is its transport:
   without the device has nothing that sets it, so its counter counts a pause.
   When suspend comes to Windows hosts, `whpx_cpu_update_state` has to stop the
   guest's time (`WHvSuspendPartitionTime`) at every stop, not only at one for a
-  disk. This does not carry over to an arm64 guest: macOS there takes its time of
-  day from the counter alone, so a counter that stood still would leave the clock
-  behind for good.
+  disk. An arm64 guest's counter has a rule of its own ("arm64 guests: the
+  clock").
 - **The machine:** macOS places every 64-bit prefetchable BAR below 4 GiB,
   where a 1 GiB BAR needs the window to start at or below 0x4000_0000. So a
   q35 machine with the device keeps at most 1 GiB of the guest's RAM below
@@ -3933,6 +3932,21 @@ before, and 60.01 after, for a display of 60 Hz.
 
 QEMU's `qtest/arm-gtimer-test` holds the counter against the machine's real time
 clock over an hour, and `unit/test-arm-gtimer` holds the arithmetic.
+
+**Over a stop** the counter stands still for a guest whose kext said that it
+sets its clock itself ([graphics-kext/design.md](graphics-kext/design.md), "The
+resume"), under every accelerator. For any other guest it counts the stop under
+HVF and KVM, as nothing else would put that guest's clock right, and stands still
+under TCG, where the clock is then behind. A loaded VM's counter goes on from the
+save. `qtest/vmapple-save-test` holds this for both kinds of guest, over a stop,
+a reset and a save, on the accelerators the host has.
+
+**Where the host sleeps** with the VM running, the counter of a guest that sets
+its clock stands still under HVF, and under TCG on Linux. HVF moves any other
+guest's on by the sleep. Under KVM the host's counter runs on through the sleep,
+so the guest's clock is right, but its waits have aged by the sleep. TCG on a Mac
+is the same, and on Windows where the performance counter counts the sleep. (Read
+from the code: no host was put to sleep for it.)
 
 ### arm64 guests: a fast mouse
 
