@@ -1127,7 +1127,8 @@ pub(crate) mod tests {
         moves_at_1000_hz(&mut input, &mouse, 5_100, 5_101);
         assert!(matches!(input.take_hold(), Some(Hold::Unlock(_))));
         assert_eq!(mouse.motion_ended.load(Ordering::Relaxed), 1);
-        (sent(&mut input), mouse.take());
+        sent(&mut input);
+        mouse.take();
         assert!(!moves_at_1000_hz(&mut input, &mouse, 5_101, 5_700));
         // It goes on and keeps its cursor hidden for a while.
         mouse.stands.store(false, Ordering::Relaxed);
