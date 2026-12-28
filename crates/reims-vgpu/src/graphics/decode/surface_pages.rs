@@ -1214,7 +1214,7 @@ impl<P: Platform> copy_room::Unheld for ViewsLock<P> {
         let mut v = self.lock();
         let (copies, bytes): (Vec<cache::Turn>, Vec<u64>) = (v.cache.imported())
             .filter(|(_, c)| c.idle() && c.access.read_only())
-            .map(|(turn, c)| (turn, c.view.length().to_u64()))
+            .map(|(turn, c)| (turn, c.view.length()))
             .unzip();
         let dropped: Vec<_> = (copies.into_iter())
             .filter_map(|turn| v.cache.drop_import(turn))
