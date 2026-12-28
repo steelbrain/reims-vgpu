@@ -3917,6 +3917,7 @@ dependencies = [
  "flate2",
  "getrandom 0.4.3",
  "libc",
+ "memchr",
  "plist",
  "png 0.18.1",
  "ratatui",
