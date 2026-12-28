@@ -228,8 +228,8 @@ fn a_pipeline_create_that_stands_is_said_in_the_log() {
     guest.send(&device, compute_pipeline_create(id, obj(CONTEXT, 10)));
     assert!(held.reached(REACHED), "the make was never reached");
     let what = format!(
-        "context {CONTEXT}'s create of compute pipeline {id:#x} waits for its reply: its \
-         functions are translated"
+        "context {CONTEXT}'s create of compute pipeline {id:#x} (kernel cmain) waits for its \
+         reply: its functions are translated"
     );
     let line = said(&logs, &what).expect("the create is said while it stands");
     assert!(line.starts_with("a wait is open for "), "{line}");

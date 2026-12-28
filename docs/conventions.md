@@ -168,6 +168,9 @@ where core may use `unsafe` and which lints it denies.
     Metal's call answers where it fails, each kind's first on a line of
     stderr naming the call, and counted: `rt-unbuilt-<piece>` and
     `rt-refused-<kind>` (`rt_platform::unbuilt`).
+  - A refused pipeline create is named by its functions in the log: the
+    first of each class of reason at warn, and each other pipeline once, at
+    info, 64 a process (`crates/reims-vgpu/src/graphics/refused_creates.rs`).
   - rt's precision notes, where what the device makes can answer
     otherwise than Metal on the host's GPU, which rt records at the make
     and never decides at a draw, are read at each make of a pipeline,
@@ -299,11 +302,15 @@ where core may use `unsafe` and which lints it denies.
     it waits for, and one line at its end (`OpenWait`,
     `crates/reims-vgpu-graphics/src/open_wait.rs`), each kind of wait at
     most once a minute. So the log of a VM ended by force says what it stood
-    on: a pipeline's or a library's create its process waits for among them.
+    on: a pipeline's or a library's create its process waits for among them,
+    a pipeline's by its functions' names. The line of an answer owed to the
+    guest also counts the others of its kind and names the longest, and a
+    host's ask for the counts, which `reims-ctl report` makes, says each one
+    owed for a minute or more (`still open after ...`).
     An app whose command buffers stand on the GPU while others' complete is
     said too, each context once and then counted (`context-standstills`,
-    `crates/reims-vgpu/src/graphics/standstill.rs`). New code that waits with no bound for another thread's work waits
-    through it.
+    `crates/reims-vgpu/src/graphics/standstill.rs`). New code that waits with
+    no bound for another thread's work waits through it.
   - QEMU's `reims-graphics-pci` says a failure the guest can repeat with
     `error_report_once`.
   - The guest's kexts log a failure a caller can repeat once a boot per

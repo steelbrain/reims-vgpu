@@ -6698,6 +6698,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     pub(crate) fn prepare_pipeline(&self, message: &[u8]) -> Result<PipelineJob<P>, DecodeError> {
         self.record_create(message);
         let mut job = self.read_pipeline(message)?;
+        job.names = function_names(message);
         job.record = self.take_record(job.obj_id);
         Ok(job)
     }
@@ -6743,6 +6744,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 seen_from: self.table_clock(m.obj_id),
                 key: self.pipeline_key(message),
                 what,
+                names: String::new(),
                 record: None,
                 shape: PipelineShape::Compute {
                     kernel,
@@ -6790,6 +6792,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             seen_from: self.table_clock(m.obj_id),
             key: self.pipeline_key(message),
             what,
+            names: String::new(),
             record: None,
             shape: PipelineShape::Render {
                 vertex,
@@ -6901,6 +6904,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             seen_from: self.table_clock(m.obj_id),
             key: None,
             what,
+            names: String::new(),
             record: None,
             shape: PipelineShape::Mesh(Box::new(MeshShape {
                 object,
@@ -7005,6 +7009,9 @@ pub(crate) struct PipelineJob<P: Platform> {
     /// What its compile is handed with ([`describe`]): its kind, formats, layout and functions'
     /// keys, never a name of the guest's.
     what: String,
+    /// Its functions by name ([`function_names`]), for the log's lines of what stands and of what
+    /// is refused.
+    names: String,
     /// The pipeline's record, where records are kept ([`record`]).
     record: Option<Arc<record::Record<P>>>,
     /// The pipeline's functions and descriptor.
@@ -7016,6 +7023,11 @@ impl<P: Platform> PipelineJob<P> {
     /// thread's record of it name (`crate::graphics::compile`, "The compile in flight").
     pub(crate) fn what(&self) -> &str {
         &self.what
+    }
+
+    /// Its functions by name ([`function_names`]).
+    pub(crate) fn names(&self) -> &str {
+        &self.names
     }
 
     /// The create's key, where it has one.
@@ -7042,6 +7054,7 @@ impl<P: Platform> PipelineJob<P> {
             seen_from: self.seen_from,
             key: self.key,
             what: self.what.clone(),
+            names: self.names.clone(),
             record: self.record.clone(),
             shape: PipelineShape::Compute {
                 kernel: (library.clone_ref(), name.clone(), constants.clone()),
@@ -7353,6 +7366,9 @@ pub(crate) struct CompiledPipeline<P: Platform> {
     key: Option<PipelineKey>,
     /// Why it was refused, for the host's log; `None` for a made pipeline.
     refusal: Option<String>,
+    /// A refused pipeline's functions by name ([`function_names`]), for the same line; empty for a
+    /// made one.
+    names: String,
     /// A made pipeline's record, where records are kept ([`record`]).
     record: Option<Arc<record::Record<P>>>,
 }
@@ -7368,6 +7384,7 @@ impl<P: Platform> CompiledPipeline<P> {
             mesh: None,
             key: None,
             refusal: Some(reason.into()),
+            names: String::new(),
             record: None,
         }
     }
@@ -7381,6 +7398,7 @@ impl<P: Platform> CompiledPipeline<P> {
             mesh: None,
             key: None,
             refusal: None,
+            names: String::new(),
             record: None,
         }
     }
@@ -7408,6 +7426,11 @@ impl<P: Platform> CompiledPipeline<P> {
     /// Why the platform made no pipeline; `None` for a made one.
     pub(crate) fn refusal(&self) -> Option<&str> {
         self.refusal.as_deref()
+    }
+
+    /// A refused pipeline's functions by name ([`function_names`]); empty for a made one.
+    pub(crate) fn names(&self) -> &str {
+        &self.names
     }
 
     /// The second step of a made pipeline's make ([`ComputePipeline::finish`],
@@ -7456,13 +7479,14 @@ pub(crate) const FINISH_FAILED: &str = "pipeline-finish-failed";
 /// [`compile_pipeline`] in the lane's refusal scope ([`refusing`]): a platform refusing the
 /// compile refuses the create, and a refusal's reason gives the pipeline's functions by their
 /// stages and the constants each was specialised with, for the host's log
-/// ([`PipelineFunctions`]), and no name of the guest's.
+/// ([`PipelineFunctions`]); their names are beside it ([`CompiledPipeline::names`]).
 pub(crate) fn compile_refusing<P: Platform>(
     device: &P::Device,
     job: PipelineJob<P>,
 ) -> CompiledPipeline<P> {
     let (obj_id, seqno, kind, key) = (job.obj_id, job.seqno, job.kind(), job.key);
     let functions = job.functions();
+    let names = job.names.clone();
     let record = job.record.clone();
     let mut compiled = match refusing(|| compile_pipeline::<P>(device, job)) {
         Ok(compiled) => compiled,
@@ -7475,16 +7499,15 @@ pub(crate) fn compile_refusing<P: Platform>(
     }
     if let Some(reason) = compiled.refusal.as_mut() {
         reason.push_str(&format!("; its functions: {functions}"));
+        compiled.names = names;
     }
     compiled
 }
 
 /// A pipeline create's functions, for the host's log: each stage's function by its stage and the
 /// constants it is specialised with, then each linked function's by its stage's linked list. No
-/// function's name is in it: a name is the guest's, and the host's log carries none of the
-/// guest's names. The diagnostics that do name them write files of their own, which stay on the
-/// host and never reach the log (`REIMS_VGPU_REFUSED_AIR_DIR` for a state the translator refused,
-/// `REIMS_VGPU_RECORD` for every call; docs/api.md, "The environment"). A constant reads
+/// function's name is in it: what tells refusals apart holds none of the guest's names. The log's
+/// line names the stages' functions beside it ([`function_names`]). A constant reads
 /// `index:Type=value (bytes)`, its value as its lanes read it, little-endian (an integer's in hex,
 /// a float's in decimal in as few digits as read back to it, a bool's as `true` or `false`; a
 /// vector's lanes in parentheses), then its bytes in the order they come:
@@ -7940,6 +7963,57 @@ fn set_str_tail(message: &[u8], offset: u32, len: u32) -> Result<Option<String>,
         return Ok(None);
     }
     Ok(Some(str_tail(message, offset, len)?.to_owned()))
+}
+
+/// The most characters of a function's name a line of the log has ([`function_names`]).
+const NAME_SHOWN: usize = 128;
+
+/// The functions pipeline create `message` names, each by its stage and its name in its library, for
+/// the log's lines of a create that stands or is refused, so a user's log says which of an app's
+/// pipelines it was: `kernel blur`, `vertex main_v, fragment main_f`. The guest's names are cut to
+/// [`NAME_SHOWN`] characters, a control character in one shown as `?`, so none starts a line of its
+/// own. Empty for a message of another type; a name its message does not hold is left out.
+pub(crate) fn function_names(message: &[u8]) -> String {
+    let stages = |stages: &[(&str, u32, u32)]| {
+        let mut out = String::new();
+        for &(stage, offset, len) in stages {
+            let Ok(name @ [_, ..]) = tail(message, offset, len, 1) else {
+                continue;
+            };
+            if !out.is_empty() {
+                out.push_str(", ");
+            }
+            out.push_str(stage);
+            out.push(' ');
+            let name = String::from_utf8_lossy(name);
+            let shown = |c: char| if c.is_control() { '?' } else { c };
+            out.extend(name.chars().take(NAME_SHOWN).map(shown));
+        }
+        out
+    };
+    match read::<RgfxMsgHeader>(message).map(|header| header.r#type) {
+        Some(RGFX_CMD_COMPUTE_PIPELINE_CREATE) => read(message)
+            .map(|m: RgfxComputePipelineCreate| stages(&[("kernel", m.name_offset, m.name_len)])),
+        Some(RGFX_CMD_RENDER_PIPELINE_CREATE) => {
+            read(message).map(|m: RgfxRenderPipelineCreate| {
+                stages(&[
+                    ("vertex", m.vertex_name_offset, m.vertex_name_len),
+                    ("fragment", m.fragment_name_offset, m.fragment_name_len),
+                ])
+            })
+        }
+        Some(RGFX_CMD_MESH_RENDER_PIPELINE_CREATE) => {
+            read(message).map(|m: RgfxMeshRenderPipelineCreate| {
+                stages(&[
+                    ("object", m.object_name_offset, m.object_name_len),
+                    ("mesh", m.mesh_name_offset, m.mesh_name_len),
+                    ("fragment", m.fragment_name_offset, m.fragment_name_len),
+                ])
+            })
+        }
+        _ => None,
+    }
+    .unwrap_or_default()
 }
 
 /// The reflection reply for a made render pipeline: the state's own queries (the
@@ -12718,6 +12792,26 @@ lacks {part}"
         for reason in [kernel, made_none, state] {
             assert!(!reason.contains(secret), "{reason}");
         }
+    }
+
+    /// A create's functions are named for the log by their stages, a name with a line's end in it
+    /// on one line and a long one cut, and a name past its message left out
+    #[test]
+    fn a_create_s_functions_are_named_for_the_log() {
+        let named = |name: &str| super::function_names(&compute_create_named(100, name));
+        assert_eq!(named("blur"), "kernel blur");
+        assert_eq!(named("a\nreims-vgpu: b"), "kernel a?reims-vgpu: b");
+        assert_eq!(
+            named(&"n".repeat(1000)),
+            format!("kernel {}", "n".repeat(super::NAME_SHOWN))
+        );
+        let mut past = compute_create_named(100, "blur");
+        edit_head(&mut past, |m: &mut RgfxComputePipelineCreate| {
+            m.name_len = 1 << 20;
+        });
+        assert_eq!(super::function_names(&past), "");
+        assert_eq!(super::function_names(&[0; 4]), "");
+        assert_eq!(super::function_names(&[0; 64]), "");
     }
 
     /// A linked function the guest gave a specialized name is made by descriptor with that name,

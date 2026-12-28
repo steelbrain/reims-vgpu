@@ -230,6 +230,7 @@ mod media_foundation;
 mod nvidia;
 mod present;
 mod read;
+mod refused_creates;
 mod rt_window;
 mod sink;
 mod slow_answers;
@@ -2968,7 +2969,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// process's exit do (`reims_vgpu_vulkan::answer::write_counts`): the line of every kind
     /// counted since the process began, where any was and where it changed since it was last
     /// written, and the log's count of its repeated lines; then, as neither of those writes them,
-    /// the library's build line (`reims-vgpu: build <commit> on metal2vulkan <pin>`,
+    /// the answers the guest has waited for for a minute or more (`open_wait::say_standing`), the
+    /// library's build line (`reims-vgpu: build <commit> on metal2vulkan <pin>`,
     /// `reims_vgpu_vulkan::stamp::line`), the lines of each window's late frames, where one showed
     /// frames ([`late_frames`]), and, where the ask before this one was from 2 to 60 s earlier, the
     /// pacing line of the span between them (`reims_vgpu_vulkan::pacing`). What the
@@ -2978,6 +2980,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     pub fn write_counts() {
         entry::run(|| {
             reims_vgpu_vulkan::answer::write_counts();
+            open_wait::say_standing();
             let build = reims_vgpu_vulkan::stamp::line();
             reims_vgpu_vulkan::core::logging::write_stderr(&build);
             // Ahead of the pacing line, which `reims-ctl report` waits for before it takes the log.
@@ -5463,10 +5466,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         if create_waits::is_pipeline_create(r#type) {
             let (ty, seqno, obj_id) = message_identity(message);
             let me = Arc::downgrade(self);
+            let names = decode::function_names(message);
             self.create_waits.taken(obj_id, seqno, move || {
                 let place = (me.upgrade()).map_or_else(String::new, |me| me.pool.place(obj_id));
                 format!(
-                    "context {}'s create of {} pipeline {obj_id:#x} waits for its reply: {place}",
+                    "context {}'s create of {} pipeline {obj_id:#x} ({names}) waits for its reply: \
+                     {place}",
                     decode::context_of(obj_id),
                     pipeline_create_kind(ty)
                 )
@@ -6382,11 +6387,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                 // The first of each why and kind of create at warn, and the rest counted under
                 // both, so the counts' line says which kinds were folded.
                 let made = pipeline_create_kind(ty);
-                let class = format!("{e:?} of a {made} create");
-                log::warn!(
-                    kind:% = class;
-                    "a {made} pipeline create (type {ty:#x}, seqno {seqno}, object {obj_id:#x}) \
-                     was not carried out: {e:?}"
+                refused_creates::say(
+                    &format!("{e:?} of a {made} create"),
+                    &decode::function_names(message),
+                    &format!(
+                        "a {made} pipeline create (type {ty:#x}, seqno {seqno}, object \
+                         {obj_id:#x}) was not carried out: {e:?}"
+                    ),
                 );
                 e.count();
                 // Refused at its op, and answered at once: its process waits for the reply.
@@ -6439,9 +6446,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             match (held, again) {
                 (Some(Held { fill, guesses }), Some(again)) if compiled.is_refused() => {
                     log::info!(
-                        "a pipeline create (seqno {}, object {:#x}) waits for its stage's fill",
+                        "a pipeline create (seqno {}, object {:#x}) waits for its stage's fill: {}",
                         creating.seqno,
-                        creating.obj_id
+                        creating.obj_id,
+                        again.names()
                     );
                     // What asks for it meanwhile moves its make again ahead.
                     self.pool.hold_create(creating.obj_id);
@@ -6564,10 +6572,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     }
 
     /// The reply step of a create's settling ([`Self::settle`]): logs the refusal of `compiled`,
-    /// the create `creating`'s compile, and posts its reply through `poster`, which ends the
-    /// create's wait for the counts line (`create_waits`). Every answer the
-    /// reply carries was made by the make's first step; the pipeline stays pending, so whatever
-    /// names it from now on waits for its store.
+    /// the create `creating`'s compile, with its functions' names ([`refused_creates`]), and posts
+    /// its reply through `poster`, which ends the create's wait for the counts line
+    /// (`create_waits`). Every answer the reply carries was made by the make's first step; the
+    /// pipeline stays pending, so whatever names it from now on waits for its store.
     fn post_reply(
         &self,
         compiled: &CompiledPipeline<P>,
@@ -6576,9 +6584,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     ) {
         let Creating { obj_id, seqno, .. } = creating;
         if let Some(reason) = compiled.refusal() {
-            log::warn!(
-                kind:% = reason;
-                "a pipeline create (seqno {seqno}, object {obj_id:#x}) was refused: {reason}"
+            refused_creates::say(
+                reason,
+                compiled.names(),
+                &format!(
+                    "a pipeline create (seqno {seqno}, object {obj_id:#x}) was refused: {reason}"
+                ),
             );
         }
         poster.post(&compiled.reply().bytes());

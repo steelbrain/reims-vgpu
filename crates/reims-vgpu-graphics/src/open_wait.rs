@@ -13,7 +13,11 @@
 //! an event: it is given by whichever thread ends the work before it, and none sleeps for it. It
 //! is kept in a table while it is owed, which the process's counts' thread looks at
 //! ([`sleep_owed`], [`say_owed`]): told of a first answer, it wakes [`SAID_AFTER`] on, so however
-//! many come, it wakes for them once in that time at most, and not at all while none is owed.
+//! many come, it wakes for them once in that time at most, and not at all while none is owed. A
+//! line of one says how many others of its site are owed that long too, and names the one owed
+//! longest, as its own line may be a minute old or held back. At a host's ask for the process's
+//! counts, which `reims-ctl report` makes, each answer owed for [`STANDS_AFTER`] is said
+//! ([`say_standing`]).
 //!
 //! **What is looked at beside** ([`Look`]): something that stands still with no wait of its own,
 //! as the GPU does. Each look asks when to be looked at next, and [`look_by`] asks for one.
@@ -36,6 +40,12 @@ pub const SAID_AFTER: Duration = Duration::from_secs(2);
 
 /// How long after a site's line its next may go.
 pub const SAID_EVERY: Duration = Duration::from_secs(60);
+
+/// How long an answer is owed before a host's ask for the counts says it ([`say_standing`]).
+pub const STANDS_AFTER: Duration = Duration::from_secs(60);
+
+/// The most answers one such ask says.
+const STANDING_MOST: usize = 8;
 
 /// By site: when its last line went, and how many waits were held back since.
 static SAID: Mutex<BTreeMap<&'static str, (u64, u64)>> = Mutex::new(BTreeMap::new());
@@ -143,6 +153,11 @@ impl OpenWait {
 
     /// Writes its line, once it is due: `what` says whose it is and what it waits for.
     pub fn say(&mut self, what: String) {
+        self.say_beside(what, "");
+    }
+
+    /// [`Self::say`], `beside` said of the others of its site after it.
+    fn say_beside(&mut self, what: String, beside: &str) {
         let others = (SAID.lock().get_mut(self.site))
             .map_or(0, |(_, held_back)| std::mem::take(held_back))
             .saturating_sub(u64::from(self.held_back));
@@ -151,7 +166,7 @@ impl OpenWait {
             n => format!("; {n} more such wait(s) since the last such line"),
         };
         self.line(format!(
-            "a wait is open for {:.1} s so far: {what}{others}",
+            "a wait is open for {:.1} s so far: {what}{beside}{others}",
             self.open_for().as_secs_f64()
         ));
         self.said = Some(what);
@@ -277,6 +292,78 @@ pub fn sleep_owed(until: u64) -> bool {
     }
 }
 
+/// What the line of the answer `of` says of the others of its site among `entries` that are owed
+/// [`SAID_AFTER`] too: how many, and the one owed longest, where that is not `of` itself. With no
+/// entry's lock held.
+fn beside(entries: &[Entry], of: &Entry) -> String {
+    let (site, own) = {
+        let of = of.lock();
+        (of.0.site, of.0.open_for())
+    };
+    let mut others = 0_usize;
+    let mut longest: Option<(Duration, &Entry)> = None;
+    for entry in entries
+        .iter()
+        .filter(|entry| !std::sync::Arc::ptr_eq(entry, of))
+    {
+        let entry_of = entry.lock();
+        let (theirs, open_for) = (entry_of.0.site, entry_of.0.open_for());
+        drop(entry_of);
+        if theirs != site || open_for < SAID_AFTER {
+            continue;
+        }
+        others += 1;
+        if open_for > longest.map_or(own, |(most, _)| most) {
+            longest = Some((open_for, entry));
+        }
+    }
+    match (others, longest) {
+        (0, _) => String::new(),
+        (n, None) => format!("; {n} more such wait(s) are open"),
+        (n, Some((most, entry))) => format!(
+            "; {n} more such wait(s) are open, the longest for {:.1} s: {}",
+            most.as_secs_f64(),
+            entry.lock().1()
+        ),
+    }
+}
+
+/// Says each answer owed for [`STANDS_AFTER`] or longer, the longest first and [`STANDING_MOST`]
+/// of them, whether its own line was written, held back or a minute ago: at a host's ask for the
+/// process's counts, so that a report of a VM that stands says what it stands on. No lock an answer
+/// is given under is held over a line.
+pub fn say_standing() {
+    for line in standing(STANDS_AFTER) {
+        log::info!(target: "reims_vgpu::graphics", "{line}");
+    }
+}
+
+/// [`say_standing`]'s lines of the answers owed for `after` or longer.
+fn standing(after: Duration) -> Vec<String> {
+    let entries: Vec<Entry> = OWED.lock().owed.values().cloned().collect();
+    let mut stands: Vec<(Duration, Entry)> = (entries.into_iter())
+        .filter_map(|entry| {
+            let open_for = entry.lock().0.open_for();
+            (open_for >= after).then_some((open_for, entry))
+        })
+        .collect();
+    stands.sort_by_key(|&(open_for, _)| std::cmp::Reverse(open_for));
+    let more = stands.len().saturating_sub(STANDING_MOST);
+    let mut lines: Vec<String> = (stands.iter().take(STANDING_MOST))
+        .map(|(open_for, entry)| {
+            format!(
+                "still open after {:.1} s: {}",
+                open_for.as_secs_f64(),
+                entry.lock().1()
+            )
+        })
+        .collect();
+    if more > 0 {
+        lines.push(format!("{more} more waits are open as long"));
+    }
+    lines
+}
+
 /// Says each answer owed that is due, and sets when the table is looked at next. No lock an answer
 /// is given under is held over a line.
 pub fn say_owed() {
@@ -286,11 +373,17 @@ pub fn say_owed() {
         table.owed.values().cloned().collect()
     };
     let mut next = None;
-    for entry in entries {
+    for entry in &entries {
+        let due = entry.lock().0.due();
+        let beside = if due {
+            beside(&entries, entry)
+        } else {
+            String::new()
+        };
         let mut entry = entry.lock();
         let (open, what) = &mut *entry;
-        if open.due() {
-            open.say(what());
+        if due {
+            open.say_beside(what(), &beside);
         }
         if let Some(left) = open.left() {
             let at = now_ns().saturating_add(ns(left));
@@ -435,6 +528,57 @@ mod tests {
         assert_eq!(all.len(), 2, "{all:?}");
         assert!(all[1].starts_with("a wait ended after "), "{all:?}");
         assert!(!sleep_owed(after(Duration::ZERO)) && OWED.lock().owed.is_empty());
+    }
+
+    /// The line of an answer owed says how many others of its site are owed that long too, and
+    /// names the longest; and a host's ask says each one owed for long enough, the longest first
+    #[test]
+    fn an_answer_s_line_counts_the_others_and_names_the_longest() {
+        let what = |of: &'static str| move || format!("the create of kernel {of}");
+        let ago = |entry: &Owed, s: u64| {
+            let entry = OWED.lock().owed.get(&entry.0).cloned().expect("owed");
+            entry.lock().0.times.as_mut().expect("begun").0 -= ns(Duration::from_secs(s));
+        };
+        // The clock starts at the host's boot.
+        let up = Duration::from_secs(120);
+        std::thread::sleep(up.saturating_sub(Duration::from_nanos(now_ns())));
+        let [a, b, c, new] = ["a", "b", "c", "new"].map(|of| owed("counted", what(of)));
+        let other = owed("another site", what("elsewhere"));
+        for (owed, s) in [(&a, 90), (&b, 100), (&c, 3), (&other, 110)] {
+            ago(owed, s);
+        }
+        let entries: Vec<Entry> = OWED.lock().owed.values().cloned().collect();
+        let entry = |of: &Owed| OWED.lock().owed.get(&of.0).cloned().expect("owed");
+        let said = beside(&entries, &entry(&c));
+        assert!(
+            said.starts_with("; 2 more such wait(s) are open, the longest for 10")
+                && said.ends_with(" s: the create of kernel b"),
+            "{said}"
+        );
+        assert_eq!(
+            beside(&entries, &entry(&b)),
+            "; 2 more such wait(s) are open"
+        );
+        drop((a, c));
+        let entries = [entry(&b), entry(&new)];
+        assert_eq!(
+            beside(&entries, &entries[0]),
+            "",
+            "the new one is no wait yet"
+        );
+
+        let ours = |lines: Vec<String>| -> Vec<String> {
+            (lines.into_iter())
+                .filter(|line| line.contains("the create of kernel "))
+                .collect()
+        };
+        let lines = ours(standing(STANDS_AFTER));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].starts_with("still open after 11"), "{lines:?}");
+        assert!(lines[0].ends_with("kernel elsewhere"), "{lines:?}");
+        assert!(lines[1].ends_with("kernel b"), "{lines:?}");
+        drop((b, other, new));
+        assert!(ours(standing(Duration::ZERO)).is_empty());
     }
 
     /// A wait looked at long past its time, as after the host slept, is not said for it, only
