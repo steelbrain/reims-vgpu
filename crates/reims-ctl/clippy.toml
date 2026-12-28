@@ -5,7 +5,8 @@
 # at its place, in an #[expect]'s reason.
 
 disallowed-methods = [
-    { path = "std::fs::rename", reason = "a power cut leaves an empty file, or none: use crate::os::rename_held (Windows holds a file just written), or reims_restore::sys::rename" },
+    { path = "std::fs::rename", reason = "a power cut leaves an empty file, or none: use crate::os::rename_held" },
+    { path = "reims_restore::sys::rename", reason = "Windows refuses it while another program reads the file, or one in the folder: use crate::os::rename_held" },
     { path = "std::process::Command::output", reason = "it may wait for ever: use ask::ask, which has a limit" },
     { path = "std::process::Command::status", reason = "it may wait for ever: use ask::ask, which has a limit" },
     { path = "std::process::Child::wait", reason = "it may wait for ever: use ask::end_within, or ask::reap" },

@@ -942,7 +942,7 @@ pub fn bytes_on_disk(p: &Path) -> io::Result<u64> {
 pub fn link_dir(to: &Path, link: &Path) -> io::Result<()> {
     let new = crate::record::beside(link);
     std::os::unix::fs::symlink(to.file_name().unwrap_or(to.as_os_str()), &new)?;
-    reims_restore::sys::rename(&new, link).inspect_err(|_| {
+    super::rename_held(&new, link, super::HELD_FILE).inspect_err(|_| {
         let _ = std::fs::remove_file(&new);
     })
 }

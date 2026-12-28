@@ -34,6 +34,7 @@ use anyhow::{Context, Result, bail};
 use reims_restore::sys::synced;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 /// In the root, the file that names the channel the install follows ([`Kind::channel`]); one
 /// without it follows the weekly releases.
@@ -439,7 +440,7 @@ fn put_program(from: &Path, to: &Path) -> Result<()> {
         .unwrap_or_default();
     move_to(to, &aside)?;
     move_to(from, to).inspect_err(|_| {
-        let _ = reims_restore::sys::rename(&aside, to);
+        let _ = crate::os::rename_held(&aside, to, crate::os::HELD_FOLDER);
     })
 }
 
@@ -466,9 +467,19 @@ fn flush(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// How long the removal of a QEMU that nothing runs waits on Windows for what holds its folder
+/// ([`crate::os::rename_held`]), once it has waited [`HELD_SILENT`] and said so. Past it the next
+/// update removes the folder. In 97 updates just after a VM ended, eight at a time, three folders
+/// were held for 3.5, 6.4 and 9.2 s and the rest for less than 0.2 s (measured on Windows 11). A
+/// QEMU that a VM runs is told by its programs ([`in_use`]) and not waited for.
+const HELD_UNUSED: Duration = Duration::from_secs(28);
+
+/// How long it waits before it says so.
+const HELD_SILENT: Duration = Duration::from_secs(2);
+
 /// Removes the QEMUs in the tree's root that its reims-ctl does not run and no process does; how
 /// many stay because one does.
-fn remove_unused(tree: &Tree) -> Result<usize> {
+pub(super) fn remove_unused(tree: &Tree) -> Result<usize> {
     let ours = tree.qemu();
     let mut used = 0;
     for e in std::fs::read_dir(&tree.root)?.flatten() {
@@ -488,8 +499,17 @@ fn remove_unused(tree: &Tree) -> Result<usize> {
         std::fs::create_dir_all(&work)?;
         let gone = work.join(format!("gone-{name}"));
         remove(&gone)?;
-        if reims_restore::sys::rename(&e.path(), &gone).is_err() {
-            used += 1;
+        // Nothing runs it, so what holds it only reads it, as a virus scanner does on Windows.
+        let moved = crate::os::rename_held(&e.path(), &gone, HELD_SILENT).or_else(|held| {
+            // ERROR_ACCESS_DENIED and ERROR_SHARING_VIOLATION, as rename_held has them.
+            if !cfg!(windows) || !matches!(held.raw_os_error(), Some(5 | 32)) {
+                return Err(held);
+            }
+            println!("Waiting for another program to let go of the old QEMU, to remove it.");
+            crate::os::rename_held(&e.path(), &gone, HELD_UNUSED)
+        });
+        if let Err(why) = moved {
+            println!("The old QEMU stays until the next update: {why}");
             continue;
         }
         remove(&gone)?;

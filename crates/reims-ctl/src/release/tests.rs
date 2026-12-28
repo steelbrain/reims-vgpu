@@ -631,14 +631,44 @@ fn a_qemu_that_runs_stays_until_it_ends() {
     };
     let updated = update(&tree, &pages.site(), None, &PLENTY);
     let kept = program.is_file();
+    let tree = tree_at(&tree.root, NEW);
+    let again = std::time::Instant::now();
+    let used = super::archive::remove_unused(&tree);
+    let again = again.elapsed();
     let _ = vm.kill();
     let _ = vm.wait();
     assert_eq!(updated.unwrap(), Outcome::Updated);
     assert!(kept, "the QEMU a VM runs was removed");
-    let tree = tree_at(&tree.root, NEW);
+    // It is told by its program that runs, with no wait for its folder.
+    assert_eq!(used.unwrap(), 1);
+    assert!(again < Duration::from_secs(5), "{again:?}");
     let current = update(&tree, &pages.site(), None, &PLENTY).unwrap();
     assert_eq!(current, Outcome::Current);
     assert!(!program.exists() && tree.root.join(format!("qemu-{NEW}")).is_dir());
+}
+
+/// A QEMU that nothing runs goes with the update though another program reads a file of it at the
+/// time, as a virus scanner does with a program just run: Windows refuses to move the folder until
+/// it is done.
+#[cfg(windows)]
+#[test]
+fn a_qemu_another_program_reads_goes_too() {
+    let env = Env::new("release-read");
+    let old = unpacked(&env);
+    let root = &old.root;
+    std::fs::rename(root.join("qemu"), root.join(format!("qemu-{OLD}"))).unwrap();
+    std::fs::create_dir(root.join(format!("qemu-{NEW}"))).unwrap();
+    let program = root.join(format!("qemu-{OLD}/bin/qemu-system-x86_64{EXE}"));
+    // Rust's open shares it for everything, a delete too.
+    let read = std::fs::File::open(&program).unwrap();
+    let done = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        drop(read);
+    });
+    let used = super::archive::remove_unused(&tree_at(root, NEW)).unwrap();
+    done.join().unwrap();
+    assert_eq!(used, 0);
+    assert!(!root.join(format!("qemu-{OLD}")).exists());
 }
 
 /// The new programs are run before anything is replaced: a reims-ctl of another version, and a

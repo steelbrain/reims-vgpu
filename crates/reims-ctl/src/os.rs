@@ -106,6 +106,7 @@ pub const HELD_FOLDER: std::time::Duration = std::time::Duration::from_secs(60);
 /// refused so is tried again until `bound` has passed, and gives the last refusal then. It
 /// refuses a move onto a folder that is there in the same words, which no wait changes: that
 /// refusal comes at once.
+#[expect(clippy::disallowed_methods, reason = "this is the wait")]
 pub fn rename_held(
     from: &std::path::Path,
     to: &std::path::Path,
