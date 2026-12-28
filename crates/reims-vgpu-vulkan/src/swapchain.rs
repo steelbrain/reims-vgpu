@@ -76,10 +76,10 @@
 //! and in such a window, nothing else running on the host: Safari's window on macOS 26.7.2 dragged
 //! level at a steady speed, two boots of each mode with five drags of 12 s, by turns, and one boot
 //! in a native Wayland window. So FIFO_LATEST_READY against FIFO is known here from one card, under
-//! XWayland alone, at 60 Hz and at 240 Hz (below). macOS made 60.0 frames a second throughout, with no gap of more than
-//! 25 ms. A new place is a refresh that showed a newer frame of macOS's than the one before it; the
-//! window draws for the pointer alone too, so its own frames say less. Which frame each draw
-//! carried is worked out from the times of both, not read from pictures:
+//! XWayland alone, at 60 Hz and at 240 Hz (below). macOS made 60.0 frames a second throughout, with
+//! no gap of more than 25 ms. A new place is a refresh that showed a newer frame of macOS's than
+//! the one before it; the window draws for the pointer alone too, so its own frames say less. Which
+//! frame each draw carried is worked out from the times of both, not read from pictures:
 //!
 //! | the window presents with, at 60 Hz (KWin) | new places a second | gaps over 25 ms in 59 s | the window's own frames a second, gaps |
 //! |---|---|---|---|
