@@ -328,11 +328,12 @@
 //! as read-only: the platform makes it a copy of the pages whose GPU writes are dropped at each
 //! completion (metal2vulkan-runtime's, its `buffer` module's docs, "Read-only memory"), so a GPU
 //! write through its buffers never reaches the pages, as Metal's GPU drops it. The platform makes
-//! that copy from the pages' runs where they lie in the guest's RAM ([`ViewRunImports`]), so such a
-//! view maps nothing: no one address has its bytes ([`SurfaceView::first`]), and a buffer over the
-//! block that the platform keeps outside the import is made over the runs mapped for it alone
-//! ([`super::GraphicsDecoder::pages_buffer`]). Such a view is
-//! cached apart: a read-only block takes only a cached view whose import drops the GPU's writes,
+//! that copy from the pages' runs where they lie in the guest's RAM ([`ViewRunImports`]), but for a
+//! long view whose copy it reads again at each commit ([`copied_from_runs`]). A view copied so maps
+//! nothing: no one address has its bytes ([`SurfaceView::first`]), and a buffer over the block that
+//! the platform keeps outside the import is made over the runs mapped for it alone
+//! ([`super::GraphicsDecoder::pages_buffer`]). A view of a read-only block is cached apart: such a
+//! block takes only a cached view whose import drops the GPU's writes,
 //! and any other block only one whose import keeps them. The refusals above stay.
 //!
 //! A small block of pages its process may write, answered with no address
@@ -2244,10 +2245,10 @@ impl<P: Platform> SurfaceViews<P> {
         // The make's steps are timed only where the views' lines are on: no clock is read else.
         let now = || load.is_some().then(|| clock.now_mono());
         let begun = now();
-        // Read-only and unchanging blocks are always imported as Shared copies on rt, so copy
-        // directly from guest RAM runs without remapping host virtual memory or causing teardown
-        // TLB shootdowns. Falls back cleanly to the mapped path if direct import returns `None`.
-        let scattered_made = if access.read_only()
+        // The platform's import of a read-only block is a copy of its pages, made from their runs
+        // with nothing mapped where that serves the copy best ([`copied_from_runs`]), and over the
+        // view mapped below for any other block, and where the platform makes none so.
+        let scattered_made = if copied_from_runs(access, length)
             && !copies
             && let Some(run_imports) = &run_imports
         {
@@ -3076,6 +3077,25 @@ fn in_order<P: Platform>(memory: &MemoryMap<P>, key: &[(u64, u64)]) -> Option<Ve
         }
     }
     Some(runs)
+}
+
+/// The longest view of a read-only block the platform's copy is made of the runs of, 1 MiB, where
+/// the copy is read again at each commit that uses it ([`copied_from_runs`]).
+const RUNS_READ_AGAIN: u64 = 1 << 20;
+
+/// Whether the platform's copy of the pages of a block of `access`, `length` bytes, is made from
+/// their runs, which saves the kernel's mapping of each and its teardown: an unchanging block's,
+/// read once, and a short one of another read-only block, read again at every commit that uses it.
+/// Read a page at a time from everywhere, a long copy goes slower than from one mapping, so a few
+/// commits take back what the mapping cost: **measured** 2026-12-27 on a Radeon 780M, of single 4 KiB
+/// pages, 5 us a commit either way for 64 KiB, 24 against 29 us for 1 MiB, whose mapping took 130
+/// us, and 1.0 against 2.2 ms for 16 MiB, whose mapping took 1.9 ms.
+fn copied_from_runs(access: PagesAccess, length: u64) -> bool {
+    match access {
+        PagesAccess::Writable => false,
+        PagesAccess::ReadOnly => length <= RUNS_READ_AGAIN,
+        PagesAccess::Unchanging { .. } => true,
+    }
 }
 
 /// Resolves guest physical `(address, length)` runs into merged contiguous host RAM `(HostPtr,
@@ -7989,6 +8009,25 @@ pub(super) mod tests {
         drop(lease);
         drop(ram);
         drop(platform);
+    }
+
+    /// The platform's copy of a read-only block's pages is made of their runs, with nothing mapped,
+    /// where it reads them once, however long the block, or where the block is short; a long one
+    /// read again at each commit is mapped ([`copied_from_runs`]), as any block the process may
+    /// write is.
+    #[test]
+    fn a_long_read_only_view_read_at_each_commit_is_mapped() {
+        let from_runs = |access| {
+            [RUNS_READ_AGAIN, RUNS_READ_AGAIN + 4096].map(|length| copied_from_runs(access, length))
+        };
+        assert_eq!(from_runs(PagesAccess::ReadOnly), [true, false]);
+        assert_eq!(from_runs(PagesAccess::Writable), [false, false]);
+        for copy_on_write in [false, true] {
+            assert_eq!(
+                from_runs(PagesAccess::Unchanging { copy_on_write }),
+                [true, true]
+            );
+        }
     }
 
     /// On the rt platform, multi-run read-only and unchanging pages blocks are imported directly
