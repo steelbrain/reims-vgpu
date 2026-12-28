@@ -56,8 +56,9 @@
 //!   since the device was made, the idle allocations rt freed, Shared and Private together, by
 //!   how long each had been idle as its free began (`Metrics::idle_frees_by_age`, each bucket
 //!   named for its counts line code, `idle_frees_under_250ms` to `idle_frees_1s_up`), the
-//!   Private allocations made within a second after such a free of a Private one of their length
-//!   (`private_remade_after_frees`), and the same frees by why each was freed
+//!   Shared and the Private allocations made within a second after such a free of one of their
+//!   class and length (`shared_remade_after_frees`, `private_remade_after_frees`), and the same
+//!   frees by why each was freed
 //!   (`Metrics::idle_frees_by_cause`, each cause named for its counts line code,
 //!   `idle_frees_passed_over`, `idle_frees_quiet`, `idle_frees_short_of_memory`,
 //!   `idle_frees_spilled` and `idle_frees_over_bound`), and last the idle recorders whose command
@@ -170,8 +171,9 @@ fn idle_line(m: &rt::Metrics) -> String {
     let mut pairs: Vec<String> = (ages.into_iter().zip(m.idle_frees_by_age))
         .map(named)
         .collect();
-    let remade = m.private_remade_after_frees;
-    pairs.push(format!("private_remade_after_frees {remade}"));
+    let (shared, private) = (m.shared_remade_after_frees, m.private_remade_after_frees);
+    pairs.push(format!("shared_remade_after_frees {shared}"));
+    pairs.push(format!("private_remade_after_frees {private}"));
     let by = m.idle_frees_by_cause;
     let causes = [
         by.passed_over,
@@ -436,13 +438,14 @@ mod tests {
     }
 
     /// The idle frees' line names each bucket of rt's idle frees by its counts line code, in
-    /// rt's order, then the Private allocations made again, then the same frees by each cause,
-    /// named for its counts line code, in the order of rt's fields, then the recorders released
-    /// (the module docs).
+    /// rt's order, then the Shared and the Private allocations made again, then the same frees by
+    /// each cause, named for its counts line code, in the order of rt's fields, then the recorders
+    /// released (the module docs).
     #[test]
-    fn an_idle_frees_line_names_each_bucket_the_private_remakes_and_each_cause() {
+    fn an_idle_frees_line_names_each_bucket_each_classs_remakes_and_each_cause() {
         let mut metrics = rt::Metrics::default();
         metrics.idle_frees_by_age = [3, 1_612, 40, 7, 2, 1];
+        metrics.shared_remade_after_frees = 60;
         metrics.private_remade_after_frees = 1_590;
         metrics.idle_frees_by_cause.passed_over = 1_655;
         metrics.idle_frees_by_cause.quiet = 6;
@@ -454,7 +457,8 @@ mod tests {
             idle_line(&metrics),
             "rt idle frees: idle_frees_under_250ms 3, idle_frees_250_275ms 1612, \
              idle_frees_275_350ms 40, idle_frees_350_500ms 7, idle_frees_500ms_1s 2, \
-             idle_frees_1s_up 1, private_remade_after_frees 1590, idle_frees_passed_over 1655, \
+             idle_frees_1s_up 1, shared_remade_after_frees 60, \
+             private_remade_after_frees 1590, idle_frees_passed_over 1655, \
              idle_frees_quiet 6, idle_frees_short_of_memory 3, idle_frees_spilled 1, \
              idle_frees_over_bound 2, recorder_releases 5"
         );

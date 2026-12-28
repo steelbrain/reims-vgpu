@@ -259,6 +259,9 @@ counts! {
     "rt-allocation-retries" allocation_retries, degrades;
     "rt-allocation-retries-made" allocation_retries_made;
     "rt-ring-spills" ring_spills, degrades;
+    // Rising with `rt-idle-frees-over-bound`: blocks a program takes and returns again and again,
+    // each let go of between.
+    "rt-shared-remade-after-frees" shared_remade_after_frees;
     "rt-private-remade-after-frees" private_remade_after_frees;
     "rt-submit-barriers" submit_barriers;
     "rt-managed-over-releases" managed_over_releases;
@@ -3304,6 +3307,19 @@ mod tests {
         let mut places = OVER_ROWS.each_ref().map(|row| row.cause.index());
         places.sort_unstable();
         assert_eq!(places, rt::OverCause::ALL.map(rt::OverCause::index));
+    }
+
+    /// rt's allocations made again after an idle free of their length count by class, so a counts
+    /// line tells a program's Shared blocks let go of between its takes from its Private ones.
+    #[test]
+    fn the_remakes_after_idle_frees_count_by_class() {
+        let mut m = rt::Metrics::default();
+        m.shared_remade_after_frees = 3;
+        m.private_remade_after_frees = 4;
+        let now = folded_counts(&m);
+        let of = |code: &str| (now.iter()).find(|f| f.code == code).map(|f| f.now);
+        assert_eq!(of("rt-shared-remade-after-frees"), Some(3));
+        assert_eq!(of("rt-private-remade-after-frees"), Some(4));
     }
 
     /// The figures rt answers as a row of fields go to the codes of their row in its order
