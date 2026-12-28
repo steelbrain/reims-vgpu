@@ -9,12 +9,15 @@
 
 use std::sync::Arc;
 
+use reims_vgpu_vulkan::core::platform::os::Clock as _;
+use reims_vgpu_vulkan::os::OsClock;
+
 use crate::beyond::{Back, Beyond, Hold, point_of};
 use crate::config::{PointerBeyond, PointerMotion, ScrollEvent, WindowCallbacks};
 use crate::game::Game;
 use crate::geometry::{self, Rect};
 use crate::grab;
-use crate::keys::{KeyEvent, KeyState};
+use crate::keys::{self, KeyEvent, KeyState};
 
 /// Escape's USB usage.
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
@@ -250,9 +253,16 @@ impl Guest {
         }
     }
 
-    /// Queues `events`, keys down and up.
+    /// Queues `events`, keys down and up: every key the guest is told of goes through here, so the
+    /// game's lock knows of each that types ([`Game::typed`]).
     pub(crate) fn send_keys(&mut self, events: impl IntoIterator<Item = KeyEvent>) {
-        self.out.extend(events.into_iter().map(ToHost::Key));
+        let held = self.keys.held_modifiers();
+        for event in events {
+            if event.down && !held.command && !held.control && !keys::is_modifier(event.usage) {
+                self.game.typed(OsClock::new().now_mono());
+            }
+            self.out.push(ToHost::Key(event));
+        }
     }
 
     /// The buttons changed while away: the guest's desktop sends them where the pointer is.
@@ -1004,6 +1014,43 @@ pub(crate) mod tests {
         assert_eq!(mouse.take(), vec![((3, 0), 0, 0)]);
         assert_eq!(input.take_hold(), Some(Hold::Unlock((30.0, 20.0))));
         assert!(!input.game.is_on());
+    }
+
+    /// A key that types makes the hide after it wait for longer, whichever way the window heard of
+    /// it: a letter does, a modifier, Caps Lock, a key's up and one with Command or Control held do
+    /// not
+    #[test]
+    fn a_key_that_types_makes_the_hide_after_it_wait() {
+        const A: u16 = 0x04;
+        for (keys, waits) in [
+            (vec![KeyEvent::down(A), KeyEvent::up(A)], true),
+            (vec![KeyEvent::up(A)], false),
+            (vec![KeyEvent::down(0xE1), KeyEvent::up(0xE1)], false),
+            (KeyEvent::caps_lock_pressed().to_vec(), false),
+            (vec![], false),
+        ] {
+            let mouse = Arc::new(Mouse::default());
+            let mut input = linked(Some(Arc::clone(&mouse)));
+            input.send_keys(keys.clone());
+            mouse.hide_for(0);
+            input.moved(&at((30.0, 10.0)), true);
+            mouse.hide_for(SETTLE_NS);
+            input.moved(&at((31.0, 10.0)), true);
+            assert_eq!(input.take_hold().is_none(), waits, "{keys:?}");
+        }
+        for held in [0xE0, 0xE3, 0xE4, 0xE7] {
+            let mouse = Arc::new(Mouse::default());
+            let mut input = linked(Some(Arc::clone(&mouse)));
+            let modifier = input.keys.key_down(held, false);
+            input.send_keys(modifier);
+            let key = input.keys.key_down(A, false);
+            input.send_keys(key);
+            mouse.hide_for(0);
+            input.moved(&at((30.0, 10.0)), true);
+            mouse.hide_for(SETTLE_NS);
+            input.moved(&at((31.0, 10.0)), true);
+            assert_eq!(input.take_hold(), Some(Hold::Raw), "{held:#x} held");
+        }
     }
 
     /// A game's lock ends as the VM or its picture stands, a key held then lifted, the pointer let go

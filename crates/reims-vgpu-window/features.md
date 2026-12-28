@@ -611,10 +611,14 @@ Unset or unparsable values give the defaults below.
   answered the device for 50 ms since that move (a guest that stands still
   then, as one under emulation or on a loaded host does, has yet to show a
   cursor the move is to show, so the pointer stays the absolute one until the
-  guest goes on; a hide while the guest has yet to show the cursor on the
-  display a crossing moves it to counts from a second after the crossing
-  began), as a game does that turns its camera by the mouse's motion, the
-  pointer drives the guest's own mouse (`POINTER_MOTION`,
+  guest goes on; a hide that began within 2 s of a key that types, no modifier
+  and with neither Command nor Control held, waits for 500 ms of moving and
+  answering, as an emulated guest shows the cursor typing hid up to 199 ms
+  into the move, so a game that hides the cursor at a key gets the pointer
+  half a second of motion later; a hide while the guest has yet to show the
+  cursor on the display a crossing moves it to counts from a second after the
+  crossing began), as a game does that turns its camera by the mouse's motion,
+  the pointer drives the guest's own mouse (`POINTER_MOTION`,
   docs/graphics-kext/design.md, "A pointer for games"), so the camera turns
   however far the mouse moves, past the image's edge. Where the guest's kext
   reports where its hidden cursor goes (`HIDDEN_PLACES`: an x86-64 guest's), a
@@ -668,6 +672,9 @@ Unset or unparsable values give the defaults below.
   `test: game::a_new_hide_starts_the_count_over`,
   `test: game::a_guest_that_stands_still_at_the_first_move_gets_no_lock`,
   `test: game::a_guest_that_stops_answering_has_the_pointer_let_go`,
+  `test: game::a_hide_typing_began_waits_for_longer`,
+  `test: game::a_game_begun_by_a_key_locks_after_the_longer_settle`,
+  `test: input::a_key_that_types_makes_the_hide_after_it_wait`,
   `test: game::locks_are_counted_and_the_first_logged`,
   `test: game::the_person_s_release_leaves_the_rest_of_that_hide_to_the_tablet`,
   `test: game::moves_go_to_the_guest_s_mouse_until_it_shows_its_cursor`,

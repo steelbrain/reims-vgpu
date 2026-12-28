@@ -48,6 +48,12 @@ impl KeyEvent {
     }
 }
 
+/// Whether `usage` is a modifier's, either side, or Caps Lock's: a key that types nothing alone.
+pub fn is_modifier(usage: u16) -> bool {
+    usage == USAGE_CAPS_LOCK
+        || (MODIFIERS.iter()).any(|(left, right)| [left.usage, right.usage].contains(&usage))
+}
+
 /// Which modifiers are down, either side.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {

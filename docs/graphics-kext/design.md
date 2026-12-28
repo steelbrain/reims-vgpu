@@ -4346,14 +4346,19 @@ So the guest gets a mouse of its own, whose motion has no edge:
   the events' `kCGEventUnacceleratedPointerMovementX` and `Y`. A hide that
   outlives a move is a game's: macOS hides the cursor while text is typed until
   the mouse moves, and a guest that stands still at that move shows it only once
-  it goes on. Buttons and a mouse wheel's notches go to the guest's mouse too.
-  At the guest's next show of its cursor the pointer is the tablet's again; the
-  release chord, losing the keyboard and closing end the lock as well, and so
-  does a guest that takes nothing off the ring for 5 s while there is motion to
-  take (`PointerLink::unanswered_for`), as long as a desktop waits before it
-  calls a program not responding: a game that hitches or compiles leaves its
-  guest's kernel taking events. The same hide locks the pointer again once the
-  guest answers. A button comes up by the route it went down by. How:
+  it goes on. A guest that answers may take longer over it too: an emulated
+  arm64 macOS 27.3 one showed the cursor 176 ms into the move in the median of
+  16 tries and 199 ms at most. So a hide that began within 2 s of a key that
+  types (no modifier, neither Command nor Control held) settles for 500 ms, in
+  which the pointer has to move and the guest to answer. Buttons and a mouse
+  wheel's notches go to the guest's mouse too. At the guest's next show of its
+  cursor the pointer is the tablet's again; the release chord, losing the
+  keyboard and closing end the lock as well, and so does a guest that takes
+  nothing off the ring for 5 s while there is motion to take
+  (`PointerLink::unanswered_for`), as long as a desktop waits before it calls a
+  program not responding: a game that hitches or compiles leaves its guest's
+  kernel taking events. The same hide locks the pointer again once the guest
+  answers. A button comes up by the route it went down by. How:
   `crates/reims-vgpu-window/src/game.rs`. On a device of several displays, a
   pointer gone past a shared edge ("A drag across displays") drives the guest's
   mouse from there once the guest hides its cursor.

@@ -20,7 +20,10 @@
 //! typed, shows at that first move, so the pointer stays the window's and no move of it is lost.
 //! A guest that stands still at that move, as one under emulation or on a loaded host does, shows
 //! the cursor only once it goes on, so the settle is time the guest answered in
-//! ([`PointerMotion::settle`]). One that takes nothing for [`UNANSWERED_NS`] while the pointer
+//! ([`PointerMotion::settle`]). A guest that answers all the while may still take longer than that
+//! over typing's hide: an emulated arm64 one showed the cursor 176 ms into the move in the median
+//! ([`TYPED_SETTLE_NS`]). The window knows the keys, so a hide that began as the person typed
+//! ([`Game::typed`]) settles for longer, and in time the pointer moved alone. One that takes nothing for [`UNANSWERED_NS`] while the pointer
 //! drives its mouse has the pointer let go ([`Game::moved`]): its picture stands, and the pointer
 //! is the person's to do something else with. The hide goes on as a game's: once the guest answers
 //! again, the pointer drives its mouse again at the moves after, as at a hide's start.
@@ -41,6 +44,7 @@
 //! notches go to the guest's mouse while it is driven ([`Game::wheel`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use reims_vgpu_vulkan::answer::{Counter, Most};
 use reims_vgpu_vulkan::core::platform::os::{Clock as _, MonoTime};
@@ -61,6 +65,24 @@ use crate::config::PointerMotion;
 /// cursor a dozen times as it starts (lane gamemouse, potluck job 35167), and the cursor
 /// going from one display to the next is hidden on the one before it shows on the other.
 pub const SETTLE_NS: u64 = 50_000_000;
+
+/// [`SETTLE_NS`] of a hide that began as the person typed ([`Game::typed`]), in which the pointer
+/// also has to have moved for as long. Measured on an arm64 macOS 27.3 guest under emulation, its
+/// CPUs running all the while, in 16 tries of typing and then moving: the cursor showed again
+/// 176 ms after the first move in the median and 199 ms at most, over 50 ms in 14 of them. This is
+/// two and a half times the most. Whether macOS waits for the time or for the distance is not
+/// known, so what counts is time the pointer moves ([`MOVE_COUNTS_NS`]): a nudge and a rest settle
+/// nothing. A game that hides the cursor at a key gets its lock half a second of motion later,
+/// once a hide.
+pub const TYPED_SETTLE_NS: u64 = 500_000_000;
+
+/// How long after a key a hide of the cursor is still taken for typing's: macOS hides it as the
+/// text changes, which an emulated or loaded guest does late.
+const TYPING_HIDES_NS: u64 = 2_000_000_000;
+
+/// The most of the time between two moves that counts as time the pointer moved: a mouse reports
+/// each 8 ms or less while it moves, and a window hears of it once a frame at the least.
+const MOVE_COUNTS_NS: u64 = 50_000_000;
 
 /// How long the guest takes nothing while the pointer drives its mouse before the pointer is let
 /// go ([`Game::moved`]): 5 s, as long as a desktop waits before it calls a program not responding.
@@ -135,6 +157,72 @@ impl Lock {
     }
 }
 
+/// The keys of a stretch of typing, no two of them further apart than [`TYPING_HIDES_NS`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Typing {
+    /// When the first went down.
+    first: MonoTime,
+    /// When the last did.
+    last: MonoTime,
+}
+
+impl Typing {
+    /// Whether a hide that has lasted `hidden` nanoseconds at `now` began in it, or within
+    /// [`TYPING_HIDES_NS`] after it.
+    fn hid(&self, hidden: u64, now: MonoTime) -> bool {
+        let hidden = Duration::from_nanos(hidden);
+        hidden <= now.saturating_duration_since(self.first)
+            && now.saturating_duration_since(self.last)
+                <= hidden.saturating_add(Duration::from_nanos(TYPING_HIDES_NS))
+    }
+}
+
+/// A hide of the guest's cursor from its first move over the image on ([`Game::begin`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Moves {
+    /// How long the guest had hidden its cursor at the first move, which the tablet took.
+    first: u64,
+    /// How long it had at the last.
+    last: u64,
+    /// How long the pointer has moved since the first, in nanoseconds.
+    moved: u64,
+    /// Whether the hide began as the person typed.
+    typed: bool,
+}
+
+impl Moves {
+    /// The first move of a hide, `hidden` nanoseconds into it.
+    fn first(hidden: u64, typed: bool) -> Moves {
+        Moves {
+            first: hidden,
+            last: hidden,
+            moved: 0,
+            typed,
+        }
+    }
+
+    /// How long the hide settles.
+    fn settle(&self) -> u64 {
+        if self.typed {
+            TYPED_SETTLE_NS
+        } else {
+            SETTLE_NS
+        }
+    }
+
+    /// Another move, `hidden` nanoseconds into the hide: whether it has gone on for the settle.
+    fn go_on(&mut self, hidden: u64) -> bool {
+        let since = hidden.saturating_sub(self.last).min(MOVE_COUNTS_NS);
+        (self.last, self.moved) = (hidden, self.moved.saturating_add(since));
+        let passed = if self.typed {
+            self.moved
+        } else {
+            hidden.saturating_sub(self.first)
+        };
+        passed >= self.settle()
+    }
+}
+
 /// The host's pointer driving the guest's mouse, or not (the module doc).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Game {
@@ -146,10 +234,11 @@ pub struct Game {
     rest: (f64, f64),
     /// The OS refused to lock the host's pointer: no new start until [`Self::end`].
     refused: bool,
-    /// How long the guest had hidden its cursor at the hide's first move over the image, which the
-    /// tablet took ([`Self::begin`]): `None` while the guest shows its cursor, before that move,
-    /// and while the pointer drives the guest's mouse.
-    first_move: Option<u64>,
+    /// The hide's moves over the image ([`Self::begin`]): `None` while the guest shows its cursor,
+    /// before the first, and while the pointer drives the guest's mouse.
+    moves: Option<Moves>,
+    /// The person's last stretch of typing ([`Self::typed`]).
+    typing: Option<Typing>,
     /// How long the guest had hidden its cursor when the person pressed the release chord while
     /// the pointer drove the guest's mouse ([`Self::released`]): the rest of that hide is the
     /// tablet's. `None` once the guest shows its cursor, or its hide reads shorter than it did then
@@ -175,17 +264,39 @@ impl Game {
         self.buttons
     }
 
+    /// The person pressed a key that types, one that is no modifier with neither Command nor
+    /// Control held, at `now`: a hide of the guest's cursor that begins from here to
+    /// [`TYPING_HIDES_NS`] after may be typing's.
+    pub fn typed(&mut self, now: MonoTime) {
+        let goes_on = |typing: &Typing| {
+            now.saturating_duration_since(typing.last) <= Duration::from_nanos(TYPING_HIDES_NS)
+        };
+        let first = (self.typing.filter(goes_on)).map_or(now, |typing| typing.first);
+        self.typing = Some(Typing { first, last: now });
+    }
+
     /// Whether the host's pointer at `point`, in the window's points, begins to drive the
     /// guest's mouse `motion`, where the window has the keyboard and the pointer is over the image
     /// (the caller's to check): the guest has hidden its cursor on every display and kept it
     /// hidden for [`SETTLE_NS`] past the hide's first move, in which it answered for as long
-    /// ([`PointerMotion::settled`]), the person did not press the release
+    /// ([`PointerMotion::settled`]), or for [`TYPED_SETTLE_NS`] of moving where the hide began as
+    /// the person typed, the person did not press the release
     /// chord on this hide while the pointer drove the guest's mouse, and the OS did not refuse the
     /// lock since [`Self::end`] last ran. Where it does, the host's pointer is held there
     /// ([`Hold::Raw`]). Where it does not, the move is the window's, as while the guest shows its
     /// cursor: the hide's first move goes to the tablet, and a cursor hidden until the mouse
     /// moves shows at it.
     pub fn begin(&mut self, motion: &dyn PointerMotion, point: (f64, f64)) -> Option<Hold> {
+        self.begin_at(motion, point, OsClock::new().now_mono())
+    }
+
+    /// [`Self::begin`], at `now`.
+    fn begin_at(
+        &mut self,
+        motion: &dyn PointerMotion,
+        point: (f64, f64),
+        now: MonoTime,
+    ) -> Option<Hold> {
         if self.held.is_some() || self.refused {
             return None;
         }
@@ -193,17 +304,19 @@ impl Game {
         if self.released_hide.is_some() {
             return None;
         }
-        let Some(first) = self.first_move else {
-            self.first_move = Some(hidden);
-            motion.settle(SETTLE_NS);
+        let Some(moves) = &mut self.moves else {
+            let typed = self.typing.is_some_and(|typing| typing.hid(hidden, now));
+            let moves = Moves::first(hidden, typed);
+            motion.settle(moves.settle());
+            self.moves = Some(moves);
             return None;
         };
-        if hidden.saturating_sub(first) < SETTLE_NS || !motion.settled() {
+        if !moves.go_on(hidden) || !motion.settled() {
             return None;
         }
         self.held = Some(Lock::begin(point, hidden));
         self.rest = (0.0, 0.0);
-        self.first_move = None;
+        self.moves = None;
         Some(Hold::Raw)
     }
 
@@ -214,8 +327,8 @@ impl Game {
     fn hidden_for(&mut self, motion: &dyn PointerMotion) -> Option<u64> {
         let hidden = motion.hidden_for();
         let over = |then: u64| hidden.is_none_or(|now| now < then);
-        if self.first_move.is_some_and(over) {
-            self.first_move = None;
+        if self.moves.is_some_and(|moves| over(moves.first)) {
+            self.moves = None;
         }
         if self.released_hide.is_some_and(over) {
             self.released_hide = None;
@@ -336,7 +449,7 @@ impl Game {
     /// [`Self::end`], for `why`.
     fn end_for(&mut self, why: &str) -> Option<Hold> {
         self.refused = false;
-        self.first_move = None;
+        self.moves = None;
         let held = self.held.take()?;
         Some(Hold::Unlock(held.end(why)))
     }
@@ -601,6 +714,86 @@ pub(crate) mod tests {
         assert!(counted("pointer-lock-max-ns") > 0);
         assert_eq!(begun(&mut game, &mouse, (3.0, 4.0)), Some(Hold::Raw));
         assert!(!game.held.unwrap().logged, "past the first");
+    }
+
+    /// `mouse`'s guest hides its cursor at `hid` on the clock, and the pointer moves each ms from
+    /// `from` ms after it for `ms` ms: how long into the moves the pointer began to drive the
+    /// guest's mouse, in ms.
+    fn moves_of_a_hide(
+        game: &mut Game,
+        mouse: &Mouse,
+        hid: u64,
+        from: u64,
+        ms: u64,
+    ) -> Option<u64> {
+        (0..ms).find(|n| {
+            let hidden = (from + n) * 1_000_000;
+            mouse.hide_for(hidden);
+            let now = MonoTime::from_nanos(hid + hidden);
+            game.begin_at(mouse, (5.0, 5.0), now).is_some()
+        })
+    }
+
+    /// The clock's time of the tests' first key, in ns.
+    const KEY: u64 = 100_000_000_000;
+
+    /// A hide that began as the person typed is typing's for as long as an emulated guest takes to
+    /// show its cursor into a move: a show 200 ms into it leaves the pointer the window's, and
+    /// nothing goes to the guest's mouse. A hide no key began, the person typing before it or
+    /// after, locks after the settle as ever
+    #[test]
+    fn a_hide_typing_began_waits_for_longer() {
+        let mouse = Mouse::default();
+        let mut game = Game::new();
+        let settle_ms = SETTLE_NS / 1_000_000;
+        let ms = |ms: u64| MonoTime::from_nanos(KEY + ms * 1_000_000);
+        // Typed for 3 s, the cursor hidden 20 ms into it; then the move, shown at 200 ms.
+        for key in 0..30 {
+            game.typed(ms(key * 100));
+        }
+        let hid = KEY + 20_000_000;
+        assert_eq!(moves_of_a_hide(&mut game, &mouse, hid, 4_000, 200), None);
+        mouse.show();
+        assert_eq!(game.shown(&mouse, None), None);
+        assert_eq!(mouse.take(), vec![]);
+        // Hidden later than a hide of typing's comes: a game's.
+        let later = KEY + 2_900_000_000 + TYPING_HIDES_NS + 1_000_000;
+        let locked = moves_of_a_hide(&mut game, &mouse, later, 0, 1_000);
+        assert_eq!(locked, Some(settle_ms), "no key began it");
+        mouse.show();
+        assert!(game.shown(&mouse, None).is_some());
+        // Hidden before the first key of another stretch: a game's, its keys pressed in it.
+        let hid = later + 10_000_000_000;
+        game.typed(MonoTime::from_nanos(hid + 1_000_000));
+        let locked = moves_of_a_hide(&mut game, &mouse, hid, 100, 1_000);
+        assert_eq!(locked, Some(settle_ms), "the keys came after it");
+    }
+
+    /// A game that hides the cursor at a key drives its mouse once the pointer has moved for
+    /// [`TYPED_SETTLE_NS`], and not where it moved a little and rested; one on a guest that does
+    /// not answer waits on
+    #[test]
+    fn a_game_begun_by_a_key_locks_after_the_longer_settle() {
+        let mouse = Mouse::default();
+        let mut game = Game::new();
+        let typed_ms = TYPED_SETTLE_NS / 1_000_000;
+        let hid = KEY + 30_000_000;
+        game.typed(MonoTime::from_nanos(KEY));
+        let locked = moves_of_a_hide(&mut game, &mouse, hid, 500, 1_000);
+        assert_eq!(locked, Some(typed_ms));
+        mouse.show();
+        assert!(game.shown(&mouse, None).is_some());
+        // A nudge, a rest of 3 s, and a flick of 300 ms: moved for 351 ms with the rest's part.
+        let mut nudged = Game::new();
+        nudged.typed(MonoTime::from_nanos(KEY));
+        assert_eq!(moves_of_a_hide(&mut nudged, &mouse, hid, 500, 2), None);
+        assert_eq!(moves_of_a_hide(&mut nudged, &mouse, hid, 3_500, 300), None);
+        assert!(moves_of_a_hide(&mut nudged, &mouse, hid, 3_800, 200).is_some());
+        // The guest stands still through the longer settle too.
+        let mut stood = Game::new();
+        stood.typed(MonoTime::from_nanos(KEY));
+        mouse.stands.store(true, Ordering::Relaxed);
+        assert_eq!(moves_of_a_hide(&mut stood, &mouse, hid, 500, 2_000), None);
     }
 
     /// A hide that reads shorter than it did at the hide's first move is a later hide, the
