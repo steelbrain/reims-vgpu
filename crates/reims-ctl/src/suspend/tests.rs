@@ -1424,7 +1424,7 @@ fn an_arm64_vm_s_firmware_is_kept() {
     std::fs::remove_file(&config).unwrap();
     assert_eq!(std::fs::read(&kept_bios).unwrap(), b"ambrosia,1.bin");
     assert_eq!(std::fs::read(&kept_config).unwrap(), b"Config-1.cpio");
-    assert!(!files_of(&vm, &now).contains(&kept_config));
+    assert!(!super::files_of(&vm, &now).contains(&kept_config));
 
     let record = Record {
         program,
