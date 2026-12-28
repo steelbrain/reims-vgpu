@@ -78,7 +78,6 @@ pub(super) struct WaylandBuffer {
     pub width: i32,
     pub height: i32,
     released: Arc<AtomicBool>,
-    pub age: u8,
 }
 
 impl WaylandBuffer {
@@ -114,7 +113,6 @@ impl WaylandBuffer {
             width,
             height,
             released,
-            age: 0,
         }
     }
 

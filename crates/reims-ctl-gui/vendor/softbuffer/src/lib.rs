@@ -12,6 +12,7 @@ mod backend_interface;
 use backend_interface::*;
 mod backends;
 mod error;
+pub mod pool;
 mod util;
 
 use std::cell::Cell;

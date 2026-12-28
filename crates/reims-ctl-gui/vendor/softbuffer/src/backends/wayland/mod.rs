@@ -1,6 +1,7 @@
 use crate::{
     backend_interface::*,
     error::{InitError, SwResultExt},
+    pool::Pool,
     util, Rect, SoftBufferError,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
@@ -79,7 +80,7 @@ impl<D: ?Sized> Drop for WaylandDisplayImpl<D> {
 pub struct WaylandImpl<D: ?Sized, W: ?Sized> {
     display: Arc<WaylandDisplayImpl<D>>,
     surface: Option<wl_surface::WlSurface>,
-    buffers: Option<(WaylandBuffer, WaylandBuffer)>,
+    buffers: Pool<WaylandBuffer>,
     size: Option<(NonZeroI32, NonZeroI32)>,
 
     /// The pointer to the window object.
@@ -95,23 +96,9 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> WaylandImpl<D, W> {
     }
 
     fn present_with_damage(&mut self, damage: &[Rect]) -> Result<(), SoftBufferError> {
-        let _ = self
-            .display
-            .event_queue
-            .lock()
-            .unwrap_or_else(|x| x.into_inner())
-            .dispatch_pending(&mut State);
-
-        if let Some((front, back)) = &mut self.buffers {
-            // Swap front and back buffer
-            std::mem::swap(front, back);
-
-            front.age = 1;
-            if back.age != 0 {
-                back.age += 1;
-            }
-
-            front.attach(self.surface.as_ref().unwrap());
+        if let Some(current) = self.buffers.current() {
+            current.buffer.attach(self.surface.as_ref().unwrap());
+            self.buffers.shown();
 
             // Like Mesa's EGL/WSI implementation, we damage the whole buffer with `i32::MAX` if
             // the compositor doesn't support `damage_buffer`.
@@ -204,50 +191,34 @@ impl<D: HasDisplayHandle + ?Sized, W: HasWindowHandle> SurfaceInterface<D, W>
             .size
             .expect("Must set size of surface before calling `buffer_mut()`");
 
-        if let Some((_front, back)) = &mut self.buffers {
-            // Block if back buffer not released yet
-            if !back.released() {
-                let mut event_queue = self
-                    .display
-                    .event_queue
-                    .lock()
-                    .unwrap_or_else(|x| x.into_inner());
-                while !back.released() {
-                    event_queue.blocking_dispatch(&mut State).map_err(|err| {
-                        SoftBufferError::PlatformError(
-                            Some("Wayland dispatch failure".to_string()),
-                            Some(Box::new(err)),
-                        )
-                    })?;
-                }
-            }
+        // reims-vgpu: What the window's event loop has read says which buffers the system gave back.
+        // This waits for none of them, and reads nothing itself, which can wait for another thread
+        // that reads the connection.
+        self.display
+            .event_queue
+            .lock()
+            .unwrap_or_else(|x| x.into_inner())
+            .dispatch_pending(&mut State)
+            .map_err(|err| {
+                SoftBufferError::PlatformError(
+                    Some("Wayland dispatch failure".to_string()),
+                    Some(Box::new(err)),
+                )
+            })?;
 
-            // Resize, if buffer isn't large enough
-            back.resize(width.get(), height.get());
-        } else {
-            // Allocate front and back buffer
-            self.buffers = Some((
-                WaylandBuffer::new(
-                    &self.display.shm,
-                    width.get(),
-                    height.get(),
-                    &self.display.qh,
-                ),
-                WaylandBuffer::new(
-                    &self.display.shm,
-                    width.get(),
-                    height.get(),
-                    &self.display.qh,
-                ),
-            ));
-        };
+        let display = &self.display;
+        let back = self.buffers.next(WaylandBuffer::released, || {
+            WaylandBuffer::new(&display.shm, width.get(), height.get(), &display.qh)
+        });
+        // Resize, if buffer isn't large enough
+        back.buffer.resize(width.get(), height.get());
 
-        let width = self.buffers.as_mut().unwrap().1.width;
-        let height = self.buffers.as_mut().unwrap().1.height;
-        let age = self.buffers.as_mut().unwrap().1.age;
+        let width = back.buffer.width;
+        let height = back.buffer.height;
+        let age = back.age;
         Ok(BufferImpl {
             stack: util::BorrowStack::new(self, |buffer| {
-                Ok(unsafe { buffer.buffers.as_mut().unwrap().1.mapped_mut() })
+                Ok(unsafe { buffer.buffers.current().unwrap().buffer.mapped_mut() })
             })?,
             width,
             height,

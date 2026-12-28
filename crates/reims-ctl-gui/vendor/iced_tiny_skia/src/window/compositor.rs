@@ -251,7 +251,7 @@ pub fn present(
 ///
 /// KWin takes no new buffer in for a commit without damage. Where it reads the
 /// window's memory with no copy, through /dev/udmabuf, it then holds the buffer
-/// before that one, and the next `buffer_mut` waits for it without end.
+/// before that one, and the window needs a third to draw in.
 pub fn damaged(
     changes: Vec<Rectangle>,
     scale_factor: f32,

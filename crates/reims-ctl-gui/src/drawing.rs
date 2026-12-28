@@ -15,6 +15,7 @@ use iced_tiny_skia::{
     window::compositor::{damaged, regions},
 };
 use reims_ctl::desktop::samples;
+use softbuffer::pool::{MOST, Pool};
 
 const HD: Rectangle = Rectangle::new(Point::ORIGIN, Size::new(1920.0, 1080.0));
 
@@ -57,7 +58,7 @@ fn changes_are_joined_where_that_costs_less() {
 }
 
 /// A frame in which nothing changed tells Wayland of one pixel, as KWin can keep the buffer before
-/// one it is told nothing of, for which the window then waits without end.
+/// one it is told nothing of.
 #[test]
 fn a_frame_with_no_change_names_a_pixel() {
     let named = |changes, scale| -> Vec<_> {
@@ -72,6 +73,59 @@ fn a_frame_with_no_change_names_a_pixel() {
     // Where something changed, that alone is named.
     let field = at(10.0, 20.0, 30.0, 40.0);
     assert_eq!(named(vec![field], 1.0), [(10, 20, 30, 40)]);
+}
+
+/// Shows `frames` frames of a window on a Wayland system, which after each one keeps the buffers
+/// that `keeps` leaves of those it has, by the frame each was shown in, the newest last. The age of
+/// each frame's buffer, and how many buffers the window has at the end.
+///
+/// A frame is drawn in no buffer that the system has, and its age is how long ago that was shown.
+fn frames(pool: &mut Pool<usize>, frames: usize, keeps: fn(&mut Vec<usize>)) -> (Vec<u8>, usize) {
+    let mut shown: Vec<usize> = Vec::new();
+    let (mut has, mut ages) = (Vec::new(), Vec::new());
+    for frame in 0..frames {
+        // A buffer is the number of the frame that it was made for.
+        let last = |b: usize| shown.iter().rposition(|&s| s == b);
+        let next = pool.next(|b| !last(*b).is_some_and(|f| has.contains(&f)), || frame);
+        let ago = last(next.buffer).map_or(0, |f| frame - f);
+        assert_eq!(usize::from(next.age), ago, "frame {frame}");
+        ages.push(next.age);
+        shown.push(next.buffer);
+        pool.shown();
+        has.push(frame);
+        keeps(&mut has);
+    }
+    (ages, pool.len())
+}
+
+/// The app's window has a buffer to draw in whatever a Wayland system keeps, and never waits for
+/// one: that is on the thread that has its clicks.
+#[test]
+fn a_window_waits_for_no_buffer() {
+    // Most give a buffer back once they have the next: two, by turns.
+    let last = |has: &mut Vec<usize>| drop(has.drain(..has.len() - 1));
+    let (ages, buffers) = frames(&mut Pool::default(), 100, last);
+    assert_eq!((&ages[..4], buffers), (&[0, 0, 2, 2][..], 2));
+    assert!(ages[2..].iter().all(|&a| a == 2));
+
+    // KWin keeps the one that it drew the window with last, for as long as another window covers it.
+    let covered = |has: &mut Vec<usize>| drop(has.drain(1.min(has.len() - 1)..has.len() - 1));
+    let (ages, buffers) = frames(&mut Pool::default(), 100, covered);
+    assert_eq!((&ages[..5], buffers), (&[0, 0, 0, 2, 2][..], 3));
+    assert!(ages[3..].iter().all(|&a| a == 2));
+
+    // One that keeps all of them.
+    let (ages, buffers) = frames(&mut Pool::default(), 1000, |_| {});
+    assert_eq!((ages, buffers), (vec![0; 1000], MOST));
+
+    // One more than is needed goes in the end.
+    let mut pool = Pool::default();
+    assert_eq!(frames(&mut pool, 3, |_| {}).1, 3);
+    for _ in 0..300 {
+        pool.next(|_| true, || unreachable!());
+        pool.shown();
+    }
+    assert_eq!(pool.len(), 2);
 }
 
 /// The regions the window draws as the wheel turns one step over the page of `app`, and how many
