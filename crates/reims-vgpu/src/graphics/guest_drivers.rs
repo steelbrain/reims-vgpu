@@ -10,7 +10,10 @@
 //! - [`BUNDLE_USED`], where it found its own bundle on a later boot of the same run, after a
 //!   [`BUNDLE`] line: the guest's restart let RgfxGate replace the bundle.
 //!
-//! A guest whose drivers and bundle are the host's version gets no line, and so does the
+//! And, each time the VM came back from a suspend or a stop, or the host from its sleep, whether
+//! the guest's kext set macOS's clock (`Host::guest_clock`): [`CLOCK_SET`] or [`CLOCK_NOT_SET`].
+//!
+//! A guest whose drivers and bundle are the host's version gets no line of them, and so does the
 //! installer's or Recovery's, which RgfxGate installs nothing into: they draw without Metal on
 //! every host.
 
@@ -32,6 +35,24 @@ pub(crate) const BUNDLE: &str = "reims-vgpu: guest bundle not used: ";
 
 /// How the line starts where the guest's accelerator found its own bundle after a [`BUNDLE`] line.
 pub(crate) const BUNDLE_USED: &str = "reims-vgpu: guest bundle used: ";
+
+/// How the line starts where the guest's kext set macOS's clock.
+pub(crate) const CLOCK_SET: &str = "reims-vgpu: guest clock set: ";
+
+/// How the line starts where the guest's kext found no way to set macOS's clock.
+pub(crate) const CLOCK_NOT_SET: &str = "reims-vgpu: guest clock not set: ";
+
+/// The line for whether the guest's kext `set` macOS's clock.
+pub(crate) fn clock_line(set: bool) -> String {
+    if set {
+        format!("{CLOCK_SET}macOS counts the time the VM stood still as time asleep\n")
+    } else {
+        format!(
+            "{CLOCK_NOT_SET}the guest's graphics driver didn't find the step macOS's kernel takes \
+             at a wake, so macOS's clock is behind by the time the VM stood still\n"
+        )
+    }
+}
 
 /// What this process told of the guest's bundle: whether its last line was a [`BUNDLE`] line.
 #[derive(Default)]
@@ -277,5 +298,15 @@ mod tests {
             "{again}"
         );
         assert_eq!(told.line(ours), None);
+    }
+
+    /// Whether the clock was set gets one line, each with the start reims-ctl looks for.
+    #[test]
+    fn a_clock_set_or_not_gets_one_line() {
+        for (set, starts) in [(true, CLOCK_SET), (false, CLOCK_NOT_SET)] {
+            let line = clock_line(set);
+            assert!(line.starts_with(starts) && line.ends_with('\n'), "{line}");
+            assert_eq!(line.matches('\n').count(), 1);
+        }
     }
 }

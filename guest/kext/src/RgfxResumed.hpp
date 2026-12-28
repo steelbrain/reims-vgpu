@@ -28,4 +28,10 @@ constexpr uint32_t kRgfxResumedTaken = RGFX_FEATURE_EXT_RESUMED;
 // with no parameters: RgfxGate names it the same.
 constexpr const char *kRgfxResumedFunction = "rgfx-resumed";
 
+// What the kext writes into GUEST_CLOCK after it: whether the clock was `set`.
+constexpr uint32_t rgfxGuestClockWord(bool set)
+{
+	return set ? RGFX_GUEST_CLOCK_SET : RGFX_GUEST_CLOCK_NOT_SET;
+}
+
 #endif // RGFX_RESUMED_HPP_

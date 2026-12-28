@@ -444,6 +444,8 @@ public:
 	void learnSharedPipeline(const UInt8 *reply, UInt32 length);
 	// Frees the deferred slot of the create at `seqno`, posted after its context closed.
 	void forgetDeferred(UInt64 seqno);
+	// Tells the host whether the guest's clock was `set` after a RESUMED (RgfxResumed.hpp).
+	void tellClock(bool set);
 
 private:
 	// The display's modes. IDs stay with a mode (its size and rate) for the

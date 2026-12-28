@@ -1112,6 +1112,13 @@ pub trait Host: Send + Sync + 'static {
     fn guest_bundle(&self, bundle: GuestBundle) {
         let _ = bundle;
     }
+
+    /// The guest's kext wrote `GUEST_CLOCK`: whether it `set` the guest's wall clock at a `RESUMED`
+    /// ([`Device::resumed`]), once for each. Called on the writing thread, inside the write; it
+    /// waits for nothing. The default does nothing.
+    fn guest_clock(&self, set: bool) {
+        let _ = set;
+    }
 }
 
 /// How long after its make a ring-0 answer given through a [`CompleteAnswer`], a [`PoolAnswer`] or
@@ -3328,7 +3335,8 @@ impl Device {
     /// host offers and knows; `DOORBELL` with a ring's id wakes its consumer;
     /// `DOORBELL_PAGE_BIND` binds a doorbell page to a context where the driver took
     /// [`RGFX_FEATURE_DOORBELL_PAGES`]; `GUEST_BUNDLE` tells the host what the accelerator found
-    /// of its Metal bundle ([`Host::guest_bundle`]). Other values and offsets are ignored. A reset
+    /// of its Metal bundle ([`Host::guest_bundle`]), and `GUEST_CLOCK` whether the kext set its
+    /// clock ([`Host::guest_clock`]). Other values and offsets are ignored. A reset
     /// waits for the message the control thread is taking from the ring, and for the host's settle
     /// of the GPU work committed before it
     /// ([`Host::reset_settles`]); no write waits for the host's decoder.
@@ -3341,6 +3349,12 @@ impl Device {
                 .shared
                 .host
                 .guest_bundle(GuestBundle::from_register(value)),
+            RGFX_REG_GUEST_CLOCK if value == RGFX_GUEST_CLOCK_SET => {
+                self.shared.host.guest_clock(true);
+            }
+            RGFX_REG_GUEST_CLOCK if value == RGFX_GUEST_CLOCK_NOT_SET => {
+                self.shared.host.guest_clock(false);
+            }
             RGFX_REG_DRIVER_FEATURES_LO => self.shared.take_driver_features(0, value),
             RGFX_REG_DRIVER_FEATURES_HI => self.shared.take_driver_features(32, value),
             RGFX_REG_DRIVER_FEATURES_EXT => self.shared.take_driver_features_ext(value),

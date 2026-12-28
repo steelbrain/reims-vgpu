@@ -358,8 +358,13 @@ guest's graphics drivers are of another build than the host, so the desktop runs
 - `reims-vgpu: guest bundle used: <why>` where a later boot of the same run found the host's
   bundle after a `guest bundle not used` line: the guest's restart let RgfxGate replace it.
 
-A guest whose kexts and bundle are the host's build gets none of them. reims-ctl reads them from
-QEMU's log, and says what to do in its start's output, its `show` and its pane.
+Two more say whether macOS's clock was set, each time the VM comes back from a suspend or a stop, or
+the host from its sleep ([graphics-kext/design.md](graphics-kext/design.md), "The resume"):
+- `reims-vgpu: guest clock set: <why>` where the guest's graphics driver had macOS's kernel set it;
+- `reims-vgpu: guest clock not set: <why>` where it found no way to, so the clock may be behind.
+
+A guest whose kexts and bundle are the host's build gets none of the first three. reims-ctl reads
+them from QEMU's log, and says what to do in its start's output, its `show` and its pane.
 
 ### The reset's lines
 

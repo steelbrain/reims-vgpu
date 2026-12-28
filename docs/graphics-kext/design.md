@@ -1915,6 +1915,7 @@ sit in BAR0 from 0x800.
 | 0x054 | `GUEST_BUNDLE` | WO | what the accelerator found of its Metal bundle as WindowServer opened the display, once a boot ("The guest's bundle, told to the host", below); reads 0, and a host that does not know it ignores the write |
 | 0x058 | `FEATURES_EXT` | RO | feature bits 64-95 the host offers ("Negotiated features", below); a write is ignored |
 | 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken ("Negotiated features", below); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
+| 0x060 | `GUEST_CLOCK` | WO | whether the kext set the guest's clock at the last `RESUMED`: 1 where it did, 2 where it found no way to ("The resume", below); reads 0, and a host that does not know it ignores the write |
 
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
@@ -4806,6 +4807,11 @@ the clock its firmware keeps. The resume does the same:
   RgfxGate looks it up by name through Graft at the call; the x86-64 kernels of
   macOS 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2 and 26.7.2 define it. Where it
   is not found, the clock stays behind until the guest's time service sets it.
+- **What the user is told.** After each `RESUMED` the kext writes whether the
+  clock was set into `GUEST_CLOCK` (0x060), once a call. The library writes it
+  to the log ([api.md](../api.md), "The guest drivers' lines"), and reims-ctl
+  says where it was not, as it brings a VM back, in its `show` and its pane.
+  It needs no feature, as `GUEST_BUNDLE`.
 - **arm64 guests.** An arm64 kernel has the function and no name for it (read
   from the code of macOS 27.0.1's `kernel.release.vmapple`). It names the one
   function that calls it, `IOPMrootDomain::powerChangeDone`, in which the step

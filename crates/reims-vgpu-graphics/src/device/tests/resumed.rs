@@ -18,7 +18,7 @@ impl Host for Offers {
 }
 
 /// A guest whose driver took `RESUMED` is told once a load, by the header alone; one whose driver
-/// did not (a kext built before the bit, the arm64e kext), or has not started, is told nothing
+/// did not (a kext built before the bit), or has not started, is told nothing
 #[test]
 fn a_guest_that_took_resumed_is_told_its_vm_came_back() {
     let other = RGFX_FEATURE_EXT_DISPLAY_RATE;

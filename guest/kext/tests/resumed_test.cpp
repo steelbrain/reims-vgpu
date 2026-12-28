@@ -48,12 +48,19 @@ int main()
 	const size_t handler = kext.find("void ReimsGraphics::resumed()");
 	const size_t ask = kext.find("callPlatformFunction(kRgfxResumedFunction,");
 	const size_t call = kext.find("void setClockResumed(");
-	check(handler != std::string::npos && holds(upTo(kext, handler, "\n}\n"), "thread_call_enter("),
+	check(handler != std::string::npos && holds(upTo(kext, handler, "\n}\n"), "thread_call_enter1("),
 	      "the handler enters a thread call");
 	check(call != std::string::npos && ask > call && ask < handler &&
 	          kext.find("callPlatformFunction(kRgfxResumedFunction,", ask + 1) ==
 	              std::string::npos,
 	      "the thread call alone asks RgfxGate");
+	// The host is told how it went, whichever way it went.
+	const std::string asked = upTo(kext, call, "\n}\n");
+	check(asked.rfind("tellClock(set == kIOReturnSuccess);") > asked.rfind("IOLog("),
+	      "the thread call tells the host after its last branch");
+	check(rgfxGuestClockWord(true) == RGFX_GUEST_CLOCK_SET &&
+	          rgfxGuestClockWord(false) == RGFX_GUEST_CLOCK_NOT_SET && RGFX_REG_GUEST_CLOCK == 0x60,
+	      "the word and its register");
 
 	const std::string gate = source("../../rgfxgate/src/RgfxGate.cpp");
 	check(holds(gate, std::string("kResumedFunction = \"") + kRgfxResumedFunction + "\";"),

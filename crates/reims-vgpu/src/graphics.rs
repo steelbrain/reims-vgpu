@@ -7417,6 +7417,10 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         }
     }
 
+    fn guest_clock(&self, set: bool) {
+        guest_drivers::write(&guest_drivers::clock_line(set));
+    }
+
     fn route_doorbell(&self, route: u64, at: DoorbellAt, ring_id: u32, bell: RawDoorbell) -> bool {
         (self.callbacks.route_doorbell.as_ref()).is_some_and(|f| f(route, at, ring_id, Some(bell)))
     }

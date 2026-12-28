@@ -7916,11 +7916,13 @@ fn a_refused_private_take_reads_no_block() {
 }
 
 /// A host that records what the device tells it of the guest's drivers: how many drivers left at
-/// `VERSION` ([`Host::guest_driver_left`]) and each `GUEST_BUNDLE` ([`Host::guest_bundle`]).
+/// `VERSION` ([`Host::guest_driver_left`]), each `GUEST_BUNDLE` ([`Host::guest_bundle`]) and each
+/// `GUEST_CLOCK` ([`Host::guest_clock`]).
 #[derive(Clone, Default)]
 struct DriversHost {
     left: Arc<AtomicU32>,
     bundles: Arc<Mutex<Vec<GuestBundle>>>,
+    clocks: Arc<Mutex<Vec<bool>>>,
 }
 
 impl Host for DriversHost {
@@ -7930,6 +7932,9 @@ impl Host for DriversHost {
     }
     fn guest_bundle(&self, bundle: GuestBundle) {
         self.bundles.lock().push(bundle);
+    }
+    fn guest_clock(&self, set: bool) {
+        self.clocks.lock().push(set);
     }
 }
 
@@ -8070,4 +8075,23 @@ fn guest_bundle_tells_the_host_what_the_accelerator_found() {
         ]
     );
     assert_eq!(rig.device.mmio_read(RGFX_REG_GUEST_BUNDLE.into()), 0);
+}
+
+/// `GUEST_CLOCK` tells the host whether the kext set the guest's clock, at each write of a value it
+/// knows, and reads 0.
+#[test]
+fn guest_clock_tells_the_host_whether_the_clock_was_set() {
+    let host = DriversHost::default();
+    let rig = Rig::with_host(Box::new(host.clone()));
+    for value in [
+        RGFX_GUEST_CLOCK_NOT_SET,
+        0,
+        RGFX_GUEST_CLOCK_SET,
+        RGFX_GUEST_CLOCK_SET,
+        3,
+    ] {
+        rig.device.mmio_write(RGFX_REG_GUEST_CLOCK.into(), value);
+    }
+    assert_eq!(*host.clocks.lock(), [false, true, true]);
+    assert_eq!(rig.device.mmio_read(RGFX_REG_GUEST_CLOCK.into()), 0);
 }

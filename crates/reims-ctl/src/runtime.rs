@@ -1613,6 +1613,17 @@ const DRIVERS_LEFT: &str = "reims-vgpu: guest drivers left: ";
 const BUNDLE_NOT_USED: &str = "reims-vgpu: guest bundle not used: ";
 const BUNDLE_USED: &str = "reims-vgpu: guest bundle used: ";
 
+/// How the library's lines start that say whether the guest's graphics driver set macOS's clock as
+/// the VM came back from a suspend or a stop, or the host from its sleep (docs/api.md, "The guest
+/// drivers' lines").
+const CLOCK_SET: &str = "reims-vgpu: guest clock set: ";
+const CLOCK_NOT_SET: &str = "reims-vgpu: guest clock not set: ";
+
+/// How long a start that brought a VM back waits for one of those lines. The guest answers within
+/// milliseconds of running on, one whose CPU is emulated in more of them; one whose macOS had not
+/// loaded the driver yet doesn't.
+const CLOCK_WAIT: Duration = Duration::from_secs(3);
+
 /// How the library's line starts that a display's window draws no more, its GPU lost, while the VM
 /// runs on (docs/api.md, "The window's lines").
 const WINDOW_STOPPED: &str = "reims-vgpu: window stopped: ";
@@ -1665,6 +1676,8 @@ pub struct GuestDrivers {
     pub picked: Option<String>,
     /// The host's graphics driver was updated while the VM ran, and its heavy GPU work fails.
     pub driver_updated: bool,
+    /// Whether the guest's clock was set the last time the VM came back, where it did.
+    pub clock: Option<bool>,
 }
 
 impl GuestDrivers {
@@ -1693,6 +1706,10 @@ impl GuestDrivers {
             self.bundle = Some(line[i + BUNDLE_NOT_USED.len()..].trim_end().to_string());
         } else if line.contains(BUNDLE_USED) {
             self.bundle = None;
+        } else if line.contains(CLOCK_SET) {
+            self.clock = Some(true);
+        } else if line.contains(CLOCK_NOT_SET) {
+            self.clock = Some(false);
         }
     }
 }
@@ -1805,6 +1822,7 @@ pub fn guest_drivers_warning(vm: &Vm) -> Vec<String> {
     let mut said = guest_drivers_in(&vm.qemu_log());
     // Nothing to warn of.
     said.picked = None;
+    said.clock = said.clock.filter(|set| !set);
     if said == GuestDrivers::default() {
         return Vec::new();
     }
@@ -1818,6 +1836,14 @@ pub fn guest_drivers_warning(vm: &Vm) -> Vec<String> {
     w.extend(other_gpu(vm).map(|gpus| other_gpu_warning(vm.name(), &gpus)));
     w.extend(on_cpu(vm).map(|cpu| on_cpu_warning(vm.name(), &cpu)));
     w
+}
+
+/// What to tell of a VM that came back, or whose host slept, with its macOS clock left behind.
+fn clock_behind(name: &str) -> String {
+    format!(
+        "{name}'s clock may be behind by the time it stood still, as this version of macOS gives \
+         reims-vgpu's driver no way to set it. To put it right, restart macOS in it."
+    )
 }
 
 /// What to tell where `said` is what the library said of `name`'s current run (`running`) or its
@@ -1848,6 +1874,9 @@ fn guest_drivers_advice(
             "The graphics driver on this computer seems to have been updated while {name} ran, so \
              heavy GPU work in its apps fails. Shut {name} down and start it again."
         ));
+    }
+    if said.clock == Some(false) && running {
+        w.push(clock_behind(name));
     }
     if said.left && kexts_old {
         let (ran, stop) = if running {
@@ -3477,7 +3506,7 @@ fn bring_back(
         ..qemu::invocation(vm, &ctx)?
     };
     let loading = crate::suspend::LOADING.one();
-    let (pid, launch_note, notes) = run_qemu(vm, host, &ctx, &inv, false, extras, progress)
+    let (pid, launch_note, mut notes) = run_qemu(vm, host, &ctx, &inv, false, extras, progress)
         .map_err(|e| match e.is::<CalledOff>() {
             true => e,
             false => anyhow!("{}", crate::suspend::kept(vm, &e)),
@@ -3490,11 +3519,22 @@ fn bring_back(
     }
     drop(loading);
     drop(held);
+    let window = start_window(vm, &ctx, progress);
+    if vm.config.graphics() == Graphics::ReimsVgpu {
+        let mut set = None;
+        crate::work::until(CLOCK_WAIT, || {
+            set = guest_drivers_in(&vm.qemu_log()).clock;
+            set.is_some()
+        });
+        if set == Some(false) {
+            notes.push(clock_behind(vm.name()));
+        }
+    }
     Ok(Started {
         pid,
         launch_note,
         notes,
-        window: start_window(vm, &ctx, progress),
+        window,
         first_boot: false,
     })
 }
@@ -5592,6 +5632,27 @@ mod tests {
     const USED_LINE: &str = "reims-vgpu: guest bundle used: the guest's Metal bundle is of this \
                              host's wire version, 3, on this boot, so macOS draws its desktop \
                              with Metal again\n";
+
+    /// The clock's lines of a run: the last one holds, a clock left behind is told while the VM
+    /// runs, and one that was set is not.
+    #[test]
+    fn a_clock_left_behind_is_told_until_it_is_set() {
+        let behind =
+            "reims-vgpu: guest clock not set: the guest's graphics driver didn't find it\n";
+        let set = "reims-vgpu: guest clock set: macOS counts the time as time asleep\n";
+        let said = guest_drivers_said(&format!("----\n{set}{behind}"));
+        assert_eq!(said.clock, Some(false));
+        let told = guest_drivers_advice("t", &said, true, false);
+        assert!(
+            told.len() == 1 && told[0].contains("restart macOS"),
+            "{told:?}"
+        );
+        assert!(guest_drivers_advice("t", &said, false, false).is_empty());
+        let said = guest_drivers_said(&format!("----\n{behind}{set}"));
+        assert_eq!(said.clock, Some(true));
+        assert!(guest_drivers_advice("t", &said, true, false).is_empty());
+        assert_eq!(guest_drivers_said(&format!("{behind}----\n")).clock, None);
+    }
 
     /// What the library's guest drivers' lines in `log`, QEMU's log, say since the start's `----`.
     fn guest_drivers_said(log: &str) -> GuestDrivers {

@@ -1508,10 +1508,11 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 }
 
 namespace {
-// Has RgfxGate set the wall clock from the machine's clock, once (RgfxResumed.hpp), and logs how
-// long that took: the read of the machine's clock may wait for it. On the kernel's thread-call
-// thread, with no lock of the kext's held.
-void setClockResumed(thread_call_param_t, thread_call_param_t)
+// Has RgfxGate set the wall clock from the machine's clock, once (RgfxResumed.hpp), logs how long
+// that took, as the read of the machine's clock may wait for it, and tells the host whether it was
+// set through the display it was entered for, `display`, which the call holds. On the kernel's
+// thread-call thread, with no lock of the kext's held.
+void setClockResumed(thread_call_param_t, thread_call_param_t display)
 {
 	OSDictionary *match = IOService::serviceMatching("RgfxGate");
 	IOService *gate = match ? IOService::copyMatchingService(match) : nullptr;
@@ -1530,6 +1531,9 @@ void setClockResumed(thread_call_param_t, thread_call_param_t)
 		IOLog("ReimsGraphics: the VM was suspended and has come back: the clock was not set (0x%x), "
 		      "and is behind until the time service sets it\n",
 		      set);
+	ReimsGraphics *told = static_cast<ReimsGraphics *>(display);
+	told->tellClock(set == kIOReturnSuccess);
+	told->release();
 }
 
 // setClockResumed's call, made at the first RESUMED and kept for the kext's life.
@@ -1554,11 +1558,20 @@ void ReimsGraphics::resumed()
 	}
 	if (!gResumedCall)
 		gResumedCall = thread_call_allocate(setClockResumed, nullptr);
-	if (gResumedCall)
-		thread_call_enter(gResumedCall);
-	else
+	if (gResumedCall) {
+		// One already entered holds its display and answers for both.
+		retain();
+		if (thread_call_enter1(gResumedCall, this))
+			release();
+	} else
 		IOLog("ReimsGraphics: the VM was suspended and has come back: no thread call to set the "
 		      "clock\n");
+}
+
+// Tells the host whether the guest's clock was `set` (GUEST_CLOCK).
+void ReimsGraphics::tellClock(bool set)
+{
+	writeRegister(RGFX_REG_GUEST_CLOCK, rgfxGuestClockWord(set));
 }
 
 // The host asked the guest to shut down: the first request of a boot, where the kext took

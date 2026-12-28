@@ -1980,6 +1980,19 @@
 // Used with no take. Every host offers it.
 #define RGFX_FEATURE_EXT_PAGES_NO_MEMORY (1 << 15)
 
+// `GUEST_CLOCK`, WO: how the guest's kext came through the last [`RGFX_EVT_RESUMED`], so the host
+// can tell its user that macOS's clock is behind: [`RGFX_GUEST_CLOCK_SET`] or
+// [`RGFX_GUEST_CLOCK_NOT_SET`]. It reads 0. As [`RGFX_REG_GUEST_BUNDLE`], it needs no feature: a
+// host that does not know it ignores the write.
+#define RGFX_REG_GUEST_CLOCK 96
+
+// A [`RGFX_REG_GUEST_CLOCK`] value: the kernel's step at a wake ran, so the wall clock is right.
+#define RGFX_GUEST_CLOCK_SET 1
+
+// A [`RGFX_REG_GUEST_CLOCK`] value: the kext found no such step, so the wall clock is behind by the
+// time the guest's counter did not count.
+#define RGFX_GUEST_CLOCK_NOT_SET 2
+
 // A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 // and the accelerator registered for it.
 #define RGFX_GUEST_BUNDLE_OURS 1

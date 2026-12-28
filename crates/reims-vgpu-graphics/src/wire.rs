@@ -897,6 +897,16 @@ pub const RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES: u32 = 1 << 14;
 /// [`RGFX_STATUS_NO_MEMORY`] where the host has too little memory left for its copy of the pages.
 /// Used with no take. Every host offers it.
 pub const RGFX_FEATURE_EXT_PAGES_NO_MEMORY: u32 = 1 << 15;
+/// `GUEST_CLOCK`, WO: how the guest's kext came through the last [`RGFX_EVT_RESUMED`], so the host
+/// can tell its user that macOS's clock is behind: [`RGFX_GUEST_CLOCK_SET`] or
+/// [`RGFX_GUEST_CLOCK_NOT_SET`]. It reads 0. As [`RGFX_REG_GUEST_BUNDLE`], it needs no feature: a
+/// host that does not know it ignores the write.
+pub const RGFX_REG_GUEST_CLOCK: u32 = 0x060;
+/// A [`RGFX_REG_GUEST_CLOCK`] value: the kernel's step at a wake ran, so the wall clock is right.
+pub const RGFX_GUEST_CLOCK_SET: u32 = 1;
+/// A [`RGFX_REG_GUEST_CLOCK`] value: the kext found no such step, so the wall clock is behind by the
+/// time the guest's counter did not count.
+pub const RGFX_GUEST_CLOCK_NOT_SET: u32 = 2;
 /// A [`RGFX_REG_GUEST_BUNDLE`] value's bundle field: the kext's own version's bundle is on disk,
 /// and the accelerator registered for it.
 pub const RGFX_GUEST_BUNDLE_OURS: u32 = 1;
