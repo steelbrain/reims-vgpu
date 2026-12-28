@@ -749,8 +749,31 @@ The share depends on the host's free memory as the VM starts. **Measured** with
 8 GiB of guest RAM and the host's memory full of cached files, twenty starts:
 96.8 % of the RAM on huge pages at the median and 96.1 % in the worst start,
 filled in 782 ms at the median. Filling with small pages first and collapsing
-after gave 89.9 % and 78.5 %, in 1173 ms. A host with no free block of 2 MiB is
-not measured.
+after gave 89.9 % and 78.5 %, in 1173 ms.
+
+What decides the share is how much of the free memory still lies in blocks of
+2 MiB. **Measured** in 88 starts on five hosts in one day (2026-12-28, Linux
+7.2.8 to 7.3.8, 5 to 8 GiB of guest RAM): on four of them the median start put
+all of the RAM on huge pages, and the worst 60, 67, 69 and 99.9 %. The fifth,
+up for twelve days, runs builds all day: 63 % at the median, 0.6 % in the worst
+start. A start with the whole RAM on huge pages took 0.2 to 0.5 s to fill it,
+and one below 95 % 0.7 to 1.4 s (medians by host), spent on the kernel's
+compaction.
+
+A longer search does not help. **Measured** on that fifth host with 6 GiB of a
+memfd, filled as the prealloc does it: 21 GB were free, 1,288 blocks of 2 MiB
+among them, and 1,843 of 3,072 units got one. The refused units, asked for
+again and again by one thread, gained none in 0.4 s and 37 in 3 s, though the
+kernel looked through 279 million pages. In a second run 7 of 1,121 came in
+1 s. `MADV_COLLAPSE` compacts and reclaims by itself, so there is nothing
+stronger to ask for without root.
+
+khugepaged would add little to such a start. At its defaults it takes at most 8
+blocks (16 MiB) every 10 s, for all processes together, and after a refusal it
+sleeps 60 s (read from the source; its counter rose by 0 to 13 in 10 s on five
+hosts, with blocks that were huge already and only mapped anew in it). The
+2.4 GiB a start at 60 % lacks would take it 26 minutes at best, with a free
+block for each.
 
 Measured on an RTX 5080 Laptop host (macos-26, 16 GiB, a drag and a UFO test, 2026-10-27),
 with the RAM on huge pages from the THP settings at a fault: KVM mapped about
