@@ -2051,9 +2051,14 @@ fn context_of(
     };
     let engine = {
         let (profile, qemu) = (vm.config.profile, qemu.clone());
-        std::thread::spawn(move || crate::engine::found(profile, host, &qemu).name)
+        std::thread::spawn(move || {
+            let engine = crate::engine::found(profile, host, &qemu).name;
+            let holds = tablet_holds(profile, host, engine.as_deref(), &qemu);
+            (engine, holds)
+        })
     };
     let (smbios_error_correction, smbios_memory_slots) = smbios_of_the_model(vm, &qemu);
+    let (engine, tablet_holds) = engine.join().unwrap_or_default();
     Ctx {
         host,
         host_cpus: crate::create::host_cpus(),
@@ -2087,7 +2092,8 @@ fn context_of(
         smbios_memory_type: smbios_memory_type(vm, &qemu),
         smbios_error_correction,
         smbios_memory_slots,
-        engine: engine.join().unwrap_or_default(),
+        engine,
+        tablet_holds,
         cpu_brand: crate::host::cpu_brand(),
         keyboard: keyboard(&qemu),
         screen: crate::host::has_screen(&vm.config.extra_env),
@@ -2146,6 +2152,15 @@ fn left_installer(vm: &Vm) -> Option<String> {
              reims-ctl eject {name} takes it out at the next start"
         )
     })
+}
+
+/// Whether the tablet of a VM of `profile`, run by QEMU's own accelerator `engine` or by none, holds
+/// moves of the pointer: where the VM's CPU is emulated ([`crate::engine::emulated`]) and `qemu`'s
+/// tablet has the property. One without it, an older QEMU or one of the user's, would end at its
+/// start on the setting, so it runs as it always did.
+fn tablet_holds(profile: Profile, host: Host, engine: Option<&str>, qemu: &Path) -> bool {
+    crate::engine::emulated(profile, host, engine)
+        && crate::install::device_has_property(qemu, qemu::TABLET, qemu::TABLET_HOLD) == Some(true)
 }
 
 /// The kind the VM's keyboard says it is, the host's ([`crate::keyboard::host`]), where `qemu`'s
@@ -10174,6 +10189,41 @@ mod tests {
         assert_eq!(on(DiskController::Virtio, &ahead), None);
         assert_eq!(on(DiskController::Ahci, &ahead), None);
         assert_eq!(on(DiskController::Nvme, &older), None);
+    }
+
+    /// The tablet holds moves only for a guest whose CPU is emulated, and only of a QEMU whose
+    /// tablet can: an older one, or another the user names, ends at its start on the setting.
+    #[test]
+    fn a_tablet_that_cannot_hold_moves_is_not_asked_to() {
+        use crate::host::{Arch, Os};
+        let env = crate::testenv::Env::new("tablet-holds");
+        let older = "#!/bin/sh\necho '  head=<uint32>  -  (default: 0)'\n";
+        let holds = format!(
+            "{older}echo '  move-hold-us=<uint32>  -  (default: 0)'\necho $* >> $0.asked\n"
+        );
+        let holds = crate::testenv::program(&env.root.join("holds"), &holds);
+        let older = crate::testenv::program(&env.root.join("older"), older);
+        let none = env.root.join("none");
+        let on = |os, arch| Host { os, arch };
+        let arm = Profile::VmappleArm64;
+        for os in [Os::Linux, Os::Windows] {
+            let x86 = on(os, Arch::X86_64);
+            assert!(tablet_holds(arm, x86, None, &holds));
+            assert!(!tablet_holds(arm, x86, None, &older));
+            assert!(!tablet_holds(arm, x86, None, &none));
+        }
+        let asked = || std::fs::read_to_string(env.root.join("holds.asked")).unwrap();
+        let before = asked();
+        assert_eq!(before.trim(), "-device usb-vmapple-tablet,help");
+        for (profile, host, engine) in [
+            (arm, on(Os::Linux, Arch::X86_64), Some("swift")),
+            (arm, on(Os::Mac, Arch::Aarch64), None),
+            (arm, on(Os::Linux, Arch::Aarch64), None),
+            (Profile::Q35X86_64, on(Os::Linux, Arch::X86_64), None),
+        ] {
+            assert!(!tablet_holds(profile, host, engine, &holds));
+        }
+        assert_eq!(asked(), before);
     }
 
     /// The settings of an x86-64 VM as a reims-ctl from before NVMe was the default wrote them,

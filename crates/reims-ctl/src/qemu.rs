@@ -206,6 +206,9 @@ pub struct Ctx {
     /// The accelerator of that QEMU's own that runs an arm64 VM on an x86-64 host, where it has one
     /// ([`crate::engine::found`]).
     pub engine: Option<String>,
+    /// Whether an arm64 VM's tablet holds moves of the pointer ([`TABLET_HOLD_US`]): where its CPU
+    /// is emulated ([`crate::engine::emulated`]) and QEMU's tablet can.
+    pub tablet_holds: bool,
     /// The audio backend for a VM that names none, decided at the start from what answers on the
     /// host then ([`crate::install::default_audio_backend`]); `none`, never read, for a VM that
     /// names one or has audio off.
@@ -894,6 +897,18 @@ fn host_disks(vm: &Vm, ctx: &Ctx, push: &mut impl FnMut(&[&str])) -> Result<()> 
     Ok(())
 }
 
+/// The pointer vmapple gives its guest, and its property for how long after the guest's last read of
+/// it a move with nothing behind it waits for the next ones, in microseconds.
+pub const TABLET: &str = "usb-vmapple-tablet";
+pub const TABLET_HOLD: &str = "move-hold-us";
+
+/// What [`TABLET_HOLD`] is for a VM whose CPU is emulated. macOS works through each move in several
+/// processes, and a fast mouse makes 1000 a second, which costs an emulated guest frames. With this
+/// it has at most 250, more than a display of 120 Hz shows. A press, a release or a scroll step is
+/// never held. A guest on the host's own CPU keeps every move: on HVF it had 935 to 999 of 1000 a
+/// second, and nothing to gain (measured, December 2026).
+const TABLET_HOLD_US: u32 = 4000;
+
 /// The name of the block node of an arm64 VM's qcow2 disk, which the firmware's drive reads through.
 const ROOT_NODE: &str = "root-disk";
 
@@ -1004,6 +1019,10 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     if has_sound(vm, ctx.host, ctx.engine.as_deref()) {
         let sound = virtio_sound(vm, ctx, None);
         push(&sound.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    if ctx.tablet_holds {
+        let hold = format!("{TABLET}.{TABLET_HOLD}={TABLET_HOLD_US}");
+        push(&["-global", &hold]);
     }
     // On Linux, which alone gives it USB devices, the machine's own xHCI controller's ports, with
     // the keyboard and the tablet on the first two (hw/vmapple/vmapple.c), and the host's USB
@@ -1908,6 +1927,7 @@ pub(crate) mod tests {
             host_cores: None,
             qemu: "/q/bin/qemu".into(),
             engine: None,
+            tablet_holds: false,
             audio_backend: "pipewire".into(),
             sound: crate::os::SoundDevices {
                 output: true,
@@ -2206,6 +2226,25 @@ pub(crate) mod tests {
             true,
         );
         assert_eq!(unix_paths(&inv.args), want);
+    }
+
+    /// The tablet of a VM whose CPU is emulated holds moves, and that alone is added to its command
+    /// line: any other VM's has not a word of it.
+    #[test]
+    fn an_emulated_vms_tablet_holds_moves() {
+        let args = |tablet_holds| {
+            let ctx = Ctx {
+                tablet_holds,
+                ..arm64_ctx(linux())
+            };
+            invocation(&arm64_vm(), &ctx).unwrap().args
+        };
+        let hold = ["-global", "usb-vmapple-tablet.move-hold-us=4000"];
+        let (mut held, plain) = (args(true), args(false));
+        let at = held.windows(2).position(|w| w == hold).unwrap();
+        held.drain(at..at + 2);
+        assert_eq!(held, plain);
+        assert!(!plain.iter().any(|a| a.contains("move-hold")), "{plain:?}");
     }
 
     /// An arm64 VM's saved serial number reaches QEMU once, beside the machine. With none saved,

@@ -3934,6 +3934,23 @@ before, and 60.01 after, for a display of 60 Hz.
 QEMU's `qtest/arm-gtimer-test` holds the counter against the machine's real time
 clock over an hour, and `unit/test-arm-gtimer` holds the arithmetic.
 
+### arm64 guests: a fast mouse
+
+A mouse that reports 1000 times a second gives the guest as many moves, and
+macOS works through each in several processes. That costs an emulated guest
+frames. So reims-ctl gives an emulated VM
+`-global usb-vmapple-tablet.move-hold-us=4000`: a move with nothing behind it
+waits until 4 ms after the guest's last read, and the moves that come meanwhile
+join it, so the guest has at most 250 a second. A press, a release and a scroll
+step are never held. reims-ctl asks QEMU for the property first
+(`runtime::tablet_holds`), as one without it would end at its start.
+
+A guest on the host's own CPU keeps every move. **Measured** under HVF with
+macOS 26.6.2, 1000 moves a second sent over QMP: without the hold the guest had
+935 to 999 a second, and at least 99.87 % of a 120 Hz display's refreshes would
+have shown a new place. With it the guest had 230 to 231, with as many
+refreshes: nothing gained, and each place is up to 4 ms older.
+
 ### arm64 guests: waiting for a lock
 
 macOS's kernel locks wait with a load-exclusive and a `WFE` in a loop, and on
