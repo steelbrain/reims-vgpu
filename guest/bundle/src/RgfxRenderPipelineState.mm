@@ -483,8 +483,7 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 	RgfxCreated created = serializer->createRenderPipeline(p, &post);
 	if (!created.posted) {
 		if (error)
-			*error = RgfxMakeError(RgfxMetalErrorRingFull,
-			                       @"render pipeline: create did not fit the ring");
+			*error = RgfxNotSentError(@"render pipeline");
 		return nil;
 	}
 	if (error)
@@ -656,8 +655,7 @@ RgfxRenderPipelinePrivateState privateStateOf(MTLRenderPipelineDescriptor *d)
 	RgfxCreated created = serializer->createMeshRenderPipeline(p);
 	if (!created.posted) {
 		if (error)
-			*error = RgfxMakeError(RgfxMetalErrorRingFull,
-			                       @"render pipeline: create did not fit the ring");
+			*error = RgfxNotSentError(@"render pipeline");
 		return nil;
 	}
 	if (error)

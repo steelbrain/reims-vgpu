@@ -582,8 +582,7 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 	RgfxCreated created = serializer->createComputePipeline(p, &post);
 	if (!created.posted) {
 		if (error)
-			*error = RgfxMakeError(RgfxMetalErrorRingFull,
-			                       @"compute pipeline: create did not fit the ring");
+			*error = RgfxNotSentError(@"compute pipeline");
 		return nil;
 	}
 	if (error)

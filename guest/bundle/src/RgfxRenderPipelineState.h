@@ -48,8 +48,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// Creates a render pipeline state from `descriptor`, mapping it into
 /// RgfxRenderPipelineParams and serialising an RGFX_CMD_RENDER_PIPELINE_CREATE.
 /// `device` is the owning shell (nil in a unit test). On failure returns nil and,
-/// when `error` is non-null, sets it: `serializer` null (no route), the create did
-/// not post (did not fit the ring), or the descriptor's functions are missing.
+/// when `error` is non-null, sets it: `serializer` null (no route), the device was not
+/// sent the create (RgfxNotSentError), or the descriptor's functions are missing.
 + (nullable instancetype)renderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
                                                     device:(nullable id<MTLDevice>)device
                                                 serializer:(nullable RgfxSerializer *)serializer

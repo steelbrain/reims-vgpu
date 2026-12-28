@@ -2,7 +2,7 @@
  * RgfxMetalError: the reims-graphics bundle's NSError domain and a small helper for
  * the shell's refusals. The pipeline/library factories and the device category hand
  * these back where a Metal call cannot be satisfied — a missing serialiser route, a
- * create that did not fit the ring, or a path the shell does not implement (source
+ * create the device was not sent, or a path the shell does not implement (source
  * compilation, a default library). The shell refuses such a call rather than
  * fabricating a result, the way the host device-info answers an unsupported query.
  *
@@ -27,8 +27,8 @@ static NSErrorDomain const RgfxMetalErrorDomain = @"RgfxMetalErrorDomain";
 typedef NS_ENUM(NSInteger, RgfxMetalErrorCode) {
 	/// No serialiser route: the device's ring transport is not up.
 	RgfxMetalErrorNoRoute = 1,
-	/// The create's wire message did not fit the control ring.
-	RgfxMetalErrorRingFull = 2,
+	/// The create was not sent: the device has stopped, or its control ring stayed full.
+	RgfxMetalErrorNotSent = 2,
 	/// The descriptor was missing a required part (e.g. a pipeline's function).
 	RgfxMetalErrorInvalidDescriptor = 3,
 	/// A path the shell does not implement off the host compiler (source→AIR
@@ -44,6 +44,16 @@ static inline NSError *RgfxMakeError(RgfxMetalErrorCode code, NSString *message)
 	return [NSError errorWithDomain:RgfxMetalErrorDomain
 	                           code:code
 	                       userInfo:@{NSLocalizedDescriptionKey : message}];
+}
+
+/// The error of a create the device was not sent: the kext takes none once the device has stopped,
+/// and none the ring has no room for. `what` names what was to be made.
+static inline NSError *RgfxNotSentError(NSString *what)
+{
+	return RgfxMakeError(
+	    RgfxMetalErrorNotSent,
+	    [what stringByAppendingString:@": the device took no create, as it has stopped or its ring "
+	                                  @"stayed full"]);
 }
 
 /// Ends the process as Metal does at a failed assertion of its validation, at a call every Mac

@@ -213,7 +213,7 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 	}
 	if (lib == nil && error) {
 		if (status == kRgfxNoAnswer)
-			*error = RgfxMakeError(RgfxMetalErrorRingFull, @"library: the device ring stayed full");
+			*error = RgfxNotSentError(@"library");
 		else if (status == RGFX_STATUS_REFUSED)
 			// The host read the bytes and they are no library: its make parses them and asks the GPU
 			// nothing, so neither a lost device nor the GPU's memory answers so.
@@ -715,8 +715,7 @@ static NSError *rgfxNotDynamicError()
 	                                                                status:&status];
 	if (made == nil && error) {
 		if (status == kRgfxNoAnswer)
-			*error = RgfxMakeError(RgfxMetalErrorRingFull,
-			                       @"dynamic library: the device ring stayed full");
+			*error = RgfxNotSentError(@"dynamic library");
 		else
 			*error = [NSError
 			    errorWithDomain:MTLDynamicLibraryDomain

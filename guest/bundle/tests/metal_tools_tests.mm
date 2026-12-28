@@ -965,11 +965,12 @@ void runPipelineRefusals(id<MTLDevice> device, NSString *shaders)
 	const struct {
 		const char *name;
 		Host host;
-		NSInteger code; // RgfxMetalErrorCode's
+		NSInteger code;  // RgfxMetalErrorCode's
+		NSString *words; // in the error's description
 	} hosts[] = {
-	    {"makes it", Host::Makes, 0},
-	    {"refuses it", Host::Refuses, 5},
-	    {"has stopped", Host::Stopped, 2},
+	    {"makes it", Host::Makes, 0, @""},
+	    {"refuses it", Host::Refuses, 5, @"the device refused the pipeline"},
+	    {"has stopped", Host::Stopped, 2, @"the device took no create, as it has stopped"},
 	};
 	int failed = 0;
 	for (const auto &h : hosts) {
@@ -993,7 +994,8 @@ void runPipelineRefusals(id<MTLDevice> device, NSString *shaders)
 			if (!made)
 				same = same && a.reflection == nil && a.error.localizedDescription.length != 0;
 			if (h.host != Host::Makes && c.makes)
-				same = same && [a.error.domain isEqualToString:@"RgfxMetalErrorDomain"] && a.error.code == h.code;
+				same = same && [a.error.domain isEqualToString:@"RgfxMetalErrorDomain"] && a.error.code == h.code &&
+				       [a.error.localizedDescription containsString:h.words];
 			if (same)
 				continue;
 			wrong++;
