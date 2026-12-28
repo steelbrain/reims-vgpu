@@ -1594,6 +1594,9 @@ pub(super) fn op_bodies(mut ops: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
 /// `SURFACE_USE` ops name.
 struct Glance<'o> {
     ops: &'o [u8],
+    // The first through last SURFACE_USE, including any intervening ops.
+    // The cache and pending-block checks iterate this under shared locks.
+    surface_ops: &'o [u8],
     asks: bool,
     /// [`Take::wanted`].
     wanted: bool,
@@ -1609,6 +1612,7 @@ impl<'o> Glance<'o> {
     fn of(ops: &'o [u8]) -> Self {
         let mut glance = Glance {
             ops,
+            surface_ops: &[],
             asks: false,
             wanted: false,
             waits: false,
@@ -1616,8 +1620,13 @@ impl<'o> Glance<'o> {
             order: None,
             commit: None,
         };
-        for (tag, body) in op_bodies(ops) {
+        let (mut at, mut first, mut end) = (0, ops.len(), 0);
+        while let Some((tag, body, len)) = next_op(&ops[at..]) {
             match tag {
+                RGFX_OP_SURFACE_USE => {
+                    first = first.min(at);
+                    end = at + len;
+                }
                 RGFX_OP_WAIT_EVENT => glance.waits = true,
                 RGFX_OP_SUBMITTED => glance.asks = true,
                 RGFX_OP_SCHEDULED_WANTED => glance.wanted = true,
@@ -1626,13 +1635,17 @@ impl<'o> Glance<'o> {
                 RGFX_OP_COMMIT_ORDER if glance.commit.is_none() => glance.commit = Some(body),
                 _ => {}
             }
+            at += len;
+        }
+        if end != 0 {
+            glance.surface_ops = &ops[first..end];
         }
         glance
     }
 
     /// The stream's `SURFACE_USE` ops, in stream order.
     fn uses(&self) -> impl Iterator<Item = RgfxOpSurfaceUse> + 'o {
-        (op_bodies(self.ops))
+        (op_bodies(self.surface_ops))
             .filter(|&(tag, _)| tag == RGFX_OP_SURFACE_USE)
             .filter_map(|(_, body)| RgfxOpSurfaceUse::read_from_prefix(body).ok())
             .map(|(op, _)| op)
@@ -11647,6 +11660,64 @@ pub(super) mod tests {
     fn record_of(bytes: &[u8]) -> (u32, u64, u64) {
         let m = RgfxCbScheduled::read_from_bytes(bytes).unwrap();
         (m.header.r#type, m.cb_obj_id, m.header.seqno)
+    }
+
+    #[test]
+    fn a_glance_scans_only_the_surface_span_under_the_shared_locks() {
+        let used = |block_offset| {
+            let u = RgfxOpSurfaceUse {
+                block_offset,
+                cpu_gen: 7,
+                flags: 1,
+                reserved_14: 0,
+            };
+            op(RGFX_OP_SURFACE_USE, u.as_bytes())
+        };
+        let group = [used(32), used(64), used(32)].concat();
+        let before = render_ops().repeat(32);
+        let after = [render_ops(), op(RGFX_OP_SUBMITTED, &[])].concat();
+        let ops = [before.as_slice(), &group, &after].concat();
+        let glance = Glance::of(&ops);
+        assert_eq!(glance.surface_ops, group.as_slice());
+        assert_eq!(glance.used_blocks().collect::<Vec<_>>(), [32, 64, 32]);
+        assert!(glance.asks);
+        assert!(Glance::of(&before).surface_ops.is_empty());
+        assert!(Glance::of(&[]).surface_ops.is_empty());
+    }
+
+    #[test]
+    fn a_glance_observes_every_reachable_surface_even_in_a_split_or_short_stream() {
+        let used = |block_offset| {
+            let u = RgfxOpSurfaceUse {
+                block_offset,
+                ..RgfxOpSurfaceUse::default()
+            };
+            op(RGFX_OP_SURFACE_USE, u.as_bytes())
+        };
+        let ops = [
+            op(RGFX_OP_ENCODER_END, &[]),
+            used(5),
+            op(RGFX_OP_SCHEDULED_WANTED, &[]),
+            op(RGFX_OP_SURFACE_USE, &[]),
+            op(RGFX_OP_WAIT_EVENT, &[]),
+            used(7),
+            op(RGFX_OP_SUBMITTED, &[]),
+            vec![0; 8],
+            used(9),
+        ]
+        .concat();
+        // The zero-length header stops both scans. An in-range header
+        // with a short body drops that body alone, as at the take.
+        for end in 0..=ops.len() {
+            let prefix = &ops[..end];
+            let taken = take(prefix, |_| false, |_| true);
+            let glance = Glance::of(prefix);
+            assert_eq!(glance.asks, taken.asks);
+            assert_eq!(glance.wanted, taken.wanted);
+            assert_eq!(glance.waits, taken.waits);
+            assert_eq!(glance.uses().collect::<Vec<_>>(), taken.uses);
+        }
+        assert_eq!(Glance::of(&ops).used_blocks().collect::<Vec<_>>(), [5, 7]);
     }
 
     /// What the answer on a doorbell's thread kept on queue 1, let go of; whether there was any.
