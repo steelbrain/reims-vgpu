@@ -682,6 +682,8 @@ Unset or unparsable values give the defaults below.
   `test: input::a_guest_gone_for_seconds_in_a_lock_gives_the_pointer_back`,
   `test: input::every_end_of_a_lock_ends_the_motion`,
   `test: reims-vgpu-graphics::device::tests::motion::motion_ended_moves_a_guest_that_goes_on_no_further`,
+  `test: reims-vgpu-graphics::device::tests::motion::held_back_motion_keeps_its_order_against_clicks_and_the_wheel`,
+  `test: reims-vgpu-graphics::device::tests::motion::held_back_motion_goes_with_no_further_move`,
   `test: game::locks_are_counted_and_the_first_logged`,
   `test: game::the_person_s_release_leaves_the_rest_of_that_hide_to_the_tablet`,
   `test: game::moves_go_to_the_guest_s_mouse_until_it_shows_its_cursor`,

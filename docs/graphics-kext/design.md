@@ -4316,16 +4316,17 @@ So the guest gets a mouse of its own, whose motion has no edge:
   `POINTER_OVER`, so that hide, counted as a game's, drove the guest's mouse in
   the middle of captured drags across displays. A window's motion
   (`PointerLink::motion`) is owed as a `POINTER_MOTION` and posted at once;
-  while the completion ring is held, full or behind answers handed over, or
-  the guest has yet to take 32 events of the pointer's, the owed wait in
-  order for the next refresh, a motion of the same buttons joining the last
-  owed and a change of buttons owed after it, so a press or a release is
-  never merged into a move; past 256 owed, the last takes the new buttons. The
+  while the completion ring is held, full or behind answers handed over, or the
+  guest has yet to take 32 events of the pointer's, the owed wait in order for
+  the next refresh, a motion of the same buttons joining the last owed, and a
+  change of buttons, notches of the wheel after a distance and a distance after
+  notches each owed after it, so all of it keeps its order; past 256 owed the
+  wheel joins the moves again, and past 512 the last takes the new buttons. The
   32 count every event the pointer makes (`POINTER_MOTION`, `SCROLL`,
-  `SCROLL_STEP`, `POINTER_LOOK`, `POINTER_OVER`), so a mouse that reports
-  1,000 times a second leaves the 32 KiB ring's room to the answers and
-  `VBLANK`s of a guest that takes nothing for a while. A reset forgets the
-  hidden cursor and the owed motion.
+  `SCROLL_STEP`, `POINTER_LOOK`, `POINTER_OVER`), so a mouse that reports 1,000
+  times a second leaves the 32 KiB ring's room to the answers and `VBLANK`s of a
+  guest that takes nothing for a while. A reset forgets the hidden cursor and
+  the owed motion.
 - **A guest that stands still.** The device counts how long the guest answers
   within a hide where a window asks (`PointerLink::settle`): it posts a
   `SUBMIT_ROOM` record, which the guest only has to take, looks at the ring's

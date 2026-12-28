@@ -1524,7 +1524,19 @@ struct HiddenPlace {
 ///
 /// More than the presses and releases of a person who clicks as fast as they can for the 5 s a
 /// window keeps the pointer of a guest that takes nothing.
-const MOTION_OWED_MAX: usize = 256;
+const MOTION_OWED_MAX: usize = 512;
+
+/// The most owed at which notches and distances still wait apart ([`keeps_order`]). The rest of
+/// [`MOTION_OWED_MAX`] is for presses and releases, which a person scrolling and moving at once
+/// would else push out: a click lost costs more than a notch told late.
+const MOTION_OWED_APART: usize = MOTION_OWED_MAX / 2;
+
+/// Whether motion of `by` counts and `wheel` notches, the buttons as they were, joins the owed
+/// `last` with nothing told out of order: neither notches after a distance nor a distance after
+/// notches, as an event does both at once and a game takes the notches where the pointer is.
+fn keeps_order(last: &RgfxPointerMotion, by: (i32, i32), wheel: i32) -> bool {
+    (wheel == 0 || (last.dx, last.dy) == (0, 0)) && (last.wheel == 0 || by == (0, 0))
+}
 
 /// The most events of the host's pointer posted and not taken by the guest
 /// ([`Shared::post_from_pointer`]): 32 `POINTER_MOTION`s are 1 KiB of the 32 KiB control completion
@@ -4924,8 +4936,8 @@ impl Shared {
         Some(now_ns().saturating_sub(since))
     }
 
-    /// [`PointerLink::motion`]: the motion joins the last owed `POINTER_MOTION` where that holds
-    /// the same buttons, else is owed after it, and the owed go out in order. Whether the guest
+    /// [`PointerLink::motion`]: the motion joins the last owed `POINTER_MOTION` where that loses no
+    /// order ([`keeps_order`]), else is owed after it, and the owed go out in order. Whether the guest
     /// takes it.
     pub(crate) fn pointer_motion(&self, dx: i32, dy: i32, wheel: i32, buttons: u32) -> bool {
         if !self.driver_took(RGFX_FEATURE_POINTER_MOTION) || !self.started() {
@@ -4940,9 +4952,16 @@ impl Shared {
                 pointer.stood = Some((taken, now_ns()));
             }
             let owed = &mut pointer.motion;
-            let full = owed.len() >= MOTION_OWED_MAX;
+            let (full, apart) = (
+                owed.len() >= MOTION_OWED_MAX,
+                owed.len() < MOTION_OWED_APART,
+            );
             match owed.back_mut() {
-                Some(last) if last.buttons == buttons || full => {
+                Some(last)
+                    if full
+                        || last.buttons == buttons
+                            && (!apart || keeps_order(last, (dx, dy), wheel)) =>
+                {
                     last.dx = last.dx.saturating_add(dx);
                     last.dy = last.dy.saturating_add(dy);
                     last.wheel = last.wheel.saturating_add(wheel);
