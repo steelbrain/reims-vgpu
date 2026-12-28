@@ -5675,22 +5675,38 @@ its kext sets that bit and the device took the feature.
   where its desktop alone held no more (**measured** on an Iris Xe, a macOS
   14.8.10 guest). On a host that mixes, the same program held what it did before
   the two kinds (**measured** on a Radeon RX 7900 XTX: 561 MiB of blocks at
-  most, and 674 MiB kept apart). The word is a promise that lets the host give
-  the buffers' blocks memory that a texture of the GPU's own layout cannot lie
-  in. The textures over a buffer's bytes can: they are linear, or images of
-  their own the host copies the bytes into. A driver may keep the memory of the
-  other blocks compressed, and then read a buffer's bytes there raw through the
-  texture over them. The host keeps the word with the block, a suspended VM's
-  too, and refuses a `HEAP_CREATE` any byte of which lies in a block of the
-  sender's for buffers alone, but where it mixes. The word has no feature bit: a
-  host that does not know it reads it nowhere and gives a block that holds
-  anything, and 0, what a guest that does not know it sends, asks for one, as
-  does any value the host does not know. The user client's `PrivateTake` carries
-  it as a second input and the answer's word as a third output, which a kext
-  that takes them says with its feature bits 1 << 33 `PrivateHolds` and 1 << 35
-  `PrivateMixes`; a bundle beside a kext without the latter keeps the kinds
-  apart, as does one beside a host that says nothing. A texture over a buffer
-  placed in a heap keeps the heap's memory.
+  most, and 674 MiB kept apart). In ordinary use, on a card that needs them
+  apart, it is 32 to 64 MiB of blocks (**measured** on a GeForce RTX 2080 of 8
+  GiB, a macOS 14.8.10 guest, the memory read at the same moments of both runs):
+
+  | in use | blocks before, now | the process's memory by the driver's account before, now |
+  |---|---|---|
+  | the desktop | 160, 208 MiB | 609, 657 MiB |
+  | and Safari with three pages | 768, 832 MiB | 822, 928 MiB |
+  | and a full-HD film in a fourth, after 20 s | 784, 848 MiB | 1073, 1173 MiB |
+  | after 45 s | 784, 816 MiB | 1073, 1153 MiB |
+  | after 70 s | 784, 816 MiB | 1076, 1156 MiB |
+
+  It was one boot of each. At the desktop two boots of one version differed by
+  as much as 48 MiB, and the build of before was older in more than this,
+  metal2vulkan's version too, so not all of the difference need be the two
+  kinds'.
+
+  The word is a promise that lets the host give the buffers' blocks memory that
+  a texture of the GPU's own layout cannot lie in. The textures over a buffer's
+  bytes can: they are linear, or images of their own the host copies the bytes
+  into. A driver may keep the memory of the other blocks compressed, and then
+  read a buffer's bytes there raw through the texture over them. The host keeps
+  the word with the block, a suspended VM's too, and refuses a `HEAP_CREATE` any
+  byte of which lies in a block of the sender's for buffers alone, but where it
+  mixes. The word has no feature bit: a host that does not know it reads it
+  nowhere and gives a block that holds anything, and 0, what a guest that does
+  not know it sends, asks for one, as does any value the host does not know. The
+  user client's `PrivateTake` carries it as a second input and the answer's word
+  as a third output, which a kext that takes them says with its feature bits 1
+  << 33 `PrivateHolds` and 1 << 35 `PrivateMixes`; a bundle beside a kext
+  without the latter keeps the kinds apart, as does one beside a host that says
+  nothing. A texture over a buffer placed in a heap keeps the heap's memory.
 - **Picks.** The bundle picks an object's address in its blocks of the object's
   kind as it picks one in its range: next fit through the blocks in address
   order, each pick holding its span on the 32 KiB granule (its pages and a
