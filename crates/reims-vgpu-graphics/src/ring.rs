@@ -158,6 +158,15 @@ impl RingAt {
             .store(0, Ordering::Release);
     }
 
+    /// The guest's count of a completion ring here: the bytes it has taken, as it last wrote it.
+    /// Read with no lock, as it decides only what is sent when, and the guest may write what it
+    /// likes there.
+    pub(crate) fn taken(&self, region: &Region) -> u64 {
+        region
+            .atomic_u64(self.header + CONSUMER)
+            .load(Ordering::Acquire)
+    }
+
     /// The byte ring's offset in the region for count `count`.
     fn data_at(&self, count: u64) -> u64 {
         self.header + DATA + (count & (self.data_size - 1))
@@ -812,6 +821,33 @@ impl Producer {
         pad + len <= free
     }
 
+    /// The messages the guest has not taken, by `type`, the most numerous first: what fills a
+    /// ring with no room, for the log. The headers are read where they lie, in memory the guest
+    /// may write, so the walk ends at the first that is no message's.
+    pub(crate) fn untaken_types(&self, region: &Region) -> Vec<(u32, u32)> {
+        let mut at = self.at.taken(region);
+        let mut types: Vec<(u32, u32)> = Vec::new();
+        while self.count.wrapping_sub(at) <= self.at.data_size && at != self.count {
+            let Some(start) = region.read_array::<8>(self.at.data_at(at)) else {
+                break;
+            };
+            let r#type = u32::from_le_bytes([start[0], start[1], start[2], start[3]]);
+            let size = u64::from(u32::from_le_bytes([start[4], start[5], start[6], start[7]]));
+            if size < 8 || !size.is_multiple_of(8) || size > self.at.left_to_end(at) {
+                break;
+            }
+            if r#type != RGFX_MSG_PAD {
+                match types.iter_mut().find(|(of, _)| *of == r#type) {
+                    Some((_, count)) => *count += 1,
+                    None => types.push((r#type, 1)),
+                }
+            }
+            at = at.wrapping_add(size);
+        }
+        types.sort_by_key(|&(of, count)| (std::cmp::Reverse(count), of));
+        types
+    }
+
     /// Writes `message` (its header first, its `size` its length, a multiple of 8, at least 16
     /// and at most the ring) and publishes it: first a pad to the ring's end where the bytes left
     /// there are fewer than the message. Then a full fence, `armed` read and cleared, and where it
@@ -1362,6 +1398,46 @@ mod tests {
         assert_eq!(completed(), 6);
         producer.reset(&region);
         assert_eq!(completed(), 0);
+    }
+
+    /// What the guest has not taken is counted by type, the most numerous first, across the ring's
+    /// end and its pad, and a header the guest wrote over ends the count there
+    #[test]
+    fn what_the_guest_has_not_taken_is_counted_by_type() {
+        let region = Region::new(4096).unwrap();
+        let mut producer = Producer::new(AT);
+        producer.reset(&region);
+        let post = |producer: &mut Producer, r#type, size: usize| {
+            let mut message = sized(&RgfxMsgHeader::of(r#type, 0, 0));
+            message.resize(size, 0);
+            set_size(&mut message);
+            assert!(matches!(
+                producer.post(&region, &message),
+                Posted::Yes { .. }
+            ));
+        };
+        assert_eq!(producer.untaken_types(&region), []);
+        for _ in 0..5 {
+            post(&mut producer, 7, 40);
+        }
+        assert_eq!(producer.untaken_types(&region), [(7, 5)]);
+        // The guest takes four; the next message is past a pad of 56 bytes, at the ring's start.
+        region.atomic_u64(CONSUMER).store(160, Ordering::Release);
+        assert_eq!(AT.taken(&region), 160);
+        post(&mut producer, 9, 64);
+        post(&mut producer, 3, 16);
+        post(&mut producer, 9, 64);
+        assert_eq!(
+            producer.untaken_types(&region),
+            [(9, 2), (3, 1), (7, 1)],
+            "with no pad among them"
+        );
+        region.write(AT.data_at(256 + 64), &[0; 8]);
+        assert_eq!(producer.untaken_types(&region), [(7, 1), (9, 1)]);
+        region
+            .atomic_u64(CONSUMER)
+            .store(u64::MAX, Ordering::Release);
+        assert_eq!(producer.untaken_types(&region), [], "a count out of reach");
     }
 
     /// An unarmed ring raises nothing; an armed one raises while a record is not taken, and is

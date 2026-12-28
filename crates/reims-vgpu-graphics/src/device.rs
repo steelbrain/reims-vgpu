@@ -5664,12 +5664,14 @@ impl Shared {
     }
 
     /// The first post of a full spell of the control completion ring found no room for
-    /// `message`.
-    fn control_ring_filled(&self, message: &[u8]) {
+    /// `message`, the guest having yet to take the messages `untaken`
+    /// ([`Producer::untaken_types`]).
+    fn control_ring_filled(&self, message: &[u8], untaken: &[(u32, u32)]) {
         let ty = RgfxMsgHeader::read_from_prefix(message).map_or(0, |(header, _)| header.r#type);
         log::warn!(
             "the control completion ring is full: a message of type {ty:#x} found no room, and \
-             ring 0's answers and events wait for the guest to take more"
+             ring 0's answers and events wait for the guest to take more; it has yet to take {}",
+            named_untaken(untaken)
         );
         self.host.ring_degraded(RingDegradation::ControlRingFull);
     }
@@ -5754,9 +5756,10 @@ impl Shared {
                     self.control_full_dropped.store(0, Ordering::Relaxed);
                     self.control_full_since.store(now_ns(), Ordering::Relaxed);
                 }
+                let untaken = began.then(|| completion.untaken_types(&self.region));
                 drop(completion);
-                if began {
-                    self.control_ring_filled(message);
+                if let Some(untaken) = untaken {
+                    self.control_ring_filled(message, &untaken);
                 }
                 return Post::NoRoom;
             }
@@ -8407,6 +8410,24 @@ fn pixel_centre(at: (u16, u16), mode: (u16, u16), pixels: (u32, u32)) -> (f64, f
 /// The header of an event that answers no command: `seqno` 0, the size set when it is sized.
 fn event_header(r#type: u32) -> RgfxMsgHeader {
     RgfxMsgHeader::of(r#type, 0, 0)
+}
+
+/// The messages a guest has yet to take, `untaken`, by `type`, the most numerous first
+/// ([`Producer::untaken_types`]), as the log says them: the three most common types each with its
+/// number, the others with one.
+fn named_untaken(untaken: &[(u32, u32)]) -> String {
+    let (named, others) = untaken.split_at(untaken.len().min(3));
+    let mut parts: Vec<String> = (named.iter())
+        .map(|(r#type, count)| format!("{count} of type {type:#x}"))
+        .collect();
+    let others: u32 = others.iter().map(|(_, count)| count).sum();
+    if others > 0 {
+        parts.push(format!("{others} of others"));
+    }
+    if parts.is_empty() {
+        parts.push("none".into());
+    }
+    parts.join(", ")
 }
 
 /// A `SUBMIT_ROOM` record: its header alone, `seqno` 0.

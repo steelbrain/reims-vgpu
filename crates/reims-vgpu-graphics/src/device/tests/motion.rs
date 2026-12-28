@@ -564,6 +564,18 @@ fn owed_motion_joins_and_a_press_never_does() {
     assert!(rig.quiet_for(100), "nothing more");
 }
 
+/// The line of a full ring names what the guest has yet to take, the three most common types each
+/// with its number and the others with one
+#[test]
+fn a_full_ring_s_line_names_the_most_common_types() {
+    assert_eq!(named_untaken(&[]), "none");
+    assert_eq!(named_untaken(&[(0x105, 7)]), "7 of type 0x105");
+    assert_eq!(
+        named_untaken(&[(0x105, 990), (0x103, 40), (0x1, 3), (0x2, 1), (0x4, 1)]),
+        "990 of type 0x105, 40 of type 0x103, 3 of type 0x1, 2 of others"
+    );
+}
+
 /// A reset forgets the hidden cursor and the owed motion, and sends the next driver none until it
 /// takes `POINTER_MOTION` again
 #[test]
