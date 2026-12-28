@@ -76,7 +76,8 @@ pub(crate) fn large_codes(why: u8) -> (&'static str, &'static str) {
 static BLOCKS_LOGGED: AtomicU16 = AtomicU16::new(0);
 
 /// Counts a read-only pages block of `bytes` in `runs` page runs that is not unchanging, `why`
-/// not, where it has [`LARGE`] bytes or more ([`large_codes`]); the first of each why is logged.
+/// not, where it has [`LARGE`] bytes or more ([`large_codes`]), and logs it, the first of each
+/// why at the info level, the others at the debug level.
 pub(crate) fn note_block(why: u8, bytes: u64, runs: usize) {
     if bytes < LARGE {
         return;
@@ -87,16 +88,19 @@ pub(crate) fn note_block(why: u8, bytes: u64, runs: usize) {
     reims_vgpu_vulkan::answer::count_measure_by(kib, bytes / 1024);
     // A why is below 16 ([`of_flags`]).
     let bit = 1 << (why & 15);
-    if BLOCKS_LOGGED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
-        log::info!(
-            "a read-only pages block of {} KiB in {runs} page runs not unchanging (why {why}, {}): \
-             the host reads it through a copy; those of {} KiB or more are counted as {blocks}, \
-             their KiB as {kib}",
-            bytes / 1024,
-            name(why),
-            LARGE / 1024
-        );
-    }
+    let level = match BLOCKS_LOGGED.fetch_or(bit, Ordering::Relaxed) & bit {
+        0 => log::Level::Info,
+        _ => log::Level::Debug,
+    };
+    log::log!(
+        level,
+        "a read-only pages block of {} KiB in {runs} page runs not unchanging (why {why}, {}): the \
+         host reads it through a copy; those of {} KiB or more are counted as {blocks}, their KiB \
+         as {kib}",
+        bytes / 1024,
+        name(why),
+        LARGE / 1024
+    );
 }
 
 /// The bytes of a texture's range over a read-only pages block that is not unchanging, and the
