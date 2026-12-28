@@ -2794,8 +2794,11 @@ struct ScanoutWatch {
 pub(crate) struct DisplayState {
     /// The pixels it shows.
     pub(crate) scanout: Option<Scanout>,
-    /// `VBLANK` is on.
-    pub(crate) vblank: bool,
+    /// The earliest tick that may send a `VBLANK`, on the host's clock. None while off.
+    vblank_since: Option<u64>,
+    /// When a rig enables interrupts on its own refresh grid.
+    #[cfg(test)]
+    vblank_time: u64,
     /// The panel is off (`SET_DISPLAY_POWER`): the screen shows black.
     pub(crate) asleep: bool,
     /// The ticks of its refresh grid since the last reset, as its refreshes counted them
@@ -2821,6 +2824,22 @@ pub(crate) struct DisplayState {
     pub(crate) cursor_image: Option<CursorImage>,
     /// The cursor's colour chain (`CURSOR_COLOR`), `None` while it is off.
     pub(crate) cursor_color: Option<CursorColor>,
+}
+
+impl DisplayState {
+    /// Record the enable under the same lock as the refresh thread's check. A repeated
+    /// request must still let the guest see a tick the thread has yet to wake for.
+    pub(crate) fn set_vblank(&mut self, enabled: bool) {
+        if !enabled {
+            self.vblank_since = None;
+        } else if self.vblank_since.is_none() {
+            #[cfg(test)]
+            let now = self.vblank_time;
+            #[cfg(not(test))]
+            let now = now_ns();
+            self.vblank_since = Some(now);
+        }
+    }
 }
 
 /// A rate in thousandths of a hertz, in hertz: whole, or with as many decimals as it needs.
@@ -4396,7 +4415,9 @@ impl Shared {
                 // By name, so a field added is kept or let go of here.
                 let DisplayState {
                     scanout,
-                    vblank,
+                    vblank_since,
+                    #[cfg(test)]
+                        vblank_time: _,
                     asleep,
                     refreshes,
                     told,
@@ -4411,7 +4432,7 @@ impl Shared {
                 DisplaySnapshot {
                     connected: d.connected.load(Ordering::Acquire),
                     scanout: *scanout,
-                    vblank: *vblank,
+                    vblank: vblank_since.is_some(),
                     asleep: *asleep,
                     refreshes: *refreshes,
                     told: told.clone(),
@@ -4518,7 +4539,8 @@ impl Shared {
                 let mut st = display.state.lock();
                 display.connected.store(ds.connected, Ordering::Release);
                 st.scanout = ds.scanout;
-                st.vblank = ds.vblank;
+                // An enabled display resumes on a new grid, possibly on another host's clock.
+                st.vblank_since = ds.vblank.then_some(0);
                 st.asleep = ds.asleep;
                 st.refreshes = ds.refreshes;
                 st.told = ds.told.clone();
@@ -8206,7 +8228,7 @@ impl Shared {
     fn idle_state(&self, id: u32, display: &Display, state: &DisplayState) -> bool {
         let seen = id < self.displays_seen();
         display.connected.load(Ordering::Acquire)
-            && !(state.vblank && seen)
+            && !(state.vblank_since.is_some() && seen)
             && !(state.changed && seen)
             && !state.presented
     }
@@ -8334,7 +8356,8 @@ impl Shared {
             let plugged = connected.load(Ordering::Acquire);
             (
                 display.scanout,
-                (display.vblank && seen && plugged).then_some(display.refreshes),
+                (seen && plugged && display.vblank_since.is_some_and(|since| now >= since))
+                    .then_some(display.refreshes),
                 display.changed && seen,
                 display.plugs,
             )

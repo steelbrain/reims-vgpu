@@ -159,6 +159,7 @@ The other 10 were upkeep of the build and the releases.
 
 ## QEMU, the window and VM boots
 
+- A display's refresh thread can wake late for a tick, after the guest has enabled interrupts. Checking only whether interrupts are on at the wake can give the guest a refresh from before its request. Compare the tick's stamp with the time interrupts went on under the display lock. `enabling_vblank_does_not_replay_an_earlier_tick` checks both the event and the count.
 - A signal ends no kernel call that is in a page fault, and a fault on the GPU's memory waits for the GPU's driver. While the driver made a block of memory on a host that had to compact its own, every fault of the process on GPU memory stood still, a vCPU's or a `KVM_PRE_FAULT_MEMORY` call's, and KVM's change of a memory slot waited for those faults: QEMU's main loop stood 107 to 119 ms with its lock held, and 117 signals did not end the call. Such a wait belongs on a thread that holds no lock. To spot it, lay the runtime's long allocations (`m2v-blocks`) beside the waits: they end together.
 - On x86-64 macOS 26.7.3 (25G342), the two H.264 commands sent with
   `EnableLowLatencyRateControl` have different completion points. AppleGVA

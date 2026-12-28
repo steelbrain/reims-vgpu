@@ -3388,9 +3388,12 @@ a tick, its next refresh comes at the grid's last tick before the thread woke,
 with no burst of the ticks it passed, and the count moves on by each of them
 (`Shared::refresh_ticks` in `reims-vgpu-graphics`). The count moves at
 every refresh, `VBLANK` on or off, and the next `VBLANK` carries the count of
-one dropped for want of room. It stands while an unplugged display's refreshes
-wait for its wake, after which the display's grid starts again, and while the
-device is quiesced for a save, which raises no `VBLANK`. Between those, two
+one dropped for want of room. A tick before the guest enabled `VBLANK` counts
+without sending an event, even if the refresh thread woke for it after the
+enable. Repeating the enable keeps the first request's time. The count stands
+while an unplugged display's refreshes wait for its wake, after which the
+display's grid starts again, and while the device is quiesced for a save,
+which raises no `VBLANK`. Between those, two
 `VBLANK`s at one rate lie as many periods apart as their counts, and the kext
 takes the display's period from the two (`RgfxVblankClock.hpp`). The host's
 monotonic clock runs at the counter's own rate, as the guest's does (an x86-64
