@@ -3,6 +3,8 @@
 //! window's pointer driving the guest's own mouse (`POINTER_MOTION`).
 
 use reims_vgpu_graphics::Spot;
+use reims_vgpu_window::beyond::Hold;
+use reims_vgpu_window::game::Game;
 use reims_vgpu_window::{GuestScroll, Landed, MomentumPhase, ScrollPhase};
 
 use super::*;
@@ -673,6 +675,66 @@ fn listed_rates(device: &GraphicsDevice<FakePlatform>, guest: &mut Guest) -> Vec
         .collect();
     rates.dedup();
     rates
+}
+
+/// A window's game takes no pointer of a guest that stands still at the hide's first move, with
+/// nothing else on its ring: typing's hide, whose cursor the guest shows once it goes on, drives
+/// nothing, and a game's hide drives the guest's mouse once the guest has answered for the settle
+#[test]
+fn a_guest_that_stands_still_keeps_its_pointer_until_it_answers() {
+    let mut config = WindowConfig::default();
+    config.callbacks.pointer = Some(Arc::new(|_x, _y, _width, _height, _buttons| {}));
+    let config_of = GraphicsConfig {
+        window: Some(config.clone()),
+        ..GraphicsConfig::default()
+    };
+    let device = GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config_of).unwrap();
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_HI.into(),
+        (RGFX_FEATURE_POINTER_MOTION >> 32) as u32,
+    );
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    let link = Arc::new(OnceLock::new());
+    let _ = link.set(device.device.pointer_link());
+    crate::window::give_motion(&mut config, &link);
+    let mouse = config.callbacks.motion.unwrap();
+    let hide = RgfxMoveCursor {
+        header: RgfxMsgHeader::of(RGFX_CMD_MOVE_CURSOR, 0, 0),
+        display: 0,
+        x: 10,
+        y: 10,
+        visible: 0,
+    };
+    let mut game = Game::new();
+    let at = (5.0, 5.0);
+    let asked = |guest: &mut Guest| {
+        let ask = guest.event().expect("an ask");
+        let (header, _) = RgfxMsgHeader::read_from_prefix(&ask).unwrap();
+        assert_eq!(header.r#type, RGFX_EVT_SUBMIT_ROOM);
+    };
+    for shows in [true, false] {
+        carried(&device, &mut guest, hide.as_bytes().to_vec());
+        assert_eq!(game.begin(mouse.as_ref(), at), None, "the first move");
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(1));
+            assert_eq!(game.begin(mouse.as_ref(), at), None, "it stands still");
+        }
+        if shows {
+            guest.send(&device, move_cursor(0, 10, 10));
+            assert!(eventually(|| mouse.hidden_for().is_none()));
+            assert_eq!(game.begin(mouse.as_ref(), at), None, "shown");
+            asked(&mut guest);
+            continue;
+        }
+        let hold = loop {
+            if let Some(hold) = game.begin(mouse.as_ref(), at) {
+                break hold;
+            }
+            asked(&mut guest);
+        };
+        assert_eq!(hold, Hold::Raw);
+    }
 }
 
 /// A borderless window whose whole points come to a column less than its screen's pixels (1706

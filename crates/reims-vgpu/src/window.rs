@@ -108,6 +108,20 @@ impl PointerMotion for GuestMouse {
         self.link.get()?.cursor_hidden_for()
     }
 
+    fn settle(&self, ns: u64) {
+        if let Some(link) = self.link.get() {
+            link.settle(ns);
+        }
+    }
+
+    fn settled(&self) -> bool {
+        self.link.get().is_some_and(PointerLink::settled)
+    }
+
+    fn unanswered_for(&self) -> u64 {
+        self.link.get().map_or(0, PointerLink::unanswered_for)
+    }
+
     fn moved(&self, by: (i32, i32), wheel: i32, buttons: u32) -> bool {
         self.link
             .get()

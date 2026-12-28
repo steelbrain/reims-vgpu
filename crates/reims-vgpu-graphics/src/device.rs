@@ -1530,6 +1530,49 @@ const MOTION_OWED_MAX: usize = 64;
 /// keeps its ring's room for its answers and `VBLANK`s, however long and fast the mouse moves.
 const POINTER_POSTED_MAX: usize = 32;
 
+/// The most of the time between two answers counted as time the guest answered ([`Settle`]), in
+/// nanoseconds: over a refresh at 60 Hz, which looks where the pointer stands still, and far
+/// under the settle a window asks for, so a guest that stood still for any length and answers
+/// again has still to answer for most of the settle.
+const ANSWER_COUNTS_NS: u64 = 20_000_000;
+
+/// The time a window's lock of the pointer waits for ([`PointerLink::settle`]): not how long the
+/// guest's cursor has been hidden, but for how much of it the guest could have shown it. A guest
+/// that stands still, as one under emulation or on a loaded host does, hides its cursor for
+/// longer than it means to. The device asks the guest again and again, one ask at a time, each an
+/// event it only has to take ([`submit_room`]), and counts the time from each ask to the look that
+/// finds it taken, [`ANSWER_COUNTS_NS`] of it at most.
+#[derive(Clone, Copy, Debug, Default)]
+struct Settle {
+    /// The time the guest is to have answered, in nanoseconds.
+    wanted: u64,
+    /// The time it has.
+    answered: u64,
+    /// The ask not seen taken yet: the ring's count through it, and when it went, on the
+    /// device's clock.
+    asked: Option<(u64, u64)>,
+}
+
+impl Settle {
+    /// Looks at the guest's count, `taken`, at `now`: whether another ask is to go.
+    fn look(&mut self, taken: u64, now: u64) -> bool {
+        if let Some((through, at)) = self.asked {
+            if !reached(taken, through) {
+                return false;
+            }
+            self.asked = None;
+            let time = now.saturating_sub(at).min(ANSWER_COUNTS_NS);
+            self.answered = self.answered.saturating_add(time);
+        }
+        !self.is_done()
+    }
+
+    /// Whether the guest has answered for as long as it was to.
+    fn is_done(&self) -> bool {
+        self.answered >= self.wanted
+    }
+}
+
 /// What `POINTER_OVER` follows ([`Shared::pointer_at`]): the display the guest's cursor last
 /// showed on, what the guest was told, the displays' places in the guest's desktop, and where a
 /// drag's pointer that went past its window's edge is ([`Away`]), each of one reset count. A
@@ -1583,6 +1626,12 @@ struct Pointer {
     /// The control completion ring's count through each event of the pointer's posted and not seen
     /// taken, oldest first, about [`POINTER_POSTED_MAX`] at most.
     posted: VecDeque<u64>,
+    /// The guest's count of that ring at the last `POINTER_MOTION` made, and since when, on the
+    /// device's clock, it has stood there while there was one to take ([`Shared::unanswered_for`]).
+    stood: Option<(u64, u64)>,
+    /// What a window's lock of the pointer waits for in this hide, where it asked
+    /// ([`Shared::settle`]).
+    settle: Option<Settle>,
     /// The guest's devices that scroll, as its last `SCROLL_DEVICES` named them
     /// (`RGFX_SCROLL_DEVICE_*`).
     scroll_devices: u32,
@@ -1835,6 +1884,8 @@ impl Pointer {
                 },
             motion: _,
             posted: _,
+            stood: _,
+            settle: _,
             scroll_devices,
             scroll: _,
             glides_until: _,
@@ -2097,6 +2148,28 @@ impl PointerLink {
         self.shared
             .upgrade()
             .is_some_and(|shared| shared.pointer_motion(dx, dy, wheel, buttons))
+    }
+
+    /// Counts, from now, the time the guest answers, until it has for `ns` nanoseconds
+    /// ([`Self::settled`]) or shows its cursor: a window asks at a hide's first move, as a guest
+    /// that stands still just then has yet to show the cursor that move is to show. Nothing where
+    /// the guest does not hide its cursor.
+    pub fn settle(&self, ns: u64) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared.settle(ns);
+        }
+    }
+
+    /// Whether the guest has answered for the time the last [`Self::settle`] of this hide asked
+    /// for.
+    pub fn settled(&self) -> bool {
+        (self.shared.upgrade()).is_some_and(|shared| shared.settled())
+    }
+
+    /// How long, in nanoseconds, the guest has taken nothing off its ring while there was motion
+    /// to take: 0 where it took something since the last [`Self::motion`].
+    pub fn unanswered_for(&self) -> u64 {
+        (self.shared.upgrade()).map_or(0, |shared| shared.unanswered_for())
     }
 
     /// The host scrolled by `step`: where the guest's devices take scrolling (`SCROLL_DEVICES`),
@@ -4742,6 +4815,7 @@ impl Shared {
         if !hidden {
             pointer.hidden_since = None;
             pointer.place = HiddenPlace::default();
+            pointer.settle = None;
         } else if pointer.hidden_since.is_none() {
             pointer.hidden_since = Some(now_ns());
             pointer.place = HiddenPlace::default();
@@ -4835,9 +4909,14 @@ impl Shared {
             return false;
         }
         let epoch = self.epoch.load(Ordering::Acquire);
+        let taken = COMPLETE.taken(&self.region);
         {
             let mut pointer = self.pointer.lock();
-            let owed = &mut pointer.at(epoch).motion;
+            let pointer = pointer.at(epoch);
+            if pointer.stood.is_none_or(|(at, _)| at != taken) {
+                pointer.stood = Some((taken, now_ns()));
+            }
+            let owed = &mut pointer.motion;
             let full = owed.len() >= MOTION_OWED_MAX;
             match owed.back_mut() {
                 Some(last) if last.buttons == buttons || full => {
@@ -4860,6 +4939,65 @@ impl Shared {
         self.post_motion(epoch, false);
         self.wake_for_pointer();
         true
+    }
+
+    /// [`PointerLink::unanswered_for`].
+    pub(crate) fn unanswered_for(&self) -> u64 {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        let taken = COMPLETE.taken(&self.region);
+        match self.pointer.lock().at(epoch).stood {
+            Some((at, since)) if at == taken => now_ns().saturating_sub(since),
+            _ => 0,
+        }
+    }
+
+    /// [`PointerLink::settle`]: display 0's refreshes look at the asks too, while there is one to
+    /// take ([`Self::pointer_owed`]), so a pointer that stands still settles as one that moves.
+    pub(crate) fn settle(&self, ns: u64) {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        {
+            let mut pointer = self.pointer.lock();
+            let pointer = pointer.at(epoch);
+            if pointer.hidden_since.is_none() {
+                return;
+            }
+            pointer.settle = Some(Settle {
+                wanted: ns,
+                ..Settle::default()
+            });
+        }
+        self.ask_for_settle(epoch, false);
+        self.wake_for_pointer();
+    }
+
+    /// [`PointerLink::settled`].
+    pub(crate) fn settled(&self) -> bool {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        self.ask_for_settle(epoch, false);
+        (self.pointer.lock().at(epoch).settle).is_some_and(|settle| settle.is_done())
+    }
+
+    /// Counts the time the guest answered since the last ask of the [`Settle`] under way, where it
+    /// took it, and asks again until that is as long as it is to be. An ask that finds the ring
+    /// held, where not `wait`, or full goes at the next look.
+    fn ask_for_settle(&self, epoch: u64, wait: bool) {
+        {
+            let mut pointer = self.pointer.lock();
+            let Some(settle) = &mut pointer.at(epoch).settle else {
+                return;
+            };
+            if !settle.look(COMPLETE.taken(&self.region), now_ns()) {
+                return;
+            }
+        }
+        // Before the post, so the time to its interrupt counts too.
+        let at = now_ns();
+        if self.post_from_pointer(&submit_room(), epoch, wait) == Post::Done {
+            let through = self.control_posted.load(Ordering::Acquire);
+            if let Some(settle) = &mut self.pointer.lock().at(epoch).settle {
+                settle.asked = Some((through, at));
+            }
+        }
     }
 
     /// Posts `message`, an event the host's pointer makes, as [`Self::post_event`] does. It finds
@@ -5145,12 +5283,16 @@ impl Shared {
     }
 
     /// Whether a pointer's event of the current reset count is owed: a `POINTER_OVER`,
-    /// `POINTER_MOTION` or `SCROLL` the window's thread could not post, which a refresh posts.
+    /// `POINTER_MOTION` or `SCROLL` the window's thread could not post, which a refresh posts, or
+    /// an ask of a window's settle, which a refresh finds taken ([`Self::settle`]).
     fn pointer_owed(&self) -> bool {
         let epoch = self.epoch.load(Ordering::Acquire);
         let mut pointer = self.pointer.lock();
         let pointer = pointer.at(epoch);
-        pointer.owed.is_some() || !pointer.motion.is_empty() || !pointer.scroll.is_empty()
+        pointer.owed.is_some()
+            || !pointer.motion.is_empty()
+            || !pointer.scroll.is_empty()
+            || pointer.settle.is_some_and(|settle| !settle.is_done())
     }
 
     /// After a post of the window's thread: where it left a pointer's event owed, display 0's
@@ -7897,9 +8039,10 @@ impl Shared {
         if id == 0 {
             self.post_stop(epoch);
         }
-        // A POINTER_OVER the window's thread could not post, and the motion.
+        // A POINTER_OVER the window's thread could not post, the motion, and a settle's asks.
         self.post_pointer(epoch, true);
         self.post_motion(epoch, true);
+        self.ask_for_settle(epoch, true);
         self.host.refreshed(id, period);
     }
 }
@@ -8475,7 +8618,8 @@ fn named_untaken(untaken: &[(u32, u32)]) -> String {
     parts.join(", ")
 }
 
-/// A `SUBMIT_ROOM` record: its header alone, `seqno` 0.
+/// A `SUBMIT_ROOM` record: its header alone, `seqno` 0. One the guest's posts wait for nothing of
+/// only has them look again, so it is a window's settle's ask too ([`Settle`]).
 fn submit_room() -> Vec<u8> {
     sized(&event_header(RGFX_EVT_SUBMIT_ROOM))
 }

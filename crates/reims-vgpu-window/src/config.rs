@@ -136,6 +136,16 @@ pub trait PointerMotion: Send + Sync {
     /// How long, in nanoseconds, the guest has hidden its cursor on every display it sees,
     /// where it takes motion; `None` where it shows it on one, or takes none.
     fn hidden_for(&self) -> Option<u64>;
+    /// Counts, from now, the time the guest answers, until it has for `ns` nanoseconds
+    /// ([`Self::settled`]) or shows its cursor. It is asked at a hide's first move.
+    fn settle(&self, ns: u64);
+    /// Whether the guest, its cursor hidden all the while, has answered for the time the last
+    /// [`Self::settle`] asked for: a guest that stands still hides its cursor for longer than it
+    /// means to.
+    fn settled(&self) -> bool;
+    /// How long, in nanoseconds, the guest has taken nothing while there was motion of
+    /// [`Self::moved`]'s for it to take; 0 where it takes what it is sent.
+    fn unanswered_for(&self) -> u64;
     /// The host's pointing device moved by `by` of its counts, unaccelerated, right then down,
     /// turned its wheel `wheel` notches up, and holds the `BUTTON_*` `buttons` after it: the
     /// guest's mouse does the same. Whether the guest took it.

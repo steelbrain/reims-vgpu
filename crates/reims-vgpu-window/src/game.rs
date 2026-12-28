@@ -18,6 +18,12 @@
 //! disassociated the cursor, hid it, took GCMouse, hid it until the mouse moved, or did each with
 //! the cursor shown). A cursor hidden until the mouse moves, as macOS hides it while text is
 //! typed, shows at that first move, so the pointer stays the window's and no move of it is lost.
+//! A guest that stands still at that move, as one under emulation or on a loaded host does, shows
+//! the cursor only once it goes on, so the settle is time the guest answered in
+//! ([`PointerMotion::settle`]). One that takes nothing for [`UNANSWERED_NS`] while the pointer
+//! drives its mouse has the pointer let go ([`Game::moved`]): its picture stands, and the pointer
+//! is the person's to do something else with. The hide goes on as a game's: once the guest answers
+//! again, the pointer drives its mouse again at the moves after, as at a hide's start.
 //! Once the guest shows its cursor again ([`Game::shown`]), the pointer is the window's again, the
 //! host's pointer let go over the guest's cursor where it shows on the window's display, else
 //! where it was held; the release chord, the keyboard lost and the window's end let it go where it
@@ -34,6 +40,8 @@
 //! ([`Game::release`]), so a button held across either switch is never left down. The wheel's
 //! notches go to the guest's mouse while it is driven ([`Game::wheel`]).
 
+use reims_vgpu_vulkan::counted_warn;
+
 use crate::beyond::Hold;
 use crate::config::PointerMotion;
 
@@ -48,6 +56,17 @@ use crate::config::PointerMotion;
 /// cursor a dozen times as it starts (lane gamemouse, potluck job 35167), and the cursor
 /// going from one display to the next is hidden on the one before it shows on the other.
 pub const SETTLE_NS: u64 = 50_000_000;
+
+/// How long the guest takes nothing while the pointer drives its mouse before the pointer is let
+/// go ([`Game::moved`]): 5 s, as long as a desktop waits before it calls a program not responding.
+/// A game that hitches for a second, or a few, keeps the pointer: letting go in a hitch puts the
+/// player's next click outside the game. What a guest takes is its kernel's to take, at an
+/// interrupt, so a game that compiles or loads for longer answers all the while; a guest that has
+/// taken nothing for 5 s stands still whole, and holds a pointer the person sees nothing of.
+pub const UNANSWERED_NS: u64 = 5_000_000_000;
+
+/// How many times the pointer was let go of a guest that took nothing for [`UNANSWERED_NS`].
+const UNANSWERED_CODE: &str = "pointer-lock-unanswered";
 
 /// The host's pointer driving the guest's mouse, or not (the module doc).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -93,7 +112,8 @@ impl Game {
     /// Whether the host's pointer at `point`, in the window's points, begins to drive the
     /// guest's mouse `motion`, where the window has the keyboard and the pointer is over the image
     /// (the caller's to check): the guest has hidden its cursor on every display and kept it
-    /// hidden for [`SETTLE_NS`] past the hide's first move, the person did not press the release
+    /// hidden for [`SETTLE_NS`] past the hide's first move, in which it answered for as long
+    /// ([`PointerMotion::settled`]), the person did not press the release
     /// chord on this hide while the pointer drove the guest's mouse, and the OS did not refuse the
     /// lock since [`Self::end`] last ran. Where it does, the host's pointer is held there
     /// ([`Hold::Raw`]). Where it does not, the move is the window's, as while the guest shows its
@@ -109,9 +129,10 @@ impl Game {
         }
         let Some(first) = self.first_move else {
             self.first_move = Some(hidden);
+            motion.settle(SETTLE_NS);
             return None;
         };
-        if hidden.saturating_sub(first) < SETTLE_NS {
+        if hidden.saturating_sub(first) < SETTLE_NS || !motion.settled() {
             return None;
         }
         self.held = Some(point);
@@ -138,8 +159,9 @@ impl Game {
 
     /// The host's pointer moved by `by`, its device's counts: the guest's mouse moves by the whole
     /// counts, the parts below a count kept for the next. Where the guest shows its cursor again,
-    /// the pointer is the window's again ([`Self::shown`]). `None` while it drives the mouse, or
-    /// did not.
+    /// the pointer is the window's again ([`Self::shown`]), as it is, where it was held, where the
+    /// guest has taken nothing for [`UNANSWERED_NS`] while there was motion to take. `None` while
+    /// it drives the mouse, or did not.
     pub fn moved(
         &mut self,
         motion: &dyn PointerMotion,
@@ -157,6 +179,16 @@ impl Game {
         if counts != (0, 0) {
             motion.moved(counts, 0, self.buttons);
         }
+        if motion.unanswered_for() >= UNANSWERED_NS {
+            counted_warn!(
+                UNANSWERED_CODE,
+                "the guest has taken nothing for {} s while the pointer drove its mouse: the \
+                 pointer is let go",
+                UNANSWERED_NS / 1_000_000_000
+            );
+            let held = self.held.take()?;
+            return Some(Hold::Unlock(held));
+        }
         self.shown(motion, cursor)
     }
 
@@ -171,11 +203,10 @@ impl Game {
         cursor: Option<(f64, f64)>,
     ) -> Option<Hold> {
         let hidden = self.hidden_for(motion);
-        let held = self.held?;
         if hidden.is_some() {
             return None;
         }
-        self.held = None;
+        let held = self.held.take()?;
         Some(Hold::Unlock(cursor.unwrap_or(held)))
     }
 
@@ -259,8 +290,9 @@ impl Game {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+    use reims_vgpu_vulkan::answer::counted;
     use reims_vgpu_vulkan::core::sync::Mutex;
 
     use super::*;
@@ -272,17 +304,35 @@ pub(crate) mod tests {
     /// What a guest's devices that scroll were sent, in order.
     pub(crate) type Scrolled = Vec<GuestScroll>;
 
-    /// A guest's mouse: how long its cursor is hidden, and what it was sent; and, where the guest
-    /// has devices that scroll, what they were sent, and how often a glide was to end.
+    /// A guest's mouse: how long its cursor is hidden, and what it was sent; whether the guest
+    /// stands still, answering nothing, and for how long while it was sent motion; and, where the
+    /// guest has devices that scroll, what they were sent, and how often a glide was to end. A
+    /// guest that does not stand answers all the time its cursor is hidden.
     #[derive(Debug, Default)]
     pub(crate) struct Mouse {
         pub(crate) hidden: Mutex<Option<u64>>,
         pub(crate) sent: Mutex<Sent>,
         pub(crate) scrolled: Mutex<Option<Scrolled>>,
         pub(crate) ended: AtomicU32,
+        pub(crate) stands: AtomicBool,
+        pub(crate) unanswered: AtomicU64,
+        /// The settle asked for: its length, and how long the cursor was hidden then.
+        settle: Mutex<Option<(u64, u64)>>,
     }
 
     impl PointerMotion for Mouse {
+        fn settle(&self, ns: u64) {
+            *self.settle.lock() = (*self.hidden.lock()).map(|hidden| (ns, hidden));
+        }
+        fn settled(&self) -> bool {
+            let hidden = *self.hidden.lock();
+            let settle = *self.settle.lock();
+            !self.stands.load(Ordering::Relaxed)
+                && (hidden.zip(settle)).is_some_and(|(now, (ns, then))| now >= then + ns)
+        }
+        fn unanswered_for(&self) -> u64 {
+            self.unanswered.load(Ordering::Relaxed)
+        }
         fn hidden_for(&self) -> Option<u64> {
             *self.hidden.lock()
         }
@@ -398,6 +448,70 @@ pub(crate) mod tests {
         assert_eq!(game.begin(&mouse, at), None, "typed again");
         assert!(!game.is_on());
         assert_eq!(mouse.take(), vec![]);
+    }
+
+    /// A guest that stands still at the hide's first move, and so has yet to show the cursor that
+    /// move is to show, has its pointer left alone however long the cursor stays hidden; once it
+    /// answers and shows the cursor nothing is driven, and once it answers and keeps it hidden, as
+    /// a game does, its mouse is
+    #[test]
+    fn a_guest_that_stands_still_at_the_first_move_gets_no_lock() {
+        let mouse = Mouse::default();
+        let mut game = Game::new();
+        let at = (5.0, 5.0);
+        mouse.hide_for(2_000_000_000);
+        assert_eq!(game.begin(&mouse, at), None, "the first move after typing");
+        mouse.stands.store(true, Ordering::Relaxed);
+        for ms in [50, 100, 4_000] {
+            mouse.hide_for(2_000_000_000 + ms * 1_000_000);
+            assert_eq!(game.begin(&mouse, at), None, "{ms} ms past it, standing");
+        }
+        // It goes on, and shows the cursor at that move.
+        mouse.stands.store(false, Ordering::Relaxed);
+        mouse.show();
+        assert_eq!(game.shown(&mouse, None), None);
+        assert_eq!(game.begin(&mouse, at), None);
+        // A game's hide, on a guest that stands a while at its first move too.
+        mouse.hide_for(0);
+        assert_eq!(game.begin(&mouse, at), None);
+        mouse.stands.store(true, Ordering::Relaxed);
+        mouse.hide_for(10 * SETTLE_NS);
+        assert_eq!(game.begin(&mouse, at), None, "standing");
+        mouse.stands.store(false, Ordering::Relaxed);
+        assert_eq!(game.begin(&mouse, at), Some(Hold::Raw));
+        assert_eq!(mouse.take(), vec![]);
+    }
+
+    /// A guest that takes nothing for [`UNANSWERED_NS`] while the pointer drives its mouse has the
+    /// pointer let go where it was held, not at a shorter hitch; the same hide drives the mouse
+    /// again once the guest answers, after a first move of the tablet's and the settle
+    #[test]
+    fn a_guest_that_stops_answering_has_the_pointer_let_go() {
+        let mouse = Mouse::default();
+        let mut game = Game::new();
+        assert_eq!(begun(&mut game, &mouse, (3.0, 4.0)), Some(Hold::Raw));
+        mouse.stands.store(true, Ordering::Relaxed);
+        for ns in [1_000_000_000, UNANSWERED_NS - 1] {
+            mouse.unanswered.store(ns, Ordering::Relaxed);
+            assert_eq!(game.moved(&mouse, (1.0, 0.0), None), None, "{ns} ns");
+        }
+        let let_go = counted(UNANSWERED_CODE);
+        mouse.unanswered.store(UNANSWERED_NS, Ordering::Relaxed);
+        assert_eq!(
+            game.moved(&mouse, (1.0, 0.0), None),
+            Some(Hold::Unlock((3.0, 4.0)))
+        );
+        assert!(!game.is_on());
+        assert!(counted(UNANSWERED_CODE) > let_go);
+        // The same hide, the guest still standing, then answering.
+        mouse.hide_for(200 * SETTLE_NS);
+        assert_eq!(game.begin(&mouse, (5.0, 5.0)), None, "a first move");
+        mouse.hide_for(300 * SETTLE_NS);
+        assert_eq!(game.begin(&mouse, (5.0, 5.0)), None, "standing");
+        mouse.stands.store(false, Ordering::Relaxed);
+        mouse.unanswered.store(0, Ordering::Relaxed);
+        assert_eq!(game.begin(&mouse, (5.0, 5.0)), Some(Hold::Raw));
+        assert_eq!(game.moved(&mouse, (1.0, 0.0), None), None);
     }
 
     /// A hide that reads shorter than it did at the hide's first move is a later hide, the

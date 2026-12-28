@@ -606,57 +606,64 @@ Unset or unparsable values give the defaults below.
   `manual` (a VM with two displays: a Finder window dragged across and back,
   display 1 right of display 0 and left of it)
 - In a game: while the window is key and the pointer is over the image, once
-  the guest has hidden its cursor on every display
-  and kept it hidden for 50 ms past the hide's first move, which the absolute
-  pointer takes (a hide while the guest has yet to show the cursor on the
+  the guest has hidden its cursor on every display and kept it hidden for 50
+  ms past the hide's first move, which the absolute pointer takes, and has
+  answered the device for 50 ms since that move (a guest that stands still
+  then, as one under emulation or on a loaded host does, has yet to show a
+  cursor the move is to show, so the pointer stays the absolute one until the
+  guest goes on; a hide while the guest has yet to show the cursor on the
   display a crossing moves it to counts from a second after the crossing
   began), as a game does that turns its camera by the mouse's motion, the
   pointer drives the guest's own mouse (`POINTER_MOTION`,
   docs/graphics-kext/design.md, "A pointer for games"), so the camera turns
   however far the mouse moves, past the image's edge. Where the guest's kext
-  reports where its hidden cursor goes (`HIDDEN_PLACES`: an x86-64 guest's),
-  a hide counts only once that hidden cursor has followed the absolute
-  pointer to a new place, as a game's does ("The hidden cursor's place");
-  the cursor macOS hides while it records the guest's screen stays where it
-  was, so the pointer stays the absolute one through a recording, a game in
-  it included. A game's camera turns by the absolute pointer for its first
-  moves. Measured on Linux with an x86-64 macOS 26.7.2 guest, moves of 25
-  reports 8 ms apart: the pointer drove the guest's mouse on the hide's
-  second move, 17 to 381 ms after that move's first report, in 8 games of
-  8, never on its first; a game that shows its cursor and hides it again
-  needs two moves again after each hide, where a guest that reports no
-  hidden places needs one (the pointer drove its mouse 57 ms after a move's
-  first report, at its 8th report). Through a system recording it never
-  drove the guest's mouse, and macOS's Screen Sharing hid no cursor, so the
-  pointer stayed the absolute one through it too. The hide is the one sign:
-  nothing in the guest's kernel tells a game's pointer lock from any other
-  hide (measured on an x86-64 26.7.2 guest, potluck job 85480). A cursor
-  hidden until the mouse moves, as macOS hides it while text is typed, shows
-  at that first move, so the pointer never drives the guest's mouse for it
-  and no move is lost. The window holds the
-  host's pointer still (`CGAssociateMouseAndMouseCursorPosition`) and hands
-  the guest's mouse its unaccelerated motion, the buttons pressed meanwhile
-  and a mouse wheel's notches; the guest accelerates the motion once, as its
-  own mouse settings say. Once the guest shows its cursor again (the game's
-  menu), the pointer is the absolute one again, the host's pointer let go over the guest's cursor where it shows
-  on the window's display, else where it was held. A button comes up by the
-  route it went down by, so one held across either switch is never left
-  down. The title names the release chord, ⌃⌥⌘, while the pointer drives the
-  guest's mouse. The release chord, losing the keyboard and closing let the
-  pointer go where it was held. The release chord also keeps the absolute
-  pointer until the guest next shows its cursor, the window key again or
-  not: the way out of a hide that is not a game's, such as macOS's while
-  it records the screen of a guest whose kext reports no hidden places (an
-  arm64 guest's). So a player who presses it
-  mid-game gets the guest's mouse back only once the game shows its cursor and
-  hides it again, and switching away and back does not bring it back sooner.
-  Losing the keyboard keeps nothing: back in the window in a game's hide, the
-  pointer drives the guest's mouse as before. On the desktop, and with a guest
-  whose kext does not take `POINTER_MOTION` (one built before it, the option
-  ROM, Ambrosia's module), the pointer is the absolute one only.
+  reports where its hidden cursor goes (`HIDDEN_PLACES`: an x86-64 guest's), a
+  hide counts only once that hidden cursor has followed the absolute pointer
+  to a new place, as a game's does ("The hidden cursor's place"); the cursor
+  macOS hides while it records the guest's screen stays where it was, so the
+  pointer stays the absolute one through a recording, a game in it included. A
+  game's camera turns by the absolute pointer for its first moves. Measured on
+  Linux with an x86-64 macOS 26.7.2 guest, moves of 25 reports 8 ms apart: the
+  pointer drove the guest's mouse on the hide's second move, 17 to 381 ms
+  after that move's first report, in 8 games of 8, never on its first; a game
+  that shows its cursor and hides it again needs two moves again after each
+  hide, where a guest that reports no hidden places needs one (the pointer
+  drove its mouse 57 ms after a move's first report, at its 8th report).
+  Through a system recording it never drove the guest's mouse, and macOS's
+  Screen Sharing hid no cursor, so the pointer stayed the absolute one through
+  it too. The hide is the one sign: nothing in the guest's kernel tells a
+  game's pointer lock from any other hide (measured on an x86-64 26.7.2 guest,
+  potluck job 85480). A cursor hidden until the mouse moves, as macOS hides it
+  while text is typed, shows at that first move, so the pointer never drives
+  the guest's mouse for it and no move is lost. The window holds the host's
+  pointer still (`CGAssociateMouseAndMouseCursorPosition`) and hands the
+  guest's mouse its unaccelerated motion, the buttons pressed meanwhile and a
+  mouse wheel's notches; the guest accelerates the motion once, as its own
+  mouse settings say. Once the guest shows its cursor again (the game's menu),
+  the pointer is the absolute one again, the host's pointer let go over the
+  guest's cursor where it shows on the window's display, else where it was
+  held. A button comes up by the route it went down by, so one held across
+  either switch is never left down. The title names the release chord, ⌃⌥⌘,
+  while the pointer drives the guest's mouse. The release chord, losing the
+  keyboard and closing let the pointer go where it was held. The release chord
+  also keeps the absolute pointer until the guest next shows its cursor, the
+  window key again or not: the way out of a hide that is not a game's, such as
+  macOS's while it records the screen of a guest whose kext reports no hidden
+  places (an arm64 guest's). So a player who presses it mid-game gets the
+  guest's mouse back only once the game shows its cursor and hides it again,
+  and switching away and back does not bring it back sooner. Losing the
+  keyboard keeps nothing: back in the window in a game's hide, the pointer
+  drives the guest's mouse as before. A guest that takes nothing for 5 s while
+  the pointer drives its mouse has the pointer let go where it was held, so a
+  guest that has stopped keeps nobody's mouse; a shorter hitch does not, and
+  once the guest answers again the same hide drives its mouse again. A guest that took nothing is counted (`pointer-lock-unanswered`). On the desktop, and with a guest whose kext
+  does not take `POINTER_MOTION` (one built before it, the option ROM,
+  Ambrosia's module), the pointer is the absolute one only.
   `test: game::the_guest_s_mouse_is_driven_once_its_cursor_stays_hidden`,
   `test: game::a_hide_a_move_ends_drives_nothing`,
   `test: game::a_new_hide_starts_the_count_over`,
+  `test: game::a_guest_that_stands_still_at_the_first_move_gets_no_lock`,
+  `test: game::a_guest_that_stops_answering_has_the_pointer_let_go`,
   `test: game::the_person_s_release_leaves_the_rest_of_that_hide_to_the_tablet`,
   `test: game::moves_go_to_the_guest_s_mouse_until_it_shows_its_cursor`,
   `test: game::a_button_comes_up_by_the_route_it_went_down_by`,
@@ -674,6 +681,9 @@ Unset or unparsable values give the defaults below.
   `test: reims-vgpu-graphics::device::tests::motion::the_cursor_is_hidden_once_every_display_it_sees_hides_it`,
   `test: reims-vgpu-graphics::device::tests::motion::owed_motion_joins_and_a_press_never_does`,
   `test: reims-vgpu-graphics::device::tests::motion::a_mouse_never_fills_the_ring_of_a_guest_that_takes_nothing`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_settle_counts_the_time_the_guest_answers`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_settle_waits_for_a_guest_that_takes_nothing`,
+  `test: reims-vgpu-graphics::device::tests::motion::how_long_the_guest_takes_no_motion_is_counted_from_the_motion`,
   `test: reims-vgpu-graphics::device::tests::motion::a_hide_whose_cursor_follows_the_tablet_is_a_games`,
   `test: reims-vgpu-graphics::device::tests::motion::a_hide_whose_cursor_stays_put_under_the_tablet_is_no_games`,
   `test: reims-vgpu-graphics::device::tests::motion::a_guest_that_reports_no_hidden_places_hides_as_before`,
@@ -1531,7 +1541,8 @@ runtime's own device. The switches above apply, and `resolution=` too.
   it; a button comes up by the route it went down by; the release chord
   (Ctrl+Alt+Super), losing the keyboard and closing let it go where it was held,
   and the release chord keeps the absolute pointer until the guest next shows
-  its cursor (Pointer). The title names the chord while the lock holds. Gone
+  its cursor (Pointer). A guest that takes nothing for 5 s has the pointer let
+  go too (Pointer). The title names the chord while the lock holds. Gone
   past a shared edge when the guest hides its cursor, the pointer drives the
   guest's mouse from there. Where the compositor refuses the lock, the pointer
   stays the absolute one until the window has lost the keyboard.

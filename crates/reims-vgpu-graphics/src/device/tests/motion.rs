@@ -664,6 +664,130 @@ fn every_event_of_the_pointer_s_is_bounded() {
     assert_eq!(*rig.degraded.lock(), []);
 }
 
+/// The settle counts the time from each ask to the look that finds it taken, a part of it alone
+/// where the guest took it late, and asks one at a time: a guest that stands still for any length
+/// has still to answer for most of the settle once it goes on, and one that answers at once
+/// settles in the settle's own time
+#[test]
+fn a_settle_counts_the_time_the_guest_answers() {
+    const MS: u64 = 1_000_000;
+    let fresh = Settle {
+        wanted: 50 * MS,
+        ..Settle::default()
+    };
+    // A guest that answers at once, looked at every ms.
+    let mut settle = fresh;
+    let mut settled_at = None;
+    for ms in 0..100 {
+        if settle.look(ms, ms * MS) {
+            assert_eq!(settle.asked, None, "one ask at a time");
+            settle.asked = Some((ms + 1, ms * MS));
+        } else if settled_at.is_none() && settle.is_done() {
+            settled_at = Some(ms);
+        }
+    }
+    assert_eq!(settled_at, Some(50));
+    // One that stands still for 4 s from the first ask on.
+    let mut settle = fresh;
+    assert!(settle.look(0, 0));
+    settle.asked = Some((1, 0));
+    for ms in 1..4000 {
+        assert!(!settle.look(0, ms * MS), "asked again before it took one");
+        assert!(!settle.is_done());
+    }
+    assert!(settle.look(1, 4000 * MS));
+    assert_eq!(settle.answered, ANSWER_COUNTS_NS);
+    assert!(!settle.is_done(), "it has only just gone on");
+}
+
+/// No lock's settle is over while the guest takes nothing, however long it hides its cursor; once
+/// it takes the asks it is, with nothing else on the ring, its `VBLANK` off and its pointer still
+/// (the refreshes look), and the device then asks no more. A show of the cursor ends it
+#[test]
+fn a_settle_waits_for_a_guest_that_takes_nothing() {
+    let mut rig = hidden_rig();
+    let seqno = rig.send(vblank(0));
+    assert_eq!(rig.complete(), (seqno, RGFX_STATUS_OK));
+    let link = rig.device.pointer_link();
+    let (ask, wanted) = (RGFX_EVT_SUBMIT_ROOM, 50_000_000);
+    link.settle(wanted);
+    let end = now_ns() + 4 * wanted;
+    while now_ns() < end {
+        assert!(!link.settled(), "the guest has taken nothing");
+        rig.refresh();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(link.cursor_hidden_for().unwrap() > 3 * wanted);
+    let from = now_ns();
+    assert_eq!(types_now(&mut rig), [ask], "one ask at a time");
+    let settle = |rig: &Rig| rig.device.shared.pointer.lock().settle;
+    assert!(
+        eventually(|| {
+            rig.refresh();
+            types_now(&mut rig);
+            settle(&rig).unwrap().is_done()
+        }),
+        "never settled by the refreshes alone"
+    );
+    assert!(
+        now_ns() - from >= wanted - ANSWER_COUNTS_NS,
+        "it stood still for most of the settle"
+    );
+    assert!(link.settled());
+    assert!(!rig.device.shared.pointer_owed());
+    assert!(rig.quiet_for(50), "no ask once settled");
+
+    link.settle(wanted);
+    moved_past_asks(&mut rig, cursor_of(0, 1, 1, true));
+    assert!(!link.settled() && settle(&rig).is_none(), "shown");
+    link.settle(wanted);
+    assert!(settle(&rig).is_none(), "nothing to settle while it shows");
+}
+
+/// [`moved`], with a settle's asks among the events.
+fn moved_past_asks(rig: &mut Rig, command: Vec<u8>) {
+    rig.send(command);
+    rig.send(get_displays());
+    loop {
+        let event = rig.event().expect("DISPLAYS");
+        let (header, _) = RgfxMsgHeader::read_from_prefix(&event).unwrap();
+        if header.r#type != RGFX_EVT_SUBMIT_ROOM {
+            return;
+        }
+    }
+}
+
+/// How long the guest has taken nothing is counted from the first motion it did not take, not
+/// from the last thing it took, and is nothing again once it takes any
+#[test]
+fn how_long_the_guest_takes_no_motion_is_counted_from_the_motion() {
+    let mut rig = hidden_rig();
+    let link = rig.device.pointer_link();
+    assert_eq!(link.unanswered_for(), 0, "none moved");
+    std::thread::sleep(Duration::from_millis(60));
+    let before = now_ns();
+    assert!(link.motion(1, 0, 0, 0));
+    assert!(link.unanswered_for() <= now_ns() - before);
+    std::thread::sleep(Duration::from_millis(30));
+    for _ in 0..2 * POINTER_POSTED_MAX {
+        assert!(link.motion(1, 0, 0, 0));
+    }
+    assert!(link.unanswered_for() >= 30_000_000);
+    assert_eq!(motion(&mut rig), (1, 0, 0, 0));
+    assert_eq!(link.unanswered_for(), 0, "it takes them again");
+    // All taken, and a while with no motion: none of it counts.
+    let shared = Arc::clone(&rig.device.shared);
+    assert!(eventually(|| {
+        rig.refresh();
+        while rig.event_now().is_some() {}
+        shared.pointer.lock().motion.is_empty()
+    }));
+    std::thread::sleep(Duration::from_millis(30));
+    let before = now_ns();
+    assert!(link.motion(1, 0, 0, 0));
+    assert!(link.unanswered_for() <= now_ns() - before);
+}
+
 /// The line of a full ring names what the guest has yet to take, the three most common types each
 /// with its number and the others with one
 #[test]

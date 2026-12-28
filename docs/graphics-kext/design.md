@@ -4326,23 +4326,37 @@ So the guest gets a mouse of its own, whose motion has no edge:
   1,000 times a second leaves the 32 KiB ring's room to the answers and
   `VBLANK`s of a guest that takes nothing for a while. A reset forgets the
   hidden cursor and the owed motion.
+- **A guest that stands still.** The device counts how long the guest answers
+  within a hide where a window asks (`PointerLink::settle`): it posts a
+  `SUBMIT_ROOM` record, which the guest only has to take, looks at the ring's
+  guest count at each move and at each refresh of display 0, and where the
+  record is taken adds the time since it went, 20 ms of it at most, and posts
+  the next, until the time asked for is reached. So a guest that stood still
+  for any length has still to answer for most of that time once it goes on,
+  and a guest whose display is idle, with no `VBLANK` and nothing else on the
+  ring, answers as any other.
 - **The window.** While it has the keyboard and the pointer is over its image, a
   hide's first move goes to the tablet, as while the guest shows its cursor.
-  Once the guest's cursor has stayed hidden for 50 ms past that move, the
-  window's next move locks the host's pointer where it is and hands its motion
-  to the guest's mouse in the device's own counts, unaccelerated, so the guest
-  accelerates it once, as its mouse settings say: SDL's relative mode with
-  `SDL_MOUSE_RELATIVE_SYSTEM_SCALE` 0 on Linux, and on macOS
-  `CGAssociateMouseAndMouseCursorPosition(false)` with the events'
-  `kCGEventUnacceleratedPointerMovementX` and `Y`. A hide that outlives a move
-  is a game's: macOS hides the cursor while text is typed until the mouse moves.
-  Buttons and a mouse wheel's notches go to the guest's mouse too. At the
-  guest's next show of its cursor the pointer is the tablet's again; the release
-  chord, losing the keyboard and closing end the lock as well. A button comes up
-  by the route it went down by. How: `crates/reims-vgpu-window/src/game.rs`. On
-  a device of several displays, a pointer gone past a shared edge ("A drag
-  across displays") drives the guest's mouse from there once the guest hides its
-  cursor.
+  Once the guest's cursor has stayed hidden for 50 ms past that move, and the
+  guest has answered for 50 ms since (above), the window's next move locks the
+  host's pointer where it is and hands its motion to the guest's mouse in the
+  device's own counts, unaccelerated, so the guest accelerates it once, as its
+  mouse settings say: SDL's relative mode with `SDL_MOUSE_RELATIVE_SYSTEM_SCALE`
+  0 on Linux, and on macOS `CGAssociateMouseAndMouseCursorPosition(false)` with
+  the events' `kCGEventUnacceleratedPointerMovementX` and `Y`. A hide that
+  outlives a move is a game's: macOS hides the cursor while text is typed until
+  the mouse moves, and a guest that stands still at that move shows it only once
+  it goes on. Buttons and a mouse wheel's notches go to the guest's mouse too.
+  At the guest's next show of its cursor the pointer is the tablet's again; the
+  release chord, losing the keyboard and closing end the lock as well, and so
+  does a guest that takes nothing off the ring for 5 s while there is motion to
+  take (`PointerLink::unanswered_for`), as long as a desktop waits before it
+  calls a program not responding: a game that hitches or compiles leaves its
+  guest's kernel taking events. The same hide locks the pointer again once the
+  guest answers. A button comes up by the route it went down by. How:
+  `crates/reims-vgpu-window/src/game.rs`. On a device of several displays, a
+  pointer gone past a shared edge ("A drag across displays") drives the guest's
+  mouse from there once the guest hides its cursor.
 - **The hidden cursor's place.** A hide whose cursor the tablet does not move is
   no game's. macOS hides the hardware cursor for as long as the guest's screen
   is recorded and draws the cursor into the recording itself: the framebuffer
