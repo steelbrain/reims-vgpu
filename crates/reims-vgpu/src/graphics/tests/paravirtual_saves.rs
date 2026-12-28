@@ -47,6 +47,7 @@ fn device_with_videos() -> (GraphicsDevice<FakePlatform>, Arc<Host>) {
         profiles: Vec::new(),
         max_width: 4096,
         max_height: 4096,
+        takes_plans: false,
     };
     let host = Host::with_backend(vec![decoder], Arc::new(Idle), StdRuntime::shared());
     let host = host.with_encoders(vec![encoder], Arc::new(Idle), StdRuntime::shared());

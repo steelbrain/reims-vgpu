@@ -693,7 +693,13 @@ pub(super) fn annex_b(
 /// codec of which it encodes a profile, with those profiles and the largest picture any of them
 /// takes.
 pub(super) fn guest_encoders(supports: &[EncoderSupport]) -> Vec<Encoder> {
-    encoders_of((supports.iter()).map(|s| (s.profile, s.max_width, s.max_height)))
+    let support = |s: &EncoderSupport| (s.profile, s.max_width, s.max_height, takes_constant_qp(s));
+    encoders_of(supports.iter().map(support))
+}
+
+/// Whether the driver codes the profile of `support` at a constant QP (`VA_RC_CQP`).
+fn takes_constant_qp(support: &EncoderSupport) -> bool {
+    support.capabilities.rate_control.unwrap_or(0) & VA_RC_CQP != 0
 }
 
 /// A VideoToolbox paravirtual encoder on the VA crate's `VideoEncoder` (module doc), its source
@@ -727,7 +733,7 @@ impl<P: Platform> VaGuestEncoder<P> {
             .map(|s| GuestProfile {
                 profile: s.profile,
                 quality_range: s.capabilities.quality_range,
-                constant_qp: s.capabilities.rate_control.unwrap_or(0) & VA_RC_CQP != 0,
+                constant_qp: takes_constant_qp(s),
             })
             .collect();
         let settings = guest_settings(config, &ranges);
@@ -881,6 +887,10 @@ impl<P: Platform> GuestEncoder<P> for VaGuestEncoder<P> {
 
     fn flush(&mut self) -> Result<Vec<Coded<VideoError>>, VideoError> {
         Ok(guest_coded(self.encoder.flush()))
+    }
+
+    fn set_qp(&mut self, qp: u8) -> Result<(), VideoError> {
+        (self.encoder.set_rate_control(RateControl::at_qp(qp))).map_err(super::video_error)
     }
 
     /// The bitrate, the frame rate and the key-frame interval go to the encoder from the next

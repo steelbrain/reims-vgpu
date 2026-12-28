@@ -17,6 +17,7 @@ mod decoder;
 mod dpb;
 pub mod hvcc;
 pub mod nal;
+pub(crate) mod place;
 pub mod pps;
 pub mod rps;
 pub mod scaling;

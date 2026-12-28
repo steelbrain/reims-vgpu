@@ -241,6 +241,15 @@ pub enum RateControl {
 }
 
 impl RateControl {
+    /// Every picture at `qp`, whatever its type.
+    pub const fn at_qp(qp: u8) -> Self {
+        Self::ConstantQp {
+            intra: qp,
+            predicted: qp,
+            bidirectional: qp,
+        }
+    }
+
     /// The highest rate the stream may reach, for the level and the HRD
     /// buffer; `None` for a constant quantiser.
     pub const fn peak_bits_per_second(self) -> Option<u32> {

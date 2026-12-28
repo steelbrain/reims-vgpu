@@ -317,7 +317,7 @@ impl<P: Platform> GraphicsVideo<P> for VtVideo<P> {
     /// One encoder a codec of which the host's hardware encodes a profile
     /// ([`vt::encoder_offers`]), with those profiles and the largest picture any of them takes.
     fn guest_encoders(&self) -> Vec<paravirt::Encoder> {
-        encoders_of((self.encoders.iter()).map(|o| (o.profile, o.max_width, o.max_height)))
+        encoders_of((self.encoders.iter()).map(|o| (o.profile, o.max_width, o.max_height, false)))
     }
 
     fn guest_encoder(

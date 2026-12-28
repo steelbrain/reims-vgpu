@@ -9,11 +9,14 @@ use std::sync::mpsc;
 
 use super::*;
 use crate::codec::encode::FrameType;
+use crate::codec::encode::nal::{length_prefixed_units, push_length_prefixed};
+use crate::codec::hevc::place::tests as hevc;
 use crate::core::fourcc::FourCc;
 use crate::core::runtime::virtual_time::VirtualRuntime;
 use crate::core::sync::Mutex;
 use crate::paravirt::image_description::tests::hand_written;
 use crate::paravirt::message::{MessageHeader, read_header};
+use crate::paravirt::sample_buffer::entry;
 use crate::paravirt::{Answer, Host, MESSAGE_UNREAD, plist};
 
 /// How long a test waits for what the host is to do: a guard against a hang alone, which a machine
@@ -92,6 +95,9 @@ impl LentSurface for Watching {
 enum Mode {
     /// A sample of `n` bytes for each frame, at once.
     AtOnce(usize),
+    /// An HEVC picture for each frame, at once, predicted from the last, whose slice data ends in
+    /// the encoder's number.
+    Hevc,
     /// Nothing until a flush, which gives a sample for every frame but the last.
     Hold,
 }
@@ -137,6 +143,8 @@ impl Coming {
 #[derive(Default)]
 struct Calls {
     opened: Vec<EncoderConfig>,
+    /// The QPs its encoders were given, one a frame of a planned stream.
+    qps: Vec<u8>,
     frames: Vec<(SourceFrame, u64)>,
     reconfigured: Vec<EncoderConfig>,
 }
@@ -158,35 +166,17 @@ struct FakeBackend {
 }
 
 /// Where a fake encoder holds each encode before it reads its source ([`FakeEncoder::hold`]): it
-/// says on `entered` that it holds one, then waits for a release on `release`.
-#[derive(Clone)]
-struct Gate {
-    entered: Arc<Mutex<mpsc::Sender<()>>>,
-    release: Arc<Mutex<mpsc::Receiver<()>>>,
-}
+/// gives the test what holds it, until that is dropped.
+type Gate = Arc<Mutex<mpsc::Sender<Held>>>;
 
-/// The test's side of a [`Gate`]: an encode's hold heard, and its release.
-struct Held {
-    entered: mpsc::Receiver<()>,
-    release: mpsc::Sender<()>,
-}
-
-/// A gate, and the test's side of it.
-fn gate() -> (Gate, Held) {
-    let (entered, heard) = mpsc::channel();
-    let (released, release) = mpsc::channel();
-    let gate = Gate {
-        entered: Arc::new(Mutex::new(entered)),
-        release: Arc::new(Mutex::new(release)),
-    };
-    let held = Held {
-        entered: heard,
-        release: released,
-    };
-    (gate, held)
-}
+/// The test's hold of an encode.
+type Held = mpsc::Sender<()>;
 
 struct FakeEncoder {
+    /// Which of the backend's encoders it is, from 1.
+    number: u8,
+    /// The pictures since its last key frame.
+    chain: u32,
     calls: Recorded,
     mode: Mode,
     reconfigure: Result<(), OsStatus>,
@@ -209,6 +199,8 @@ impl EncoderBackend for FakeBackend {
     fn open(&self, config: &EncoderConfig) -> Result<Box<dyn BackendEncoder>, OsStatus> {
         self.calls.lock().opened.push(config.clone());
         Ok(Box::new(FakeEncoder {
+            number: self.calls.lock().opened.len() as u8,
+            chain: 0,
             calls: Arc::clone(&self.calls),
             mode: self.mode,
             reconfigure: self.reconfigure,
@@ -226,15 +218,27 @@ impl FakeEncoder {
     /// Holds an encode at the gate, where there is one, before it reads its source.
     fn hold(&self) {
         if let Some(gate) = &self.gate {
-            let _ = gate.entered.lock().send(());
-            let _ = gate.release.lock().recv();
+            let (held, released) = mpsc::channel();
+            let _ = gate.lock().send(held);
+            let _ = released.recv();
         }
     }
 
     fn sample(&mut self, frame: &SourceFrame, bytes: usize) -> Coded<OsStatus> {
         let mut data = SLICE.to_vec();
         data.resize(bytes.max(SLICE.len()), 0x5a);
-        let configuration = (!self.configured).then(|| Arc::from(&RECORD[..]));
+        let mut record = RECORD.to_vec();
+        if self.mode == Mode::Hevc {
+            self.chain = if frame.force_key_frame {
+                0
+            } else {
+                self.chain + 1
+            };
+            data.clear();
+            push_length_prefixed(&mut data, &hevc::slice(self.chain, &[0x80, self.number]));
+            record = hevc::record();
+        }
+        let configuration = (!self.configured).then(|| record.into());
         self.configured = true;
         Ok(EncodedSample {
             id: frame.id,
@@ -291,6 +295,7 @@ impl BackendEncoder for FakeEncoder {
         }
         match self.mode {
             Mode::AtOnce(bytes) => Ok(vec![self.sample(frame, bytes)]),
+            Mode::Hevc => Ok(vec![self.sample(frame, 0)]),
             Mode::Hold => {
                 self.held.push(*frame);
                 Ok(Vec::new())
@@ -318,6 +323,11 @@ impl BackendEncoder for FakeEncoder {
             .collect()
     }
 
+    fn set_qp(&mut self, qp: u8) -> Result<(), OsStatus> {
+        self.calls.lock().qps.push(qp);
+        Ok(())
+    }
+
     fn flush(&mut self) -> Result<Vec<Coded<OsStatus>>, OsStatus> {
         let mut held = std::mem::take(&mut self.held);
         held.pop();
@@ -336,6 +346,7 @@ fn encoders() -> Vec<Encoder> {
         profiles: vec![Profile::H264Main, Profile::H264High],
         max_width: 4096,
         max_height: 2304,
+        takes_plans: false,
     }]
 }
 
@@ -375,9 +386,10 @@ impl Guest {
 
     /// A session of the H.264 encoder [`encoders`] lists, whose encoders answer `mode` and hold
     /// each encode at a gate before it reads its source: the test's side of the gate with it.
-    fn gated(mode: Mode) -> (Self, Held) {
-        let (gate, held) = gate();
-        let guest = Self::built(mode, Ok(()), encoders(), *b"avc1", LISTED, Some(gate));
+    fn gated(mode: Mode) -> (Self, mpsc::Receiver<Held>) {
+        let (gate, held) = mpsc::channel();
+        let gate = Some(Arc::new(Mutex::new(gate)));
+        let guest = Self::built(mode, Ok(()), encoders(), *b"avc1", LISTED, gate);
         (guest, held)
     }
 
@@ -572,7 +584,7 @@ impl Guest {
         let message = Message::parse(&request).unwrap();
         assert_eq!(
             message.s32(names::CODEC).unwrap(),
-            Some(i32::from_be_bytes(*b"avc1"))
+            Some(i32::from_be_bytes(self.codec))
         );
         let size = (
             message.s32(names::WIDTH).unwrap(),
@@ -581,7 +593,7 @@ impl Guest {
         let (Some(width), Some(height)) = size else {
             panic!("an Efds with a size");
         };
-        let description = hand_written(b"avc1", width as u16, height as u16, &RECORD);
+        let description = hand_written(&self.codec, width as u16, height as u16, &RECORD);
         self.answer(&efds, 0, |m| {
             m.image_description(names::CREATED_FORMAT_DESCRIPTION, &description);
         });
@@ -790,6 +802,7 @@ fn a_profile_set_of_another_format_before_the_first_frame_asks_for_source_buffer
         profiles: vec![Profile::HevcMain, Profile::HevcMain10],
         max_width: 4096,
         max_height: 2304,
+        takes_plans: false,
     }];
     let guest = Guest::of(
         Mode::Hold,
@@ -922,6 +935,279 @@ fn a_frame_is_encoded_from_its_surface_and_emitted_with_the_streams_description(
             7
         )]
     );
+}
+
+/// What came out of a frame the guest planned: which of the backend's encoders coded it; its
+/// reference picture set, each picture's distance with whether it predicts from it; and the
+/// numbers of the pictures the DPB holds after it.
+type Placed = (u8, Vec<(i32, bool)>, Vec<i64>);
+
+/// What ends each sample of a [`Sender`]'s: a unit of filler data.
+const TRAILING: [u8; 7] = [0, 0, 0, 3, 0x4c, 1, 0x80];
+
+/// A guest that plans its stream, as High Performance Screen Sharing's sender does.
+struct Sender {
+    guest: Guest,
+    /// The stream's `hvcC` record, once a sample had it.
+    record: Vec<u8>,
+}
+
+impl Sender {
+    /// A sender whose stream has the reference picture sets `sets`.
+    fn new(sets: Vec<Value>) -> Self {
+        Self::built(sets, None)
+    }
+
+    /// [`Sender::new`], its encoders holding each encode at `gate`, where given.
+    fn built(sets: Vec<Value>, gate: Option<Gate>) -> Self {
+        let hevc = vec![Encoder {
+            codec: Codec::Hevc,
+            profiles: vec![Profile::HevcMain10],
+            max_width: 4096,
+            max_height: 2304,
+            takes_plans: true,
+        }];
+        let listed = "com.apple.videotoolbox.videoencoder.ave.hevc";
+        let guest = Guest::built(Mode::Hevc, Ok(()), hevc, *b"hvc1", listed, gate);
+        for (key, value) in [
+            ("EnableUserRefForFacetime", Value::Boolean(true)),
+            ("UserRPSForFaceTime", Value::Array(sets)),
+            ("InsertTrailingBytes", Value::Data(TRAILING.to_vec())),
+        ] {
+            guest.request(b"eset", 3, Vec::new(), |m| {
+                m.property_list(names::PROPERTY_KEY, Some(&Value::string(key)));
+                m.property_list(names::PROPERTY_VALUE, Some(&value));
+            });
+            assert_eq!(status_of(&guest.next_of(b"eset").1), Some(0), "{key}");
+        }
+        guest.started(3840, 540);
+        Self {
+            guest,
+            record: Vec::new(),
+        }
+    }
+
+    /// Sends the frame of order count `order`, whose number is 10 more, with the reference
+    /// picture set `set` and a QP 30 more, to be predicted from one of the numbers `references`.
+    fn send(&self, order: i64, set: Value, references: &[i64]) {
+        let reference = |&number: &i64| {
+            Value::dictionary([("ReferenceFrameNumDriver", Value::Integer(number))])
+        };
+        let plan = Value::dictionary([
+            ("POCLsb", Value::Integer(order)),
+            ("SliceQP", Value::Integer(order + 30)),
+            ("RPSInfo", set),
+            (
+                "ReferenceL0",
+                Value::Array(references.iter().map(reference).collect()),
+            ),
+        ]);
+        self.guest.frame(order + 10, 7, Some(&plan));
+    }
+
+    /// [`Self::send`], and what came out of the frame after its answer ([`Self::out`]).
+    fn coded(&mut self, order: i64, set: Value, references: &[i64]) -> Result<Placed, OsStatus> {
+        self.send(order, set, references);
+        assert_eq!(status_of(&self.guest.next_of(b"efrm").1), Some(0));
+        self.out(order)
+    }
+
+    /// What comes out next, of the frame of order count `order`, or the status it failed with.
+    fn out(&mut self, order: i64) -> Result<Placed, OsStatus> {
+        if self.record.is_empty() {
+            let extensions = self.guest.describe();
+            let atoms = extensions.get("SampleDescriptionExtensionAtoms");
+            let Some(Value::Data(record)) = atoms.and_then(|atoms| atoms.get("hvcC")) else {
+                panic!("no hvcC in {extensions:?}");
+            };
+            self.record.clone_from(record);
+        }
+        let (emitted, sample) = self.guest.emitted();
+        assert_eq!(self.guest.next_release(), [7]);
+        let Some(sample) = sample else {
+            return Err(status_of(&emitted).expect("why it failed"));
+        };
+        let data = sample.data.expect("its data");
+        let units = length_prefixed_units(&data).expect("NAL units");
+        assert_eq!(units[1], &TRAILING[4..]);
+        let header = hevc::read(&self.record, units[0]);
+        assert_eq!(i64::from(header.slice_pic_order_cnt_lsb), order);
+        let within = |of: &SerializedValue, key: &str| match of {
+            SerializedValue::Dictionary(entries) => entry(entries, key).cloned(),
+            _ => None,
+        };
+        let attachments = sample.sample_attachments.expect("attachments");
+        let dpb = within(&attachments[0], "DecodedPictureBuffer").expect("the DPB");
+        let Some(SerializedValue::Array(pictures)) = within(&dpb, "DPBReferenceFrames") else {
+            panic!("no pictures in {dpb:?}");
+        };
+        let number = |picture| match within(picture, "FrameNumber") {
+            Some(SerializedValue::PropertyList(Value::Integer(number))) => number,
+            number => panic!("a picture of number {number:?}"),
+        };
+        Ok((
+            *units[0].last().expect("slice data"),
+            header.short_term_rps.negative().to_vec(),
+            pictures.iter().map(number).collect(),
+        ))
+    }
+}
+
+/// A reference picture set as macOS writes it: each picture's distance from the one before it,
+/// less one, and that it has `after` pictures after the frame.
+fn reference_set(minus1: &[i64], after: i64) -> Value {
+    let distances = minus1.iter().copied().map(Value::Integer);
+    Value::dictionary([
+        ("NumNegativePics", Value::Integer(minus1.len() as i64)),
+        ("NumPositivePics", Value::Integer(after)),
+        ("DeltaPOCS0Minus1", Value::Array(distances.collect())),
+    ])
+}
+
+/// A frame's `RPSInfo` of a set of its own.
+fn own_set(minus1: &[i64], after: i64) -> Value {
+    Value::dictionary([("RPSData", reference_set(minus1, after))])
+}
+
+/// Each of a display's two strips is coded by an encoder of its own from its own last picture,
+/// however far back that is, also where the guest lets it predict from the other strip's too, as
+/// it does of a strip's second picture. The pictures kept are the ones the guest says, in a set
+/// of the frame's own or one of the stream's by its place there.
+#[test]
+fn a_stream_the_guest_plans_is_coded_by_an_encoder_for_each_strip() {
+    let mut sender = Sender::new(vec![reference_set(&[0], 0)]);
+    let named = Value::dictionary([
+        ("ShortTermRefPicSetSPSFlag", Value::Boolean(true)),
+        ("ShortTermRefPicSetIdx", Value::Integer(0)),
+    ]);
+    let own = |minus1: &[i64]| own_set(minus1, 0);
+    // The strips are coded by the encoders 2 and 3, after `esta`'s.
+    for (order, (set, references, encoder, kept, dpb)) in (0..).zip([
+        (own(&[]), &[][..], 2, &[][..], &[10][..]),
+        (named, &[], 3, &[(-1, false)], &[10, 11]),
+        (
+            own(&[0, 0]),
+            &[11, 10],
+            2,
+            &[(-1, false), (-2, true)],
+            &[10, 11, 12],
+        ),
+        (
+            own(&[0, 0, 0]),
+            &[12, 11],
+            3,
+            &[(-1, false), (-2, true), (-3, false)],
+            &[10, 11, 12, 13],
+        ),
+        // The second strip changes alone, twice, and then the first.
+        (
+            own(&[0, 0, 0]),
+            &[13, 11],
+            3,
+            &[(-1, true), (-2, false), (-3, false)],
+            &[11, 12, 13, 14],
+        ),
+        (
+            own(&[0, 1]),
+            &[14],
+            3,
+            &[(-1, true), (-3, false)],
+            &[12, 14, 15],
+        ),
+        (
+            own(&[0, 0, 1]),
+            &[12],
+            2,
+            &[(-1, false), (-2, false), (-4, true)],
+            &[12, 14, 15, 16],
+        ),
+    ]) {
+        let placed = (encoder, kept.to_vec(), dpb.to_vec());
+        assert_eq!(sender.coded(order, set, references), Ok(placed), "{order}");
+    }
+    let calls = sender.guest.calls.lock();
+    assert_eq!(calls.opened.len(), 3);
+    assert_eq!(calls.qps, [30, 31, 32, 33, 34, 35, 36]);
+}
+
+/// A strip that fails comes out so and is in no DPB. The other goes on from its own last picture,
+/// and the failed one's encoder starts it again. A frame whose set has pictures after it, which
+/// the host's encoders cannot keep, is refused.
+#[test]
+fn a_strip_that_fails_starts_again_and_the_other_goes_on() {
+    let mut sender = Sender::new(Vec::new());
+    let failure = status::VIDEO_ENCODER_MALFUNCTION;
+    (sender.guest.script.lock()).extend([Step::Sample, Step::Sample, Step::Failed(failure)]);
+    for (order, (references, placed)) in (0..).zip([
+        (&[][..], Ok((2, vec![], vec![10]))),
+        (&[], Ok((3, vec![(-1, false)], vec![10, 11]))),
+        (&[11, 10], Err(failure)),
+        (
+            &[11],
+            Ok((
+                3,
+                vec![(-1, false), (-2, true), (-3, false)],
+                vec![10, 11, 13],
+            )),
+        ),
+        (
+            &[10],
+            Ok((
+                2,
+                vec![(-1, false), (-2, false), (-3, false), (-4, false)],
+                vec![10, 11, 13, 14],
+            )),
+        ),
+    ]) {
+        let set = own_set(&vec![0; order as usize], 0);
+        assert_eq!(sender.coded(order, set, references), placed, "{order}");
+    }
+    sender.send(5, own_set(&[0], 1), &[14]);
+    let refused = status_of(&sender.guest.next_of(b"efrm").1);
+    assert_eq!(refused, Some(status::PARAMETER));
+}
+
+/// Two strips are coded at once and come out in the order they came, whichever is done first. A
+/// frame waits where each encoder has one, and for one that it may be predicted from. An invalidate
+/// waits for the frame that is coded before its surface goes.
+#[test]
+fn strips_are_coded_at_once_and_come_out_in_turn() {
+    let (gate, held) = mpsc::channel();
+    let mut sender = Sender::built(Vec::new(), Some(Arc::new(Mutex::new(gate))));
+    let at_its_encoder = || held.recv_timeout(NO_HANG).expect("a frame at its encoder");
+    let send = |sender: &Sender, order: i64, references: &[i64]| {
+        sender.send(order, own_set(&vec![0; order as usize], 0), references);
+        assert_eq!(status_of(&sender.guest.next_of(b"efrm").1), Some(0));
+    };
+    send(&sender, 0, &[]);
+    let first = at_its_encoder();
+    send(&sender, 1, &[]);
+    let second = at_its_encoder();
+    drop(second);
+    assert!(sender.guest.quiet(), "the second before the first");
+    // Of a picture that is gone, as after a loss.
+    send(&sender, 2, &[9]);
+    drop(first);
+    assert_eq!(sender.out(0), Ok((2, vec![], vec![10])));
+    let third = at_its_encoder();
+    assert_eq!(sender.out(1), Ok((3, vec![(-1, false)], vec![10, 11])));
+
+    send(&sender, 3, &[12]);
+    assert!(sender.guest.quiet());
+    assert!(held.try_recv().is_err(), "the fourth beside the third");
+    drop(third);
+    let kept = vec![(-1, false), (-2, false)];
+    assert_eq!(sender.out(2), Ok((2, kept, vec![10, 11, 12])));
+    let fourth = at_its_encoder();
+
+    sender.guest.request(b"einv", 9, Vec::new(), |_| {});
+    assert!(
+        sender.guest.quiet(),
+        "the fourth's surface before its encoder"
+    );
+    drop(fourth);
+    assert_eq!(sender.guest.next_release(), [7]);
+    assert_eq!(status_of(&sender.guest.next_of(b"einv").1), Some(0));
 }
 
 /// The pixel aspect ratio the guest set is the encoder's and the samples' description's; the
@@ -1234,9 +1520,7 @@ fn a_reset_waits_for_the_read_in_hand_and_no_session_reads_past_it() {
     let (guest, held) = Guest::gated(Mode::AtOnce(0));
     guest.started(64, 48);
     guest.frame(0, 30, None);
-    held.entered
-        .recv_timeout(NO_HANG)
-        .expect("the first frame's encode holds");
+    let first = (held.recv_timeout(NO_HANG)).expect("the first frame's encode holds");
     guest.frame(1, 31, None);
 
     guest.host.end_sessions();
@@ -1247,10 +1531,8 @@ fn a_reset_waits_for_the_read_in_hand_and_no_session_reads_past_it() {
         "an encode in hand may still read"
     );
     assert!(guest.read().is_empty());
-    // Two releases: a second encode, were it to come, would not hold the session's thread.
-    for _ in 0..2 {
-        held.release.send(()).unwrap();
-    }
+    // The gate goes too: a second encode, were it to come, would not hold the session's thread.
+    drop((held, first));
     assert!(guest.host.sessions_end_within(NO_HANG));
     assert_eq!(
         guest.read(),

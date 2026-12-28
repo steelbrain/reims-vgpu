@@ -622,6 +622,10 @@ impl<P: Platform> BackendEncoder for VtEncoder<P> {
         }
     }
 
+    fn set_qp(&mut self, qp: u8) -> Result<(), OsStatus> {
+        (self.encoder.set_qp(qp)).map_err(|error| encode_failed(&error))
+    }
+
     fn reconfigure(&mut self, config: &EncoderConfig) -> Result<(), OsStatus> {
         self.encoder
             .reconfigure(config)

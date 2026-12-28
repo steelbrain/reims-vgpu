@@ -24,12 +24,15 @@ use super::decode::GuestSource;
 #[cfg(any(target_os = "linux", windows))]
 use super::video_host::OutputPlane;
 
-/// The encoders of `supports`, each a profile and the largest picture its encoder takes: one
-/// for each codec of which a profile is there, with those profiles and the largest picture any
-/// of them takes.
-pub(super) fn encoders_of(supports: impl IntoIterator<Item = (Profile, u32, u32)>) -> Vec<Encoder> {
+/// The encoders of `supports`, each a profile, the largest picture its encoder takes and whether
+/// each picture of it can have a QP of its own (`GuestEncoder::set_qp`): one for each codec of
+/// which a profile is there, with those profiles and the largest picture any of them takes. HEVC's
+/// takes the guest's plans where all of its profiles' pictures can.
+pub(super) fn encoders_of(
+    supports: impl IntoIterator<Item = (Profile, u32, u32, bool)>,
+) -> Vec<Encoder> {
     let mut encoders: Vec<Encoder> = Vec::new();
-    for (profile, max_width, max_height) in supports {
+    for (profile, max_width, max_height, own_qp) in supports {
         let codec = match profile.codec() {
             EncodeCodec::H264 => Codec::H264,
             EncodeCodec::Hevc => Codec::Hevc,
@@ -39,12 +42,14 @@ pub(super) fn encoders_of(supports: impl IntoIterator<Item = (Profile, u32, u32)
                 encoder.profiles.push(profile);
                 encoder.max_width = encoder.max_width.max(max_width);
                 encoder.max_height = encoder.max_height.max(max_height);
+                encoder.takes_plans &= own_qp;
             }
             None => encoders.push(Encoder {
                 codec,
                 profiles: vec![profile],
                 max_width,
                 max_height,
+                takes_plans: own_qp && codec == Codec::Hevc,
             }),
         }
     }

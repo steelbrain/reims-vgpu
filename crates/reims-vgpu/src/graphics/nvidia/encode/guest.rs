@@ -56,7 +56,7 @@ const DEFAULT_QUALITY: u32 = 50;
 /// each codec of which it encodes a profile, with those profiles and the largest picture any of
 /// them takes.
 pub(in super::super) fn guest_encoders(supports: &[EncodeProfileSupport]) -> Vec<Encoder> {
-    encoders_of((supports.iter()).map(|s| (s.profile, s.max_width, s.max_height)))
+    encoders_of((supports.iter()).map(|s| (s.profile, s.max_width, s.max_height, false)))
 }
 
 /// The NVIDIA crate's settings of `config` (module doc).

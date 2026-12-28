@@ -1024,6 +1024,7 @@ mod tests {
             profiles: vec![crate::codec::encode::Profile::H264High],
             max_width: 1920,
             max_height: 1080,
+            takes_plans: false,
         };
         let host = Host::with_backend(decoders(), arm(), StdRuntime::shared()).with_encoders(
             vec![encoder],
