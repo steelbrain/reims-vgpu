@@ -251,6 +251,11 @@ bool ringEmpty(TestRing &ring);
 void drainRing(TestRing &ring);
 void syncAsCommitted(std::initializer_list<id> textures);
 
+// Metal's encoder SPI, including the last encoder a buffer made after endEncoding.
+@protocol RgfxEncoderBufferView
+- (nullable id<MTLCommandBuffer>)commandBuffer;
+@end
+
 // A device that answers as the M3 Max does where the texture rules ask: an Apple GPU (every Apple
 // family) that makes 1, 2 and 4 samples a texel (oracle_texdesc device ms.s8: "sampleCount (8) is
 // not supported by device").
@@ -14320,6 +14325,58 @@ struct QueueFixture {
 		return h.seqno;
 	}
 };
+
+// An encoder holds its command buffer until its own end, even
+// when the application has already let go of the buffer. Ended siblings answer nil.
+void test_encoder_owners()
+{
+	QueueFixture f;
+	auto owner = [](id encoder) { return [(id<RgfxEncoderBufferView>)encoder commandBuffer]; };
+	for (bool retained : {false, true}) {
+		__weak id<MTLCommandBuffer> watched = nil;
+		id<MTLRenderCommandEncoder> held = nil;
+		@autoreleasepool {
+			id<MTLCommandBuffer> cb = retained ? [f.queue commandBuffer] :
+			                                     [f.queue commandBufferWithUnretainedReferences];
+			watched = cb;
+			MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+			pass.colorAttachments[0].texture = handle(42);
+			for (int i = 0; i < 3; ++i) {
+				id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:pass];
+				CHECK(e != nil && owner(e) == cb);
+				CHECK(held == nil || owner(held) == nil);
+				[e endEncoding];
+				CHECK(owner(e) == nil);
+				held = e;
+			}
+			id<MTLParallelRenderCommandEncoder> p = [cb parallelRenderCommandEncoderWithDescriptor:pass];
+			id<MTLRenderCommandEncoder> first = [p renderCommandEncoder];
+			id<MTLRenderCommandEncoder> second = [p renderCommandEncoder];
+			CHECK(owner(first) == cb && owner(second) == cb && owner(p) == cb);
+			[first endEncoding];
+			CHECK(owner(first) == nil && owner(second) == cb && owner(p) == cb);
+			[second endEncoding];
+			[p endEncoding];
+			CHECK(owner(second) == nil && owner(p) == nil);
+			id<MTLComputeCommandEncoder> compute = [cb computeCommandEncoder];
+			CHECK(owner(compute) == cb);
+			[compute endEncoding];
+			CHECK(owner(compute) == nil);
+			id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+			CHECK(owner(blit) == cb);
+			[blit endEncoding];
+			CHECK(owner(blit) == nil);
+			held = [cb renderCommandEncoderWithDescriptor:pass];
+		}
+		@autoreleasepool {
+			id<MTLCommandBuffer> live = watched;
+			CHECK(live != nil && owner(held) == live);
+			[held endEncoding];
+			CHECK(owner(held) == nil);
+		}
+		CHECK(watched == nil);
+	}
+}
 
 // A command buffer's event ops go in its stream between its encoders, in order, each naming
 // its event and value, an event and a shared event alike; one naming an event no device of
@@ -29312,6 +29369,17 @@ int main(int argc, char **argv)
 		return rgfxQueueDiesCase(argv[2]);
 	if (argc == 3 && std::strcmp(argv[1], "--queue-lock") == 0)
 		return rgfxQueueLockCase(argv[2]);
+	// Exercise encoder lifetime and render attachments without shader fixtures.
+	if (argc == 2 && std::strcmp(argv[1], "--encoder-holds") == 0) {
+		@autoreleasepool {
+			test_encoder_owners();
+			test_render_pass_record_and_its_reads();
+			test_parallel_sub_encoders_start_from_defaults();
+			test_parallel_sub_encoders_on_threads();
+		}
+		std::printf("shell_tests --encoder-holds: OK (%d checks)\n", g_checks.load());
+		return 0;
+	}
 	// The app-lock tests alone (tests/queue_tests.mm), which `make test` runs among the rest.
 	if (argc == 2 && std::strcmp(argv[1], "--app-locks") == 0) {
 		rgfxQueueLockTests(argv[0]);
@@ -29469,6 +29537,7 @@ int main(int argc, char **argv)
 		test_reply_reader_event([MTLSharedEventListener class]);
 		if (Class listener = NSClassFromString(@"IOSurfaceSharedEventListener"))
 			test_reply_reader_event(listener);
+		test_encoder_owners();
 		test_command_buffer_event_ops();
 		test_message_reserve();
 		test_parallel_sub_encoders_start_from_defaults();
