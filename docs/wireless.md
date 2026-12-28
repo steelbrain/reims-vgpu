@@ -155,23 +155,41 @@ can do it. There's nothing more to turn on. `reims-ctl show mac` says in its Air
 the VM has it, and if not, why.
 
 **On Linux, an Intel AX200 with `iwlmvm` can share one connection on channel 6
-(2.4 GHz) or 149 (5 GHz), at 20 MHz.** Leave the computer connected. The VM's direct
-link stays on the same channel. When the other device divides its time between
-channels, transfers can slow down.
+(2.4 GHz) at 20 MHz or channel 149 (5 GHz) at 20 or 80 MHz.** Leave the computer
+connected. For an 80 MHz network, 149 must be the primary channel. The computer
+keeps the full width and the VM's direct link uses the 20 MHz primary. The card
+must allow transmission on channels 149, 153, 157 and 161. Check the connected
+interface in `iw dev` on the host. Look for `channel 149 (5745 MHz)` and, at
+80 MHz, `center1: 5775 MHz`. Starting a VM never moves the host to a faster channel.
 
-A MacBook sent a 32 MB file by AirDrop to a macOS 26.7.2 VM on each channel.
-Both checksums matched. These are the upload times, excluding discovery and pairing.
+A MacBook sent 32 MB files by AirDrop to a macOS 26.7.2 VM. The host's connection
+and the AirDrop link shared the real card. The guest saw a simulated Wi-Fi network.
+These are the upload times of files with matching checksums, excluding discovery
+and pairing. The time the other device spends on the same channel can vary.
 
-| Host connection | Upload | Rate |
-|---|---:|---:|
-| Channel 6 at 20 MHz | 226 s | 1.13 Mbit/s |
-| Channel 149 at 20 MHz | 12.4 s | 20.7 Mbit/s |
+| Host connection | Files | Upload time | Rate |
+|---|---:|---:|---:|
+| Channel 6 at 20 MHz | 1 | 226 s | 1.13 Mbit/s |
+| Channel 149 at 20 MHz | 5 | 11.6–16.1 s | 15.9–22.1 Mbit/s |
+| Channel 149 at 80 MHz | 3 | 12.2–15.3 s | 16.7–21.0 Mbit/s |
 
-On channel 6, another VM ran on the host for part of the test. On 149, the host
-downloaded at 113 Mbit/s before the test, 51 Mbit/s during the upload and 69 Mbit/s
-in the next 15 seconds after the VM stopped. The host was busier at the end.
-It received all 5,590 ping replies. From the offer through the checksum, the
-transfer on 149 took 29 seconds. We haven't tested AirDrop from the VM to a MacBook.
+On channel 6, another VM ran on the host for part of the test. On 149 at 20 MHz
+the median upload took 12.4 seconds. From the offer through the checksum, the
+five files took 18 to 32 seconds each. The host received all 18,747 ping replies
+over three sessions. A download on the host can slow down while you use AirDrop.
+In one session it went from 113 Mbit/s before the VM started to 51 Mbit/s during
+the upload. In another it went from 91 to 98 Mbit/s.
+
+On the 80 MHz network the three uploads used 20 MHz frames. The median upload
+took 14.3 seconds. From the offer through the checksum, each file took 21 to
+26 seconds. The host received all 5,923 ping replies. Its longest gap was 727 ms
+during guest setup, before the direct link opened. Short downloads on the host
+ran at 355 Mbit/s before the VM started, 303 Mbit/s during the first upload
+and 366 Mbit/s just after the VM stopped. Each figure is the median of three
+4 MiB downloads. With the VM idle, longer downloads measured 375 Mbit/s before
+opening AirDrop and 372 Mbit/s with AirDrop open.
+
+We haven't tested AirDrop from the VM to a MacBook.
 
 In a separate test on channel 6, a program sent 32 MB over TCP on the direct link in 218 seconds
 from the VM to the MacBook and 211 seconds the other way. Both copies matched the
@@ -180,10 +198,11 @@ originals.
 If you already installed the sharing services, run
 `reims-ctl bluetooth-sharing install` again to update them.
 
-If the network changes channel or width, the VM gives up the direct link. A transfer
-can break off. The computer keeps its connection. Sharing on other channels, at
-other widths and beside a hotspot stays off. On an Intel card using `iwlmld`, trying the
-link beside a connection took the computer off Wi-Fi for several seconds.
+If the network changes channel or switches to an unsupported width, the VM gives
+up the direct link. A transfer can break off. The computer keeps its connection.
+Sharing on other channels, at other widths and beside a hotspot stays off.
+On an Intel card using `iwlmld`, trying the link beside a connection took the
+computer off Wi-Fi for several seconds.
 
 **With a MediaTek card AirDrop is off for now, whether your computer uses the card or not.** That's
 any card whose driver's name begins with `mt76` or `mt79`, such as `mt7921e` or `mt7925e`, USB

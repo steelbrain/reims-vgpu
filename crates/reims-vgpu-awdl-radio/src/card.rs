@@ -7,7 +7,7 @@ use reims_vgpu_awdl::follow::MET;
 use reims_vgpu_awdl::service::{Channels, Plan};
 
 use crate::attributes::{number, read};
-use crate::shown::{Band, Use};
+use crate::shown::{Band, Use, Width};
 
 /// Attributes of a card's description and of an interface's.
 pub mod attribute {
@@ -59,6 +59,8 @@ pub struct Card {
     pub bands: Vec<Band>,
     /// The frequencies it may start a group owner on, in MHz.
     free: Vec<u32>,
+    /// Those it cannot use in any part of an 80 MHz channel.
+    no_eighty: Vec<u32>,
     /// What it hears of 802.11n and 802.11ac, in the 2.4 GHz band and in the 5 GHz one.
     hears: [Hears; 2],
 }
@@ -153,42 +155,58 @@ fn beside(combination: &[u8]) -> u32 {
     if both && most >= 2 { channels } else { 0 }
 }
 
-/// The frequencies in the driver's bands on which it may begin to send.
-fn free(bands: &[u8]) -> impl Iterator<Item = u32> {
+/// The frequencies in the driver's bands on which it may begin to send, and whether
+/// the driver rules out an 80 MHz channel that includes the frequency.
+fn free(bands: &[u8]) -> impl Iterator<Item = (u32, bool)> {
     read(bands)
         .flat_map(|(_, band)| read(band))
         .filter(|(kind, _)| *kind == 1)
         .flat_map(|(_, frequencies)| read(frequencies))
         .filter_map(|(_, frequency)| {
             let mut mhz = None;
+            let mut no_eighty = false;
             for (kind, value) in read(frequency) {
                 match kind {
                     1 => mhz = number(value),
-                    // Off, only for listening, and shared with radars.
-                    2 | 3 | 5 => return None,
+                    // Off, only for listening, shared with radars, or no 20 MHz operation.
+                    2 | 3 | 5 | 16 => return None,
+                    11 => no_eighty = true,
                     _ => {}
                 }
             }
-            mhz
+            Some((mhz?, no_eighty))
         })
 }
 
 /// The channel that attributes of an interface or of one of its links describe: the frequency it is
 /// known by, and those of the 20 MHz channels it is made of, that one among them.
-fn channel(of: &[u8]) -> Option<(u32, Vec<u32>)> {
-    let (mut mhz, mut width, mut centers) = (None, 0, Vec::new());
+fn channel(of: &[u8]) -> Option<(u32, Vec<u32>, Width)> {
+    let (mut mhz, mut width, mut centers) = (None, None, Vec::new());
+    let mut single = true;
     for (kind, value) in read(of) {
         match kind {
-            attribute::WIPHY_FREQ => mhz = number(value),
-            attribute::CHANNEL_WIDTH => width = number(value).unwrap_or(0),
+            attribute::WIPHY_FREQ => {
+                single &= mhz.is_none();
+                mhz = number(value);
+                single &= mhz.is_some();
+            }
+            attribute::CHANNEL_WIDTH => {
+                single &= width.is_none();
+                width = number(value);
+                single &= width.is_some();
+            }
             // The second is that of a channel in two halves of 80 MHz.
-            attribute::CENTER_FREQ1 | attribute::CENTER_FREQ2 => centers.extend(number(value)),
+            attribute::CENTER_FREQ1 | attribute::CENTER_FREQ2 => {
+                let center = number(value);
+                single &= kind == attribute::CENTER_FREQ1 && centers.is_empty() && center.is_some();
+                centers.extend(center);
+            }
             _ => {}
         }
     }
     let mhz = mhz?;
     // Half of the width, or of one of the two halves (NL80211_CHAN_WIDTH_*).
-    let half = match width {
+    let half = match width.unwrap_or(0) {
         2 => 20,
         3 | 4 => 40,
         5 => 80,
@@ -199,11 +217,17 @@ fn channel(of: &[u8]) -> Option<(u32, Vec<u32>)> {
         let (from, to) = (center.saturating_sub(half), center.saturating_add(half));
         (from.saturating_add(10)..to).step_by(20)
     };
+    let reported = match (single, width, &centers[..]) {
+        (true, Some(0 | 1), []) => Width::Twenty,
+        (true, Some(0 | 1), [center]) if *center == mhz => Width::Twenty,
+        (true, Some(3), [center]) => Width::Eighty(*center),
+        _ => Width::Other,
+    };
     let mut parts: Vec<u32> = centers.into_iter().flat_map(part).collect();
     if !parts.contains(&mhz) {
         parts.push(mhz);
     }
-    Some((mhz, parts))
+    Some((mhz, parts, reported))
 }
 
 impl Card {
@@ -245,7 +269,12 @@ impl Card {
                     card.antennas = number(value).unwrap_or(0);
                 }
                 attribute::WIPHY_BANDS => {
-                    card.free.extend(free(value));
+                    for (mhz, no_eighty) in free(value) {
+                        card.free.push(mhz);
+                        if no_eighty {
+                            card.no_eighty.push(mhz);
+                        }
+                    }
                     for (band, value) in read(value) {
                         // Those of `enum nl80211_band`. A card comes in several messages.
                         let its = match band {
@@ -315,8 +344,8 @@ pub struct Interface {
     pub on: Vec<u32>,
     /// The 20 MHz channels those are made of, each with the one it is a part of before it.
     pub parts: Vec<(u32, u32)>,
-    /// Whether the kernel explicitly reports a single 20 MHz channel.
-    pub twenty: bool,
+    /// The width the kernel reports for a single channel.
+    pub width: Width,
     /// The network it is on, or that it makes.
     pub network: Name,
 }
@@ -332,21 +361,20 @@ impl Interface {
             device: 0,
             on: Vec::new(),
             parts: Vec::new(),
-            twenty: false,
+            width: Width::Other,
             network: Name::default(),
         };
         // A connection over several links has a channel for each.
         let links = read(message).filter(|(kind, _)| *kind == attribute::MLO_LINKS);
         let links = links.flat_map(|(_, links)| read(links).map(|(_, link)| link));
-        for (mhz, parts) in links.chain([message]).filter_map(channel) {
+        for (mhz, parts, width) in links.chain([message]).filter_map(channel) {
+            i.width = width;
             i.on.push(mhz);
             i.parts.extend(parts.into_iter().map(|part| (mhz, part)));
         }
         for (kind, value) in read(message) {
             match kind {
-                attribute::CHANNEL_WIDTH => {
-                    i.twenty = matches!(number(value), Some(0 | 1)) && i.on.len() == 1;
-                }
+                attribute::MLO_LINKS => i.width = Width::Other,
                 attribute::WIPHY => i.card = number(value)?,
                 attribute::IFINDEX => i.index = number(value),
                 attribute::IFNAME => {
@@ -401,11 +429,11 @@ pub fn uses(card: &Card, interfaces: &[Interface]) -> Vec<Use> {
     let its = (interfaces.iter()).filter(|i| i.card == card.number && i.kind != LISTENER);
     let of = |i: &Interface| {
         let connection = i.kind == STATION;
-        let twenty = i.twenty;
+        let width = i.width;
         let on = i.on.iter().map(move |&mhz| Use {
             connection,
             mhz,
-            twenty,
+            width,
         });
         on.collect::<Vec<_>>()
     };
@@ -418,9 +446,15 @@ pub fn uses(card: &Card, interfaces: &[Interface]) -> Vec<Use> {
 /// the channel the card is on, and that is as wide as the widest of the interfaces there has it: a
 /// connection of 80 MHz takes three neighbours in.
 pub fn carries(card: &Card, interfaces: &[Interface], mhz: u32) -> bool {
-    let there = (interfaces.iter()).filter(|i| i.card == card.number && i.kind != LISTENER);
-    let mut parts = there.flat_map(|i| &i.parts).filter(|(of, _)| *of == mhz);
-    card.free.contains(&mhz) && parts.all(|(_, part)| card.free.contains(part))
+    let mut there = (interfaces.iter()).filter(|i| i.card == card.number && i.kind != LISTENER);
+    card.free.contains(&mhz)
+        && there.all(|i| {
+            let wide = matches!(i.width, Width::Eighty(_));
+            let mut parts = i.parts.iter().filter(|(of, _)| *of == mhz);
+            parts.all(|(_, part)| {
+                card.free.contains(part) && !(wide && card.no_eighty.contains(part))
+            })
+        })
 }
 
 /// The channel on which `card` may begin to send, and still sends nothing of the link's, as one of
@@ -730,7 +764,7 @@ mod tests {
             device: 0,
             on: on.to_vec(),
             parts: Vec::new(),
-            twenty: false,
+            width: Width::Other,
             network: Name::default(),
         };
         let own = card.number;
@@ -747,7 +781,7 @@ mod tests {
             [Use {
                 connection,
                 mhz,
-                twenty: false
+                width: Width::Other
             }]
         );
         // No connection, another card's, and a program that listens.
@@ -790,7 +824,7 @@ mod tests {
             device: 0,
             on: on.into(),
             parts: on.iter().map(|mhz| (*mhz, *mhz)).collect(),
-            twenty: false,
+            width: Width::Other,
             network: Name::default(),
         }
     }
@@ -808,15 +842,84 @@ mod tests {
     }
 
     #[test]
-    fn only_an_explicit_twenty_mhz_channel_counts_for_sharing() {
+    fn the_ax200_can_share_a_single_eighty_mhz_channel_with_149_as_its_primary() {
+        use crate::shown::{AX200, beside};
+
+        let card = card(&[STATION], &[], &[]);
+        let shares = |on: Interface, mhz| beside(AX200, &uses(&card, &[on]), mhz);
+        let on = wide(3, 5745, &[5775]);
+        assert!(shares(on.clone(), 5745), "149 at 80 MHz");
+        assert!(!shares(on.clone(), 2437));
+        assert!(!beside(AX200, &uses(&card, &[on.clone(), on]), 5745));
+        for (primary, middle) in [(2437, 2467), (5765, 5775), (5745, 5715), (6695, 6725)] {
+            assert!(!shares(wide(3, primary, &[middle]), primary));
+        }
+        for width in [2, 4, 5, 13, 99] {
+            assert!(!shares(wide(width, 5745, &[5775]), 5745));
+        }
+        assert!(!shares(wide(3, 5745, &[]), 5745));
+        assert!(!shares(wide(3, 5745, &[5775, 5210]), 5745));
+        let absent = Attributes::default()
+            .number(1, 3)
+            .number(5, STATION)
+            .number(38, 5745)
+            .number(160, 5775);
+        assert!(!shares(Interface::read(absent.bytes()).unwrap(), 5745));
+        let single = || {
+            Attributes::default()
+                .number(1, 3)
+                .number(5, STATION)
+                .number(38, 5745)
+                .number(159, 3)
+                .number(160, 5775)
+        };
+        assert!(shares(Interface::read(single().bytes()).unwrap(), 5745));
+        for extra in [
+            single().number(attribute::WIPHY_FREQ, 5745),
+            single().number(attribute::CHANNEL_WIDTH, 3),
+            single().number(attribute::CENTER_FREQ1, 5775),
+            single().number(attribute::CENTER_FREQ2, 5775),
+            single().nest(
+                attribute::MLO_LINKS,
+                &Attributes::default().nest(1, &single()),
+            ),
+        ] {
+            assert!(!shares(Interface::read(extra.bytes()).unwrap(), 5745));
+        }
+    }
+
+    #[test]
+    fn sharing_an_eighty_mhz_connection_needs_permission_on_all_four_channels() {
+        let home = [wide(3, 5745, &[5775])];
+        let parts = [5745, 5765, 5785, 5805];
+        let permits = |except, flag| {
+            let flags = [flag];
+            let all = parts.map(|mhz| frequency(mhz, if mhz == except { &flags } else { &[] }));
+            carries(&card(&[STATION], &[], &all), &home, 5745)
+        };
+        assert!(permits(0, 3));
+        for mhz in parts {
+            for flag in [2, 3, 5, 11, 16] {
+                assert!(!permits(mhz, flag), "{mhz} MHz, flag {flag}");
+            }
+        }
+        let narrow = card(&[STATION], &[], &[frequency(5745, &[11])]);
+        assert!(carries(&narrow, &[wide(1, 5745, &[5745])], 5745));
+    }
+
+    #[test]
+    fn only_an_explicit_twenty_mhz_channel_counts_as_twenty() {
         for width in [0, 1] {
-            assert!(wide(width, 2437, &[2437]).twenty);
+            assert_eq!(wide(width, 2437, &[2437]).width, Width::Twenty);
         }
         for width in [2, 3, 5, 13, 99] {
-            assert!(!wide(width, 2437, &[]).twenty);
+            assert_eq!(wide(width, 2437, &[]).width, Width::Other);
         }
         let message = Attributes::default().number(1, 3).number(38, 2437);
-        assert!(!Interface::read(message.bytes()).unwrap().twenty);
+        assert_eq!(
+            Interface::read(message.bytes()).unwrap().width,
+            Width::Other
+        );
     }
 
     #[test]

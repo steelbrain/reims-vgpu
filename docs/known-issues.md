@@ -620,7 +620,9 @@ VM](wireless.md)):
   but couldn't send it any ([AirDrop](wireless.md#airdrop)). `reims-ctl show` says whether a VM has
   it. The guest has to be discoverable by Everyone, unless it has an Apple Account.
 - Sharing a card with the computer's own Wi-Fi connection is limited to the Intel AX200
-  (`iwlmvm`) on channel 6 or 149 at 20 MHz. AirDrop stays off beside other connections and hotspots.
+  (`iwlmvm`) on channel 6 at 20 MHz or channel 149 at 20 or 80 MHz. At 80 MHz the primary
+  must be 149 and the driver must allow starting transmissions on all four channels.
+  AirDrop stays off beside other connections and hotspots.
   Run `reims-ctl bluetooth-sharing install` to renew the services after updating.
   See [AirDrop](wireless.md#airdrop) for the limits and the setup with Ethernet.
 - With a MediaTek Wi-Fi card, AirDrop and AirPlay in a VM are off for now, whether your computer

@@ -1704,7 +1704,7 @@ mod tests {
             device: 0,
             on: vec![5220],
             parts: parts.iter().map(|part| (5220, *part)).collect(),
-            twenty: false,
+            width: crate::shown::Width::Other,
             network: crate::card::Name::default(),
         };
         let links = [1, 2].map(|index| one(index, LISTENER, &[5220]));

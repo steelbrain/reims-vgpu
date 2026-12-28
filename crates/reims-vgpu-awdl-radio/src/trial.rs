@@ -810,7 +810,7 @@ mod tests {
             device: 0,
             on: on.to_vec(),
             parts: Vec::new(),
-            twenty: false,
+            width: crate::shown::Width::Other,
             network: crate::card::Name::default(),
         }
     }

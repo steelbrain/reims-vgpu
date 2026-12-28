@@ -208,7 +208,7 @@ fn told(said: &[Said]) -> (String, bool) {
         (says, true)
     } else if one(&|s| s.stands.driver == shown::AX200 && s.has_a_place()).is_some() {
         let says = "This computer's Intel AX200 can carry AirDrop for a VM while idle or connected \
-                    on channel 6 or 149 at 20 MHz.";
+                    on channel 6 at 20 MHz or channel 149 at 20 or 80 MHz.";
         (says.into(), true)
     } else if one(&Said::has_a_place).is_some() {
         let says = "This computer's Wi-Fi card can carry AirDrop for a VM as long as the computer \
@@ -226,7 +226,8 @@ fn told(said: &[Said]) -> (String, bool) {
         (says, false)
     } else if one(&|s| s.stands.driver == shown::AX200 && s.place.is_ok()).is_some() {
         let says = "AirDrop for VMs is off. The Intel AX200 can share a single connection on \
-                    channel 6 or 149 at 20 MHz. A hotspot needs the card to itself.";
+                    channel 6 at 20 MHz or channel 149 at 20 or 80 MHz. A hotspot needs the \
+                    card to itself.";
         (says.into(), false)
     } else if let Some(card) = one(&|s| s.place.is_ok()) {
         let says = format!(
@@ -294,7 +295,7 @@ mod tests {
     /// uses for one on 6 GHz.
     fn card(channels: u32, place: Result<(u8, u32), No>, shown: bool, used: bool) -> Said {
         let six = Use {
-            twenty: true,
+            width: shown::Width::Twenty,
             connection: true,
             mhz: 6295,
         };
@@ -316,16 +317,20 @@ mod tests {
         its.uses.push(Use {
             connection: true,
             mhz: 2437,
-            twenty: true,
+            width: shown::Width::Twenty,
         });
         for (channel, mhz) in [(6, 2437), (149, 5745)] {
             its.place = Ok((channel, mhz));
             its.uses[0].mhz = mhz;
-            for twenty in [true, false] {
-                its.uses[0].twenty = twenty;
+            use shown::Width::{Eighty, Other, Twenty};
+            for width in [Twenty, Eighty(5775), Other] {
+                its.uses[0].width = width;
                 let (says, can) = told(std::slice::from_ref(&its));
-                assert_eq!(can, twenty);
-                assert!(says.contains("channel 6 or 149 at 20 MHz"));
+                assert_eq!(
+                    can,
+                    width == Twenty || channel == 149 && width == Eighty(5775)
+                );
+                assert!(says.contains("channel 6 at 20 MHz or channel 149 at 20 or 80 MHz"));
             }
         }
     }
@@ -368,7 +373,7 @@ mod tests {
             let mut shown = card(2, PLACE, false, false);
             shown.stands.driver = "mac80211_hwsim".into();
             shown.uses = vec![Use {
-                twenty: true,
+                width: shown::Width::Twenty,
                 connection,
                 mhz: 2437,
             }];
@@ -411,7 +416,7 @@ mod tests {
                 .map(|&mhz| Use {
                     connection,
                     mhz,
-                    twenty: true,
+                    width: shown::Width::Twenty,
                 })
                 .collect();
             told(&[its])

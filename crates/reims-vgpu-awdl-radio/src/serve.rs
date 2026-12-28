@@ -3056,7 +3056,7 @@ mod tests {
             device: 0,
             on: on.to_vec(),
             parts: Vec::new(),
-            twenty: false,
+            width: shown::Width::Other,
             network: card::Name(b"home".into()),
         };
         let all: [(u32, u32, &[u32]); 3] = [
@@ -3482,7 +3482,7 @@ mod tests {
                 device: of(device, card),
                 on: Vec::new(),
                 parts: Vec::new(),
-                twenty: false,
+                width: shown::Width::Other,
                 network: card::Name::default(),
             });
             used.radio.lists().extend([lists(there)]);
@@ -4147,7 +4147,7 @@ mod tests {
         for interface in &mut there {
             interface.on = vec![5745];
         }
-        there[2].twenty = true;
+        there[2].width = shown::Width::Twenty;
         used.radio
             .lists()
             .extend((0..6).map(|_| lists(there.clone())));
@@ -4166,20 +4166,57 @@ mod tests {
 
     #[test]
     fn the_ax200_gives_up_the_link_when_the_host_leaves_six_or_widens_it() {
-        for (mhz, twenty) in [(2412, true), (5745, true), (2437, false)] {
+        use shown::Width::{Other, Twenty};
+        for (mhz, width) in [(2412, Twenty), (5745, Twenty), (2437, Other)] {
             let (mut service, _ends, _kernel) = beside_a_good_card();
             let mut there = connected();
-            there[2].twenty = true;
+            there[2].width = Twenty;
             let used = service.radio.as_mut().unwrap();
             used.seat = Some(Seat::made_up(shown::AX200));
             used.radio.lists().push_back(lists(there.clone()));
             there[2].on = vec![mhz];
-            there[2].twenty = twenty;
+            there[2].width = width;
             used.radio.lists().push_back(lists(there));
             service.look(true);
             assert!(service.radio.is_some());
             service.look(true);
-            assert!(service.radio.is_none(), "{mhz} MHz, twenty {twenty}");
+            assert!(service.radio.is_none(), "{mhz} MHz, width {width:?}");
+        }
+    }
+
+    /// The station can narrow to its primary without moving. A change of primary,
+    /// even within the same 80 MHz, or a width we can't share ends the link.
+    #[test]
+    fn the_ax200_follows_the_width_of_a_connection_on_149_only_on_that_primary() {
+        use shown::Width::{Eighty, Other, Twenty};
+
+        for (mhz, width) in [(5765, Eighty(5775)), (5745, Eighty(5795)), (5745, Other)] {
+            let (mut service, _ends, _kernel) = beside_a_good_card();
+            let used = service.radio.as_mut().unwrap();
+            used.seat = Some(Seat::made_up(shown::AX200));
+            used.card = Card::made_up(2, &[5745, 5765, 5785, 5805]);
+            used.card.number = 7;
+            *used.radio.card() = used.card.clone();
+            used.radio.takes_all(|_| {});
+            assert_eq!(
+                used.radio.go((149, 5745), 0, || false).0.unwrap(),
+                Some(true)
+            );
+            used.first = 5745;
+            used.follow = Follow::new(149);
+            let mut there = connected();
+            for interface in &mut there {
+                interface.on = vec![5745];
+            }
+            for (primary, span) in [(5745, Eighty(5775)), (5745, Twenty), (mhz, width)] {
+                there[2].on = vec![primary];
+                there[2].width = span;
+                used.radio.lists().push_back(lists(there.clone()));
+            }
+            for stays in [true, true, false] {
+                service.look(true);
+                assert_eq!(service.radio.is_some(), stays, "{mhz} MHz, width {width:?}");
+            }
         }
     }
 
@@ -4494,7 +4531,7 @@ mod tests {
     #[test]
     fn a_card_that_the_computer_uses_is_kept_off_unless_its_driver_was_shown() {
         let five = [Use {
-            twenty: true,
+            width: shown::Width::Twenty,
             connection: true,
             mhz: 5220,
         }];

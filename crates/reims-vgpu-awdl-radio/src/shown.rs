@@ -16,7 +16,12 @@
 //! all 440 with the link first. An earlier join timed out while scanning. A join with a fresh
 //! list succeeded. With the service, a search for a network missing from that list paused the
 //! link on 6. It resumed on 149 and the host received all 510 replies. The listener received
-//! AWDL broadcasts in both orders (measured). The wider testkit entry below is for trials alone.
+//! AWDL broadcasts in both orders (measured).
+//!
+//! With the same primary, 149, on an 80 MHz network centered on 5775 MHz, the station kept the
+//! full width while the link used 20 MHz. The host received all 360 replies through three starts
+//! and stops of the link, and all 510 when it joined with the service already running (measured).
+//! The wider testkit entry below is for trials alone.
 //!
 //! Intel's Wi-Fi 7 cards aren't told as `iwlmvm`'s where it has one (`WIFI_7`).
 //!
@@ -118,6 +123,18 @@ impl fmt::Display for Band {
     }
 }
 
+/// The widths the link has shared with a connection. A wider channel's middle
+/// distinguishes it from another with the same primary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Width {
+    /// One 20 MHz channel.
+    Twenty,
+    /// An 80 MHz channel, with its center frequency in MHz.
+    Eighty(u32),
+    /// Any other width, including one the driver left out.
+    Other,
+}
+
 /// How the computer uses a card itself: by an interface on this channel, which is that of a
 /// connection to a network, or of something else, as a hotspot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,8 +143,8 @@ pub struct Use {
     pub connection: bool,
     /// The channel's frequency.
     pub mhz: u32,
-    /// Whether the connection occupies exactly 20 MHz.
-    pub twenty: bool,
+    /// The width reported for this connection.
+    pub width: Width,
 }
 
 /// Only this part of the iwlmvm family has been tried in both orders.
@@ -141,13 +158,13 @@ pub fn shares(driver: &str) -> bool {
 /// Whether the host and the direct link at `mhz` may share this card now.
 pub fn beside(driver: &str, uses: &[Use], mhz: u32) -> bool {
     if driver == AX200 && !uses.is_empty() {
-        return matches!(mhz, 2437 | 5745)
-            && uses
-                == [Use {
-                    connection: true,
-                    mhz,
-                    twenty: true,
-                }];
+        let [station] = uses else { return false };
+        return station.connection
+            && station.mhz == mhz
+            && matches!(
+                (mhz, station.width),
+                (2437 | 5745, Width::Twenty) | (5745, Width::Eighty(5775))
+            );
     }
     keeps(driver, uses)
 }
@@ -267,7 +284,7 @@ pub(crate) mod tests {
                 .map(|&mhz| Use {
                     connection,
                     mhz,
-                    twenty: true,
+                    width: Width::Twenty,
                 })
                 .collect()
         };
@@ -297,13 +314,13 @@ pub(crate) mod tests {
         let on = Use {
             connection: true,
             mhz: 2437,
-            twenty: true,
+            width: Width::Twenty,
         };
         assert!(beside(AX200, &[], 5745));
         for mhz in [2437, 5745] {
             let station = Use { mhz, ..on };
             let wide = Use {
-                twenty: false,
+                width: Width::Other,
                 ..station
             };
             let hotspot = Use {
