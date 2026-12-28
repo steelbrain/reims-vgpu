@@ -849,6 +849,7 @@ void ReimsGraphics::service()
 		    UInt32 tried = 0;
 		    for (UInt32 i = 0; i < n; i++)
 			    tried |= serviceDisplay(fbs[i]);
+		    tried |= sendCursorImages();
 		    if (refreshes.wanted()) {
 			    UInt64 seqno = 0;
 			    RgfxGetDisplays getDisplays = {};
@@ -993,6 +994,111 @@ bool ReimsGraphics::postCursor(const RgfxMoveCursor &m)
 	if (!posted)
 		kickWorkLoop();
 	return true;
+}
+
+bool ReimsGraphics::startCursorImage()
+{
+	if (!cursorBuffer)
+		cursorBuffer = static_cast<UInt8 *>(IOMalloc(kCursorSlot));
+	if (!cursorBuffer)
+		return false;
+	__atomic_store_n(&cursorRefused, false, __ATOMIC_RELAXED);
+	ReimsGraphics *owner = isHead() ? device : this;
+	IOLockLock(owner->cursorLock);
+	owner->cursorImages[displayId] = cursorBuffer;
+	IOLockUnlock(owner->cursorLock);
+	return true;
+}
+
+void ReimsGraphics::stopCursorImage()
+{
+	ReimsGraphics *owner = isHead() ? device : this;
+	if (!owner->cursorLock)
+		return;
+	IOLockLock(owner->cursorLock);
+	owner->cursorSlot.drop(displayId);
+	owner->cursorImages[displayId] = nullptr;
+	IOLockUnlock(owner->cursorLock);
+}
+
+UInt8 *ReimsGraphics::beginCursorImage()
+{
+	if (!device || !device->ready)
+		return nullptr;
+	IOLockLock(device->cursorLock);
+	UInt8 *pixels = device->cursorImages[displayId];
+	if (!pixels)
+		IOLockUnlock(device->cursorLock);
+	return pixels;
+}
+
+void ReimsGraphics::endCursorImage(bool written, RgfxSetCursor c)
+{
+	UInt32 sent = 0;
+	if (written) {
+		c.display = displayId;
+		c.offset = regionSize - kCursorSlot;
+		device->cursorSlot.keep(displayId, c);
+		sent = device->sendCursorImagesLocked();
+	} else {
+		// One that waited may have lost its pixels to this one's.
+		device->cursorSlot.drop(displayId);
+	}
+	IOLockUnlock(device->cursorLock);
+	// The pass asks for room and tries again.
+	if (sent & kServiceNoRoom)
+		kickWorkLoop();
+}
+
+UInt32 ReimsGraphics::sendCursorImages()
+{
+	IOLockLock(cursorLock);
+	const UInt32 did = sendCursorImagesLocked();
+	IOLockUnlock(cursorLock);
+	return did;
+}
+
+UInt32 ReimsGraphics::sendCursorImagesLocked()
+{
+	if (!cursorSlot.waiting())
+		return 0;
+	const uint64_t now = mach_absolute_time();
+	uint64_t patience = 0;
+	nanoseconds_to_absolutetime(static_cast<uint64_t>(kAnswerTimeoutMs) * 1000000ull, &patience);
+	const UInt64 late = cursorSlot.busy(now, patience) ? 0 : cursorSlot.taken;
+	const RgfxCursorSent sent = rgfxCursorSend(
+	    cursorSlot, now, patience,
+	    [this](uint32_t d) {
+		    memcpy(cursorPixels, cursorImages[d],
+		           static_cast<size_t>(cursorSlot.kept[d].width) * cursorSlot.kept[d].height * 4);
+	    },
+	    [this](const RgfxSetCursor &c, uint64_t *seqno) {
+		    return tryPost(RGFX_CMD_SET_CURSOR, &c, sizeof(c), nullptr,
+		                   reinterpret_cast<UInt64 *>(seqno));
+	    });
+	static char unanswered;
+	if (late && sent != RgfxCursorSent::Nothing && rgfxFirstCalls(&unanswered, 0, 1))
+		IOLog("ReimsGraphics: command %u (seqno %llu): no answer\n", RGFX_CMD_SET_CURSOR, late);
+	return sent == RgfxCursorSent::Nothing  ? 0
+	       : sent == RgfxCursorSent::Posted ? kServiceDid
+	                                        : kServiceDid | kServiceNoRoom;
+}
+
+void ReimsGraphics::cursorAnswered(UInt64 seqno, UInt32 status)
+{
+	IOLockLock(cursorLock);
+	const UInt32 d = rgfxCursorAnswered(cursorSlot);
+	IOLockUnlock(cursorLock);
+	if (status == RGFX_STATUS_OK)
+		return;
+	static char refused;
+	if (rgfxFirstCalls(&refused, status, 1))
+		IOLog("ReimsGraphics: command %u (seqno %llu): status %u\n", RGFX_CMD_SET_CURSOR, seqno,
+		      status);
+	if (ReimsGraphics *fb = copyDisplay(d)) {
+		__atomic_store_n(&fb->cursorRefused, true, __ATOMIC_RELEASE);
+		fb->release();
+	}
 }
 
 UInt32 ReimsGraphics::copyDisplays(ReimsGraphics **out)
@@ -1158,6 +1264,12 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		if (answerLifecycle(type, seqno, payload, size))
 			return;
 		UInt32 status = size >= sizeof(uint32_t) ? field32(payload, 0) : kStatusUnreadable;
+		// A cursor image's, which no thread waits for: the slot is free for the next, which this
+		// pass sends (service).
+		if (cursorSlot.answers(seqno)) {
+			cursorAnswered(seqno, status);
+			return;
+		}
 		// A block release's, which no thread waits for: the accelerator's.
 		IOSimpleLockLock(interruptLock);
 		OSObject *releases = releaseTarget;
@@ -2257,6 +2369,10 @@ bool ReimsGraphics::start(IOService *provider)
 	if (!submitLock || !interruptLock || !queueFilterLock || !keptLock || !stateLock ||
 	    !presentsLock || !cursorLock)
 		return false;
+	cursorSlot.reset();
+	bzero(cursorImages, sizeof(cursorImages));
+	if (!startCursorImage())
+		return false;
 #if defined(__x86_64__)
 	if (!hiddenLock)
 		hiddenLock = IOSimpleLockAlloc();
@@ -2963,7 +3079,7 @@ void ReimsGraphics::dropHead(ReimsGraphics *head)
 bool ReimsGraphics::startHead(IOService *provider)
 {
 	pci = OSDynamicCast(IOPCIDevice, provider);
-	if (!pci || !device->region || !device->ready)
+	if (!pci || !device->region || !device->ready || !startCursorImage())
 		return false;
 	stateLock = device->stateLock;
 	interruptLock = device->interruptLock;
@@ -3049,6 +3165,7 @@ bool ReimsGraphics::startHead(IOService *provider)
 void ReimsGraphics::stopHead(IOService *provider)
 {
 	__atomic_store_n(&started, false, __ATOMIC_RELEASE);
+	stopCursorImage();
 	device->dropHead(this);
 #if defined(__arm64e__)
 	stopMobile();
@@ -3080,6 +3197,7 @@ void ReimsGraphics::free()
 	if (isHead()) {
 		interruptLock = nullptr;
 		stateLock = presentsLock = nullptr;
+		stopCursorImage();
 		ReimsGraphics *owner = device;
 		device = nullptr;
 		owner->release();
@@ -3088,6 +3206,9 @@ void ReimsGraphics::free()
 	if (cursorLock)
 		IOLockFree(cursorLock);
 	cursorLock = nullptr;
+	if (cursorBuffer)
+		IOFree(cursorBuffer, kCursorSlot);
+	cursorBuffer = nullptr;
 #if defined(__x86_64__)
 	// A head's is display 0's: never made on it.
 	if (hiddenLock)
@@ -3671,9 +3792,9 @@ IOReturn ReimsGraphics::getDDCBlock(IOIndex connectIndex, UInt32 blockNumber, IO
 
 // IOFramebuffer converts the image into the slot as packed little-endian
 // 0xAARRGGBB words, premultiplied: BGRA8 in memory, the format SET_CURSOR
-// takes. The command's answer means the host has the image, so the slot is
-// free for the next one: every display's framebuffer holds the slot's lock
-// from its convert to that answer (lockCursorSlot).
+// takes. IOFramebuffer calls this in its gate and is answered before the
+// host is (beginCursorImage): an image the host then refuses, as of a display
+// unplugged meanwhile, is not drawn in software in its place.
 IOReturn ReimsGraphics::setCursorImage(void *cursorImage)
 {
 	if (!device || !device->ready)
@@ -3689,26 +3810,22 @@ IOReturn ReimsGraphics::setCursorImage(void *cursorImage)
 	bzero(&info, sizeof(info));
 	info.majorVersion = kHardwareCursorInfoMajorVersion;
 	info.minorVersion = kHardwareCursorInfoMinorVersion;
-	info.hardwareCursorData = cursorPixels;
-	lockCursorSlot();
-	if (!convertCursorImage(cursorImage, &desc, &info) || !info.cursorWidth || !info.cursorHeight) {
-		unlockCursorSlot();
-		return kIOReturnUnsupported;
-	}
+	info.hardwareCursorData = beginCursorImage();
+	if (!info.hardwareCursorData)
+		return kIOReturnNotReady;
+	const bool written =
+	    convertCursorImage(cursorImage, &desc, &info) && info.cursorWidth && info.cursorHeight;
 	RgfxSetCursor c = {};
-	c.display = displayId;
 	c.width = info.cursorWidth;
 	c.height = info.cursorHeight;
 	c.hot_x = info.cursorHotSpotX;
 	c.hot_y = info.cursorHotSpotY;
-	c.offset = regionSize - kCursorSlot;
-	IOReturn r = command(RGFX_CMD_SET_CURSOR, &c, sizeof(c));
-	unlockCursorSlot();
-	if (r == kIOReturnSuccess) {
-		hotX = info.cursorHotSpotX;
-		hotY = info.cursorHotSpotY;
-	}
-	return r;
+	endCursorImage(written, c);
+	if (!written)
+		return kIOReturnUnsupported;
+	hotX = info.cursorHotSpotX;
+	hotY = info.cursorHotSpotY;
+	return kIOReturnSuccess;
 }
 
 // IOFramebuffer gives the image's top-left corner; MOVE_CURSOR takes the

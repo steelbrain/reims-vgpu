@@ -3810,8 +3810,15 @@ fits its mode to display 0's share of the span, as the host splits it.
 **One cursor slot.** The region keeps one cursor slot (`RGFX_CURSOR_SPAN` at
 its end). The host copies a `SET_CURSOR`'s image out of the region before it
 answers (`control.rs`, `set_cursor`), so the kexts set every display's image
-through the one slot in turn: the framebuffer that owns the device holds a lock
-from its write into the slot to the command's answer.
+through the one slot in turn (`RgfxCursorSlot.hpp`): it is taken from the write
+into it to the command's answer, which the work loop takes. The display class
+sets an image in its gate, which every swap needs, so nothing waits there for the
+answer or for the ring's room. An image that finds the slot taken is kept in its
+framebuffer, the newest alone, and the work loop's next pass sends it, a display
+at a time in turn. A slot whose answer has not come after 5 s takes the next
+image all the same. A refusal comes too late for the caller: it is logged, once a
+status, and on arm64 the next swap sets the image again; IOFramebuffer draws no
+cursor in software in its place.
 
 **Interrupts.** Every display's events go on the control completion ring,
 MSI-X vector 0, as now: `RGFX_MSIX_VECTORS` stays 1. Four displays at 120 Hz

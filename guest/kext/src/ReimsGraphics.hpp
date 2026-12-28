@@ -20,8 +20,9 @@
  * device (`device` is itself); a head's `device` is display 0's.
  *
  * Threads: IOFramebuffer calls in on its own threads. Commands with an answer
- * wait for it, and commands without one (MOVE_CURSOR, SET_VBLANK) never
- * block, since IOFramebuffer may move the cursor with a spin lock held. The
+ * wait for it, but for SET_CURSOR (RgfxCursorSlot.hpp); that and commands
+ * without one (MOVE_CURSOR, SET_VBLANK) never wait for the host, since
+ * IOFramebuffer may move the cursor with a spin lock held. The
  * driver's work loop is the control completion ring's only consumer: it
  * drains it on MSI-X vector 0, hands answers to the waiting threads, and
  * turns VBLANK and DISPLAY_CHANGED into IOFramebuffer's interrupts.
@@ -63,6 +64,7 @@ typedef graft_iomfb_word RgfxIOMFBWord;
 #include "RgfxAnswerWait.hpp"
 #include "RgfxBootConsole.hpp"
 #include "RgfxBootPicture.hpp"
+#include "RgfxCursorSlot.hpp"
 #include "RgfxDeferredAnswers.hpp"
 #include "RgfxDisplayBounds.hpp"
 #include "RgfxDisplayModes.hpp"
@@ -322,10 +324,15 @@ public:
 	// Thread context only; the work loop never takes it.
 	void lockPresents() { IOLockLock(presentsLock); }
 	void unlockPresents() { IOLockUnlock(presentsLock); }
-	// The cursor slot's lock, display 0's (`cursorLock`): held from a framebuffer's write of its
-	// cursor image into the one slot to its SET_CURSOR's answer. Thread context only.
-	void lockCursorSlot() { IOLockLock((isHead() ? device : this)->cursorLock); }
-	void unlockCursorSlot() { IOLockUnlock((isHead() ? device : this)->cursorLock); }
+	// A new image for this display's cursor (RgfxCursorSlot.hpp): its place, for at most
+	// kCursorMax x kCursorMax pixels as SET_CURSOR takes them, with cursorLock held until
+	// endCursorImage: null, and no lock held, where the display is stopped. endCursorImage sets
+	// it, `c` with its size and hot spot, or, `written` false, leaves the cursor as it was. Neither
+	// waits for the host, as the caller holds the display class's gate: an image that finds the
+	// slot taken or the ring full is sent by the work loop, and a refusal shows only in the log
+	// and in `cursorRefused`. Thread context only.
+	UInt8 *beginCursorImage();
+	void endCursorImage(bool written, RgfxSetCursor c);
 	// Room on the control ring for a post that found it full (RgfxRingRoom.hpp): roomMark, read
 	// before the post's look, is the work loop's passes so far; waitForRoom sleeps until a pass
 	// after `mark` (each device interrupt counts as one: the host has moved on), its backstop or
@@ -549,6 +556,12 @@ private:
 	UInt32 postVblank(ReimsGraphics *fb, bool glides);
 	UInt32 postKept(ReimsGraphics *fb);
 	bool postCursor(const RgfxMoveCursor &m);
+	// The next cursor image that waits, sent where the slot is free, as serviceDisplay answers.
+	// Display 0's, cursorLock not held.
+	UInt32 sendCursorImages();
+	UInt32 sendCursorImagesLocked();
+	// The slot's SET_CURSOR `seqno` answered with `status`, on the work loop.
+	void cursorAnswered(UInt64 seqno, UInt32 status);
 	// A PRESENT_SURFACE, with the surface's CPU generation where it is `cached`; makePresent makes
 	// it of this display, and sendPresent puts it on the ring where it fits, and counts its
 	// surface shown.
@@ -672,8 +685,8 @@ private:
 	UInt64 produced;
 	UInt64 nextSeqno;
 
-	// The cursor image's hotspot, which MOVE_CURSOR adds: set once
-	// SET_CURSOR is answered.
+	// The cursor image's hotspot, which MOVE_CURSOR adds: set with
+	// the image.
 	UInt32 hotX;
 	UInt32 hotY;
 
@@ -824,15 +837,27 @@ private:
 	// retained, on a head, set before the head is attached. Display 0's alone: the heads by display
 	// (heads[0] unused; each retained, under interruptLock), the displays driven (displayCount: 1
 	// without MULTI_DISPLAY, the device's count with it, fixed at the start's first DISPLAYS
-	// answer), whether the host took MULTI_DISPLAY, and the cursor slot's lock, which a framebuffer
-	// holds from its write into the slot to its SET_CURSOR's answer, as the host copies the image
-	// before it answers (design.md, "One cursor slot"). A head shares display 0's stateLock,
+	// answer), and whether the host took MULTI_DISPLAY. A head shares display 0's stateLock,
 	// interruptLock and presentsLock, and frees none of them.
 	ReimsGraphics *device;
 	ReimsGraphics *heads[RGFX_DISPLAYS_MAX];
 	UInt32 displayCount;
 	bool multiDisplayTaken;
+	// Display 0's alone: the cursor's one slot (RgfxCursorSlot.hpp; design.md, "One cursor slot")
+	// and each display's image, null where its framebuffer has not started or stops. Under
+	// cursorLock, which is held across a copy and a post and never across a wait: the work loop
+	// takes it.
 	IOLock *cursorLock;
+	RgfxCursorSlot<RgfxSetCursor, RGFX_DISPLAYS_MAX> cursorSlot;
+	UInt8 *cursorImages[RGFX_DISPLAYS_MAX];
+	// This display's image, kCursorSlot bytes, from its first start to its free; made and shown
+	// to display 0's framebuffer (`cursorImages`) at the start, and taken from it at the stop.
+	UInt8 *cursorBuffer;
+	bool startCursorImage();
+	void stopCursorImage();
+	// The host refused this display's last image: written by the work loop, taken by the next swap
+	// on arm64, which sets it again.
+	bool cursorRefused;
 
 	// The guest's own mouse, which the host's POINTER_MOTION drives (RgfxPointerDevice.hpp),
 	// display 0's alone: whether the host took POINTER_MOTION, set at the start's features; the

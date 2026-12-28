@@ -1171,9 +1171,10 @@ void ReimsGraphics::beginMobileSwaps()
 
 // A swap's layer 1 as the display's cursor (RgfxMobileCursor.hpp), in the class's gate: no surface
 // hides the cursor; the surface and seed taken last move it; another is taken, and its image set
-// on the device's cursor (SET_CURSOR, from the cursor's slot, whose answer frees the slot) before
-// the cursor moves to it. True where the surface has no image, which the swap shows in place of
-// layer 0's.
+// on the device's cursor (setMobileCursorImage) before the cursor moves to it, though where an
+// image before it still waits for its answer the move may reach the host first. The surface of an
+// image the host refused is taken again. True where the surface has no image, which the swap shows
+// in place of layer 0's.
 bool ReimsGraphics::showMobileCursor(OSObject *surface, int32_t x, int32_t y)
 {
 	if (!surface) {
@@ -1182,6 +1183,8 @@ bool ReimsGraphics::showMobileCursor(OSObject *surface, int32_t x, int32_t y)
 	}
 	const uint32_t id = rgfxIOSurfaceSurfaceID(surface);
 	const uint32_t seed = rgfxIOSurfaceLockSeed(surface);
+	if (__atomic_exchange_n(&cursorRefused, false, __ATOMIC_ACQ_REL))
+		mobileCursor.forget();
 	if (!mobileCursor.same(id, seed)) {
 		const RgfxSurfaceImageExtents extents = rgfxIOSurfaceImageExtents(surface);
 		const uint32_t width = rgfxIOSurfaceWidth(surface);
@@ -1228,14 +1231,15 @@ bool ReimsGraphics::showMobileCursor(OSObject *surface, int32_t x, int32_t y)
 	}
 }
 
-// The cursor surface's image into the cursor's slot, its rows read through a read-only mapping of
-// the surface's memory as the paravirtual display reads them, and set on the device's cursor.
+// The cursor surface's image, its rows read through a read-only mapping of the surface's memory as
+// the paravirtual display reads them, set on the device's cursor. In the class's gate, so it waits
+// for no answer (beginCursorImage).
 IOReturn ReimsGraphics::setMobileCursorImage(OSObject *surface, const RgfxMobileCursorImage &image)
 {
 	IOMemoryDescriptor *memory = rgfxIOSurfaceMemory(surface);
 	const uint64_t bytesPerRow = rgfxIOSurfaceBytesPerRow(surface);
 	uint64_t offset = 0, length = 0;
-	if (!memory || !cursorPixels ||
+	if (!memory ||
 	    !rgfxMobileCursorSpan(image, bytesPerRow, memory->getLength(), &offset, &length))
 		return kIOReturnBadArgument;
 	IOMemoryMap *map =
@@ -1246,22 +1250,22 @@ IOReturn ReimsGraphics::setMobileCursorImage(OSObject *surface, const RgfxMobile
 		map->release();
 		return kIOReturnBadArgument;
 	}
-	// The slot is every display's: held from the copy to the command's answer (lockCursorSlot).
-	lockCursorSlot();
+	UInt8 *pixels = beginCursorImage();
+	if (!pixels) {
+		map->release();
+		return kIOReturnNotReady;
+	}
 	rgfxMobileCursorCopy(image, bytesPerRow,
 	                     reinterpret_cast<const uint8_t *>(map->getVirtualAddress()) + offset,
-	                     cursorPixels);
-	map->release();
+	                     pixels);
 	RgfxSetCursor c = {};
-	c.display = displayId;
 	c.width = image.width;
 	c.height = image.height;
 	c.hot_x = image.hotX;
 	c.hot_y = image.hotY;
-	c.offset = regionSize - kCursorSlot;
-	const IOReturn r = command(RGFX_CMD_SET_CURSOR, &c, sizeof(c));
-	unlockCursorSlot();
-	return r;
+	endCursorImage(true, c);
+	map->release();
+	return kIOReturnSuccess;
 }
 
 // CURSOR_COLOR where the cursor layer's ICC chain changed since the host was last sent it
