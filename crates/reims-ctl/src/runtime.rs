@@ -2582,7 +2582,9 @@ fn private_dir(d: &Path) -> Result<()> {
 /// new image's with what the kexts left in the guest; warnings are returned, for a start that
 /// still runs. A renewal refused where it would lose the old image
 /// ([`crate::opencore::KeepsImage`]) is warned of with what to move, and no word of
-/// update-opencore, which makes the image new keeping no old one. Nothing is done to a VM another
+/// update-opencore, which makes the image new keeping no old one; one that needs a download on a
+/// computer with no network ([`crate::reims_util::NoNetwork`]) waits for nothing, and the VM starts
+/// on the image it has. Nothing is done to a VM another
 /// command holds ([`crate::hold`]), which a start's own hold ([`hold_to_start`]) says first.
 pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
     let mut w = Vec::new();
@@ -2650,6 +2652,12 @@ pub fn prepare(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Vec<String> {
             Err(e) if e.is::<crate::opencore::KeepsImage>() => w.push(format!(
                 "{name}'s OpenCore image {holds}, and {new} isn't made: {e:#}; its next start \
                  then makes it"
+            )),
+            // What reims-util has downloaded before needs no network: this one needs a file it
+            // lacks. The next start asks again.
+            Err(e) if e.is::<crate::reims_util::NoNetwork>() => w.push(format!(
+                "{name}'s OpenCore image {holds}, and {new} needs a download ({e:#}): {name} starts \
+                 on the image it has, and its next start with a network makes the new one"
             )),
             Err(e) => {
                 let first = crate::reims_util::before_update_opencore(

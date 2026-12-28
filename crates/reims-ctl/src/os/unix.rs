@@ -203,10 +203,10 @@ pub fn affinity_cpus() -> Option<u32> {
     None
 }
 
-/// Whether the computer has no network at all: no interface but the loopback's holds an address
-/// and has its link, a cable in it or a Wi-Fi network joined ([`is_network`]). A computer with
-/// only a VPN's interface, or only link-local addresses, has a network by this, whatever its
-/// routes lead to.
+/// Whether the computer has no network at all: no route leads out of it
+/// ([`reims_restore::net::no_route`]), as on one whose only addresses are its virtual networks' or
+/// link-local; or no interface but the loopback's holds an address and has its link, a cable in it
+/// or a Wi-Fi network joined ([`is_network`]), as a route can stay while its cable is out.
 #[cfg(target_os = "linux")]
 pub fn no_network() -> bool {
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -225,7 +225,7 @@ pub fn no_network() -> bool {
         }
         libc::freeifaddrs(list);
     }
-    !network
+    !network || reims_restore::net::no_route()
 }
 
 /// Whether an interface with `flags` and an address of `family` is a network: up, not the
@@ -241,11 +241,11 @@ fn is_network(flags: libc::c_uint, family: Option<libc::c_int>) -> bool {
         && matches!(family, Some(libc::AF_INET | libc::AF_INET6))
 }
 
-/// Whether the computer has no network at all: not asked on a Mac, whose own interfaces to
-/// nearby devices are up with no network too.
+/// Whether the computer has no network at all: no route leads out of it. Its interfaces say nothing
+/// of that on a Mac, whose own to nearby devices are up with no network too.
 #[cfg(not(target_os = "linux"))]
 pub fn no_network() -> bool {
-    false
+    reims_restore::net::no_route()
 }
 
 /// The memory a new process can take now, in MiB, where the host says: `MemAvailable` in Linux's

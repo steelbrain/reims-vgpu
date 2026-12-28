@@ -194,10 +194,10 @@ pub fn memory_mib() -> Option<u64> {
     memory_status().map(|m| m.ullTotalPhys / (1024 * 1024))
 }
 
-/// Whether the computer has no network at all: not asked on Windows, where Hyper-V's own switch is
-/// an interface that is up with no network too.
+/// Whether the computer has no network at all: no route leads out of it. Its interfaces say nothing
+/// of that on Windows, where Hyper-V's own switch is one that is up with no network too.
 pub fn no_network() -> bool {
-    false
+    reims_restore::net::no_route()
 }
 
 /// The memory a new process can commit now, in MiB, where the host says: what is left of

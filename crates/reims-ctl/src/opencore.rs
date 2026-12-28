@@ -3361,6 +3361,46 @@ pub(crate) mod tests {
         assert!(said.is_empty() && !args.exists(), "{said:?}");
     }
 
+    /// With no network, a start whose new image needs a download waits for nothing: reims-util ends
+    /// at its first failure, the start says once that the VM runs on the image it has, which stays
+    /// as it was, and the next start with a network makes the new one.
+    #[test]
+    fn a_start_with_no_network_keeps_the_image_it_has() {
+        let env = crate::testenv::Env::new("renew-offline");
+        let dir = env.root.join("vm");
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = qcow2(&image_loading(&set_entries(), b"another build", &[]));
+        let (_, args) = older_set_vm(&env, &dir, &image);
+        let mut v = on_reims_vgpu(&dir, &image, ImageFormat::Qcow2);
+        // A reims-util that needs a file it can't have, and would try again for long.
+        let tries = "#!/bin/sh\n\
+                     echo '{\"event\":\"step\",\"message\":\"Downloading OpenCore 1.0.8\"}'\n\
+                     echo '{\"event\":\"note\",\"message\":\"Network is unreachable: trying again \
+                     in 2 s\"}'\nsleep 60\n";
+        let made = std::env::var("REIMS_CTL_UTIL").unwrap();
+        let util = crate::testenv::program(&env.root.join("reims-util-offline"), tries);
+        env.set("REIMS_CTL_UTIL", &util);
+        reims_util::tests::OFFLINE_HERE.set(Some(true));
+        let mut said = Vec::new();
+        let warned = crate::runtime::prepare(&mut v, &mut |s| said.push(s.to_string()));
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(
+            warned[0].contains("downloading OpenCore 1.0.8: this computer has no network")
+                && warned[0].contains("starts on the image it has")
+                && !warned[0].contains("update-opencore"),
+            "{warned:?}"
+        );
+        assert!(!said.iter().any(|s| s.contains("trying again")), "{said:?}");
+        assert_eq!(std::fs::read(dir.join("opencore.qcow2")).unwrap(), image);
+        assert!(older_guest_kexts(&v).is_some() && !args.exists());
+        // Back online, the next start makes it.
+        env.set("REIMS_CTL_UTIL", &made);
+        reims_util::tests::OFFLINE_HERE.set(Some(false));
+        let warned = crate::runtime::prepare(&mut v, &mut |_| {});
+        assert!(warned.is_empty() && args.exists(), "{warned:?}");
+        assert!(older_guest_kexts(&v).is_none());
+    }
+
     /// An image a merge can't take is made new, by the installed reims-util, as before merges:
     /// a qcow2 one, as every image reims-ctl makes is and one the user gave may be; a raw one
     /// lacking one of the files the set writes, or whose entry for a kext of the set loads it

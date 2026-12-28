@@ -200,7 +200,13 @@ impl AppleKeyService {
                         "Apple's key service refused the archive's key ({c}): the IPSW may be too new or withdrawn"
                     )
                 }
-                Err(e) => last = Some(e),
+                Err(e) => {
+                    last = Some(e);
+                    // Nothing to wait for: the next try would fail as this one did.
+                    if crate::net::no_route() {
+                        break;
+                    }
+                }
             }
         }
         Err(last.unwrap())
