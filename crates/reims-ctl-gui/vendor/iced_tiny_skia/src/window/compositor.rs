@@ -236,19 +236,42 @@ pub fn present(
     on_pre_present();
 
     match changes {
-        Some(changes) => {
-            let changes: Vec<_> = changes
-                .into_iter()
-                .filter_map(|region| {
-                    pixels(region * viewport.scale_factor(), physical_size)
-                })
-                .collect();
-
-            buffer.present_with_damage(&changes)
-        }
+        Some(changes) => buffer.present_with_damage(&damaged(
+            changes,
+            viewport.scale_factor(),
+            physical_size,
+        )),
         None => buffer.present(),
     }
     .map_err(|_| compositor::SurfaceError::Lost)
+}
+
+/// reims-vgpu: What a window of `size` pixels tells the system of `changes`: one
+/// pixel where nothing changed, never nothing.
+///
+/// KWin takes no new buffer in for a commit without damage. Where it reads the
+/// window's memory with no copy, through /dev/udmabuf, it then holds the buffer
+/// before that one, and the next `buffer_mut` waits for it without end.
+pub fn damaged(
+    changes: Vec<Rectangle>,
+    scale_factor: f32,
+    size: Size<u32>,
+) -> Vec<softbuffer::Rect> {
+    let mut damage: Vec<_> = changes
+        .into_iter()
+        .filter_map(|region| pixels(region * scale_factor, size))
+        .collect();
+
+    if damage.is_empty() {
+        damage.push(softbuffer::Rect {
+            x: 0,
+            y: 0,
+            width: NonZeroU32::MIN,
+            height: NonZeroU32::MIN,
+        });
+    }
+
+    damage
 }
 
 /// reims-vgpu: The pixels of a window of `size` that `region` touches.
