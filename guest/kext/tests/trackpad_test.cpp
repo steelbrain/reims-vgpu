@@ -204,6 +204,14 @@ int main()
 		check(fingers.next(now += kPace, &r) && told(r)[0].state == 7 && told(r)[1].state == 7,
 		      "a lift of the move's time");
 	}
+	// A word that lists one finger twice says as many as the last and lacks one of them: that one stays.
+	{
+		RgfxTrackpadFingers fingers = {};
+		fingers.take(touched({{1, 0, 100}, {2, 500, 100}}, 1));
+		fingers.take(touched({{1, 0, 900}, {1, 0, 900}}, 1 + 8 * kPace));
+		check(fingers.next(1'000'000, &r) && fingers.next(1'000'000 + kPace, &r), "both are told");
+		check(told(r).size() == 2 && told(r)[0].y > 50 && told(r)[1].y == 50, "one moves");
+	}
 	// Whatever times the words have, the same, none, or one before the last, every report is made, and
 	// the fingers all lift in the end.
 	{

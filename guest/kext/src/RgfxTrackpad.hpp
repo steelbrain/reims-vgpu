@@ -377,6 +377,9 @@ private:
 			for (uint32_t i = 0; i < now.count; i++) {
 				RgfxTouch &finger = now.fingers[i];
 				const RgfxTouch *next = find(words[0].touched, finger.finger);
+				// The next word may list one finger twice, and so lack another of as many.
+				if (!next)
+					continue;
 				finger.x = between(finger.x, next->x, to);
 				finger.y = between(finger.y, next->y, to);
 			}
