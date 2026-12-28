@@ -319,7 +319,7 @@ impl Calls {
     /// teardown ordered on the call thread has its turn at the driver, or went on without it. Another
     /// session of the process may have the turn for seconds on a busy host, an encoder being made
     /// among them, and that is no time of the frame's. Each teardown is waited for as long as it may
-    /// wait and [`DEVICE_WAIT`] more.
+    /// wait and `DEVICE_WAIT` more.
     pub(super) fn due(&self) -> MonoTime {
         let runtime = &*self.shared.runtime;
         #[cfg(any(windows, test))]

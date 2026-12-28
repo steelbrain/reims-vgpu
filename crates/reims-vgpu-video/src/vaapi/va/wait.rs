@@ -37,7 +37,7 @@
 //! the frames landed before it is none of its time
 //! ([`Deadline::leave_out`]): a busy GPU that many frames' runs wait for one
 //! after another stalls none of them. Nor is a wait for the process's turn at the driver
-//! (`crate::driver_order`, on Windows), which has a bound of its own ([`leave_out`]).
+//! (`crate::driver_order`, on Windows), which has a bound of its own (`leave_out`).
 //!
 //! What a decoder or an encoder does once a wait of its has passed its
 //! deadline: that frame fails as a malfunction ([`Error::Stalled`]), and
