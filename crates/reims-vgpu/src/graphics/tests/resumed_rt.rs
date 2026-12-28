@@ -1172,8 +1172,8 @@ fn on_vulkan_a_resumed_guest_s_indirect_dispatches_run_again() {
 /// the app wrote into an argument buffer, and a resumed VM's pipelines have the numbers theirs had:
 /// the commands run as before, and so do those the kernel gives their pipelines again from the same
 /// bytes. A pipeline made after the resume has a number of its own. Commands that name one the guest
-/// let go of run nothing, and refuse the save. Nothing is checked on a device that gives no address again,
-/// or that makes no such buffer.
+/// let go of run nothing, and refuse the save. Nothing is checked on a device that gives no address
+/// again, or that makes no such buffer.
 #[test]
 fn on_vulkan_a_resumed_guest_s_kernel_gives_dispatches_the_same_pipelines() {
     let ram = unused_ram();
@@ -1204,7 +1204,11 @@ fn on_vulkan_a_resumed_guest_s_kernel_gives_dispatches_the_same_pipelines() {
     assert!(before.iter().all(|&[_, id]| id != own), "{before:?}, {own}");
     vm.write(PRIVATE, HELD + 8, own.as_bytes());
     vm.gives_states();
-    assert_eq!(vm.dispatched(GIVEN), ran, "the new one in the first's place");
+    assert_eq!(
+        vm.dispatched(GIVEN),
+        ran,
+        "the new one in the first's place"
+    );
     vm.send(object_destroy(ANOTHER));
     vm.settled();
     let none = [0; 4];
