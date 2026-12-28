@@ -1,0 +1,1020 @@
+//! The late frames of each display's window, and where each lost its time, for the report of a
+//! person whose picture stutters (`reims-ctl report`). A diagnostic: which lines the host writes is
+//! free under the contract, and nothing the guest sees changes.
+//!
+//! **A frame** is a draw of the window's that shows a present of the guest's (`PRESENT_SURFACE`) it
+//! has not shown before. A redraw of the same present (the cursor's moves, a resize) is none, nor
+//! is a draw of the scanout, nor a present that changes the display's colour alone.
+//!
+//! **Its times** ([`Points`]), all on rt's host clock (`metal2vulkan_runtime::host_time`), which
+//! rt places the GPU's times on, cut it into eight stages ([`Stage`]), each ending where the next
+//! begins, a time that comes before the one it follows moved up to it:
+//! - its present came from the guest;
+//! - the display showed it, the guest's command buffers that write its surface having finished;
+//! - the window's draw began, the first try of it where the window system gave no image in time;
+//! - the image it draws into was there;
+//! - its draw was submitted: through Vulkan's swapchain, `vkQueuePresentKHR` was called, which waits
+//!   until rt has scheduled the draw and for the lock of rt's submissions, or the GPU started it,
+//!   whichever came first; through Direct3D and on the window's plane, it was committed;
+//! - the GPU started it, and finished it (rt's timestamps of its command buffer);
+//! - it was shown. Where the window waits for its presents to show (`VK_KHR_present_wait`, in FIFO),
+//!   that is the driver's answer; elsewhere, and where the draw found the present shown and waited
+//!   for nothing, it is the time the present was made, or the GPU's end where that is later, as no
+//!   frame shows before it. Two frames are only compared by times of one kind.
+//!
+//! **A late frame** is one shown more than 1.5 refreshes after the frame before it, a refresh being
+//! the longer of the guest's display's and the window's screen's ([`Record::frame`]). Only while the
+//! guest draws steadily: its last [`PACES`] frames say how often it draws, the third shortest time
+//! between two presents of theirs its pace. A guest that draws at every second or third refresh, as
+//! a film of 24 or 30 frames a second, has the limit at 1.5 refreshes past its pace, and one slower
+//! than [`SLOWEST`] refreshes is not judged. A guest that presented nothing for [`PAUSE`] paused: the
+//! frame after it is counted as a pause, not as late, and the pace is learned again. One that
+//! presented nothing for longer than [`SLOWEST`] refreshes, but not so long, was late only where it
+//! goes on drawing after it, which the next frame says: where that comes as slowly, the guest had
+//! nothing to draw.
+//!
+//! **Where its time went**: a frame's time after the one before it is the time between their
+//! presents, and what each of the seven later stages took more than in the frame before. The stage
+//! that grew most is the one named. Where the window passed over presents of the guest's, a frame is
+//! timed from the first of them, so that a window that falls behind is not taken for a guest that
+//! does.
+//!
+//! **What ran meanwhile** (`reims_vgpu_vulkan::rt_platform::overlap`): the makes of rt's memory
+//! blocks, and of pipelines with the dispatches' waits for them, that ran between the present
+//! before the late frame's and its show. Looked up for a late frame alone. Not covered: a draw's
+//! wait for a render pipeline another thread is still finishing, which rt tells only in all
+//! (`rt-first-use-unfinished-waits` on the counts line, and compute's with it).
+//!
+//! **Presents within one refresh.** Where the present mode shows the newest frame alone (MAILBOX,
+//! FIFO_LATEST_READY), a frame presented before the screen took the one before it replaces it, and
+//! no driver says so. The frames presented less than [`CLOSE`] of a screen's refresh after the one
+//! before are counted apart: the closer the two, the likelier that the first was never seen, and
+//! the sum of that likelihood is about how many were lost.
+//!
+//! **What it writes** ([`write()`]): at a host's ask for the counts, before the pacing line, a line
+//! for each display that showed frames, and the late frames since the ask before, [`PER_LINE`] to a
+//! line, each by how long before the line it was shown, how long after the frame before, the stage
+//! and what it took more, and what ran meanwhile. Its first line says how regular they come: the
+//! late frames less than [`HITCH`] apart are one hitch, and where most hitches come after much the
+//! same time, that time. The counts line has the late frames by stage ([`Stage::code`]), so that the
+//! log of a VM that has ended has them, and the frames judged ([`FRAMES_CODE`]), in steps of
+//! [`COUNTED_BY`].
+//!
+//! **What it keeps** is bounded: the last [`KEPT`] late frames of a display, and the counts. A
+//! window that is not visible may show a frame a second for as long as the guest draws: a run of
+//! frames late by the same stage, [`HELD`] or more apart, is one of them.
+//!
+//! **Its cost**: no thread, no wait and no line while the guest draws. A frame reads the clock five
+//! times and its command buffer's status and GPU times, and takes two uncontended locks. On the
+//! window's render thread, after the frame is presented.
+
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+use std::sync::{Arc, Weak};
+
+use metal2vulkan_runtime as rt;
+use reims_vgpu_vulkan::answer::count_measure_by;
+use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
+use reims_vgpu_vulkan::core::sync::Mutex;
+use reims_vgpu_vulkan::rt_platform::overlap::{self, Met};
+
+/// The code of the frames judged, late or not (the module doc). No degradation.
+pub(crate) const FRAMES_CODE: &str = "late-frame-of";
+
+/// How many frames [`FRAMES_CODE`] counts at a time: the counts are kept behind a lock.
+const COUNTED_BY: u64 = 256;
+
+/// The late frames kept.
+const KEPT: usize = 512;
+
+/// The late frames on a line.
+const PER_LINE: usize = 8;
+
+/// The frames whose presents give the guest's pace.
+const PACES: usize = 16;
+
+/// The fewest frames since a pause, or since the first, that give a pace.
+const PACES_LEAST: usize = 8;
+
+/// The slowest pace judged, in refreshes, in tenths.
+const SLOWEST: u64 = 45;
+
+/// How long a guest presents nothing before it paused: 250 ms.
+const PAUSE: u64 = 250_000_000;
+
+/// How far apart the frames of a window held up are, whose run is kept as one: 250 ms.
+const HELD: u64 = 250_000_000;
+
+/// Late frames closer than this are one hitch: 100 ms.
+const HITCH: u64 = 100_000_000;
+
+/// How close two presents are for the second to be counted as within a refresh of the first, in
+/// tenths of the screen's refresh: a guest that draws at every refresh presents a little more or
+/// less than one apart.
+const CLOSE: u64 = 9;
+
+/// A stage of a frame (the module doc), in their order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// The guest presented later.
+    Guest,
+    /// The guest's command buffers that write the surface finished later.
+    Writers,
+    /// The window's draw began later.
+    Start,
+    /// The window system gave an image later.
+    Image,
+    /// The draw's encode, commit and submission took longer.
+    Submit,
+    /// The GPU started the draw later.
+    Queue,
+    /// The GPU took longer for the draw.
+    Gpu,
+    /// The frame drawn was shown later.
+    Screen,
+}
+
+/// The stages, in their order.
+const STAGES: [Stage; 8] = [
+    Stage::Guest,
+    Stage::Writers,
+    Stage::Start,
+    Stage::Image,
+    Stage::Submit,
+    Stage::Queue,
+    Stage::Gpu,
+    Stage::Screen,
+];
+
+impl Stage {
+    /// Its name on the lines.
+    fn name(self) -> &'static str {
+        match self {
+            Stage::Guest => "guest",
+            Stage::Writers => "guest's GPU work",
+            Stage::Start => "draw's start",
+            Stage::Image => "window's image",
+            Stage::Submit => "submission",
+            Stage::Queue => "GPU's queue",
+            Stage::Gpu => "draw on the GPU",
+            Stage::Screen => "screen",
+        }
+    }
+
+    /// The code its late frames are counted by. No degradation.
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Stage::Guest => "late-frame-guest",
+            Stage::Writers => "late-frame-writers",
+            Stage::Start => "late-frame-start",
+            Stage::Image => "late-frame-image",
+            Stage::Submit => "late-frame-submit",
+            Stage::Queue => "late-frame-queue",
+            Stage::Gpu => "late-frame-gpu",
+            Stage::Screen => "late-frame-screen",
+        }
+    }
+}
+
+/// When a present of the guest's came and when the display showed it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Came {
+    pub(crate) taken: u64,
+    pub(crate) shown: u64,
+}
+
+/// A frame's times (the module doc), in nanoseconds of rt's host clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Points {
+    /// The first present since the frame before, which the window passed over where it is not
+    /// [`Points::last`].
+    pub(crate) first: Came,
+    /// The present it shows.
+    pub(crate) last: Came,
+    pub(crate) began: u64,
+    pub(crate) ready: u64,
+    pub(crate) submitted: u64,
+    /// The GPU's start and end of the draw; `None` where rt has none, or nothing was drawn.
+    pub(crate) gpu: Option<(u64, u64)>,
+    /// When its present was made.
+    pub(crate) made: u64,
+    /// When the driver saw it shown, where that is known.
+    pub(crate) told: Option<u64>,
+    /// The compositor showed the guest's surface itself, on the window's plane.
+    pub(crate) plane: bool,
+}
+
+impl Points {
+    /// The ends of its stages from `present` on, shown at [`Points::told`] where `told`, else when
+    /// its present was made: each no earlier than the one before.
+    fn ends(&self, present: Came, told: bool) -> [u64; STAGES.len()] {
+        let (gpu_start, gpu_end) = self.gpu.unwrap_or((u64::MAX, 0));
+        let submitted = self.submitted.min(gpu_start);
+        let started = if self.gpu.is_some() { gpu_start } else { 0 };
+        let shown = self.told.filter(|_| told).unwrap_or(self.made);
+        let mut at = 0;
+        [
+            present.taken,
+            present.shown,
+            self.began,
+            self.ready,
+            submitted,
+            started,
+            gpu_end,
+            shown,
+        ]
+        .map(|end| {
+            at = at.max(end);
+            at
+        })
+    }
+}
+
+/// How a window's frames reach the screen, for the summary.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Route {
+    /// The window system, where the window crate names it.
+    pub(crate) system: Option<&'static str>,
+    /// The present mode, or what stands in its place.
+    pub(crate) mode: &'static str,
+    /// The present mode shows the newest frame alone.
+    pub(crate) newest: bool,
+    /// Whether the window is composited on the GPU it is drawn on; `None` where that is not known.
+    pub(crate) here: Option<bool>,
+    /// A refresh of the guest's display, in nanoseconds.
+    pub(crate) guest: u64,
+    /// A refresh of the window's screen, in nanoseconds; 0 where it is not known.
+    pub(crate) screen: u64,
+}
+
+/// A late frame.
+#[derive(Clone, Debug, PartialEq)]
+struct Late {
+    /// When it was shown.
+    at: u64,
+    /// How long after the frame before.
+    gap: u64,
+    /// The stage that grew most, and by how much.
+    stage: Stage,
+    more: u64,
+    /// The frames after it that were held up the same way ([`HELD`]).
+    held: u64,
+    /// What ran meanwhile.
+    met: Met,
+}
+
+/// A display's frames.
+#[derive(Default)]
+struct Record {
+    route: Route,
+    /// The frame before.
+    before: Option<Points>,
+    /// The times between the last frames' presents, and how many since a pause.
+    paces: [u64; PACES],
+    paced: usize,
+    /// The frames judged, and those of them not yet on the counts line.
+    frames: u64,
+    uncounted: u64,
+    /// The late frames, by stage.
+    late: [u64; STAGES.len()],
+    /// The guest's pauses, and the longest.
+    pauses: u64,
+    longest_pause: u64,
+    /// The frames compared by the driver's answer.
+    told: u64,
+    /// The frames shown on the window's plane.
+    plane: u64,
+    /// The frames within a refresh of the one before, and the sum of what each pair's distance
+    /// leaves of a refresh, in thousandths: the frames likely lost.
+    close: u64,
+    lost: u64,
+    /// The frame before, late by the guest, where the next one says whether the guest draws on.
+    doubted: Option<Late>,
+    /// The last late frames, and how many there were before them.
+    kept: VecDeque<Late>,
+    dropped: u64,
+    /// The late frames the lines had.
+    written: u64,
+}
+
+impl Record {
+    /// A refresh, as the frames are judged by it.
+    fn refresh(&self) -> u64 {
+        self.route.guest.max(self.route.screen)
+    }
+
+    /// The guest's pace, where its last frames give one.
+    fn pace(&self) -> Option<u64> {
+        let paces = self.paces.get(..self.paced.min(PACES))?;
+        if paces.len() < PACES_LEAST {
+            return None;
+        }
+        let mut least = [u64::MAX; 3];
+        for &pace in paces {
+            if pace < least[0] {
+                least = [pace, least[0], least[1]];
+            } else if pace < least[1] {
+                least = [least[0], pace, least[1]];
+            } else if pace < least[2] {
+                least[2] = pace;
+            }
+        }
+        Some(least[2])
+    }
+
+    /// The window showed a new frame of the guest's, `points`; `met` says what ran in a span of
+    /// rt's host clock, asked for a late frame alone. The stage of the late frame counted now.
+    fn frame(&mut self, points: Points, met: impl FnOnce(u64, u64) -> Met) -> Option<Stage> {
+        self.frames += 1;
+        self.uncounted += 1;
+        self.plane += u64::from(points.plane);
+        if self.uncounted == COUNTED_BY {
+            count_measure_by(FRAMES_CODE, COUNTED_BY);
+            self.uncounted = 0;
+        }
+        let before = self.before.replace(points)?;
+        let refresh = self.refresh();
+        if refresh == 0 {
+            return None;
+        }
+        let screen = if self.route.screen == 0 {
+            refresh
+        } else {
+            self.route.screen
+        };
+        let apart = points.made.saturating_sub(before.made);
+        if apart < screen / 10 * CLOSE {
+            self.close += 1;
+            self.lost += 1000 - (apart * 1000 / screen).min(1000);
+        }
+        let between = points.first.taken.saturating_sub(before.last.taken);
+        if between >= PAUSE {
+            self.doubted = None;
+            self.pauses += 1;
+            self.longest_pause = self.longest_pause.max(between);
+            self.paced = 0;
+            return None;
+        }
+        let slow = |ns: u64| ns * 10 > refresh * SLOWEST;
+        let mut counted = None;
+        if let Some(late) = self.doubted.take() {
+            if slow(between) {
+                self.paced = 0;
+            } else {
+                counted = Some(self.count(late));
+            }
+        }
+        let pace = self.pace();
+        if let Some(slot) = self.paces.get_mut(self.paced % PACES) {
+            *slot = between;
+        }
+        // Past the ring's length the count goes on in it, so it never wraps to a pause's.
+        self.paced = if self.paced + 1 == 2 * PACES {
+            PACES
+        } else {
+            self.paced + 1
+        };
+        let told = points.told.is_some() && before.told.is_some();
+        self.told += u64::from(told);
+        let Some(pace) = pace.filter(|&pace| !slow(pace)) else {
+            return counted;
+        };
+        let one = refresh + refresh / 2;
+        let limit = if pace < one { one } else { pace + one };
+        let ends = points.ends(points.first, told);
+        let was = before.ends(before.last, told);
+        let gap = ends[STAGES.len() - 1].saturating_sub(was[STAGES.len() - 1]);
+        if gap <= limit {
+            return counted;
+        }
+        // What each stage took more than in the frame before: the first against the pace.
+        let took = |ends: &[u64; STAGES.len()], stage: usize| match stage {
+            0 => 0,
+            _ => ends[stage].saturating_sub(ends[stage - 1]),
+        };
+        let (mut most, mut more) = (Stage::Guest, between.saturating_sub(pace));
+        for (i, &stage) in STAGES.iter().enumerate().skip(1) {
+            let grew = took(&ends, i).saturating_sub(took(&was, i));
+            if grew > more {
+                (most, more) = (stage, grew);
+            }
+        }
+        let shown = ends[STAGES.len() - 1];
+        let late = Late {
+            at: shown,
+            gap,
+            stage: most,
+            more,
+            held: 0,
+            met: met(was[0], shown),
+        };
+        if most == Stage::Guest && slow(between) {
+            self.doubted = Some(late);
+            return counted;
+        }
+        Some(self.count(late))
+    }
+
+    /// Counts and keeps `late`; its stage.
+    fn count(&mut self, late: Late) -> Stage {
+        let stage = late.stage;
+        count_measure_by(stage.code(), 1);
+        if let Some(of) = STAGES.iter().position(|&s| s == stage) {
+            self.late[of] += 1;
+        }
+        let held_before = self.kept.back_mut().filter(|before| {
+            late.gap >= HELD
+                && before.gap >= HELD
+                && before.stage == stage
+                && before.at + late.gap >= late.at
+        });
+        if let Some(before) = held_before {
+            (before.at, before.held) = (late.at, before.held + 1);
+            before.gap = before.gap.max(late.gap);
+            return stage;
+        }
+        if self.kept.len() == KEPT {
+            self.kept.pop_front();
+            self.dropped += 1;
+        }
+        self.kept.push_back(late);
+        stage
+    }
+
+    /// The lines at an ask at `now`, for display `display` (the module doc); none where it showed
+    /// no frame.
+    fn lines(&mut self, display: usize, now: u64) -> Vec<String> {
+        if self.frames == 0 {
+            return Vec::new();
+        }
+        let mut lines = vec![self.summary(display)];
+        let had = self.dropped + self.kept.len().to_u64();
+        let new = had.saturating_sub(self.written).to_usize();
+        self.written = had;
+        let skip = self.kept.len().saturating_sub(new);
+        let late: Vec<String> = (self.kept.iter().skip(skip))
+            .map(|late| late.words(now))
+            .collect();
+        for (i, some) in late.chunks(PER_LINE).enumerate() {
+            let first = i * PER_LINE + 1;
+            lines.push(format!(
+                "reims-vgpu: late frames of display {display}, {first} to {} of {} since the last \
+                 ask, by the seconds before this line: {}\n",
+                first + some.len() - 1,
+                late.len(),
+                some.join("; ")
+            ));
+        }
+        lines
+    }
+
+    /// The summary's line.
+    fn summary(&self, display: usize) -> String {
+        let late: u64 = self.late.iter().sum();
+        let mut out = format!(
+            "reims-vgpu: late frames of display {display}: {late} of {} frames",
+            self.frames
+        );
+        let mut by: Vec<(u64, Stage)> = (self.late.iter().copied().zip(STAGES))
+            .filter(|&(n, _)| n > 0)
+            .collect();
+        by.sort_by_key(|&(n, _)| std::cmp::Reverse(n));
+        for (i, (n, stage)) in by.iter().enumerate() {
+            let split = if i == 0 {
+                ", by where the time went: "
+            } else {
+                ", "
+            };
+            let _ = write!(out, "{split}{} {n}", stage.name());
+        }
+        if let Some(rhythm) = rhythm(self.kept.iter().map(|late| late.at)) {
+            let _ = write!(out, "; {rhythm}");
+        }
+        if self.pauses > 0 {
+            let _ = write!(
+                out,
+                "; the guest presented nothing for {} ms or more {} times, the longest {} ms",
+                PAUSE / 1_000_000,
+                self.pauses,
+                ms(self.longest_pause)
+            );
+        }
+        let route = &self.route;
+        let _ = write!(
+            out,
+            "; the guest's display at {}, the screen at {}, {} through {}",
+            hertz(route.guest),
+            hertz(route.screen),
+            route.mode,
+            route.system.unwrap_or("a window system not known")
+        );
+        out.push_str(match route.here {
+            Some(true) => ", composited on the GPU that draws it",
+            Some(false) => ", composited on another GPU",
+            None => "",
+        });
+        if self.plane > 0 {
+            let _ = write!(out, ", {} of them on the window's plane", self.plane);
+        }
+        let _ = write!(
+            out,
+            "; shown as the driver told for {} of them, else as the present was made",
+            self.told
+        );
+        if route.newest {
+            let _ = write!(
+                out,
+                "; two within a refresh: {} of {}, of which the screen may show the second alone: \
+                 about {} never seen",
+                self.close,
+                self.frames,
+                self.lost / 1000
+            );
+        }
+        out.push('\n');
+        out
+    }
+}
+
+impl Late {
+    /// The late frame's words on a line written at `now`.
+    fn words(&self, now: u64) -> String {
+        let mut out = format!(
+            "{:.3}: {} ms, {} +{}",
+            seconds(now.saturating_sub(self.at)),
+            ms(self.gap),
+            self.stage.name(),
+            ms(self.more)
+        );
+        if self.held > 0 {
+            let _ = write!(out, ", then {} more held up so", self.held);
+        }
+        let met = &self.met;
+        if met.blocks > 0 {
+            let _ = write!(
+                out,
+                ", over {} block makes, the longest {} ms of {} MiB on {}",
+                met.blocks,
+                ms(met.block_ns),
+                met.block_bytes >> 20,
+                met.block_thread
+            );
+        }
+        if met.pipelines > 0 {
+            let _ = write!(
+                out,
+                ", over {} pipeline makes, the longest {} ms",
+                met.pipelines,
+                ms(met.pipeline_ns)
+            );
+        }
+        if met.waits > 0 {
+            let _ = write!(
+                out,
+                ", {} waits for one, the longest {} ms",
+                met.waits,
+                ms(met.wait_ns)
+            );
+        }
+        out
+    }
+}
+
+/// How regular the late frames shown at `at` come, in their order: how many hitches they are
+/// ([`HITCH`]), and where at least five of them, and half or more, come within a tenth of one
+/// time after the hitch before, that time and how many do.
+fn rhythm(at: impl Iterator<Item = u64>) -> Option<String> {
+    let mut starts: Vec<u64> = Vec::new();
+    let mut last = None;
+    for at in at {
+        if last.is_none_or(|last: u64| at.saturating_sub(last) >= HITCH) {
+            starts.push(at);
+        }
+        last = Some(at);
+    }
+    if starts.is_empty() {
+        return None;
+    }
+    let mut out = format!("the last of them in {} hitches", starts.len());
+    let mut apart: Vec<u64> = (starts.iter().zip(starts.iter().skip(1)))
+        .map(|(a, b)| b.saturating_sub(*a))
+        .collect();
+    apart.sort_unstable();
+    // The time most of them keep to: the start of the most crowded span a fifth of it wide.
+    let mut best: &[u64] = &[];
+    for (i, &from) in apart.iter().enumerate() {
+        let to = apart.partition_point(|&a| a <= from + from / 5);
+        if let Some(span) = apart.get(i..to)
+            && span.len() > best.len()
+        {
+            best = span;
+        }
+    }
+    if best.len() >= 5
+        && best.len() * 2 >= apart.len()
+        && let Some(&middle) = best.get(best.len() / 2)
+    {
+        let _ = write!(
+            out,
+            ", {} of {} about {:.2} s after the one before",
+            best.len(),
+            apart.len(),
+            seconds(middle)
+        );
+    }
+    Some(out)
+}
+
+/// `ns` in milliseconds, to a tenth.
+fn ms(ns: u64) -> String {
+    let tenths = ns.saturating_add(50_000) / 100_000;
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
+/// `ns` in seconds.
+#[expect(clippy::as_conversions, reason = "a span in seconds, for a line")]
+fn seconds(ns: u64) -> f64 {
+    ns as f64 / 1e9
+}
+
+/// The rate of a refresh of `ns`.
+fn hertz(ns: u64) -> String {
+    match ns {
+        0 => "a rate not known".to_owned(),
+        ns => format!("{:.2} Hz", 1.0 / seconds(ns)),
+    }
+}
+
+/// The late frames of one display's window, which its presenter tells of its frames.
+pub(crate) struct LateFrames {
+    display: usize,
+    record: Mutex<Record>,
+}
+
+/// Every display's, while it lives, for [`write()`].
+static DISPLAYS: Mutex<Vec<Weak<LateFrames>>> = Mutex::new(Vec::new());
+
+impl LateFrames {
+    /// Those of display `display`, with no frame yet, which [`write()`] writes from then on.
+    pub(crate) fn new(display: usize) -> Arc<LateFrames> {
+        let frames = Arc::new(LateFrames {
+            display,
+            record: Mutex::default(),
+        });
+        let mut displays = DISPLAYS.lock();
+        displays.retain(|d| d.strong_count() > 0);
+        displays.push(Arc::downgrade(&frames));
+        frames
+    }
+
+    /// The window's frames go to the screen by `route` from now on.
+    pub(crate) fn route(&self, route: Route) {
+        self.record.lock().route = route;
+    }
+
+    /// The window showed a new frame of the guest's (the module doc).
+    pub(crate) fn frame(&self, points: Points) {
+        let _ = self.record.lock().frame(points, overlap::met);
+    }
+}
+
+/// Writes every display's lines on stderr (the module doc): what a host's ask for the counts does
+/// (`GraphicsDevice::write_counts`).
+pub(crate) fn write() {
+    let displays: Vec<Arc<LateFrames>> =
+        (DISPLAYS.lock().iter()).filter_map(Weak::upgrade).collect();
+    for display in displays {
+        let lines = (display.record.lock()).lines(display.display, rt::host_time());
+        for line in lines {
+            reims_vgpu_vulkan::core::logging::write_stderr(&line);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A refresh at 60 Hz.
+    const HZ60: u64 = 16_666_667;
+
+    const MS: u64 = 1_000_000;
+
+    /// Nothing ran.
+    fn none(_: u64, _: u64) -> Met {
+        Met::default()
+    }
+
+    fn record(guest: u64, screen: u64) -> Record {
+        Record {
+            route: Route {
+                system: Some("Wayland"),
+                mode: "FIFO",
+                newest: false,
+                here: Some(true),
+                guest,
+                screen,
+            },
+            ..Record::default()
+        }
+    }
+
+    /// A frame whose present came at `came`, each stage after it as long as `stages` says, from the
+    /// writers' on, in milliseconds; the driver told of its showing.
+    fn frame(came: u64, stages: [u64; 7]) -> Points {
+        let mut at = came;
+        let ends = stages.map(|ms| {
+            at += ms * MS;
+            at
+        });
+        let came = Came {
+            taken: came,
+            shown: ends[0],
+        };
+        Points {
+            first: came,
+            last: came,
+            began: ends[1],
+            ready: ends[2],
+            submitted: ends[3],
+            gpu: Some((ends[4], ends[5])),
+            made: ends[3] + MS / 2,
+            told: Some(ends[6]),
+            plane: false,
+        }
+    }
+
+    /// A frame of a healthy window.
+    const USUAL: [u64; 7] = [2, 0, 1, 1, 1, 2, 9];
+
+    /// `count` steady frames at `apart`, from `at` on: when the next is due.
+    fn steady(record: &mut Record, at: u64, apart: u64, count: u64) -> u64 {
+        for i in 0..count {
+            assert_eq!(record.frame(frame(at + i * apart, USUAL), none), None);
+        }
+        at + count * apart
+    }
+
+    /// Ten minutes at a steady 60 Hz have no late frame, and at an ask their one line says so
+    #[test]
+    fn a_steady_run_at_60_hz_has_no_late_frame() {
+        let mut record = record(HZ60, HZ60);
+        let now = steady(&mut record, HZ60, HZ60, 36_000);
+        let lines = record.lines(0, now);
+        assert_eq!(
+            lines,
+            [
+                "reims-vgpu: late frames of display 0: 0 of 36000 frames; the guest's display at \
+                 60.00 Hz, the screen at 60.00 Hz, FIFO through Wayland, composited on the GPU that \
+                 draws it; shown as the driver told for 35999 of them, else as the present was \
+                 made\n"
+            ]
+        );
+    }
+
+    /// A frame each stage of which in turn takes 25 ms more is late by that stage, and by that much
+    #[test]
+    fn a_late_frame_names_the_stage_that_took_the_time() {
+        for (i, &stage) in STAGES.iter().enumerate() {
+            let mut record = record(HZ60, HZ60);
+            let at = steady(&mut record, HZ60, HZ60, 30);
+            let mut slow = USUAL;
+            let mut came = at;
+            match i.checked_sub(1) {
+                Some(later) => slow[later] += 25,
+                None => came += 25 * MS,
+            }
+            assert_eq!(record.frame(frame(came, slow), none), Some(stage));
+            assert_eq!(record.late[i], 1);
+            let late = record.kept.back().expect("kept");
+            assert_eq!(
+                (late.gap, late.more),
+                (HZ60 + 25 * MS, 25 * MS),
+                "{stage:?}"
+            );
+            // The frame after it, on time again, is not late.
+            assert_eq!(record.frame(frame(at + HZ60 * 2, USUAL), none), None);
+        }
+    }
+
+    /// Where the driver does not tell, a frame is shown as its present is made or as the GPU ends,
+    /// and a frame the driver told of is not compared with one it did not by that answer
+    #[test]
+    fn frames_are_compared_by_times_of_one_kind() {
+        let untold = |came, stages| Points {
+            told: None,
+            ..frame(came, stages)
+        };
+        let mut record = record(HZ60, HZ60);
+        let at = steady(&mut record, HZ60, HZ60, 30);
+        assert_eq!(record.frame(untold(at, USUAL), none), None);
+        let mut slow = USUAL;
+        slow[5] += 30;
+        let late = record.frame(untold(at + HZ60, slow), none);
+        assert_eq!(late, Some(Stage::Gpu));
+        let gap = record.kept.back().map(|late| late.gap);
+        assert_eq!(gap, Some(HZ60 + 30 * MS));
+        // Its show is the GPU's end, not the present made before it.
+        assert_eq!(record.told, 29);
+    }
+
+    /// A film of 24 frames a second on 60 Hz, shown for two refreshes and three in turn, has no late
+    /// frame, and a frame of it that is shown for five has
+    #[test]
+    fn a_film_s_frames_are_judged_by_its_pace() {
+        let mut record = record(HZ60, HZ60);
+        let mut at = HZ60;
+        for i in 0..200 {
+            assert_eq!(record.frame(frame(at, USUAL), none), None, "frame {i}");
+            at += HZ60 * (2 + i % 2);
+        }
+        let mut slow = USUAL;
+        slow[2] += 33;
+        assert_eq!(record.frame(frame(at, slow), none), Some(Stage::Image));
+    }
+
+    /// A drag that shows 35 places a second of 60, the guest presenting them at one refresh or two
+    /// after the last, has a late frame at each second refresh missed, by the guest; and where the
+    /// guest presents all 60 and the window passes over them, by the window's own stage
+    #[test]
+    fn a_drag_at_35_a_second_is_late_by_who_missed_the_refreshes() {
+        // Of each 12 refreshes, 7 have a frame.
+        let missed = [2u64, 2, 1, 2, 2, 2, 1];
+        let mut by_guest = record(HZ60, HZ60);
+        let mut at = HZ60;
+        for i in 0..350usize {
+            by_guest.frame(frame(at, USUAL), none);
+            at += HZ60 * missed[i % 7];
+        }
+        let late: u64 = by_guest.late.iter().sum();
+        assert!((235..=250).contains(&late), "{late}");
+        assert_eq!(by_guest.late[0], late, "all the guest's");
+
+        let mut by_window = record(HZ60, HZ60);
+        let mut present = 1;
+        for i in 0..350usize {
+            let skipped = missed[i % 7];
+            let came = |n: u64| Came {
+                taken: n * HZ60,
+                shown: n * HZ60 + 2 * MS,
+            };
+            let last = present + skipped - 1;
+            // Drawn for the first of them, but its image came only after the last.
+            let mut points = frame(present * HZ60, USUAL);
+            (points.first, points.last) = (came(present), came(last));
+            let wait = (skipped - 1) * HZ60;
+            points.ready += wait;
+            points.submitted += wait;
+            points.made += wait;
+            points.gpu = points.gpu.map(|(start, end)| (start + wait, end + wait));
+            points.told = points.told.map(|at| at + wait);
+            by_window.frame(points, none);
+            present += skipped;
+        }
+        let late: u64 = by_window.late.iter().sum();
+        assert!(late > 90, "{late}");
+        assert_eq!(by_window.late[3], late, "all by the window's image");
+    }
+
+    /// A guest that rests for longer than 250 ms paused: nothing is late, and the pace is learned
+    /// again; one that draws only now and then is not judged, from the first such frame on, and one
+    /// that stood for as long once and draws on is late
+    #[test]
+    fn a_guest_that_rests_is_not_late() {
+        let mut record = record(HZ60, HZ60);
+        let at = steady(&mut record, HZ60, HZ60, 30);
+        let mut at = steady(&mut record, at + 3_000 * MS, HZ60, 30);
+        assert_eq!(
+            (record.pauses, record.longest_pause),
+            (1, 3_000 * MS + HZ60)
+        );
+        for i in 0..40 {
+            at += 100 * MS + (i % 3) * 30 * MS;
+            assert_eq!(record.frame(frame(at, USUAL), none), None);
+        }
+        let at = steady(&mut record, at + 100 * MS, HZ60, 30) + 150 * MS;
+        assert_eq!(record.frame(frame(at, USUAL), none), None, "not known yet");
+        let next = record.frame(frame(at + HZ60, USUAL), none);
+        assert_eq!(next, Some(Stage::Guest));
+        let late = record.kept.back().map(|late| late.gap);
+        assert_eq!(late, Some(HZ60 + 150 * MS));
+        let summary = record.summary(0);
+        let paused =
+            "the guest presented nothing for 250 ms or more 1 times, the longest 3016.7 ms";
+        assert!(summary.contains(paused), "{summary}");
+    }
+
+    /// A hitch each second shows as one, with what ran over it, and an ask later has only the
+    /// late frames since
+    #[test]
+    fn a_regular_hitch_shows_as_one() {
+        let mut record = record(HZ60, HZ60);
+        let met = |_, _| Met {
+            blocks: 2,
+            block_ns: 41 * MS,
+            block_bytes: 64 << 20,
+            block_thread: "m2v-block-maker".to_owned(),
+            pipelines: 1,
+            pipeline_ns: 5 * MS,
+            waits: 3,
+            wait_ns: 4 * MS,
+        };
+        let mut at = HZ60;
+        for i in 0..1200u64 {
+            let mut stages = USUAL;
+            if i % 60 == 59 {
+                stages[4] += 40;
+            }
+            record.frame(frame(at, stages), met);
+            at += HZ60;
+        }
+        let lines = record.lines(1, at);
+        assert!(
+            lines[0].starts_with(
+                "reims-vgpu: late frames of display 1: 20 of 1200 frames, by where the time went: \
+                 GPU's queue 20; the last of them in 20 hitches, 19 of 19 about 1.00 s after the \
+                 one before;"
+            ),
+            "{}",
+            lines[0]
+        );
+        assert_eq!(lines.len(), 1 + 20usize.div_ceil(PER_LINE));
+        let first = "1 to 8 of 20 since the last ask, by the seconds before this line: 18.961: 56.7 \
+                     ms, GPU's queue +40.0, over 2 block makes, the longest 41.0 ms of 64 MiB on \
+                     m2v-block-maker, over 1 pipeline makes, the longest 5.0 ms, 3 waits for one, \
+                     the longest 4.0 ms; ";
+        assert!(lines[1].contains(first), "{}", lines[1]);
+        assert_eq!(record.lines(1, at).len(), 1, "none since");
+    }
+
+    /// The late frames kept are the last [`KEPT`], and a window held up for long takes one
+    #[test]
+    fn what_is_kept_is_bounded() {
+        let mut slow = USUAL;
+        slow[2] += 30;
+        let mut many = record(HZ60, HZ60);
+        let mut at = steady(&mut many, HZ60, HZ60, 30);
+        for _ in 0..KEPT + 10 {
+            assert!(many.frame(frame(at, slow), none).is_some());
+            at = steady(&mut many, at + HZ60, HZ60, 3);
+        }
+        assert_eq!((many.kept.len(), many.dropped), (KEPT, 10));
+        assert_eq!(many.lines(0, at).len(), 1 + KEPT / PER_LINE);
+
+        let mut hidden = record(HZ60, HZ60);
+        let at = steady(&mut hidden, HZ60, HZ60, 30);
+        for second in 0..100 {
+            // The window shows a frame a second of the guest's 60.
+            let first = at + second * 60 * HZ60;
+            let mut points = frame(first + 59 * HZ60, USUAL);
+            points.first = Came {
+                taken: first,
+                shown: first + 2 * MS,
+            };
+            points.began = first + 2 * MS;
+            hidden.frame(points, none);
+        }
+        assert_eq!(hidden.kept.len(), 1);
+        assert_eq!(hidden.late[3], 100);
+    }
+
+    /// Two frames presented well within a refresh of a screen that shows the newest alone are
+    /// counted apart, with how many were likely lost, though neither is late
+    #[test]
+    fn frames_that_replace_one_another_are_counted() {
+        let mut record = record(HZ60, HZ60);
+        record.route.newest = true;
+        let mut at = HZ60;
+        for i in 0..100u64 {
+            // Every second frame comes three fifths of a refresh after the one before.
+            let early = if i % 2 == 1 { HZ60 * 2 / 5 } else { 0 };
+            assert_eq!(record.frame(frame(at - early, USUAL), none), None);
+            at += HZ60;
+        }
+        assert_eq!(record.close, 50);
+        let summary = record.summary(0);
+        let close = "; two within a refresh: 50 of 100, of which the screen may show the second \
+                     alone: about 20 never seen\n";
+        assert!(summary.ends_with(close), "{summary}");
+        record.route.newest = false;
+        assert!(!record.summary(0).contains("two within"));
+    }
+
+    /// What a frame costs the window's thread: its record, with nothing late
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn a_frame_s_cost() {
+        let frames = LateFrames::new(3);
+        frames.route(record(HZ60, HZ60).route);
+        let count = 1_000_000u64;
+        let began = rt::host_time();
+        for i in 1..=count {
+            for _ in 0..5 {
+                std::hint::black_box(rt::host_time());
+            }
+            frames.frame(std::hint::black_box(frame(i * HZ60, USUAL)));
+        }
+        let took = (rt::host_time() - began) / count;
+        eprintln!("a frame's record with its five clock reads: {took} ns");
+    }
+}

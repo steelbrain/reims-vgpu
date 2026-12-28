@@ -758,13 +758,15 @@ fn make_mesh(
     state(WITH_MESH_DESCRIPTOR, taking, made, shape)
 }
 
-/// `make`'s answer, its time traced.
+/// `make`'s answer, its time kept for what a late frame ran over (`super::overlap`), and traced.
 fn timed<T>(make: impl FnOnce() -> T) -> T {
-    let started = trace::on().then(trace::now);
+    let started = rt::host_time();
     let made = make();
-    if let Some(started) = started {
+    let ended = rt::host_time();
+    super::overlap::render_made(started, ended);
+    if trace::on() {
         // rtpso: the nanoseconds rt's make of the state took
-        trace::event("rtpso", &[trace::now().saturating_sub(started)]);
+        trace::event("rtpso", &[ended.saturating_sub(started)]);
     }
     made
 }

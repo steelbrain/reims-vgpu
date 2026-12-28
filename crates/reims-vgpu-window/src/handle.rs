@@ -705,6 +705,12 @@ impl Window {
         *self.screen_told.lock() = Some(told);
     }
 
+    /// A refresh of the window's screen, 60 Hz where the window was not told of its rate
+    /// (`crate::pace`).
+    pub fn refresh(&self) -> std::time::Duration {
+        self.surface.refresh()
+    }
+
     /// The display was told the window's screen runs at `mhz` thousandths of a hertz (the screen
     /// it opens on): the guest's cursor's changes are drawn at most once a refresh of it
     /// (`crate::pace`), until the OS's side finds the window on a screen ([`Window::is_on`]),

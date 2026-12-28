@@ -1,6 +1,7 @@
-//! What a slow guest answer ran over, for reims-vgpu's `graphics::slow_answers`, which is told of
-//! each ring-0 answer the host gave a frame or more after its make (reims-vgpu-graphics'
-//! `Host::answer_slow`). A diagnostic: which lines the host writes is free under the contract.
+//! What a slow guest answer or a window's late frame ran over, for reims-vgpu's
+//! `graphics::slow_answers`, which is told of each ring-0 answer the host gave a frame or more after
+//! its make (reims-vgpu-graphics' `Host::answer_slow`), and its `graphics::late_frames` ([`met`]).
+//! A diagnostic: which lines the host writes is free under the contract.
 //!
 //! - **The makes of rt's pool.** rt tells the device's `BlockMappings` (`super::fault`'s
 //!   `Allocations`) of each allocation of its pool right after it made it, on the thread that made
@@ -32,6 +33,9 @@
 //!   slow answer, and counts each make's waits once: the compute dispatches' share of the two.
 //!   A draw that waits for a render state's main pipeline waits for no variant make, and is not
 //!   among them.
+//! - **The makes of render pipelines.** The platform times each of its makes of a render state
+//!   (`super::render_pipeline`), of which [`render_made`] keeps the last [`KEPT`]'s start and end in
+//!   atomics, for [`met`] alone. A make a state finishes later, on rt's thread, is not among them.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -40,6 +44,7 @@ use std::thread::Thread;
 
 use metal2vulkan_runtime as rt;
 
+use crate::core::num::{ToU64 as _, ToUsize as _};
 use crate::core::sync::Mutex;
 
 /// The log target of a slow make's line.
@@ -93,6 +98,86 @@ impl PoolMake {
 thread_local! {
     /// This thread's CPU time, in nanoseconds, as rt last told it of a make of its own.
     static CPU_TOLD: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The last [`KEPT`] makes of render states, each its start and its end, and how many there were.
+static RENDER: [[AtomicU64; 2]; KEPT] = [const { [const { AtomicU64::new(0) }; 2] }; KEPT];
+static RENDERS: AtomicU64 = AtomicU64::new(0);
+
+/// The platform made a render state from `began` to `ended` of rt's host clock. Two makes that end
+/// at once, or a read during one's store, can mix two makes' times: a diagnostic's error.
+pub(super) fn render_made(began: u64, ended: u64) {
+    let number = RENDERS.fetch_add(1, Ordering::Relaxed);
+    if let Some([from, to]) = RENDER.get((number % KEPT.to_u64()).to_usize()) {
+        to.store(0, Ordering::Relaxed);
+        from.store(began, Ordering::Relaxed);
+        to.store(ended, Ordering::Relaxed);
+    }
+}
+
+/// What ran during a span of rt's host clock ([`met`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Met {
+    /// The makes of rt's pool, among the last [`KEPT`]: how many, and the longest's nanoseconds,
+    /// bytes and thread.
+    pub blocks: usize,
+    /// The longest's nanoseconds.
+    pub block_ns: u64,
+    /// Its bytes.
+    pub block_bytes: u64,
+    /// Its thread's name.
+    pub block_thread: String,
+    /// The makes of pipelines: of render states, and of compute kernels for a dispatch's variant.
+    pub pipelines: usize,
+    /// The longest's nanoseconds.
+    pub pipeline_ns: u64,
+    /// The dispatches that waited for a variant's make.
+    pub waits: u32,
+    /// The longest time from the earliest wait for a make to its end, in nanoseconds.
+    pub wait_ns: u64,
+}
+
+/// What ran during `start..=end` of rt's host clock, or for a part of it: the makes of rt's pool,
+/// of render states and of compute pipelines, and the dispatches' waits for those. None still
+/// running at `end` is among them. It takes the locks its makes and rt's are kept under: for a
+/// late frame, not for each.
+pub fn met(start: u64, end: u64) -> Met {
+    let mut met = Met::default();
+    let blocks = pool_makes_met(start, end);
+    met.blocks = blocks.len();
+    let took = |make: &PoolMake| make.ended.saturating_sub(make.began);
+    if let Some(longest) = blocks.iter().max_by_key(|make| took(make)) {
+        met.block_ns = took(longest);
+        met.block_bytes = longest.len;
+        longest
+            .thread
+            .name()
+            .unwrap_or(UNNAMED)
+            .clone_into(&mut met.block_thread);
+    }
+    let mut pipeline = |began: u64, ended: u64| {
+        if began <= end && ended >= start && began <= ended {
+            met.pipelines += 1;
+            met.pipeline_ns = met.pipeline_ns.max(ended - began);
+        }
+    };
+    for [began, ended] in &RENDER {
+        let (began, ended) = (began.load(Ordering::Relaxed), ended.load(Ordering::Relaxed));
+        if ended != 0 {
+            pipeline(began, ended);
+        }
+    }
+    let variants = super::device::variant_makes().unwrap_or_default();
+    for make in &variants {
+        pipeline(make.began, make.ended);
+    }
+    for make in &variants {
+        if make.waits > 0 && make.first_wait <= end && make.ended >= start {
+            met.waits = met.waits.saturating_add(make.waits);
+            met.wait_ns = (met.wait_ns).max(make.ended.saturating_sub(make.first_wait));
+        }
+    }
+    met
 }
 
 /// The makes of [`SLOW_MAKE_NS`] or more so far.

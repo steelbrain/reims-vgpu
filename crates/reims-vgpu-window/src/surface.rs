@@ -229,6 +229,11 @@ impl<T: Target> Surface<T> {
         self.update(|s| s.refresh = refresh);
     }
 
+    /// A refresh of the window's screen ([`Surface::set_refresh`]).
+    pub(crate) fn refresh(&self) -> Duration {
+        self.state.lock().refresh
+    }
+
     /// The window's end: the render thread ends.
     pub(crate) fn close(&self) {
         self.update(|s| s.closed = true);

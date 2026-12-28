@@ -222,6 +222,7 @@ mod fault_walk;
 mod gather;
 pub(crate) mod gpu_check;
 mod guest_drivers;
+mod late_frames;
 mod makes;
 #[cfg(windows)]
 mod media_foundation;
@@ -1316,9 +1317,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let vt = config.vt.clone().unwrap_or(vt);
             // Each display's presented surface, display `i`'s at index `i`.
             let presented: Vec<Arc<Presented<P>>> = (0..count)
-                .map(|_| {
+                .map(|display| {
                     let clock = Arc::clone(&platform);
-                    Arc::new(Presented::new(Box::new(move || clock.clock().now_mono())))
+                    let now = Box::new(move || clock.clock().now_mono());
+                    Arc::new(Presented::new(now, display))
                 })
                 .collect();
             // No surface's image moves under a texture over it that a display holds
@@ -2967,8 +2969,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// counted since the process began, where any was and where it changed since it was last
     /// written, and the log's count of its repeated lines; then, as neither of those writes them,
     /// the library's build line (`reims-vgpu: build <commit> on metal2vulkan <pin>`,
-    /// `reims_vgpu_vulkan::stamp::line`) and, where the ask before this one was from 2 to 60 s
-    /// earlier, the pacing line of the span between them (`reims_vgpu_vulkan::pacing`). What the
+    /// `reims_vgpu_vulkan::stamp::line`), the lines of each window's late frames, where one showed
+    /// frames ([`late_frames`]), and, where the ask before this one was from 2 to 60 s earlier, the
+    /// pacing line of the span between them (`reims_vgpu_vulkan::pacing`). What the
     /// C API's `rvg_write_counts` does, for a host asked for them while its guest runs: QEMU's
     /// device's `x-write-counts` property, which `reims-ctl report` sets twice, 10 s apart, before
     /// it zips QEMU's log. It waits for no thread of the library's.
@@ -2977,6 +2980,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             reims_vgpu_vulkan::answer::write_counts();
             let build = reims_vgpu_vulkan::stamp::line();
             reims_vgpu_vulkan::core::logging::write_stderr(&build);
+            // Ahead of the pacing line, which `reims-ctl report` waits for before it takes the log.
+            late_frames::write();
             reims_vgpu_vulkan::pacing::write_at_ask();
         });
     }
@@ -3484,6 +3489,8 @@ pub(crate) struct Presented<P: Platform> {
     refused: AtomicBool,
     /// The presents' answers, owed until the device's display shows them.
     answers: PresentAnswers<PresentAnswer>,
+    /// The late frames of its window ([`late_frames`]).
+    late: Arc<late_frames::LateFrames>,
     /// The last (surface, drawable) pixel formats logged.
     formats: Mutex<Option<(u64, u64)>>,
     /// The display's colour (`color`), and how many times a present or the reset changed it,
@@ -3502,16 +3509,17 @@ pub(crate) struct Presented<P: Platform> {
 #[cfg(test)]
 impl<P: Platform> Default for Presented<P> {
     fn default() -> Self {
-        Presented::new(Box::new(
-            reims_vgpu_vulkan::core::platform::os::clock::MonoTime::default,
-        ))
+        Presented::new(
+            Box::new(reims_vgpu_vulkan::core::platform::os::clock::MonoTime::default),
+            0,
+        )
     }
 }
 
 impl<P: Platform> Presented<P> {
-    /// Nothing shown yet: the scanout, with every colour stage off; the presents' timing lines
-    /// read `now`, the platform's monotonic clock.
-    fn new(now: compile::Now) -> Self {
+    /// Nothing shown yet on display `display`: the scanout, with every colour stage off; the
+    /// presents' timing lines read `now`, the platform's monotonic clock.
+    fn new(now: compile::Now, display: usize) -> Self {
         Presented {
             texture: Mutex::new(None),
             retired: Mutex::default(),
@@ -3522,6 +3530,7 @@ impl<P: Platform> Presented<P> {
             refused: AtomicBool::new(false),
             formats: Mutex::new(None),
             answers: PresentAnswers::new(now),
+            late: late_frames::LateFrames::new(display),
             color: Mutex::new((0, Arc::default())),
             copies: OnceLock::new(),
             copy_view: Mutex::new(Weak::new()),
@@ -3900,6 +3909,7 @@ impl<P: Platform> Presented<P> {
             Shows::Surface(_, Some(shown)) if summary::on() => Some(Arc::clone(&shown.hold)),
             _ => None,
         };
+        let anew = matches!(shows, Shows::Surface(..));
         let hold = match shows {
             Shows::Kept => None,
             Shows::Surface(id, texture) => self.swap(id, texture),
@@ -3916,7 +3926,7 @@ impl<P: Platform> Presented<P> {
         let window = self.window.lock().clone();
         match window {
             Some(window) => {
-                let shown = self.answers.shown(answer, taken);
+                let shown = self.answers.shown_as(answer, taken, anew);
                 if let Some(stamped) = stamped {
                     stamped.stamps.shown(taken.at(), shown);
                 }

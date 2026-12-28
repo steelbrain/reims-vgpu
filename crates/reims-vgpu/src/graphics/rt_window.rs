@@ -81,14 +81,20 @@
 //! beyond the runs' spread, at 60 and at 120 Hz: 2% of the frames are encoded in it in FIFO at 60
 //! presents a second, and none in the other cases (job 111867).
 //!
+//! **When a frame was drawn and shown** is kept for the display's record of late frames
+//! (`super::late_frames`), once its draw has ended and the driver has told of its showing, where it
+//! does ([`Unsettled`]).
+//!
 //! **A frame's GPU time** is counted for the host's summary where it counts the window's times
 //! (`reims_vgpu_vulkan::rt_platform::window_times`): a completed handler of the frame's command
 //! buffer, added after its presents' handler and before its commit, hands on its GPU start and
 //! end.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use metal2vulkan_runtime as rt;
 use reims_vgpu_graphics::region::Region;
 use reims_vgpu_vulkan::RtPlatform;
 use reims_vgpu_vulkan::core::platform::Handle;
@@ -96,7 +102,7 @@ use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CompletedIn
 use reims_vgpu_vulkan::core::trace;
 #[cfg(windows)]
 use reims_vgpu_vulkan::rt_platform::screen_rate::ScreenRate;
-use reims_vgpu_vulkan::rt_platform::swapchain::RtSwapchain;
+use reims_vgpu_vulkan::rt_platform::swapchain::{RtSwapchain, Shown as PresentShown};
 use reims_vgpu_vulkan::rt_platform::window_frames::WindowFrames;
 use reims_vgpu_vulkan::rt_platform::window_times;
 use reims_vgpu_vulkan::swapchain::{Acquired, Present, Refused};
@@ -104,6 +110,7 @@ use reims_vgpu_window::{
     Drawn, DrawnCursor, DrawnOverlay, FrameSink, ImagePlace, Presenter, VulkanTarget, WindowSystem,
 };
 
+use super::late_frames::{Points, Route};
 use super::sink::{Ahead, ScanoutDraw, Showing};
 use super::{Presented, Shown};
 use crate::entry;
@@ -143,19 +150,22 @@ pub(super) struct RtScanoutSink {
 
 impl RtScanoutSink {
     /// Logs where the window is composited, against rt's device, once (the module doc).
-    fn log_route(&self, target: &dyn VulkanTarget) {
+    /// Whether the window is composited on rt's device; `None` where that is not known.
+    fn log_route(&self, target: &dyn VulkanTarget) -> Option<bool> {
+        let node = target.compositor_device();
+        let here = node.and_then(|node| self.draw.device.composited_here(node));
         if self.routed.swap(true, Ordering::AcqRel) {
-            return;
+            return here;
         }
-        let Some(node) = target.compositor_device() else {
+        let Some(node) = node else {
             log::info!(
                 "the window system names no GPU the window is composited on: the window presents \
                  from the runtime's GPU"
             );
-            return;
+            return here;
         };
         let (major, minor) = node;
-        match self.draw.device.composited_here(node) {
+        match here {
             Some(true) => log::info!(
                 "the window is composited on DRM node {major}:{minor}, the runtime's GPU: the \
                  window presents from it"
@@ -171,6 +181,7 @@ impl RtScanoutSink {
                  no DRM node: the window presents from the runtime's GPU"
             ),
         }
+        here
     }
 }
 
@@ -210,7 +221,7 @@ impl FrameSink for RtScanoutSink {
             );
             return Some(Box::new(Lost));
         }
-        self.log_route(target);
+        let here = self.log_route(target);
         #[cfg(windows)]
         self.screen.over(target.native_window());
         match frames_over(self, target) {
@@ -220,6 +231,10 @@ impl FrameSink for RtScanoutSink {
                 last_present: None,
                 encode_time: 0,
                 showed: None,
+                began: None,
+                unsettled: VecDeque::new(),
+                routed_for: None,
+                here,
                 #[cfg(windows)]
                 asked_at: None,
                 #[cfg(windows)]
@@ -319,6 +334,15 @@ struct RtPresenter {
     encode_time: u64,
     /// What the display showed in the last frame presented.
     showed: Option<Showing>,
+    /// When the draw began whose image has not come yet, on rt's host clock.
+    began: Option<u64>,
+    /// The frames whose times are not all known yet, the oldest first.
+    unsettled: VecDeque<Unsettled>,
+    /// The guest's display's refresh the late frames' record was last given the route for, and the
+    /// frames since ([`RtPresenter::tell_route`]).
+    routed_for: Option<(u64, u32)>,
+    /// Whether the window is composited on rt's device, where that is known.
+    here: Option<bool>,
     /// The drawable's size at the last draw: another has the GPU's driver asked again how it shows
     /// a window, where its last answer could not be read, and Windows which screen the window is on
     /// (the module doc, "Windows").
@@ -335,6 +359,99 @@ struct RtPresenter {
     /// window's own surface has a buffer of the window's size under it.
     #[cfg(target_os = "linux")]
     presented_size: Option<(u64, u64)>,
+}
+
+/// A frame of the guest's the window presented whose times are not all known yet: the GPU has not
+/// finished its draw, or the driver has not told of its showing.
+struct Unsettled {
+    /// Its times so far.
+    points: Points,
+    /// Its present's number in the window's swapchain, where the driver may tell of it.
+    number: Option<u64>,
+    /// The command buffer that drew it; `None` for one shown on the window's plane.
+    drawn: Option<rt::CommandBuffer>,
+}
+
+/// The frames that wait for their times at most: past them the oldest takes the times there are.
+const UNSETTLED: usize = 4;
+
+/// The frames after which the late frames' record is given the route again, as the window may be
+/// on another screen: about a second.
+const ROUTED_EACH: u32 = 64;
+
+impl RtPresenter {
+    /// Gives the late frames' record the window's route, where the guest's display's refresh
+    /// changed or [`ROUTED_EACH`] frames have passed.
+    fn tell_route(&mut self) {
+        let guest = self.draw.refresh();
+        if let Some((told, frames)) = &mut self.routed_for
+            && *told == guest
+            && *frames < ROUTED_EACH
+        {
+            *frames += 1;
+            return;
+        }
+        self.routed_for = Some((guest, 0));
+        let (mode, newest) = self.frames.mode();
+        self.draw.late().route(Route {
+            system: reims_vgpu_window::winsys::opened(),
+            mode,
+            newest,
+            here: self.here,
+            guest,
+            screen: self.draw.screen_refresh(),
+        });
+    }
+
+    /// The window showed the guest's present `latest` first in the frame whose other times
+    /// `points` has: it is told to the display's record of late frames once its times are known, as
+    /// are those before it whose times came meanwhile.
+    fn showed_new(
+        &mut self,
+        latest: u64,
+        points: Points,
+        number: Option<u64>,
+        drawn: Option<rt::CommandBuffer>,
+    ) {
+        let Some([first, last]) = self.draw.fresh(latest) else {
+            return;
+        };
+        self.tell_route();
+        self.unsettled.push_back(Unsettled {
+            points: Points {
+                first,
+                last,
+                ..points
+            },
+            number,
+            drawn,
+        });
+        while let Some(front) = self.unsettled.front_mut() {
+            let ended = front.drawn.as_ref().is_none_or(|drawn| {
+                use rt::CommandBufferStatus::{Completed, Error};
+                matches!(drawn.status(), Completed | Error)
+            });
+            let told = (front.number).map_or(PresentShown::Untold, |n| self.frames.shown(n));
+            let known = ended && told != PresentShown::NotYet;
+            if !known && self.unsettled.len() <= UNSETTLED {
+                return;
+            }
+            let Some(front) = self.unsettled.pop_front() else {
+                return;
+            };
+            let gpu = (front.drawn.as_ref().filter(|_| ended))
+                .map(|drawn| (drawn.gpu_start_time(), drawn.gpu_end_time()))
+                .filter(|&(start, end)| start != 0 && end >= start);
+            self.draw.late().frame(Points {
+                gpu,
+                told: match told {
+                    PresentShown::At(at) => Some(at),
+                    PresentShown::Untold | PresentShown::NotYet => None,
+                },
+                ..front.points
+            });
+        }
+    }
 }
 
 /// How soon the presenter looks again while a frame it gave is still to be shown.
@@ -378,6 +495,27 @@ impl Presenter for RtPresenter {
         cursor: Option<&DrawnCursor>,
         overlay: Option<&DrawnOverlay>,
     ) -> Drawn {
+        // The first try of a draw that found no image in time began it.
+        let began = *self.began.get_or_insert_with(trace::now);
+        let drawn = self.draw_begun(began, drawable, scale, place, cursor, overlay);
+        if drawn != Drawn::Retry {
+            self.began = None;
+        }
+        drawn
+    }
+}
+
+impl RtPresenter {
+    /// [`Presenter::draw`], of a draw that began at `began` of rt's host clock.
+    fn draw_begun(
+        &mut self,
+        began: u64,
+        drawable: (u64, u64),
+        scale: f64,
+        place: ImagePlace,
+        cursor: Option<&DrawnCursor>,
+        overlay: Option<&DrawnOverlay>,
+    ) -> Drawn {
         entry::run(|| {
             self.draw.drawn(drawable, scale);
             #[cfg(target_os = "linux")]
@@ -392,8 +530,21 @@ impl Presenter for RtPresenter {
                     overlay: overlay.is_some(),
                     own_pass: self.presented_size != Some(drawable),
                     here: &here,
+                    showed: std::cell::Cell::default(),
                 };
                 if self.draw.on_plane(route, &frame) == super::direct::Took::Plane {
+                    if let Some(latest) = frame.showed.get() {
+                        let now = trace::now();
+                        let points = Points {
+                            began,
+                            ready: began,
+                            submitted: now,
+                            made: now,
+                            plane: true,
+                            ..Points::default()
+                        };
+                        self.showed_new(latest, points, None, None);
+                    }
                     return Drawn::Presented;
                 }
             }
@@ -441,6 +592,7 @@ impl Presenter for RtPresenter {
                 Acquired::Failed => return Drawn::Ended,
                 Acquired::Lost => return Drawn::Lost,
             };
+            let ready = trace::now();
             // A frame encoded ahead and not drawn is dropped once the drawn one is presented: the
             // drop takes time.
             let mut unshown = None;
@@ -484,13 +636,26 @@ impl Presenter for RtPresenter {
                     Drawn::Nothing
                 };
             };
+            let committed = trace::now();
             let presented = self.frames.present(frame, &command_buffer);
+            let made = trace::now();
             drop(unshown);
             match presented {
                 Present::Taken => {
                     self.showed = showed;
                     if is_surface_redraw(self.last_present, latest) {
                         window_times::redraw();
+                    } else if let Some(latest) = latest {
+                        let call = self.frames.last_present();
+                        let points = Points {
+                            began,
+                            ready,
+                            submitted: call.map_or(committed, |call| call.called),
+                            made: call.map_or(made, |call| call.returned),
+                            ..Points::default()
+                        };
+                        let drawn = command_buffer.rt().clone();
+                        self.showed_new(latest, points, call.map(|call| call.number), Some(drawn));
                     }
                     self.last_present = latest;
                     #[cfg(target_os = "linux")]

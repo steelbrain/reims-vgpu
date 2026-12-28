@@ -642,8 +642,12 @@ impl Turn {
         self.tells
     }
 
+    /// The last present whose showing ended a wait, and when it did, on [`Turn::wait`]'s clock.
+    pub(crate) fn seen(&self) -> Option<(u64, u64)> {
+        self.seen
+    }
+
     /// The newest present known shown, or not waited for any more.
-    #[cfg(test)]
     pub(crate) fn shown(&self) -> u64 {
         self.shown
     }

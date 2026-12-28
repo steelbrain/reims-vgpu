@@ -87,7 +87,7 @@ fn draw(gpu: &Gpu, format: u64, surface: &[u32]) -> Result<Vec<u32>, NoWords> {
     let bytes = PITCH * u64::from(SIDE);
     gpu.run(|cb| gpu.blit(cb, vec![copy_in(&source, (PITCH, bytes), &picture)]))?;
     let region = Region::new(REGION).ok_or("the host refused the memory")?;
-    let presented = Arc::new(Presented::new(Box::new(MonoTime::default)));
+    let presented = Arc::new(Presented::new(Box::new(MonoTime::default), 0));
     *presented.texture.lock() = Some(ShownTexture {
         texture: picture.clone_ref(),
         view: Arc::default(),

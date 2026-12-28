@@ -8,7 +8,7 @@ use super::RtObj;
 use super::command::RtCommandBuffer;
 #[cfg(windows)]
 use super::direct_window::DirectWindow;
-use super::swapchain::RtSwapchain;
+use super::swapchain::{Made, RtSwapchain, Shown};
 use super::texture::RtTexture;
 use crate::swapchain::{Acquired, Early, Frame, Present};
 
@@ -125,6 +125,35 @@ impl WindowFrames {
             WindowFrames::Swapchain(frames) => frames.encode_ready(frame, command_buffer),
             #[cfg(windows)]
             WindowFrames::Direct(_) => true,
+        }
+    }
+
+    /// The last present the window system took ([`RtSwapchain::last_present`]); `None` through
+    /// Direct3D, where a present's call is the whole of [`WindowFrames::present`], and a frame drawn
+    /// ahead of its turn is presented by another thread.
+    pub fn last_present(&self) -> Option<Made> {
+        match self {
+            WindowFrames::Swapchain(frames) => Some(frames.last_present()),
+            #[cfg(windows)]
+            WindowFrames::Direct(_) => None,
+        }
+    }
+
+    /// What is known of present `number`'s showing ([`RtSwapchain::shown`]).
+    pub fn shown(&self, number: u64) -> Shown {
+        match self {
+            WindowFrames::Swapchain(frames) => frames.shown(number),
+            #[cfg(windows)]
+            WindowFrames::Direct(_) => Shown::Untold,
+        }
+    }
+
+    /// The name of how the frames are presented, and whether the screen shows the newest alone.
+    pub fn mode(&self) -> (&'static str, bool) {
+        match self {
+            WindowFrames::Swapchain(frames) => frames.mode(),
+            #[cfg(windows)]
+            WindowFrames::Direct(_) => ("Direct3D", false),
         }
     }
 

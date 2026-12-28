@@ -854,6 +854,22 @@ struct AnswersState<A> {
     reading: Vec<u64>,
     /// The first of `owed`'s wait for a window's draw, where a refresh left it owed.
     held: Option<OpenWait>,
+    /// When each of the last [`CAME`] presents was taken and shown, at its number's place; `None`
+    /// for one that kept what the display showed.
+    came: [Option<(MonoTime, MonoTime)>; CAME],
+    /// The number of the first present no frame of the window's has shown ([`PresentAnswers::fresh`]).
+    fresh: u64,
+}
+
+/// The presents whose take and show are kept for the window's frames ([`PresentAnswers::fresh`]).
+const CAME: usize = 16;
+
+/// The presents a window's frame shows first ([`PresentAnswers::fresh`]): how long ago the first of
+/// them, and the last, was taken and shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Fresh {
+    pub(crate) first: [Duration; 2],
+    pub(crate) last: [Duration; 2],
 }
 
 /// A present shown and not yet answered.
@@ -1353,6 +1369,8 @@ impl<A> PresentAnswers<A> {
                 owed: VecDeque::new(),
                 reading: Vec::new(),
                 held: None,
+                came: [None; CAME],
+                fresh: 0,
             }),
             now,
         }
@@ -1384,11 +1402,22 @@ impl<A: Answer> PresentAnswers<A> {
         }
     }
 
-    /// A present `taken` then is shown; the window will draw it. When it is shown, as its timing
-    /// line reads it.
+    /// [`Self::shown_as`], of a present that shows a surface.
+    #[cfg(test)]
     pub(crate) fn shown(&self, answer: A, taken: Taken) -> MonoTime {
+        self.shown_as(answer, taken, true)
+    }
+
+    /// A present `taken` then is shown; the window will draw it. It shows a surface or the scanout
+    /// where `anew`, else what the display showed ([`Shows::Kept`]). When it is shown, as its
+    /// timing line reads it.
+    pub(crate) fn shown_as(&self, answer: A, taken: Taken, anew: bool) -> MonoTime {
         let shown = (self.now)();
         let mut state = self.state.lock();
+        let at = (state.next % CAME.to_u64()).to_usize();
+        if let Some(came) = state.came.get_mut(at) {
+            *came = anew.then_some((taken.at, shown));
+        }
         state.next += 1;
         state.owed.push_back(Owed {
             answer,
@@ -1428,6 +1457,27 @@ impl<A: Answer> PresentAnswers<A> {
     /// which a refresh thread woken late for one tick and on time for the next makes short.
     pub(crate) fn refresh_period(&self) -> Option<Duration> {
         self.state.lock().refresh_period
+    }
+
+    /// A frame of the window's showed present `latest`: the presents through it that no frame before
+    /// it showed or passed over, for the window's late frames (`super::late_frames`); `None` where
+    /// there is none, or each kept what the display showed. Of more than the last [`CAME`], the
+    /// oldest are left out.
+    pub(crate) fn fresh(&self, latest: u64) -> Option<Fresh> {
+        let now = (self.now)();
+        let mut state = self.state.lock();
+        let from = (state.fresh).max(state.next.saturating_sub(CAME.to_u64()));
+        state.fresh = state.fresh.max(latest + 1);
+        let mut came = (from..=latest)
+            .filter_map(|n| state.came.get((n % CAME.to_u64()).to_usize()).copied()?);
+        let first = came.next()?;
+        let last = came.next_back().unwrap_or(first);
+        let ago =
+            |(taken, shown)| [taken, shown].map(|at: MonoTime| now.saturating_duration_since(at));
+        Some(Fresh {
+            first: ago(first),
+            last: ago(last),
+        })
     }
 
     /// The window draws the latest present: it takes every present shown so far that no draw

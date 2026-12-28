@@ -392,6 +392,7 @@ fn start_video_through(choice: Choice) -> bool {
     let kind = unsafe { SDL_RegisterEvents(1) };
     WAKE.store(kind, Ordering::Release);
     let driver = super::sdl::video_driver();
+    crate::winsys::opens(&driver);
     log::info!(
         "windows open through SDL's {driver} driver{}",
         driver_note(&driver, super::sdl::wayland_session(), choice)

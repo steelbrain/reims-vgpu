@@ -234,6 +234,7 @@ use self::cursor::CursorPass;
 use super::color::DisplayColor;
 use super::decode::unkept::Kind;
 use super::fault_walk::{HostObject, name_role};
+use super::late_frames::{Came, LateFrames};
 use super::{DisplayHold, Drawable, DrawnPresents, Presented, Shown};
 use crate::platform::{ApiPlatform, ViewImports};
 use reims_vgpu_graphics::wire::{
@@ -1114,6 +1115,34 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     pub(crate) fn refresh(&self) -> u64 {
         let refresh = self.presented.answers.refresh_period().unwrap_or_default();
         u64::try_from(refresh.as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    /// The late frames of the display's window ([`super::late_frames`]).
+    pub(crate) fn late(&self) -> &LateFrames {
+        &self.presented.late
+    }
+
+    /// When the presents a frame of the window's shows first came and were shown, the frame showing
+    /// present `latest` ([`super::present::PresentAnswers::fresh`]), on rt's host clock: the first of
+    /// them, then the last. Asked once a frame, once it is presented.
+    pub(crate) fn fresh(&self, latest: u64) -> Option<[Came; 2]> {
+        let fresh = self.presented.answers.fresh(latest)?;
+        // The presents' clock is the platform's, which counts a sleep of the host's.
+        let now = trace::now();
+        Some([fresh.first, fresh.last].map(|ago| {
+            let [taken, shown] = ago
+                .map(|ago| now.saturating_sub(u64::try_from(ago.as_nanos()).unwrap_or(u64::MAX)));
+            Came { taken, shown }
+        }))
+    }
+
+    /// A refresh of the window's screen in nanoseconds, as the window was told of it, or 60 Hz;
+    /// 0 where the display has no window.
+    pub(crate) fn screen_refresh(&self) -> u64 {
+        let window = self.presented.window.lock().clone();
+        window.map_or(0, |window| {
+            u64::try_from(window.refresh().as_nanos()).unwrap_or(u64::MAX)
+        })
     }
 
     /// A command buffer of the sink's queue with what the display shows drawn into `texture` at
@@ -2039,6 +2068,8 @@ pub(crate) struct PlaneFrame<'a> {
     pub(crate) own_pass: bool,
     /// Whether a DRM node is the runtime's GPU's.
     pub(crate) here: &'a dyn Fn((u32, u32)) -> Option<bool>,
+    /// The number of the latest present shown when the plane took the frame, where it did.
+    pub(crate) showed: std::cell::Cell<Option<u64>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -2118,7 +2149,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             size,
         });
         if took == Took::Plane {
-            self.presented.drawn().shown_on_plane();
+            let drawn = self.presented.drawn();
+            frame.showed.set(drawn.latest().0);
+            drawn.shown_on_plane();
         }
         took
     }
@@ -4032,6 +4065,7 @@ mod tests {
                 overlay: false,
                 own_pass,
                 here,
+                showed: std::cell::Cell::default(),
             }
         }
         assert_eq!(
@@ -4112,6 +4146,7 @@ mod tests {
                 overlay: false,
                 own_pass: false,
                 here: &here,
+                showed: std::cell::Cell::default(),
             };
             assert_eq!(draw.on_plane(&mut route, &frame), Took::Today(None));
         }
@@ -4149,7 +4184,7 @@ mod tests {
         let region = Arc::new(Region::new(reims_vgpu_graphics::REGION_SIZE as usize).unwrap());
         let shown = Arc::new(Shown::default());
         *shown.scanout.lock() = Some(SCANOUT);
-        let presented = Arc::new(Presented::<FakePlatform>::new(Box::new(clock)));
+        let presented = Arc::new(Presented::<FakePlatform>::new(Box::new(clock), 0));
         let draw = ScanoutDraw::new(Arc::clone(&platform), &region, &shown, &presented).unwrap();
         presented
             .answers
@@ -4221,6 +4256,7 @@ mod tests {
             overlay: false,
             own_pass: false,
             here: &here,
+            showed: std::cell::Cell::default(),
         };
         assert_eq!(
             draw.on_plane(&mut route, &frame),

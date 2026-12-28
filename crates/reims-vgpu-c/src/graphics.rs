@@ -904,8 +904,9 @@ pub extern "C" fn rvg_quiesce_for_exit(timeout_ms: u64) -> bool {
 /// `reims-vgpu: degradation counts: <code> <n>, ...`, every degradation counted since the process
 /// began, and after it `reims-vgpu: counts: <code> <n>, ...`, every measure of its work, where any
 /// was counted and where either changed since the library last wrote them, then the log's count of
-/// its repeated lines. Then two lines only the ask writes: the library's build,
-/// `reims-vgpu: build <commit> on metal2vulkan <commit>`, and, where the ask before this one was 2
+/// its repeated lines. Then the lines only the ask writes: the library's build,
+/// `reims-vgpu: build <commit> on metal2vulkan <commit>`, the late frames of each window that showed
+/// any frame, `reims-vgpu: late frames of display <n>: ...`, and, where the ask before this one was 2
 /// to 60 s earlier, the pacing line of the span between the two: presents a second, the GPU's time
 /// a frame and the CPU time of the guest's vCPU threads, of the library's by role and of the rest
 /// of the process (docs/conventions.md). For a host asked for them while its guest runs, so that a

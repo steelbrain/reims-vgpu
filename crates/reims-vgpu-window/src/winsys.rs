@@ -62,6 +62,32 @@ pub struct Answers {
     pub x11: Option<bool>,
 }
 
+/// The window system the windows opened through ([`opened`]).
+static OPENED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// The windows open through SDL's `driver`.
+#[cfg_attr(
+    target_os = "macos",
+    expect(dead_code, reason = "SDL's windows tell it")
+)]
+pub(crate) fn opens(driver: &str) {
+    let _ = OPENED.set(match driver {
+        "wayland" => "Wayland",
+        "x11" => "X11",
+        "windows" => "Windows",
+        _ => "another of SDL's drivers",
+    });
+}
+
+/// The name of the window system the process's windows opened through, for a diagnostic's line;
+/// `None` before the first opens.
+pub fn opened() -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        return Some("macOS");
+    }
+    OPENED.get().copied()
+}
+
 /// The window system the windows open through ([`choose`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {

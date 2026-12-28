@@ -233,6 +233,43 @@ where core may use `unsafe` and which lints it denies.
       near 100%.
 
     A diagnostic, like the counts: nothing decides on it.
+  - **The late frames.** At the same ask, before the pacing line, the library
+    writes where the late frames of each display's window lost their time
+    (`reims-vgpu`'s `graphics::late_frames`, whose doc says what each stage
+    is and which frame counts as late), for a report of a picture that
+    stutters. First a line on all of them since the process began:
+    `reims-vgpu: late frames of display 0: 20 of 1200 frames, by where the
+    time went: GPU's queue 20; the last of them in 20 hitches, 19 of 19
+    about 1.00 s after the one before; the guest's display at 60.00 Hz, the
+    screen at 60.00 Hz, FIFO through Wayland, composited on the GPU that
+    draws it; shown as the driver told for 1199 of them, else as the present
+    was made`. Then those since the ask before, eight to a line and 512 at
+    most: `18.961: 56.7 ms, GPU's queue +40.0, over 2 block makes, the
+    longest 41.0 ms of 64 MiB on m2v-block-maker` is a frame shown 18.961 s
+    before the line's time, 56.7 ms after the frame before it, whose draw
+    waited 40.0 ms longer than that one's for the GPU to start it, while the
+    runtime made two blocks of memory. The stages:
+    - **guest**: the guest presented the frame late;
+    - **guest's GPU work**: its command buffers that draw the frame finished
+      late;
+    - **draw's start**: the window's thread was late to begin;
+    - **window's image**: the window system gave an image late;
+    - **submission**: our encode, commit and present call took longer;
+    - **GPU's queue** and **draw on the GPU**: the GPU started our draw late,
+      or took longer for it;
+    - **screen**: the frame drawn was shown late. Only where the window waits
+      for its presents to show does the driver say when; elsewhere a frame
+      counts as shown once its present was made and its draw has ended.
+
+    Where the screen shows the newest frame alone (MAILBOX,
+    FIFO_LATEST_READY) the first line also says how many frames were
+    presented within a refresh of the one before, and about how many were
+    never seen: no driver tells. A draw's wait for a render pipeline another
+    thread is still finishing is not named, as the runtime counts those only
+    in all (`rt-first-use-unfinished-waits`). The counts line has the late
+    frames by stage too (`late-frame-<stage>`), and the frames judged, in
+    steps of 256 (`late-frame-of`), so the log of a VM that has ended has
+    them.
   - No line at info or above fires per present, frame, draw, command
     buffer, ring message, interrupt or other per-event path: such a line is
     debug or trace, under a target of its own where a tool counts it
