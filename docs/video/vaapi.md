@@ -863,7 +863,11 @@ process's one turn; the other pictures hold none. A context's making
 also waits for the teardowns of other displays that were asked for
 before it was counted. A turn is waited for 10 s at most, as a call may
 hang in the driver: the log then names what holds it, a session goes on
-without its turn, and the check declines the sizes it is for. The trials
+without its turn, and the check declines the sizes it is for. That wait
+is none of a frame's 5 s ("Past the deadline", below): neither on the
+frame's own thread, nor where the frame's calls wait on the display's
+call thread behind a teardown that waits for its turn there
+(`Calls::due`). The trials
 of the driver's encoders are in processes of their own and take no turn
 here ([devices.md](devices.md), "H.264 through Media Foundation").
 **Measured** on the UHD Graphics 630 (`igd12dxva64.dll` 31.0.101.2145,

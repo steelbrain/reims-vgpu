@@ -25,7 +25,9 @@
 //!
 //! A turn is waited for before a display's gate, or by a display's call thread inside its own,
 //! which only that display's calls wait for, and those take its turn with it. It is never waited
-//! for with the lifecycle gate held.
+//! for with the lifecycle gate held. Its wait is none of the time of the frame in hand
+//! (`super::wait::leave_out`): not on the frame's own thread, nor on the call thread the frame's
+//! calls wait behind (`Calls::due`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +36,7 @@ use super::calls::Calls;
 use super::display::Teardown;
 use super::ffi::VADisplay;
 use super::held::{Asked, Charge, Held, Kept};
+use super::wait;
 use crate::core::sync::{Mutex, ReentrantMutex};
 use crate::driver_order::{Order, Owner, Turn};
 
@@ -90,7 +93,8 @@ impl<S: Destroy> Driver<S> {
 
     /// The display's turn at the driver for `what` ([`Order::turn`]).
     pub(super) fn turn(&self, line: &Line, what: &'static str) -> Result<Turn, &'static str> {
-        (self.order).turn(&**line.calls.runtime(), line.owner, what)
+        let runtime = &**line.calls.runtime();
+        wait::leave_out(runtime, || self.order.turn(runtime, line.owner, what))
     }
 
     /// A context of the display's made by `make`, counted live before it, in its turn.
@@ -104,7 +108,8 @@ impl<S: Destroy> Driver<S> {
             || {
                 // Not had, the driver is asked all the same: a session beside a trial that hangs
                 // may still decode.
-                let _turn = self.order.turn_to_make(runtime, line.owner, MAKING);
+                let turn = || self.order.turn_to_make(runtime, line.owner, MAKING);
+                let _turn = wait::leave_out(runtime, turn);
                 make()
             },
             |asked| self.made(asked),
@@ -154,8 +159,9 @@ impl<S: Destroy> Driver<S> {
         let (order, owner) = (self.order, line.owner);
         let ending = order.ending(owner);
         let runtime = Arc::clone(line.calls.runtime());
-        (line.calls).release_in_turn(order.try_turn(owner, ENDING), move |raw, turn| {
-            let _turn = turn.or_else(|| order.turn(&*runtime, owner, ENDING).ok());
+        let had = order.try_turn(owner, ENDING);
+        let wait = move || order.turn(&*runtime, owner, ENDING).ok();
+        line.calls.release_in_turn(had, wait, move |raw, _turn| {
             release(raw);
             drop(ending);
         });
@@ -279,7 +285,10 @@ impl<R, S> Lifetimes<R, S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::runtime::{Runtime as _, StdRuntime};
+    use crate::core::device_wait::DEVICE_WAIT;
+    use crate::core::runtime::virtual_time::VirtualRuntime;
+    use crate::core::runtime::{Counted, Runtime, StdRuntime};
+    use crate::driver_order::WAIT_MOST;
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -515,6 +524,61 @@ mod tests {
             (0, 0),
             "calls beside others, and teardowns beside a context"
         );
+    }
+
+    /// Teardowns wait on their display's call thread for a turn another has, as an encoder being
+    /// made has it for seconds on a busy host, each until it goes on without. The display's next
+    /// decode waits behind them all, and that is none of the decode's own time, whose deadline runs
+    /// already.
+    #[test]
+    fn teardowns_waits_for_their_turns_are_no_time_of_the_decode_behind_them() {
+        let order: &'static Order = Box::leak(Box::new(Order::new()));
+        let driver = Driver::<NoContext>::new(order);
+        let clock = Arc::new(Counted::new(VirtualRuntime::default()));
+        let calls = Calls::new(std::ptr::null_mut(), Arc::clone(&clock) as Arc<dyn Runtime>);
+        let line = Line::new(Owner::display(), Arc::new(calls));
+        let call_thread = (line.calls)
+            .wait_call(
+                clock.deadline_in(DEVICE_WAIT),
+                |_| std::thread::current().id(),
+                |_, _| (),
+            )
+            .unwrap();
+        let encoder = order.turn(&*clock, Owner::thread(), "an encoder").unwrap();
+        let ended = Arc::new(AtomicUsize::new(0));
+        let soon = Duration::from_secs(5);
+        std::thread::scope(|threads| {
+            let decode = threads.spawn(|| {
+                wait::by(&wait::Deadline::default(), || {
+                    let _begun = wait::current_on(&*clock);
+                    for _ in 0..4 {
+                        let ended = Arc::clone(&ended);
+                        driver.end(&line, move |_| {
+                            ended.fetch_add(1, Ordering::SeqCst);
+                        });
+                    }
+                    (line.calls).call(|| line.calls.due(), |_| ended.load(Ordering::SeqCst))
+                })
+            });
+            let id = decode.thread().id();
+            // Both threads found their waits' ends not come, the last teardown gone on before.
+            let both_wait = || {
+                [id, call_thread].into_iter().all(|thread| {
+                    let looks = clock.looks(thread) + 3;
+                    clock.wait_for_looks(thread, looks, soon, || decode.is_finished())
+                }) && !decode.is_finished()
+            };
+            assert!(clock.wait_for_looks(id, 1, soon, || decode.is_finished()));
+            for gone_on in 1..4 {
+                assert!(both_wait(), "gave up behind teardown {gone_on}");
+                (clock.counted()).advance(WAIT_MOST + Duration::from_millis(1));
+                let went = || ended.load(Ordering::SeqCst) == gone_on;
+                assert!(clock.wait_for_looks(id, u64::MAX, soon, went), "{gone_on}");
+            }
+            assert!(both_wait(), "gave up behind the last teardown");
+            drop(encoder);
+            assert_eq!(decode.join().unwrap(), Ok(4), "behind the teardowns");
+        });
     }
 
     #[test]

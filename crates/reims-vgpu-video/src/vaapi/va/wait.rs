@@ -36,7 +36,8 @@
 //! start (`super::Frame::landing_begins`), and what the landing waits for of
 //! the frames landed before it is none of its time
 //! ([`Deadline::leave_out`]): a busy GPU that many frames' runs wait for one
-//! after another stalls none of them.
+//! after another stalls none of them. Nor is a wait for the process's turn at the driver
+//! (`crate::driver_order`, on Windows), which has a bound of its own ([`leave_out`]).
 //!
 //! What a decoder or an encoder does once a wait of its has passed its
 //! deadline: that frame fails as a malfunction ([`Error::Stalled`]), and
@@ -119,17 +120,26 @@ impl Deadline {
     /// The deadline, on `display`'s clock: [`wait`] from the first time it
     /// was asked for.
     pub(crate) fn at(&self, display: &Display) -> MonoTime {
-        *self.0.lock().get_or_insert_with(|| deadline(display))
+        self.on(&**display.runtime())
+    }
+
+    /// [`Self::at`], on `clock`.
+    fn on(&self, clock: &dyn Runtime) -> MonoTime {
+        *self
+            .0
+            .lock()
+            .get_or_insert_with(|| clock.deadline_in(wait()))
     }
 
     /// `body`, a wait for other frames' work, the time it takes none of this deadline's.
-    pub(crate) fn leave_out(&self, clock: &dyn Runtime, body: impl FnOnce()) {
+    pub(crate) fn leave_out<T>(&self, clock: &dyn Runtime, body: impl FnOnce() -> T) -> T {
         let from = clock.now();
-        body();
+        let answer = body();
         let took = clock.now().saturating_duration_since(from);
         if let Some(deadline) = &mut *self.0.lock() {
             *deadline = deadline.saturating_add(took);
         }
+        answer
     }
 }
 
@@ -160,9 +170,24 @@ pub(crate) fn by<T>(deadline: &Deadline, body: impl FnOnce() -> T) -> T {
 /// The deadline of the frame in hand on this thread ([`by`]); where none
 /// is, [`wait`] from now.
 pub(crate) fn current(display: &Display) -> MonoTime {
+    current_on(&**display.runtime())
+}
+
+/// [`current`], on `clock`, the display's.
+pub(super) fn current_on(clock: &dyn Runtime) -> MonoTime {
     CURRENT
-        .with_borrow(|current| current.as_ref().map(|d| d.at(display)))
-        .unwrap_or_else(|| deadline(display))
+        .with_borrow(|current| current.as_ref().map(|d| d.on(clock)))
+        .unwrap_or_else(|| clock.deadline_in(wait()))
+}
+
+/// `body`, a wait for a turn at the driver (`crate::driver_order`), which has a bound of its own,
+/// the time it takes none of the deadline of the frame in hand on this thread, where one is.
+#[cfg(any(windows, test))]
+pub(super) fn leave_out<T>(clock: &dyn Runtime, body: impl FnOnce() -> T) -> T {
+    match CURRENT.with_borrow(Clone::clone) {
+        Some(deadline) => deadline.leave_out(clock, body),
+        None => body(),
+    }
 }
 
 /// How long a frame's work is waited for: [`DEVICE_WAIT`], or what a test

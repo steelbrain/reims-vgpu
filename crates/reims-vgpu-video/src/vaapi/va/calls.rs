@@ -90,10 +90,15 @@ use std::collections::VecDeque;
 use std::panic::Location;
 use std::sync::Arc;
 
+#[cfg(any(windows, test))]
+use crate::core::device_wait::DEVICE_WAIT;
 use crate::core::runtime::{Bell, ExitStep, MonoTime, Runtime, park_for_good};
 use crate::core::sync::{Mutex, RwLock};
+#[cfg(any(windows, test))]
+use crate::driver_order::WAIT_MOST;
 
 use super::ffi::VADisplay;
+use super::wait;
 
 /// The name of a display's call thread (ours).
 const THREAD_NAME: &str = "reims-vgpu-video.va-calls";
@@ -137,6 +142,10 @@ struct Queue {
     /// Whether the thread is making an order.
     running: bool,
     thread: Thread,
+    /// The teardowns ordered whose turn at the driver is still to be had
+    /// ([`Calls::release_in_turn`]).
+    #[cfg(any(windows, test))]
+    turns: usize,
     /// Set as the [`Calls`] drops.
     ending: bool,
 }
@@ -272,13 +281,13 @@ impl Calls {
 
     /// [`Calls::release`] for a teardown that needs a turn at the driver
     /// (`crate::driver_order`): made now where `turn` is had too, and given
-    /// it, else ordered on the call thread, where it waits for one of its
-    /// own.
+    /// it, else ordered on the call thread, where `wait` waits for one.
     #[cfg(any(windows, test))]
     #[track_caller]
     pub(super) fn release_in_turn<T>(
         &self,
         turn: Option<T>,
+        wait: impl FnOnce() -> Option<T> + Send + 'static,
         release: impl FnOnce(VADisplay, Option<T>) + Send + 'static,
     ) {
         let site = Location::caller();
@@ -292,8 +301,48 @@ impl Calls {
             return;
         }
         drop(turn);
-        let make = Box::new(move |raw| release(raw, None));
+        shared.queue.lock().turns += 1;
+        // No reference that keeps the thread's `Shared`: the order may outlive the display.
+        let waits = Arc::downgrade(&self.shared);
+        let make = Box::new(move |raw| {
+            let turn = wait();
+            if let Some(shared) = waits.upgrade() {
+                shared.queue.lock().turns -= 1;
+                shared.bell.ring();
+            }
+            release(raw, turn);
+        });
         self.order(Order { make, site });
+    }
+
+    /// The deadline of the frame in hand on this thread (`super::wait::current`), once each
+    /// teardown ordered on the call thread has its turn at the driver, or went on without it. Another
+    /// session of the process may have the turn for seconds on a busy host, an encoder being made
+    /// among them, and that is no time of the frame's. Each teardown is waited for as long as it may
+    /// wait and [`DEVICE_WAIT`] more.
+    pub(super) fn due(&self) -> MonoTime {
+        let runtime = &*self.shared.runtime;
+        #[cfg(any(windows, test))]
+        if self.shared.queue.lock().turns != 0 {
+            wait::leave_out(runtime, || self.wait_for_turns());
+        }
+        wait::current_on(runtime)
+    }
+
+    /// Waits until no teardown ordered on the call thread waits for its turn, as [`Self::due`] says.
+    #[cfg(any(windows, test))]
+    fn wait_for_turns(&self) {
+        let shared = &*self.shared;
+        let mut turns = usize::MAX;
+        while turns != 0 {
+            let most = (shared.runtime).deadline_in(WAIT_MOST.saturating_add(DEVICE_WAIT));
+            let fewer = shared.bell.wait_until(&*shared.runtime, most, || {
+                let now = shared.queue.lock().turns;
+                (now < turns).then_some(now)
+            });
+            let Some(now) = fewer else { return };
+            turns = now;
+        }
     }
 
     /// The runtime its waits are timed on.

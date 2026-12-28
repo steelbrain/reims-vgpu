@@ -467,6 +467,11 @@ mod counted {
             }
         }
 
+        /// The runtime counted, as a virtual one, whose clock a test moves.
+        pub fn counted(&self) -> &R {
+            &self.runtime
+        }
+
         /// How many waits `thread` has made on the runtime so far: each [`Bell`] wait's
         /// ([`Runtime::wait_until`]) and each poll's pause ([`Runtime::sleep_until`]). A wait is
         /// counted while the thread holds the bell's lock, which its wait releases as it parks,

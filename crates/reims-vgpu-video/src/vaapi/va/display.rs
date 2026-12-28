@@ -30,7 +30,6 @@ use super::learned::Learned;
 use super::lifecycle::{Destroy, Driver, Line};
 use super::main10_check::LearnedMain10;
 use super::surface::SurfaceFormat;
-use super::wait;
 
 /// Why a VA-API operation failed.
 #[derive(Debug)]
@@ -556,7 +555,7 @@ impl Display {
     pub(crate) fn call<T>(&self, call: impl FnOnce(ffi::VADisplay) -> T) -> Result<T, Error> {
         self.inner
             .calls
-            .call(|| wait::current(self), call)
+            .call(|| self.inner.calls.due(), call)
             .map_err(|_| held())
     }
 
@@ -590,7 +589,7 @@ impl Display {
         call: impl FnOnce(ffi::VADisplay) -> T + Send + 'static,
         late: impl FnOnce(ffi::VADisplay, T) + Send + 'static,
     ) -> Result<T, Error> {
-        self.wait_call_by(wait::current(self), what, call, late)
+        self.wait_call_by(self.inner.calls.due(), what, call, late)
     }
 
     /// [`Display::wait_call`], until `deadline`.
