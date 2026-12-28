@@ -10564,7 +10564,7 @@ mod tests {
     /// only read it, and its bytes stay there: the next command buffer that reads the texture
     /// reads them, the pages unwritten, and a command buffer that can write the chunk they lie in
     /// writes them into the pages at its completion (`super::super::copied`'s docs, "Written on
-    /// the CPU through rt").
+    /// the CPU through rt"). Refused where the process has no memory for the copy's base.
     #[test]
     fn a_replace_region_over_a_merging_copy_stays_until_a_write_merges_it_on_vulkan() {
         use crate::core::platform::resource::Texture as _;
@@ -10598,8 +10598,15 @@ mod tests {
         assert_eq!(read(out.contents(), 512), [0x11; 512], "the pages' bytes");
         let row = [0x5a_u8; 256];
         let region = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(64, 1, 1));
-        let replaced = texture.replace_region(region, 0, 0, HostRange::of_slice(&row), 256, 0);
-        assert_eq!(replaced, crate::core::platform::Encoded::RECORDED);
+        // With no memory for the copy's base, refused, and nothing written: its bytes could reach
+        // the pages at no completion.
+        let replace = || texture.replace_region(region, 0, 0, HostRange::of_slice(&row), 256, 0);
+        super::super::copied::NO_MEMORY.set(true);
+        assert_eq!(replace(), crate::core::platform::Encoded::REFUSED);
+        super::super::copied::NO_MEMORY.set(false);
+        blit_and_wait(&queue, vec![read_texture()]);
+        assert_eq!(read(out.contents(), 512), [0x11; 512], "nothing written");
+        assert_eq!(replace(), crate::core::platform::Encoded::RECORDED);
         blit_and_wait(&queue, vec![read_texture()]);
         let rows = [[0x5a; 256], [0x11; 256]].concat();
         assert_eq!(
@@ -10824,5 +10831,63 @@ mod tests {
         drop(pinned);
         drop(out);
         drop(block);
+    }
+
+    /// On the GPU the test holds, with the process out of memory for the base of a copy the GPU
+    /// writes (`super::super::copied`, "The base"): the commit of the command buffer that would
+    /// first write it is refused for want of memory, which ends it in the guest with Metal's error
+    /// of that, nothing it would have written anywhere and its waits returned; it is not made with
+    /// its bytes then lost. One that only reads the copy completes; and once there is memory, one
+    /// that writes it completes with its bytes in the pages.
+    #[test]
+    fn a_write_with_no_memory_for_a_copy_s_base_is_refused_on_vulkan() {
+        use super::super::copied::{NO_BASE_CODE, NO_MEMORY};
+        use crate::core::platform::blit::BlitEncoder as _;
+        use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+        use crate::core::raise::RaiseId;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let c = over_a_copy(&device, false);
+        let source = device.new_buffer_of_length(64, 0).expect("a buffer");
+        let out = device.new_buffer_of_length(64, 0).expect("a buffer");
+        // SAFETY: the Shared buffer's 64 bytes, mapped while it lives.
+        unsafe { source.contents().as_ptr::<u8>().write_bytes(0x77, 64) };
+        // What the commit of a command buffer that copies 64 bytes raised, and its error's code,
+        // once it was waited for.
+        let copied = |from: &RtObj<RtBuffer>, to: &RtObj<RtBuffer>, offsets: (u64, u64)| {
+            let cb = queue.command_buffer().expect("a command buffer");
+            let blit = cb.blit_encoder().expect("a blit encoder");
+            blit.encode(BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(from),
+                source_offset: offsets.0,
+                destination_buffer: Some(to),
+                destination_offset: offsets.1,
+                size: 64,
+            })
+            .go_on();
+            blit.encode(BlitCmd::EndEncoding).go_on();
+            let raised = cb.commit().map_err(|raise| raise.id()).err();
+            cb.wait_until_completed();
+            (raised, cb.error().map(|error| error.code))
+        };
+        let refused = counted(NO_BASE_CODE);
+        NO_MEMORY.set(true);
+        /// `MTLCommandBufferErrorOutOfMemory`.
+        const OUT_OF_MEMORY: i64 = 8;
+        let refusal = (Some(RaiseId::Memory), Some(OUT_OF_MEMORY));
+        assert_eq!(copied(&source, &c.buffer, (0, 128)), refusal);
+        assert_eq!(read(c.pages.wrapping_add(128), 64), [0x11; 64]);
+        assert_eq!(counted(NO_BASE_CODE), refused + 1);
+        assert_eq!(
+            copied(&c.buffer, &out, (0, 0)),
+            (None, None),
+            "a reader needs no base"
+        );
+        assert_eq!(read(out.contents(), 64), [0x11; 64]);
+        NO_MEMORY.set(false);
+        assert_eq!(copied(&source, &c.buffer, (0, 128)), (None, None));
+        assert_eq!(read(c.pages.wrapping_add(128), 64), [0x77; 64]);
     }
 }

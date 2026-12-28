@@ -1707,7 +1707,7 @@ impl RtObj<RtCommandBuffer> {
                     Arc::clone(self.device.owed_merges()),
                 ))?;
                 super::copied::declare(&self.rt, &escaped, writes_unbound)?;
-                super::copied::copy_in(&copies);
+                super::copied::copy_in(&copies).map_err(|no_base| no_base.error())?;
                 if let Err(NilCause::Memory) = self.kept.takes().take(&self.device) {
                     self.kept.3.fail(ERROR_OUT_OF_MEMORY);
                 }
