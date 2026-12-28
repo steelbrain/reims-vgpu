@@ -109,11 +109,13 @@ if [ -n "$job" ]; then
     # Windows' own answer for the folder follows USERPROFILE, and the two are to agree.
     export LOCALAPPDATA="$USERPROFILE\\AppData\\Local"
   }
-  # left_none RC: RC, or 1 where the tests passed and left something in their directories. A test
-  # that fails or is ended may leave what it made.
+  # left_none RC: RC, or 1 where the tests passed and left something in their directories, or where those
+  # cannot be searched. A test that fails or is ended may leave what it made. Windows' own find comes first
+  # on a job's PATH.
   left_none() {
     local left
-    left=$(cd "$temp" && find t u/AppData/Local/Temp -mindepth 1 -maxdepth 1)
+    left=$(cd "$temp" && /usr/bin/find t u/AppData/Local/Temp -mindepth 1 -maxdepth 1) ||
+      left="unknown, as they cannot be searched $left"
     [ -z "$left" ] || echo "== windows-tests: left in the tests' temporary directories:" $left
     cd "$root" && rm -rf -- "$temp"
     [ "$1" != 0 ] && return "$1"

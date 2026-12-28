@@ -1,7 +1,8 @@
 //! The tests of `scripts/internal/land.py`, which lands finished branches, `dispatch.sh`, which sends
-//! its jobs, `tidy_disk.py`, which cleans up after them, `dev-env.sh`, which their builds run in, and
-//! `mini-base.sh`, which the Windows ones start from: `land_test.py`, `dispatch_test.py`,
-//! `tidy_disk_test.py`, `dev_env_test.py` and `mini_base_test.py` beside them.
+//! its jobs, `tidy_disk.py`, which cleans up after them, `dev-env.sh`, which their builds run in,
+//! `mini-base.sh`, which the Windows ones start from, and `windows-tests.sh`, which runs those:
+//! `land_test.py`, `dispatch_test.py`, `tidy_disk_test.py`, `dev_env_test.py`, `mini_base_test.py` and
+//! `windows_tests_test.py` beside them.
 
 use std::{io, process::Command};
 
@@ -37,6 +38,12 @@ fn a_build_keeps_to_the_machines_store() -> io::Result<()> {
 #[test]
 fn a_seeded_build_is_of_its_own_code() -> io::Result<()> {
     passes("mini_base_test.py")
+}
+
+/// Tests that leave files on the Windows machine fail there, and so does a run that cannot look for them.
+#[test]
+fn a_windows_run_sees_what_its_tests_leave() -> io::Result<()> {
+    passes("windows_tests_test.py")
 }
 
 /// The Python test `name` of the scripts passes.
