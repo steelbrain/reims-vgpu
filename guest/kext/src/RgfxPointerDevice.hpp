@@ -12,6 +12,13 @@
 // distance, and a wheel's notches as glides on the mouse (RgfxScrollGlide.hpp), go through the
 // event service macOS makes for each (RgfxPointerScroll.cpp).
 //
+// Each has a work loop of its own. IOHIDDevice holds the gate of its getWorkLoop() while it handles
+// a report, and IOService's getWorkLoop() is the provider's: the framebuffer's, whose gate the
+// display's class holds as it waits for a command's answer (SET_CURSOR, SET_SCANOUT). A report
+// handed over then slept on that gate, on the one thread that takes the answers, until the command
+// timed out after 5 s (tests/pointer_loop_test.cpp). What macOS starts above the device, its
+// interface, event driver and event service, takes the device's work loop too.
+//
 // It imports only what every release of both sets defines (x86-64 11 to 26, arm64 14 to 27).
 // The SDK's IOHIDDevice.h is the newest release's, and a class inheriting a method imports it by
 // name: its vtable names the parent's definition, which the kernel collection must define.
@@ -50,8 +57,12 @@ public:
 	static RgfxPointerDevice *withProvider(IOService *provider);
 #endif
 
-	// Hands the HID stack the reports of one POINTER_MOTION, in order. On the framebuffer's work
-	// loop, one call at a time.
+	// The device's own (above), from before it is attached until it is freed.
+	IOWorkLoop *getWorkLoop() const override;
+
+	// Hands the HID stack the reports of one POINTER_MOTION, in order. On the work loop that takes
+	// the device's rings, one call at a time, holding no gate or lock that a thread waiting for a
+	// ring's answer holds.
 	void post(const RgfxMotion &motion);
 #if !RGFX_GUEST_ARM64
 	// Hands it a SCROLL's notches as reports, with the buttons the last POINTER_MOTION left held,
@@ -125,6 +136,8 @@ private:
 	IOReturn updateReport(IOReportChannelList *channels, IOReportUpdateAction action,
 	                      void *result, void *destination) override;
 
+	// getWorkLoop's.
+	IOWorkLoop *reportLoop;
 	// The buffer each report is written into before the HID stack reads it.
 	IOBufferMemoryDescriptor *reportBuffer;
 #if !RGFX_GUEST_ARM64

@@ -5,6 +5,7 @@
 #include "RgfxPointerDevice.hpp"
 
 #include <IOKit/IOLib.h>
+#include <IOKit/IOWorkLoop.h>
 #include <IOKit/hid/IOHIDKeys.h>
 #include <IOKit/hid/IOHIDUsageTables.h>
 
@@ -21,6 +22,7 @@ RgfxPointerDevice *RgfxPointerDevice::withProvider(IOService *provider)
 		IOLog("RgfxPointerDevice: no memory for a pointer device\n");
 		return nullptr;
 	}
+	device->reportLoop = nullptr;
 	device->reportBuffer = nullptr;
 #if !RGFX_GUEST_ARM64
 	device->buttons = 0;
@@ -38,6 +40,12 @@ RgfxPointerDevice *RgfxPointerDevice::withProvider(IOService *provider)
 #endif
 	if (!device->init(nullptr)) {
 		IOLog("RgfxPointerDevice: the class's init refused\n");
+		device->release();
+		return nullptr;
+	}
+	device->reportLoop = IOWorkLoop::workLoop();
+	if (!device->reportLoop) {
+		IOLog("RgfxPointerDevice: no memory for its work loop\n");
 		device->release();
 		return nullptr;
 	}
@@ -70,6 +78,11 @@ RgfxPointerDevice *RgfxPointerDevice::withProvider(IOService *provider)
 		return nullptr;
 	}
 	return device;
+}
+
+IOWorkLoop *RgfxPointerDevice::getWorkLoop() const
+{
+	return reportLoop;
 }
 
 void RgfxPointerDevice::post(const RgfxMotion &motion)
@@ -210,5 +223,9 @@ void RgfxPointerDevice::free()
 		reportBuffer->release();
 		reportBuffer = nullptr;
 	}
+	// The class lets its own hold on the loop go in its free, and the loop's end comes after it.
+	IOWorkLoop *loop = reportLoop;
 	IOHIDDevice::free();
+	if (loop)
+		loop->release();
 }

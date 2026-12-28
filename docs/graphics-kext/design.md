@@ -4302,6 +4302,15 @@ So the guest gets a mouse of its own, whose motion has no edge:
   WindowServer, NSEvent, CGEvent, event taps, GCMouse and IOHIDManager. Display
   0's driver starts it once its own start is done, only where the guest took
   the bit, so a guest without it sees no new device, and stops it at its stop.
+  It has a work loop of its own, and so has the scroller: IOHIDDevice handles a
+  report in the gate of the device's work loop, IOService's answer to which is
+  the provider's, so the display's, and the class holds that gate while a swap
+  or a mode change waits for a command's answer. The thread that takes the
+  answers hands the reports over too, so with the display's gate a
+  `POINTER_MOTION` ahead of a `SET_CURSOR`'s answer stopped both until the
+  command timed out, 5 s in which the guest showed no frame and took no input
+  (measured, arm64 macOS 27.3 with a game's lock; the x86-64 classes have the
+  same gates, read).
   Each `POINTER_MOTION` (0x105, `RgfxPointerMotion`) becomes one report, or
   several where its motion or wheel passes a report's range, the buttons in
   each.
