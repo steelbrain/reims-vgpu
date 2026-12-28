@@ -3679,6 +3679,14 @@ that what it shows is the change's:
   boot with another commit's `reims-ctl` ran the older set and passed. The
   boot pipes the guest's `kextstat -l` to `scripts/internal/loaded_set.py`
   with the set's directory, and fails where that does.
+- **Our kext's lines are read with `sudo dmesg`, not `log show`.** What
+  ReimsGraphics logs in the guest's kernel reaches the message buffer alone.
+  On arm64 macOS 26.6.2, `log show --info --debug` had none of its lines, and
+  `dmesg` at the same time had the newest of them (**measured**, 2026-12-27);
+  27.0.1 was the same ([lessons.md](lessons.md)). The lines of the unified log
+  that name it are others': Graft's, IOPCIFamily's and the HID driver's. The
+  buffer is small and wraps, so a long run reads it again and again, and a
+  read counts only where it holds some line of the kext's.
 - **bluetoothd is asked how often it started.** A boot of five minutes or
   more reads `runs` in the guest's `sudo launchctl print
   system/com.apple.bluetoothd` at its end, and more than 2 fail it. In a VM
