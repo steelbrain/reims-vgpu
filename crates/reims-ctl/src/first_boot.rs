@@ -71,16 +71,18 @@ pub fn waited_on(vm: &Vm) -> bool {
 /// at a time. A start then waits on that boot itself, and reads what [`CONSOLE`] kept meanwhile.
 pub fn unwaited(vm: &Vm, host: Host) -> bool {
     let free = || qmp::Qmp::connect(&socket(vm), Duration::from_secs(2)).is_ok();
-    emulated(vm, host) && left(vm) && free()
+    reads_console(vm, host) && left(vm) && free()
 }
 
 /// What a start says where the finish made the VM ready.
 pub const FINISHED: &str =
     "macOS's first boot made its Data volume: the VM is finished, and starts again on its own";
 
-/// Whether QEMU emulates `vm`'s CPU on `host` (TCG), as it does an arm64 VM's on an x86-64 host
-/// ([`crate::host::Profile::accel`]).
-pub fn emulated(vm: &Vm, host: Host) -> bool {
+/// Whether the wait on `vm`'s first boot on `host` also reads the guest's console, for the crash of
+/// the module's comment: where the host's own CPU doesn't run the VM, as an arm64 one on an x86-64
+/// host ([`crate::host::Profile::accel`]), whether QEMU emulates it there or has an accelerator
+/// of its own for it ([`crate::engine`]).
+pub fn reads_console(vm: &Vm, host: Host) -> bool {
     vm.config.profile.accel(host) == "tcg"
 }
 
@@ -132,7 +134,7 @@ fn unfinished(vm: &Vm, e: anyhow::Error) -> anyhow::Error {
 /// the first boot still to run) before [`wait`] stops starting the VM again.
 pub const EARLY_MAX: u32 = 3;
 
-/// The chardev of an emulated first boot's serial port ([`emulated`]): a buffer of
+/// The chardev of an emulated first boot's serial port ([`reads_console`]): a buffer of
 /// [`CONSOLE_SIZE`] bytes in QEMU's memory, which keeps the newest, and which QMP's
 /// `ringbuf-read` reads from where the last read ended ([`text`]).
 pub const CONSOLE: &str = "console";
@@ -313,7 +315,7 @@ struct Qemu<'a> {
 impl Boots for Qemu<'_> {
     fn end(&mut self, vm: &Vm) -> Result<Option<String>> {
         let mut qmp = qmp::Qmp::connect(&socket(vm), CONNECT_WAIT)?;
-        if emulated(vm, self.host) {
+        if reads_console(vm, self.host) {
             end_or_crash(&mut qmp, CONSOLE_EVERY)
         } else {
             qmp.shutdown_reason()
@@ -450,9 +452,10 @@ mod tests {
         }
     }
 
-    /// QEMU emulates an arm64 VM's CPU on x86-64 Linux and Windows, and no VM's on any other host.
+    /// The console of an arm64 VM's first boot is read on x86-64 Linux and Windows, and no VM's on
+    /// any other host.
     #[test]
-    fn an_arm64_vm_is_emulated_on_x86_64_alone() {
+    fn an_arm64_vms_console_is_read_on_x86_64_alone() {
         use crate::host::{Arch, Os, Profile};
         let on = |vm: &Vm| {
             [
@@ -461,7 +464,7 @@ mod tests {
                 (Os::Linux, Arch::Aarch64),
                 (Os::Mac, Arch::Aarch64),
             ]
-            .map(|(os, arch)| emulated(vm, Host { os, arch }))
+            .map(|(os, arch)| reads_console(vm, Host { os, arch }))
         };
         let mut vm = vm();
         assert_eq!(on(&vm), [true, true, false, false]);

@@ -159,6 +159,7 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
     commands.push(resets::ends(&vm.qemu_log()).0);
     let system = system
         + &facts_sections(&[
+            ("accelerator", crate::engine::report(vm, host)),
             ("firmware", facts::firmware(vm)),
             (
                 "processors",
@@ -818,9 +819,18 @@ fn run_limited(cmd: &mut Command, limit: Duration) -> Limited {
 
 /// [`run_limited`], keeping the first `most` bytes of each stream.
 pub fn run_keeping(cmd: &mut Command, limit: Duration, most: usize) -> Limited {
+    run_telling(cmd, &[], limit, most)
+}
+
+/// [`run_keeping`], with `input`, no more than a pipe holds, on its standard input: closed where it
+/// is empty, else open until the program ends.
+pub fn run_telling(cmd: &mut Command, input: &[u8], limit: Duration, most: usize) -> Limited {
     use std::process::Stdio;
     let child = cmd
-        .stdin(Stdio::null())
+        .stdin(match input {
+            [] => Stdio::null(),
+            _ => Stdio::piped(),
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn();
@@ -834,6 +844,10 @@ pub fn run_keeping(cmd: &mut Command, limit: Duration, most: usize) -> Limited {
             };
         }
     };
+    if let Some(stdin) = &mut child.stdin {
+        // A program that ended before it read its input says why itself.
+        let _ = stdin.write_all(input);
+    }
     let (done, drained) = mpsc::channel();
     let stdout = drain(child.stdout.take(), most, done.clone());
     let stderr = drain(child.stderr.take(), most, done);

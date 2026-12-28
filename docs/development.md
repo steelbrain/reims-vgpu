@@ -217,6 +217,10 @@ VMs you already have, so try a change on one you can lose.
 This QEMU runs x86-64 VMs. An arm64 VM, the only kind a Mac runs, needs a `qemu-system-aarch64`,
 which `make qemu` doesn't build: [qemu.md](qemu.md), "arm64 guests: the device on Ambrosia", has the
 commands, and `REIMS_CTL_QEMU` names that one the same way.
+On an x86-64 host, where TCG emulates the CPU of an arm64 VM, `reims-ctl` asks that QEMU for its
+accelerators. If `-accel help` lists one that QEMU itself doesn't have, and the QEMU starts with it
+on this host, the VM runs with it instead of TCG, on that accelerator's own CPU, and gets the sound
+devices of a VM that isn't emulated.
 
 ## reims-ctl's window
 

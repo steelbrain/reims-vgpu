@@ -720,6 +720,8 @@ impl App {
             if let Some(vm) = vm {
                 let _ = runtime::problems(&vm, host);
             }
+            // What runs an arm64 VM here, which the VM's details and the create's choice name.
+            let _ = crate::engine::installed(Profile::VmappleArm64, host);
             let _ = tx.send(Msg::Looked);
             let version = install::qemu_version(&qemu)
                 .map(|v| v.replace("QEMU emulator version ", "QEMU "))
@@ -2924,10 +2926,13 @@ impl App {
             [profile] => self.open_create_form(*profile),
             _ => {
                 let mut body = String::from("This host runs:");
-                for p in profiles {
-                    body += &format!("\n- {}", p.describe(host));
+                let mut emulated = false;
+                for &p in profiles {
+                    let engine = crate::engine::known(p, host);
+                    body += &format!("\n- {}", p.describe_on(host, engine.as_deref()));
+                    emulated |= crate::engine::emulated(p, host, engine.as_deref());
                 }
-                if profiles.iter().any(|p| p.accel(host) == "tcg") {
+                if emulated {
                     body += "\n\nTCG, QEMU's emulation, runs an arm64 guest several times slower \
                              than an arm64 host does.";
                 }
@@ -3183,7 +3188,8 @@ impl App {
             fields.push(self.gpu_field(&c.gpu).show_if("graphics", LIBRARY));
         }
         // Not where the VM has no sound devices either way (crate::qemu::has_sound).
-        if crate::qemu::silent(c.profile, self.host).is_none() {
+        let engine = crate::engine::known(c.profile, self.host);
+        if crate::qemu::silent(c.profile, self.host, engine.as_deref()).is_none() {
             let devices = if self.host.os == Os::Mac {
                 "Two virtio sound devices on the Mac's sound, a speaker and a microphone. When an \
                  app in the VM first records, macOS asks whether it may use the microphone. To \
@@ -3487,8 +3493,10 @@ impl App {
                         p(s);
                     })?;
                     if vm.config.profile == Profile::VmappleArm64 {
-                        let sound = crate::qemu::lacks_sound(vm.config.profile, host)
-                            .map_or(String::new(), |lacks| format!(" · {lacks}"));
+                        let engine = crate::engine::installed(vm.config.profile, host).name;
+                        let lacks =
+                            crate::qemu::lacks_sound(vm.config.profile, host, engine.as_deref());
+                        let sound = lacks.map_or(String::new(), |lacks| format!(" · {lacks}"));
                         return Ok(format!(
                             "created {} in {}: its macOS is restored · s starts it, and its \
                              first start makes its Data volume and starts it again{sound}{finished}",

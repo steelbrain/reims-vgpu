@@ -1524,7 +1524,8 @@ pub fn problems(vm: &Vm, host: Host) -> Vec<String> {
 /// Warnings about the host, or the guest's last boot, for a start that would still work, which a
 /// start prints before it runs QEMU, the interface shows in the VM's view and a report lists
 /// (`reims-ctl report` prints the AES one in the terminal too):
-/// that this host gives VMs no AES instructions ([`aes_note`]), the sound's, what of the host's
+/// that this host gives VMs no AES instructions ([`aes_note`]), an accelerator its QEMU lists and
+/// can't run with ([`crate::engine::refused_note`]), the sound's, what of the host's
 /// Wi-Fi and Bluetooth a VM with wireless on does without ([`crate::wireless::left_out`]), and the
 /// rest, which are about the library, which a VM on VMware SVGA does not run.
 pub fn warnings(vm: &Vm, host: Host) -> Vec<String> {
@@ -1555,7 +1556,9 @@ pub fn aes_note(vm: &Vm, aes: Option<bool>) -> Option<String> {
 fn warnings_on(vm: &Vm, host: Host, aes: Option<bool>) -> Vec<String> {
     let mut w = Vec::new();
     w.extend(aes_note(vm, aes));
-    if crate::qemu::has_sound(vm, host)
+    let found = crate::engine::installed(vm.config.profile, host);
+    w.extend(crate::engine::refused_note(&found));
+    if crate::qemu::has_sound(vm, host, found.name.as_deref())
         && let Ok(qemu) = crate::install::qemu_binary(vm.config.profile)
     {
         let backends = crate::install::audio_backends(&qemu);
@@ -2046,6 +2049,10 @@ fn context_of(
         let (vm, qemu) = (vm.clone(), qemu.clone());
         std::thread::spawn(move || starts(&vm, &qemu))
     };
+    let engine = {
+        let (profile, qemu) = (vm.config.profile, qemu.clone());
+        std::thread::spawn(move || crate::engine::found(profile, host, &qemu).name)
+    };
     let (smbios_error_correction, smbios_memory_slots) = smbios_of_the_model(vm, &qemu);
     Ctx {
         host,
@@ -2080,6 +2087,7 @@ fn context_of(
         smbios_memory_type: smbios_memory_type(vm, &qemu),
         smbios_error_correction,
         smbios_memory_slots,
+        engine: engine.join().unwrap_or_default(),
         cpu_brand: crate::host::cpu_brand(),
         keyboard: keyboard(&qemu),
         screen: crate::host::has_screen(&vm.config.extra_env),

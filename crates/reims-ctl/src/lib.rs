@@ -30,6 +30,7 @@ mod create;
 mod disc;
 mod disks;
 mod downloads;
+mod engine;
 mod film;
 mod firmware_vars;
 mod first_boot;

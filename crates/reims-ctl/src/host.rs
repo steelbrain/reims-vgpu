@@ -565,6 +565,15 @@ impl Profile {
         }
     }
 
+    /// [`Profile::describe`], where the accelerator `engine` of QEMU's own runs the VM, if one does
+    /// ([`crate::engine`]).
+    pub fn describe_on(self, host: Host, engine: Option<&str>) -> String {
+        match engine {
+            Some(name) => format!("arm64 macOS guest (vmapple and Ambrosia, {name})"),
+            None => self.describe(host).into(),
+        }
+    }
+
     /// The QEMU binary's name in the install's `bin`: with `.exe` on Windows.
     pub fn qemu_binary(self) -> &'static str {
         match self {

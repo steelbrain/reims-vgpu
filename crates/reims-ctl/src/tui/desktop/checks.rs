@@ -110,7 +110,10 @@ fn needs_virtualization(host: Host) -> &'static str {
 /// What `host` runs, and how fast.
 fn runs(host: Host) -> Words {
     let of = Profile::supported_on(host);
-    let slow = |p: &Profile| p.accel(host) == "tcg";
+    let slow = |p: &Profile| {
+        let engine = crate::engine::known(*p, host);
+        crate::engine::emulated(*p, host, engine.as_deref())
+    };
     let named = of.iter().map(|p| {
         let name = macos_of(*p).trim_end_matches(" macOS");
         match slow(p) {
