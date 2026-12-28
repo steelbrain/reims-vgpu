@@ -294,6 +294,9 @@ counts! {
     "rt-heap-moves" heap_moves;
     "rt-home-moves" home_moves;
     "rt-attachment-loop-reads" attachment_loop_reads;
+    // The render targets a pass read that an earlier pass had left ready for it: each is two
+    // layout moves of a whole image that were not made.
+    "rt-feedback-layouts-found" feedback_layouts_found;
     "rt-attachment-in-place-reads" attachment_in_place_reads;
     "rt-in-pass-barriers" in_pass_barriers;
     // The passes whose first draw waits for the GPU work before them at the pass's start, by why

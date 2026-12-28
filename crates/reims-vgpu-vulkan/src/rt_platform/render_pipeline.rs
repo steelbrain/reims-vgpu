@@ -274,20 +274,20 @@ impl RtRenderPipeline {
         self.functions.clone()
     }
 
-    /// The buffer slots a draw of it may write, by stage. rt answers the vertex and fragment
-    /// functions' alone (`writable_buffer_masks`), so a mesh state's object and mesh functions may
-    /// write every slot of theirs.
+    /// The buffer slots a draw of it may write, by stage. rt answers one mask for what runs before
+    /// the fragments (`writable_buffer_masks`): the vertex function's, or those of a mesh state's
+    /// object and mesh functions together, so a slot either of the two writes counts for both.
     pub(super) fn writable_buffers(&self) -> StageMasks {
-        let (vertex, fragment) = self.rt.writable_buffer_masks();
-        let all = match self.mesh {
-            true => u32::MAX,
-            false => 0,
+        let (before, fragment) = self.rt.writable_buffer_masks();
+        let (vertex, meshes) = match self.mesh {
+            true => (0, before),
+            false => (before, 0),
         };
         StageMasks {
             vertex,
             fragment,
-            object: all,
-            mesh: all,
+            object: meshes,
+            mesh: meshes,
         }
     }
 
@@ -1470,10 +1470,11 @@ mod tests {
             let made = library.new_function(name);
             made.expect("a function of the table")
         };
-        let [plain, cells, payload, object, memory, color] = [
+        let [plain, cells, payload, writes, object, memory, color] = [
             "m_plain",
             "m_cells",
             "m_payload",
+            "m_writes",
             "o_cells",
             "o_fn",
             "f_col",
@@ -1546,12 +1547,16 @@ mod tests {
         ] {
             assert_eq!(under.texture_slot_writes(function, 0), Some(false));
         }
-        let every = StageMasks {
-            object: u32::MAX,
-            mesh: u32::MAX,
+        // Neither of its functions writes a buffer; `m_writes` writes its slot 2, which counts for the
+        // object stage too, and for no vertex function.
+        assert_eq!(under.writable_buffers(), StageMasks::default());
+        let writes = make(&colored(&writes, None)).expect("a mesh state that writes a buffer");
+        let third = StageMasks {
+            object: 1 << 2,
+            mesh: 1 << 2,
             ..StageMasks::default()
         };
-        assert_eq!(under.writable_buffers(), every);
+        assert_eq!(writes.writable_buffers(), third);
 
         // An object function with a threadgroup memory argument, whose length a draw's encoder
         // sets.
