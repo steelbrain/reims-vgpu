@@ -2498,6 +2498,11 @@ tests/qtest/usb-hcd-xhci-test.c). **Measured** in a 26.7.2 guest: a quarter of
 the slider plays 24 dB under the full volume, as on the virtio device. With
 upstream's range, -128 to 8 dB played as a linear scale, it was 6 dB under.
 
+A VM with a `usb-audio` device can be suspended while it plays: the stream,
+the volume and the mute come back with it (`/xhci/pci/usb-audio/save`;
+**measured** in the same guest, whose player went on by itself). The up to
+32 ms of sound that wait in the device are lost.
+
 **A VM needs an output device.** Without one, a Media Source stream with an
 audio track fails in Safari with `MEDIA_ERR_DECODE` within 0.1 s of its first
 data, muted or not, so YouTube shows "An error occurred"; a video-only stream
