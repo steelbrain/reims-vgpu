@@ -1008,7 +1008,27 @@ fn made_of(
     };
     let placed = desc.resource_index.map_or(0, |(index, _forced)| index);
     let (index, own) = device.index_for(sel, reaches(d.usage, d.pixel_format), placed)?;
-    answered(device, sel, desc, options, own, make(&d, index), diag)
+    let began = rt::host_time();
+    let made = make(&d, index);
+    if made.is_ok() {
+        super::overlap::texture_made(began, rt::host_time(), || level_bytes(device, desc));
+    }
+    answered(device, sel, desc, options, own, made, diag)
+}
+
+/// About the bytes of a texture of `desc`: its first level's, every slice and sample of it.
+fn level_bytes(device: &RtObj<RtDevice>, desc: &TextureDesc) -> u64 {
+    // A block's bytes, its width and its height, which are 0 where the format has no blocks.
+    let [bytes, wide, high, _] = device.rt().pixel_format_info(desc.pixel_format).words;
+    [
+        desc.width.div_ceil(wide.max(1)),
+        desc.height.div_ceil(high.max(1)),
+        desc.depth.max(1),
+        desc.array_length.max(1),
+        desc.sample_count.max(1),
+    ]
+    .into_iter()
+    .fold(bytes, u64::saturating_mul)
 }
 
 /// The texture of rt's answer `made` to `sel`, of `desc`, the resource options `options` and the

@@ -261,6 +261,10 @@ where core may use `unsafe` and which lints it denies.
       for its presents to show does the driver say when; elsewhere a frame
       counts as shown once its present was made and its draw has ended.
 
+    A frame's meanwhile also has the makes of textures, the guest's and our
+    own among them, with about their bytes: `over 12 texture makes of 3072
+    KiB, the longest 2.0 ms`.
+
     Where the screen shows the newest frame alone (MAILBOX,
     FIFO_LATEST_READY) the first line also says how many frames were
     presented within a refresh of the one before, and about how many were

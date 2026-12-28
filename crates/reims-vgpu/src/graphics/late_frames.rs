@@ -40,7 +40,7 @@
 //! does.
 //!
 //! **What ran meanwhile** (`reims_vgpu_vulkan::rt_platform::overlap`): the makes of rt's memory
-//! blocks, and of pipelines with the dispatches' waits for them, that ran between the present
+//! blocks, of textures, and of pipelines with the dispatches' waits for them, that ran between the present
 //! before the late frame's and its show. Looked up for a late frame alone. Not covered: a draw's
 //! wait for a render pipeline another thread is still finishing, which rt tells only in all
 //! (`rt-first-use-unfinished-waits` on the counts line, and compute's with it).
@@ -560,6 +560,15 @@ impl Late {
                 met.block_thread
             );
         }
+        if met.textures > 0 {
+            let _ = write!(
+                out,
+                ", over {} texture makes of {} KiB, the longest {} ms",
+                met.textures,
+                met.texture_bytes >> 10,
+                ms(met.texture_ns)
+            );
+        }
         if met.pipelines > 0 {
             let _ = write!(
                 out,
@@ -914,6 +923,9 @@ mod tests {
             block_ns: 41 * MS,
             block_bytes: 64 << 20,
             block_thread: "m2v-block-maker".to_owned(),
+            textures: 12,
+            texture_ns: 2 * MS,
+            texture_bytes: 3 << 20,
             pipelines: 1,
             pipeline_ns: 5 * MS,
             waits: 3,
@@ -941,7 +953,7 @@ mod tests {
         assert_eq!(lines.len(), 1 + 20usize.div_ceil(PER_LINE));
         let first = "1 to 8 of 20 since the last ask, by the seconds before this line: 18.961: 56.7 \
                      ms, GPU's queue +40.0, over 2 block makes, the longest 41.0 ms of 64 MiB on \
-                     m2v-block-maker, over 1 pipeline makes, the longest 5.0 ms, 3 waits for one, \
+                     m2v-block-maker, over 12 texture makes of 3072 KiB, the longest 2.0 ms, over 1 pipeline makes, the longest 5.0 ms, 3 waits for one, \
                      the longest 4.0 ms; ";
         assert!(lines[1].contains(first), "{}", lines[1]);
         assert_eq!(record.lines(1, at).len(), 1, "none since");
