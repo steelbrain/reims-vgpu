@@ -3916,6 +3916,24 @@ that loads it goes on that way; one from before the property refuses a state
 saved with it (`VM subsection 'cpu/pauth-null' in 'cpu' does not exist`).
 reims-ctl suspends no arm64 VM.
 
+### arm64 guests: the clock
+
+The guest's counter runs at 24 MHz, as on Apple silicon. Under HVF and KVM it is
+the CPU's own. Under TCG vendor/qemu works it out from the VM's clock as the
+exact product with the frequency (`target/arm/gtimer-count.h`). Upstream QEMU
+divides by a period in whole nanoseconds, 41 for 41.67, which makes the guest's
+clock 1.6 % fast. The timers are set in nanoseconds, for the first one at which
+the counter has reached a timer's value.
+
+**Measured** with macOS 26.6.2 on an x86-64 host, network time off, the guest's
+clock against the host's over ten minutes: 1.6260 % fast (9.8 s) with upstream's
+way, and within 1 ms with this one, one boot each. A display link over a window
+that changes at each refresh saw 59.05 refreshes a second of the guest's clock
+before, and 60.01 after, for a display of 60 Hz.
+
+QEMU's `qtest/arm-gtimer-test` holds the counter against the machine's real time
+clock over an hour, and `unit/test-arm-gtimer` holds the arithmetic.
+
 ### arm64 guests: waiting for a lock
 
 macOS's kernel locks wait with a load-exclusive and a `WFE` in a loop, and on
