@@ -5620,12 +5620,18 @@ esac
         let done = serde_json::json!({ "event": "done", "result": {
             "installer": { "version": "26.6.2" }, "image": image } });
         let done = crate::testenv::sh_text(&done.to_string());
-        let script = format!("#!/bin/sh\nprintf '%s\\n' {done}\n");
+        // It makes no OpenCore image, so the create fails there, after the download and its disk.
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in *opencore.qcow2*) exit 1;; esac\nprintf '%s\\n' {done}\n"
+        );
         let util = crate::testenv::program(&env.root.join("reims-util"), &script);
         env.set("REIMS_CTL_UTIL", &util);
-        // No QEMU, so the create fails at its disk, after the download.
-        let qemu = env.root.join("none").join("qemu-system-x86_64");
-        env.set("REIMS_CTL_QEMU", &qemu);
+        let bin = env.root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for img in ["qemu-img", "qemu-img.exe"] {
+            std::fs::write(bin.join(img), b"").unwrap();
+        }
+        env.set("REIMS_CTL_QEMU", bin.join("qemu-system-x86_64"));
         let mut spec = Spec::new("t");
         spec.profile = Some(Profile::Q35X86_64);
         spec.disk = Some(DiskSource::New { size_mib: 1024 });
@@ -5643,8 +5649,7 @@ esac
                 tried = Some(crate::downloads::delete(name).map_err(|e| e.to_string()));
             }
         });
-        let e = format!("{:#}", r.unwrap_err());
-        assert!(e.contains("is missing"), "{e}");
+        r.unwrap_err();
         let refused = tried.expect("a create that got to its disk").unwrap_err();
         assert!(refused.contains("in use"), "{refused}");
         assert!(image.exists());
