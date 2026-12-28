@@ -34,8 +34,10 @@
 #
 # Environment: PRIORITY (the jobs' potluck priority, default 3), LANE (their `lane` label, default
 # test-archive), BUILD_RAM and TEST_RAM (GiB each job reserves, default 9 and 6), OUT (where the
-# jobs' logs go, default target/test-archive), CARRY (CHECKOUT@COMMIT, a metal2vulkan not public yet,
-# which the build takes: dev-env.sh). A card's workspace stays held for an hour, with the archive in it,
+# jobs' logs go, default target/test-archive), CARRY (CHECKOUT@COMMIT, metal2vulkan at the commit that
+# Cargo.toml names, default the checkout beside the main one, where there is one). Every job gets it, the
+# cards' too: a test asks cargo for the packages, and cargo asks GitHub, by its commit, for a metal2vulkan
+# it does not have (dev-env.sh). A card's workspace stays held for an hour, with the archive in it,
 # for a run again of what failed; the script prints the command.
 #
 # In a job it runs as `test-archive.sh --job build DIR` or `--job run DIR CARD/CARDS [--repeat FILTER]
@@ -214,6 +216,15 @@ done
 [ -n "$build_on" ] && [ ${#cards[@]} -gt 0 ] || usage
 
 commit=$(git rev-parse HEAD) || exit 1
+if [ -z "${CARRY:-}" ]; then
+  beside=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/../metal2vulkan
+  rev=$(sed -n 's/^metal2vulkan = .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml)
+  if [ -d "$beside" ]; then
+    git -C "$beside" cat-file -e "$rev^{commit}" 2> /dev/null ||
+      die "the metal2vulkan checkout beside this one has no $rev, which the jobs are to take along: fetch it there"
+    CARRY=$(cd "$beside" && pwd)@$rev
+  fi
+fi
 dir=$root/${commit:0:12}-$(date +%s)-$$
 out=${OUT:-target/test-archive}
 mkdir -p "$out"
@@ -315,7 +326,7 @@ for card in "${cards[@]}"; do
     case $card in "${tests%%=*}":*) more+=$(printf ' %q' --ignored "${tests#*=}") ;; esac
   done
   (
-    job "$name" "$card" --timeout 30m --ram "${TEST_RAM:-6}" --cpu 16 --hold 1h -- \
+    job "$name" "$card" --timeout 30m --ram "${TEST_RAM:-6}" --cpu 16 --hold 1h ${CARRY:+--carry "$CARRY"} -- \
       bash -lc "exec $script --job run '$dir' $number/${#cards[@]}$more$args"
     echo $? > "$out/$name.rc"
   ) &

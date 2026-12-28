@@ -200,7 +200,7 @@ RULES = [(re.compile(pattern), legs) for pattern, legs in (
     # The records of the prebuilt ROM and kext sets, which prove that they build, and README.md.
     (r"^(guest/|firmware/|README\.md$)", ("lints",)),
     # This script and those beside it, whose tests xtask's run.
-    (r"^scripts/internal/(land|dispatch|without-card|tidy_disk|dev[-_]env|mini[-_]base|windows[-_](gpu|tests))", ("lints",)),
+    (r"^scripts/internal/(land|dispatch|without-card|tidy_disk|dev[-_]env|mini[-_]base|test[-_]archive|windows[-_](gpu|tests))", ("lints",)),
 )]
 # Paths that ask for no leg by themselves. A path neither here nor in a rule takes every library leg.
 NONE = re.compile(r"^(docs/|os/|assets/|scripts/internal/|\.github/|LICENSES?|vendor/qemu$|\.git[a-z]+$|[^/]+\.md$"

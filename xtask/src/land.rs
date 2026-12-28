@@ -1,7 +1,8 @@
 //! The tests of `scripts/internal/land.py`, which lands finished branches, `dispatch.sh`, which sends
 //! its jobs, `tidy_disk.py`, which cleans up after them, `dev-env.sh`, which their builds run in,
-//! `mini-base.sh`, which the Windows ones start from, and `windows-tests.sh`, which runs those:
-//! `land_test.py`, `dispatch_test.py`, `tidy_disk_test.py`, `dev_env_test.py`, `mini_base_test.py` and
+//! `test-archive.sh`, which runs the tests on the cards, `mini-base.sh`, which the Windows ones start
+//! from, and `windows-tests.sh`, which runs those: `land_test.py`, `dispatch_test.py`,
+//! `tidy_disk_test.py`, `dev_env_test.py`, `test_archive_test.py`, `mini_base_test.py` and
 //! `windows_tests_test.py` beside them.
 
 use std::{io, process::Command};
@@ -32,6 +33,12 @@ fn a_tidied_disk_keeps_what_is_needed() -> io::Result<()> {
 #[test]
 fn a_build_keeps_to_the_machines_store() -> io::Result<()> {
     passes("dev_env_test.py")
+}
+
+/// No job of the cards' tests asks GitHub for the metal2vulkan it was built with.
+#[test]
+fn a_cards_tests_have_the_runtimes_source() -> io::Result<()> {
+    passes("test_archive_test.py")
 }
 
 /// A Windows build that starts from a kept one builds each file again that differs from it, or fails.
