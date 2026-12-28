@@ -4371,8 +4371,13 @@ So the guest gets a mouse of its own, whose motion has no edge:
   WindowServer took 1.5 to 4.2 times the CPU time it took at 250, and the
   process of the HID drivers 2.7 to 4.2 times. With the hold, 20 s of 1000 moves
   a second went as 4,808 and 3,462 events, and both took about as much as at 250
-  without it. QEMU says so of its guest (`guest_cpu_emulated`); a guest on the
-  host's own CPU is sent every move as it comes.
+  without it. In a third boot, ten clicks among 20 s of such motion came to a
+  program up to 18 s late without the hold, and with it nine within 0.2 s and
+  one after 1.7 s. macOS scales motion by the size of each report, so the camera
+  may turn up to about twice as far for the same movement of a very fast mouse:
+  1.7 to 2.3 times at 1000 moves a second, measured at three speeds. QEMU says
+  so of its guest (`guest_cpu_emulated`); a guest on the host's own CPU is sent
+  every move as it comes.
 - **A guest that stands still.** The device counts how long the guest answers
   within a hide where a window asks (`PointerLink::settle`): it posts a
   `SUBMIT_ROOM` record, which the guest only has to take, looks at the ring's
