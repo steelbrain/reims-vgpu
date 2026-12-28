@@ -36,6 +36,9 @@
 # can mean more than one. A job without --exclusive whose --gpu can mean several gets no JOB_GPU: it holds
 # one, which only potluck's own variable can say.
 #
+# On a Windows machine the command of a job with a card is run by windows-gpu-job.sh beside this, whose text
+# goes along: once the GPU hung, the job ends and fails with 70.
+#
 # A machine that a person works at takes one job of ours at a time. git's configuration names it, one
 # value each:
 #
@@ -210,6 +213,19 @@ case $said in
     ;;
   card\ *) options+=(--env "JOB_GPU=${said#card }") ;;
 esac
+
+if potluck nodes --json | python3 -I -c '
+import json, sys
+said = json.load(sys.stdin)
+said = said.get("nodes", said) if isinstance(said, dict) else said
+systems = {n.get("facts", n)["os"] for n in said if n.get("facts", n)["node"].lower() == sys.argv[1].lower()}
+sys.exit(systems != {"windows"})' "${nodes[0]}"; then
+  [ "${1:-}" = -- ] && [ $# -gt 1 ] ||
+    refuse "a job with a card of ${nodes[0]} is watched for a hang of it: give the job's command after --"
+  shift
+  watch=$(< "$(dirname "${BASH_SOURCE[0]}")/windows-gpu-job.sh") || refuse "windows-gpu-job.sh cannot be read"
+  set -- -- bash -c "$watch" windows-gpu-job.sh "$@"
+fi
 [ -n "$barred" ] || exec potluck dispatch "${options[@]}" "$@"
 
 if [ ${#gpus[@]} -gt 0 ]; then

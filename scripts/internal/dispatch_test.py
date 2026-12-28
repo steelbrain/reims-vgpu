@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """dispatch.sh: which jobs it refuses, and the cards and drivers that a job it sends is shown. A stand-in for
-potluck notes what it was given. xtask's tests run it."""
+potluck notes what it was given, and made-up reports stand in for Windows'. xtask's tests run it."""
 
 import json
 import os
@@ -22,7 +22,9 @@ NODES = [{"facts": {"node": "both", "os": "linux", "gpus": [
         {"alias": "big", "id": "1002:744c@0000:03:00.0", "vendor": "1002"},
         {"alias": "small", "id": "1002:15bf@0000:c8:00.0", "vendor": "1002"},
         {"alias": "2080", "id": "10de:1e87@0000:66:00.0", "vendor": "10de"}]}},
-    {"facts": {"node": "desk", "os": "macos", "gpus": []}}]
+    {"facts": {"node": "desk", "os": "macos", "gpus": []}},
+    {"facts": {"node": "win", "os": "windows", "gpus": [
+        {"alias": "uhd", "id": "8086:3e9b@0000:00:02.0", "vendor": "8086"}]}}]
 POTLUCK = """#!/bin/sh
 [ "$1" = nodes ] && { cat "$SAID/nodes"; exit; }
 [ "$1" = status ] && { cat "$SAID/status"; exit; }
@@ -234,6 +236,61 @@ class Dispatch(unittest.TestCase):
                 self.assertEqual((ran.returncode, env), (64, {}))
                 self.assertIn("is not covered", ran.stderr)
             self.setUp()
+
+    def on_windows(self, command, *hangs, before=(), log="", late="0"):
+        """What a job with a card of a Windows machine does there, which COMMAND is, where Windows' reports and
+        its System log are made up: BEFORE stands there as the job starts, and HANGS are a report each that the
+        command itself has Windows make."""
+        reports = self.root / "WER"
+        for name in ("ReportArchive", "ReportQueue", *(f"ReportQueue/{name}" for name in before)):
+            (reports / name).mkdir(parents=True, exist_ok=True)
+        (self.root / "wevtutil.exe").write_text(f"#!/bin/sh\ncat <<'E'\n{log}\nE\n")
+        (self.root / "wevtutil.exe").chmod(0o755)
+        (self.root / "find").write_text("#!/bin/sh\necho 'FIND: Parameter format not correct' >&2\nexit 2\n")
+        (self.root / "find").chmod(0o755)
+        sent = self.sent("--on", "windows", "--gpu", "uhd", "--", "bash", "-c",
+                         "".join(f'mkdir "$GPU_REPORTS/{name}"; ' for name in hangs) + command, "sh", "two words")
+        self.assertEqual(sent[:6], ["--on", "windows", "--gpu", "uhd", "--env", "JOB_GPU=8086:3e9b@0000:00:02.0"])
+        ran = subprocess.run(sent[sent.index("--") + 1:], capture_output=True, text=True, timeout=60,
+                             env={**self.env, "GPU_REPORTS": str(reports), "GPU_LATE": late})
+        return ran.returncode, ran.stdout
+
+    def test_a_windows_job_with_a_card_ends_once_the_gpu_hung(self):
+        """Runs hung the video engine once a round for half an hour, and their own check for a reset, which knew
+        of event 4101 alone, let them go on (12-28)."""
+        for name, event in (("ReportQueue/Kernel_141_d5a_1", "141"), ("ReportArchive/Kernel_117_9f0_2", "117")):
+            with self.subTest(name):
+                code, said = self.on_windows("echo begun; for i in {1..25}; do sleep 1; done; echo went on", name)
+                self.assertEqual(code, 70, said)
+                self.assertIn(f"THE GPU HUNG: a LiveKernelEvent {event} came", said)
+                self.assertIn("begun", said)
+                self.assertNotIn("went on", said)
+
+    def test_a_windows_job_fails_for_a_hang_told_after_its_end(self):
+        code, said = self.on_windows('(sleep 3; mkdir "$GPU_REPORTS/ReportQueue/Kernel_141_d5a_1") & exit 0', late="20")
+        self.assertEqual(code, 70, said)
+        self.assertIn("LiveKernelEvent 141", said)
+
+    def test_a_windows_job_fails_for_a_reset_in_the_system_log(self):
+        log = "Event[0]:\n  Log Name: System\n  Source: Display\n  Event ID: 4101\n  Level: Warning"
+        code, said = self.on_windows("true", log=log)
+        self.assertEqual(code, 70, said)
+        self.assertIn("event 4101", said)
+
+    def test_a_windows_job_without_a_hang_ends_as_its_command_does(self):
+        # A hang of the job before it is told and is not this one's, nor is a report of something else.
+        code, said = self.on_windows('echo "of=$1"; exit 3', "ReportQueue/Kernel_1cc_21d_1",
+                                     before=["Kernel_141_d5a_1"])
+        self.assertEqual(code, 3, said)
+        self.assertIn("of=two words", said)
+        if hasattr(os.stat(self.root), "st_birthtime"):  # find has no time of a file's making on every Linux
+            self.assertIn("before this job (Kernel_141_d5a_1)", said)
+        self.assertNotIn("THE GPU HUNG", said)
+
+    def test_a_windows_job_is_watched_only_where_it_has_a_card(self):
+        sent = self.sent("--on", "node=win", "--", "true")
+        self.assertEqual(sent[-2:], ["--", "true"])
+        self.assertIn("after --", self.refused("--on", "node=win", "--gpu", "uhd", "recipe"))
 
 
 if __name__ == "__main__":

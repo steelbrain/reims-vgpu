@@ -14,7 +14,8 @@ fn a_landing_checks_the_tree_it_pushes() -> io::Result<()> {
     passes("land_test.py")
 }
 
-/// A job that asks for no GPU is shown none, and none is sent to a card that no job may touch.
+/// A job that asks for no GPU is shown none, none is sent to a card that no job may touch, and one on
+/// Windows ends once its GPU hung.
 #[test]
 fn a_job_is_shown_the_cards_it_asked_for() -> io::Result<()> {
     passes("dispatch_test.py")
