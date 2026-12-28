@@ -1,0 +1,16 @@
+# vendor/softbuffer: how iced's renderer (vendor/iced_tiny_skia.toml) puts what it drew in a window,
+# which Cargo.toml's [patch.crates-io] puts in the published one's place. The first commit of the
+# directory is the published crate, file for file. Each change of ours is a commit on top.
+#
+# It is here because on Wayland the published one draws in two buffers by turns, and waits on the
+# event loop, without end, until the system gives the next one back: a system that keeps it stops
+# the app. It goes once softbuffer releases a Wayland backend that waits for none.
+#
+# The changes: src/pool.rs holds a window's buffers, and src/backends/wayland/mod.rs draws in what it
+# gives. src/drawing.rs of the app holds them.
+name = "softbuffer"
+version = "0.4.8"
+# Of the published archive, as Cargo.lock had it.
+sha256 = "aac18da81ebbf05109ab275b157c22a653bb3c12cf884450179942f81bcbf6c3"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/rust-windowing/softbuffer"
