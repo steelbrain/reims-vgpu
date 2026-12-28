@@ -72,8 +72,8 @@ pub const SETTLE_NS: u64 = 50_000_000;
 /// 176 ms after the first move in the median and 199 ms at most, over 50 ms in 14 of them. This is
 /// two and a half times the most. Whether macOS waits for the time or for the distance is not
 /// known, so what counts is time the pointer moves ([`MOVE_COUNTS_NS`]): a nudge and a rest settle
-/// nothing. A game that hides the cursor at a key gets its lock half a second of motion later,
-/// once a hide.
+/// nothing. A game that hides the cursor at a key that types gets its lock half a second of motion
+/// later, once a hide; at Escape, which leaves many a game's menu, as ever.
 pub const TYPED_SETTLE_NS: u64 = 500_000_000;
 
 /// How long after a key a hide of the cursor is still taken for typing's: macOS hides it as the
@@ -264,8 +264,8 @@ impl Game {
         self.buttons
     }
 
-    /// The person pressed a key that types, one that is no modifier with neither Command nor
-    /// Control held, at `now`: a hide of the guest's cursor that begins from here to
+    /// The person pressed a key that types ([`crate::keys::types`]), neither Command nor Control
+    /// held, at `now`: a hide of the guest's cursor that begins from here to
     /// [`TYPING_HIDES_NS`] after may be typing's.
     pub fn typed(&mut self, now: MonoTime) {
         let goes_on = |typing: &Typing| {

@@ -48,10 +48,12 @@ impl KeyEvent {
     }
 }
 
-/// Whether `usage` is a modifier's, either side, or Caps Lock's: a key that types nothing alone.
-pub fn is_modifier(usage: u16) -> bool {
-    usage == USAGE_CAPS_LOCK
-        || (MODIFIERS.iter()).any(|(left, right)| [left.usage, right.usage].contains(&usage))
+/// Whether the key `usage` may put or change text pressed alone, as the guest's cursor hides at:
+/// not a modifier, Caps Lock, Escape or F1 to F24. The arrows and the keys that delete do.
+pub fn types(usage: u16) -> bool {
+    let modifier =
+        (MODIFIERS.iter()).any(|(left, right)| [left.usage, right.usage].contains(&usage));
+    !modifier && !matches!(usage, USAGE_CAPS_LOCK | USAGE_ESCAPE | 0x3A..=0x45 | 0x68..=0x73)
 }
 
 /// Which modifiers are down, either side.
@@ -80,6 +82,9 @@ pub const FLAG_COMMAND: u64 = 1 << 20;
 pub const KVK_CAPS_LOCK: u16 = 0x39;
 /// Keyboard Caps Lock.
 pub const USAGE_CAPS_LOCK: u16 = 0x39;
+
+/// Escape's USB HID usage.
+pub const USAGE_ESCAPE: u16 = 0x29;
 /// `NSEventModifierFlagCapsLock` (`NX_ALPHASHIFTMASK`): the host's Caps Lock is on.
 pub const FLAG_CAPS_LOCK: u64 = 1 << 16;
 

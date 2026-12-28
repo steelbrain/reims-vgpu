@@ -19,10 +19,6 @@ use crate::geometry::{self, Rect};
 use crate::grab;
 use crate::keys::{self, KeyEvent, KeyState};
 
-/// Escape's USB usage.
-#[cfg(any(target_os = "windows", target_os = "linux", test))]
-const USAGE_ESCAPE: u16 = 0x29;
-
 /// What the window knows when an event reaches it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct At {
@@ -205,7 +201,10 @@ impl Guest {
     #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn drag_out_starts(&mut self) {
         self.lift_keys();
-        self.send_keys([KeyEvent::down(USAGE_ESCAPE), KeyEvent::up(USAGE_ESCAPE)]);
+        self.send_keys([
+            KeyEvent::down(keys::USAGE_ESCAPE),
+            KeyEvent::up(keys::USAGE_ESCAPE),
+        ]);
     }
 
     /// The host's own drag took the guest's over and ended: the button goes up where the guest
@@ -258,7 +257,7 @@ impl Guest {
     pub(crate) fn send_keys(&mut self, events: impl IntoIterator<Item = KeyEvent>) {
         let held = self.keys.held_modifiers();
         for event in events {
-            if event.down && !held.command && !held.control && !keys::is_modifier(event.usage) {
+            if event.down && !held.command && !held.control && keys::types(event.usage) {
                 self.game.typed(OsClock::new().now_mono());
             }
             self.out.push(ToHost::Key(event));
@@ -1017,8 +1016,8 @@ pub(crate) mod tests {
     }
 
     /// A key that types makes the hide after it wait for longer, whichever way the window heard of
-    /// it: a letter does, a modifier, Caps Lock, a key's up and one with Command or Control held do
-    /// not
+    /// it: a letter does, a modifier, Caps Lock, Escape, a function key, a key's up and one with
+    /// Command or Control held do not
     #[test]
     fn a_key_that_types_makes_the_hide_after_it_wait() {
         const A: u16 = 0x04;
@@ -1027,6 +1026,10 @@ pub(crate) mod tests {
             (vec![KeyEvent::up(A)], false),
             (vec![KeyEvent::down(0xE1), KeyEvent::up(0xE1)], false),
             (KeyEvent::caps_lock_pressed().to_vec(), false),
+            (vec![KeyEvent::down(0x50)], true),
+            (vec![KeyEvent::down(keys::USAGE_ESCAPE)], false),
+            (vec![KeyEvent::down(0x3A), KeyEvent::down(0x45)], false),
+            (vec![KeyEvent::down(0x68), KeyEvent::down(0x73)], false),
             (vec![], false),
         ] {
             let mouse = Arc::new(Mouse::default());
