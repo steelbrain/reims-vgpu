@@ -749,6 +749,17 @@ that reports an Apple GPU family. Our virtual GPU doesn't report one, because it
 only once it can do everything that family promises. Intel Mac guests aren't affected: Preview
 shows 3D models there.
 
+## A Cycles render on the GPU never starts in Blender 3.6
+
+With an AMD or Intel GPU, a render with Cycles on the graphics card in Blender 3.6 waits for ever
+instead of starting. This happens with the nightly builds from December 25 to December 28, and with
+the weekly release of December 28 (2026-12-28.5b25cbd). The weekly release of December 22 doesn't
+have the problem. With an NVIDIA GPU you won't see it, because Blender 3.6 renders on the processor
+there.
+
+Until it's fixed, render on the processor: in Blender's Render Properties, set "Device" to "CPU".
+We're testing a fix.
+
 ## Some OpenGL games could run very slowly
 
 Someone reported that RuneLite's 117 HD plugin doesn't draw properly in a VM. Their log shows our
