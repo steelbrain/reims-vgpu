@@ -4735,20 +4735,30 @@ settings.
   in 0.6 s, 530 in 0.25 s and 2300 in 0.1 s, the coast included (measured,
   26.7.2). Linux's scrolling gives 350 points for them at any speed (worked
   out from libinput's scale), so a slow swipe would go half as far as it does.
+- **A Mac's sideways swipe** goes to this trackpad, and the rest of a Mac's
+  scrolling to vmapple's tablet. By the tablet no browser follows a swipe: macOS
+  takes the first step of its sideways gesture and drops the rest, and Safari
+  went back for one of five swipes, whose first step was 50 points
+  (`trackSwipeEventWithOptions:` and Safari, measured on 27.3), where fingers
+  begin with 1 or 2. AppKit tells a view that asks where the fingers are
+  (`NSTouch`), so a gesture that begins more sideways than up or down has its two
+  fingers put on the guest's trackpad until they lift, and the window drops what
+  AppKit tells of its scrolling and momentum.
 - **Coasting.** macOS coasts on from the gesture by itself, until a finger
   touches the trackpad. The host's window knows how long that is from the speed
-  the fingers lifted at (`Gesture::coast`, from times measured on 11.7.11, 14.8.9
-  and 26.7.2), and has Windows tell it of a touch meanwhile. It then rests a
-  finger on the guest's trackpad for half a second: macOS stops at once, and
-  makes no click of a touch that long with tapping to click on (measured, from
-  0.4 s).
+  the fingers lifted at (`Gesture::coast`, from times measured on 11.7.11,
+  14.8.9 and 26.7.2), and has Windows tell it of a touch meanwhile, or sees it
+  among the Mac's fingers. It then rests a finger on the guest's trackpad for
+  half a second: macOS stops at once, and makes no click of a touch that long
+  with tapping to click on (measured, from 0.4 s).
 - **One movement, one way.** The window decides for each of the touchpad's
-  movements, as it begins, whether its fingers go to the guest's trackpad or its
-  distance scrolls the guest, and Windows sends a window that takes a gesture's
-  fingers no scroll of it. An arm64 guest's scrolling is vmapple's tablet's, not
-  the kext's: the kext names its trackpad alone, so the device refuses the
-  window's scroll and the window sends it to the tablet, and no scroll and no
-  finger goes both ways.
+  movements, as it begins, whether its fingers go to the guest's trackpad or
+  its distance scrolls the guest, and Windows sends a window that takes a
+  gesture's fingers no scroll of it. AppKit tells of both, and the window drops
+  the scroll of a swipe whose fingers it sends. An arm64 guest's scrolling is
+  vmapple's tablet's, not the kext's: the kext names its trackpad alone, so the
+  device refuses the window's scroll and the window sends it to the tablet, and
+  no scroll and no finger goes both ways.
 - **No finger left behind.** A guest that starts again has a new trackpad with
   none on it, and the device forgets at the guest's reset what it owed the last
   one. A VM that comes back from a suspension has lost the window whose lift

@@ -133,6 +133,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSResponder",
     "NSRunningApplication",
     "NSScreen",
+    "NSTouch",
     "NSTrackingArea",
     "NSUserInterfaceItemIdentification",
     "NSView",

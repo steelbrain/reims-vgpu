@@ -184,6 +184,19 @@ pub(crate) struct Finger {
     pub(crate) at: (i32, i32),
 }
 
+/// Where a finger is on a Mac's trackpad, and how wide and high that is, both in 1/100 mm: `at` in
+/// parts of it from its bottom left corner (`normalizedPosition`), `size` in points, 72 an inch
+/// (`deviceSize`).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn on_pad(at: (f64, f64), size: (f64, f64)) -> ((i32, i32), (i32, i32)) {
+    let (wide, high) = (size.0 * 2540.0 / 72.0, size.1 * 2540.0 / 72.0);
+    let whole = |v: f64| v.round() as i32;
+    (
+        (whole(at.0 * wide), whole((1.0 - at.1) * high)),
+        (whole(wide), whole(high)),
+    )
+}
+
 /// The gesture under way.
 #[derive(Debug, Default)]
 pub(crate) struct Gesture {
@@ -346,6 +359,17 @@ mod tests {
         assert_eq!(places(&on), [(1, 0, -5700), (2, 0, 5700)]);
         assert_eq!(turning.moved(Turn::Apart(0.0), P::Cancelled), Some(vec![]));
         assert_eq!(turning, Turning::default());
+    }
+
+    /// A Mac's trackpad tells places in parts of itself, up from its bottom left corner, and its size in
+    /// points: 453.5 of them are 160 mm
+    #[test]
+    fn a_mac_s_finger_is_where_its_trackpad_has_it() {
+        let size = (160.0 / 25.4 * 72.0, 100.0 / 25.4 * 72.0);
+        let pad = (16_000, 10_000);
+        assert_eq!(on_pad((0.0, 1.0), size), ((0, 0), pad));
+        assert_eq!(on_pad((1.0, 0.0), size), (pad, pad));
+        assert_eq!(on_pad((0.25, 0.75), size), ((4000, 2500), pad));
     }
 
     /// Fingers move as far on the guest's trackpad as on the host's touchpad, up on the one as on

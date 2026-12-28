@@ -40,10 +40,12 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use objc2::rc::Retained;
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
 use objc2_app_kit::{
-    NSEvent, NSEventType, NSResponder, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
-    NSWindowOcclusionState,
+    NSEvent, NSEventType, NSResponder, NSTouchTypeMask, NSTrackingArea, NSTrackingAreaOptions,
+    NSView, NSWindow, NSWindowOcclusionState,
 };
 use objc2_core_foundation::{CGFloat, CGPoint};
 use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
@@ -62,6 +64,7 @@ use crate::close::{self, Answer, Step};
 use crate::geometry::{self, Insets, Layout, Rect};
 use crate::handle::Window;
 use crate::input::At;
+use crate::touch;
 
 /// A view's state.
 pub(crate) struct ViewIvars {
@@ -230,6 +233,40 @@ define_class!(
             self.mouse(event, InputState::rotated);
         }
 
+        #[unsafe(method(touchesBeganWithEvent:))]
+        fn touches_began(&self, event: &NSEvent) {
+            let _env = enter_ours();
+            self.touches(event);
+        }
+
+        #[unsafe(method(touchesMovedWithEvent:))]
+        fn touches_moved(&self, event: &NSEvent) {
+            let _env = enter_ours();
+            self.touches(event);
+        }
+
+        #[unsafe(method(touchesEndedWithEvent:))]
+        fn touches_ended(&self, event: &NSEvent) {
+            let _env = enter_ours();
+            self.touches(event);
+        }
+
+        #[unsafe(method(touchesCancelledWithEvent:))]
+        fn touches_cancelled(&self, event: &NSEvent) {
+            let _env = enter_ours();
+            self.touches(event);
+        }
+
+        /// The finger that rests on the guest's trackpad has done so for long enough
+        /// ([`InputState::rested`]).
+        #[unsafe(method(fingerRested:))]
+        fn finger_rested(&self, _sender: Option<&NSObject>) {
+            let _env = enter_ours();
+            if let Ok(mut input) = self.ivars().input.try_borrow_mut() {
+                input.rested();
+            }
+        }
+
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             let _env = enter_ours();
@@ -291,6 +328,10 @@ impl DisplayView {
         // A layer-hosting view: the layer first, then the wish for one.
         msg::get("setLayer:", || this.setLayer(Some(layer)));
         msg::get("setWantsLayer:", || this.setWantsLayer(true));
+        // The places of the fingers on the trackpad, which a view isn't told unless it asks.
+        msg::get("setAllowedTouchTypes:", || {
+            this.setAllowedTouchTypes(NSTouchTypeMask::Indirect);
+        });
         let options = NSTrackingAreaOptions::MouseMoved
             | NSTrackingAreaOptions::MouseEnteredAndExited
             | NSTrackingAreaOptions::ActiveInKeyWindow
@@ -519,6 +560,26 @@ impl DisplayView {
             f(&mut input, event, &cx);
         }
         self.apply_hold();
+    }
+
+    /// Gives the fingers on the trackpad to the input ([`InputState::touches`]).
+    fn touches(&self, event: &NSEvent) {
+        let rests =
+            (self.ivars().input.try_borrow_mut()).is_ok_and(|mut input| input.touches(event, self));
+        if rests {
+            let after = f64::from(touch::REST_MS) / 1000.0;
+            // SAFETY: `fingerRested:` is the view's own and takes an object or none; the run loop
+            // keeps the view until it has called it.
+            msg::get("performSelector:withObject:afterDelay:", || unsafe {
+                let none: Option<&NSObject> = None;
+                let _: () = msg_send![
+                    self,
+                    performSelector: sel!(fingerRested:),
+                    withObject: none,
+                    afterDelay: after
+                ];
+            });
+        }
     }
 
     /// Gives a key event to the input with `f`, and applies its hold (the release chord's end of a
@@ -750,6 +811,10 @@ mod tests {
             sel!(scrollWheel:),
             sel!(magnifyWithEvent:),
             sel!(rotateWithEvent:),
+            sel!(touchesBeganWithEvent:),
+            sel!(touchesMovedWithEvent:),
+            sel!(touchesEndedWithEvent:),
+            sel!(touchesCancelledWithEvent:),
         ] {
             let ours = DisplayView::class().instance_method(sel).unwrap();
             let appkit = NSResponder::class().instance_method(sel).unwrap();

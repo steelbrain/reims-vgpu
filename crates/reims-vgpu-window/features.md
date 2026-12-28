@@ -937,12 +937,23 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   `test: touch::a_pinch_s_fingers_stay_on_the_trackpad`, `manual` (a touchpad on a Linux host)
 - On a Mac, a pinch and a twist that begin over the image are two fingers on the same trackpad, as far
   apart and as far around each other as the Mac's have come, also where the pointer leaves the image.
-  Scrolling goes to the guest's tablet as before. The window losing the keyboard lifts them.
+  Scrolling up and down goes to the guest's tablet as before. The window losing the keyboard lifts them.
   `test: native::macos::input::a_pinch_and_a_twist_are_the_guest_s_trackpad_s`,
   `test: native::macos::input::the_guest_hears_of_a_trackpad_by_its_fingers`,
   `test: native::macos::view::the_view_takes_the_trackpad_s_events`,
   `test: touch::a_pinch_and_a_twist_are_one_gesture`,
   `test: touch::turned_fingers_stay_on_the_trackpad`, `manual` (a trackpad on a Mac)
+- On a Mac, a swipe of two fingers that begins over the image and more sideways than up or down is the
+  fingers' own on that trackpad, so a browser follows it back and forward, and the guest coasts by
+  itself, until a finger touches the Mac's trackpad. It scrolls nothing beside that. With a finger
+  more or less, the lift, or the window's loss of the keyboard, the fingers leave the guest's trackpad.
+  Where the guest has none, or the Mac doesn't tell where the fingers are, the swipe scrolls as before.
+  `test: native::macos::input::a_sideways_swipe_is_the_guest_s_fingers_and_no_scroll`,
+  `test: native::macos::input::a_sideways_swipe_scrolls_where_the_guest_can_t_have_its_fingers`,
+  `test: native::macos::input::a_swipe_leaves_no_finger_on_the_guest_s_trackpad`,
+  `test: native::macos::input::a_finger_stops_what_the_guest_coasts_from_a_swipe`,
+  `test: native::macos::view::the_view_takes_the_trackpad_s_events`,
+  `test: touch::a_mac_s_finger_is_where_its_trackpad_has_it`, `manual` (a trackpad on a Mac)
 - The guest has that trackpad, and its settings a Trackpad page, only where the
   host has a touchpad: a precision touchpad on Windows, on Linux one that has scrolled or pinched
   over the window, and on a Mac one that fingers rested on, pinched or twisted on there.
