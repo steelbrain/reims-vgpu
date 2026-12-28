@@ -149,6 +149,11 @@ decode to them: a stream they name as refused must be refused as they say, and a
 refusal fails the test. The `nvidia` module has no such suite: its decoder is tested by its unit tests and its
 ignored hardware tests ([nvidia.md](nvidia.md)).
 
+`crates/reims-vgpu-video/tools/nv-streams.sh DIR` writes the HEVC streams that two of the NVIDIA
+arm's card tests decode (`CARD_STREAMS` in `crates/reims-vgpu/src/graphics/nvidia/tests.rs`), with
+the SHA-256 of each frame of ffmpeg's software decode. The tests read them where `RVG_NV_STREAMS`
+names the directory.
+
 `crates/reims-vgpu-video/tools/vt-check.sh [--make] [stream name]...`, on a Mac: the streams of
 h264-check.sh and hevc-check.sh of each profile, chroma format and depth the VideoToolbox arm
 offers, written with their encoder options, and VP9 streams of ffmpeg's libvpx, each decoded by a

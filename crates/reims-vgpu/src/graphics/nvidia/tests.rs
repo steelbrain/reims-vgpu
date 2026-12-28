@@ -882,7 +882,8 @@ fn a_tile_right_of_the_first_column_in_the_bottom_row_lands_in_the_lent_surfaces
 
 /// The card test's streams ([`an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it`]):
 /// each one's name in `RVG_NV_STREAMS`, its chroma format, depth and size. x265 wrote them from
-/// ffmpeg's `testsrc2` with no reordering (`--bframes 0`), so that decode order is display order.
+/// ffmpeg's `testsrc2` with no reordering (`--bframes 0`), so that decode order is display order
+/// (`crates/reims-vgpu-video/tools/nv-streams.sh`).
 const CARD_STREAMS: [(&str, Chroma, u8, (u32, u32)); 13] = [
     ("main-360p", Chroma::Yuv420, 8, (640, 360)),
     ("main10-360p", Chroma::Yuv420, 10, (640, 360)),
@@ -898,6 +899,21 @@ const CARD_STREAMS: [(&str, Chroma, u8, (u32, u32)); 13] = [
     ("main444-10-360p", Chroma::Yuv444, 10, (640, 360)),
     ("main444-12-360p", Chroma::Yuv444, 12, (640, 360)),
 ];
+
+/// The directory of [`CARD_STREAMS`], which `RVG_NV_STREAMS` names. A test that needs them fails
+/// where it names none, and says how they are made: one that passed would say that it had
+/// decoded them.
+fn card_streams() -> std::path::PathBuf {
+    std::env::var_os("RVG_NV_STREAMS").map_or_else(
+        || {
+            panic!(
+                "not run: this test needs its streams. Make them with \
+                 crates/reims-vgpu-video/tools/nv-streams.sh DIR, and set RVG_NV_STREAMS=DIR"
+            )
+        },
+        Into::into,
+    )
+}
 
 /// A `width` by `height` surface of `format` as CoreVideo lays out a pool's IOSurface: the luma at
 /// `luma_at`, the chroma on the next 4 KiB after it, each plane's rows 64 bytes aligned.
@@ -957,8 +973,7 @@ fn an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it() {
     use reims_vgpu_video::paravirt::Codec as StreamCodec;
     use sha2::{Digest, Sha256};
 
-    let dir = std::env::var_os("RVG_NV_STREAMS").expect("RVG_NV_STREAMS, the streams' directory");
-    let dir = std::path::PathBuf::from(dir);
+    let dir = card_streams();
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
@@ -1139,9 +1154,8 @@ fn with_a_4_4_4_decoder(
     use reims_vgpu_vulkan::core::host::HostPtr;
     use reims_vgpu_vulkan::core::platform::HostRange;
 
-    let dir = std::env::var_os("RVG_NV_STREAMS").expect("RVG_NV_STREAMS, the streams' directory");
-    let file = std::fs::read(std::path::Path::new(&dir).join("main444-360p.265"))
-        .expect("the 8-bit 4:4:4 stream");
+    let file =
+        std::fs::read(card_streams().join("main444-360p.265")).expect("the 8-bit 4:4:4 stream");
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
