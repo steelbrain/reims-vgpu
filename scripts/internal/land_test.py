@@ -662,6 +662,11 @@ class Place(Origin):
     def test_the_first_with_room_takes_it(self):
         self.assertEqual(self.place([99, 90, 0], [(1, 50, 5, False)]), ("n1", True))
 
+    def test_one_that_refused_is_left_out_where_there_is_another(self):
+        place = lambda *full: self.asked([0, 0, 0], [], lambda: land.place("linux", 8, self.main, full=full))[0]
+        self.assertEqual(place(["node=n0"]), ["node=n1"])
+        self.assertEqual(place(*([f"node=n{n}"] for n in range(3))), ["node=n0"])
+
     def test_where_all_are_full_the_shortest_queue_takes_it(self):
         # A lane's jobs, of a lower priority, start behind the landing's.
         queued = [(n, ram, priority, False) for n, ram, priority in ((0, 18, 5), (1, 13, 5), (2, 6, 5), (2, 6, 5), (2, 90, 3))]
@@ -842,6 +847,13 @@ class Here(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         return landing, lambda: landing.job("videotoolbox", 1, leg, leg.steps[0], ["macos"])[0], said, answers
+
+    def test_a_leg_refused_there_goes_to_another_machine_of_its_kind(self):
+        landing, run, said, _ = self.one_job("a runs", None)
+        with mock.patch.object(land, "place", lambda *_, full: (["node=other"], False)):
+            self.assertEqual(run(), 0)
+        self.assertEqual(said, ["videotoolbox: goes to node=other: a runs there", "videotoolbox: job a-1 (node=other)"])
+        self.assertEqual((self.root / f"{'0' * 12}-videotoolbox.on").read_text(), "node=other")
 
     def test_a_leg_waits_for_its_turn_on_a_machine_of_one_job(self):
         _, run, said, left = self.one_job("a runs", "a runs", "b waits", None)

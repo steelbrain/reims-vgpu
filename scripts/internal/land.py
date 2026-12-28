@@ -590,13 +590,14 @@ def kept(status):
             and (j["spec"]["request"]["exclusive"] or j["spec"].get("hold_line"))}
 
 
-def place(kind, ram, repo, workspace=None):
+def place(kind, ram, repo, workspace=None, full=()):
     """(the words of a machine of KIND, whether it has RAM GiB and its GPU free now): the one WORKSPACE is
-    on, where a step before made one; else of those git's configuration names the first with room, else, of
+    on, where a step before made one; else, but for those FULL where there is another, of those git's configuration names the first with room, else, of
     those that no job has to itself or waits for so, the one whose queue asks for the least; else any."""
     choices = [v.split() for v in git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).stdout.splitlines()]
     if workspace:  # NODE-wNUMBER
         choices = [c for c in choices if f"node={workspace.rpartition('-w')[0]}" in c]
+    choices = [c for c in choices if c not in full] or choices
     if len(choices) < 2:
         return (choices[0] if choices else KINDS.get(kind, "").split()), False
     status = subprocess.run(["potluck", "status", "--json"], capture_output=True, text=True).stdout
@@ -738,10 +739,17 @@ class Landing:
             ahead = ONE_JOB.search(said)
             if not ahead:
                 return 2, log, None
-            if ahead[1] != told:
+            # A leg's first step may go to another machine of its kind, which has no such turn to wait for.
+            other = place(leg.kind, max(s.ram for s in leg.steps), self.repo, full=[words])[0]
+            moves = number == 1 and other != words and any(w.startswith("node=") for w in other)
+            if moves:
+                say(f"{name}: goes to {' '.join(other)}: {ahead[1]}")
+                words = other
+                (self.out / f"{tip[:12]}-{name}.on").write_text(" ".join(words))
+            elif ahead[1] != told:
                 told = ahead[1]
                 say(f"{name}: waits for its turn: {told}")
-            if self.stopping.wait(ASKS_AGAIN):
+            if self.stopping.wait(1 if moves else ASKS_AGAIN):
                 return 130, log, None
             job, sent = send(words)
         say(f"{name}: job {job} ({' '.join(words)}{', step ' + str(number) if len(leg.steps) > 1 else ''})")
