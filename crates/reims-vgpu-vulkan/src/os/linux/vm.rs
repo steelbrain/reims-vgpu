@@ -95,7 +95,7 @@
 //! **No huge page made of them.** Before Linux 7.3.5 the kernel can lose bytes of a file as
 //! khugepaged collapses its pages into a huge one (`1f54708f40b8`, `6ac69b444b85`,
 //! `8c4adb787f77`). QEMU keeps it off its own mapping of the guest's RAM there, and the advice
-//! belongs to one mapping, so [`file`] gives it to each mapping of a huge page's length or more
+//! belongs to one mapping, so [`file()`] gives it to each mapping of a huge page's length or more
 //! ([`keep_from_khugepaged`]). With `shmem_enabled` at `advise` khugepaged takes none of them
 //! anyway, as nothing advises them; at `always` and `within_size` it takes them unadvised too. It
 //! never takes a `VM_PFNMAP` mapping, so none of a dma-buf's (read from the `mm/huge_memory.c` and
@@ -549,7 +549,7 @@ fn collapses_files_safely(release: &str) -> bool {
     (major, minor, next().unwrap_or(0)) >= (7, 3, 5)
 }
 
-/// Keeps khugepaged off the shared mapping of `length` bytes from `at`, which [`file`] made, on a
+/// Keeps khugepaged off the shared mapping of `length` bytes from `at`, which [`file()`] made, on a
 /// host whose kernel, `release`, may lose bytes by it (module docs, "No huge page made of them").
 /// Huge pages the file has stay, and the mapping still shows them as such.
 fn keep_from_khugepaged(at: u64, length: u64, release: &str) {
