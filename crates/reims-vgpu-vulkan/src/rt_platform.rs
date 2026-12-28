@@ -114,8 +114,8 @@ pub use blit::RtBlitEncoder;
 #[cfg(target_os = "linux")]
 pub use buffer::import_host_block;
 pub use buffer::{
-    BlockHolds, KnownBlocks, RestoreFence, RtBuffer, holds_at_its_pitch, import_known,
-    pages_memory_kind,
+    BlockHolds, IMPORTS_SCATTERED, KnownBlocks, RestoreFence, RtBuffer, holds_at_its_pitch,
+    import_known, import_known_runs, pages_memory_kind,
 };
 pub use command::RtCommandBuffer;
 pub use compute::RtComputeEncoder;
@@ -131,6 +131,7 @@ pub use pipeline::RtComputePipeline;
 pub use queue::RtQueue;
 pub use render::RtRenderEncoder;
 pub use render_pipeline::RtRenderPipeline;
+pub use rt::Block as RtBlock;
 pub use state::RtSampler;
 pub use texture::RtTexture;
 pub use unbuilt::Unbuilt;
