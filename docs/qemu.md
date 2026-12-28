@@ -2491,6 +2491,13 @@ input. macOS 26 for x86-64 ships no Intel HDA driver, so
 the codec plays the chime alone. `AppleUSBAudio`, which macOS does ship,
 drives a `usb-audio` device on the xHCI controller, output only.
 
+**A USB sound card's volume.** No VM of reims-ctl's has a `usb-audio` device.
+Its volume goes from -48 to 0 dB, over which macOS spreads its slider, and a
+level plays at the decibels the guest set (`/xhci/pci/usb-audio/volume` in
+tests/qtest/usb-hcd-xhci-test.c). **Measured** in a 26.7.2 guest: a quarter of
+the slider plays 24 dB under the full volume, as on the virtio device. With
+upstream's range, -128 to 8 dB played as a linear scale, it was 6 dB under.
+
 **A VM needs an output device.** Without one, a Media Source stream with an
 audio track fails in Safari with `MEDIA_ERR_DECODE` within 0.1 s of its first
 data, muted or not, so YouTube shows "An error occurred"; a video-only stream
