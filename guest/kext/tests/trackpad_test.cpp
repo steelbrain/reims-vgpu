@@ -184,6 +184,18 @@ int main()
 			      "all of them lift at once, and nothing that waited is told");
 		check(reports == 3, "in three reports");
 	}
+	// The first move and the touch can arrive in the same host tick, or
+	// without a clock. The report of the touch keeps its own coordinates.
+	for (const uint32_t stamp : {0u, 1234u}) {
+		RgfxTrackpadFingers fingers = {};
+		fingers.take(touched({{1, 0, 80}}, stamp));
+		fingers.take(touched({{1, 0, 220}}, stamp));
+		check(fingers.next(1'000'000, &r) && told(r).size() == 1 && told(r)[0].y == 40 &&
+		          told(r)[0].state == 3, "touch before a move at the same time");
+		check(fingers.next(1'000'000 + 3 * kPace, &r) && told(r).size() == 1 &&
+		          told(r)[0].y == 110 && told(r)[0].state == 4 && !fingers.has(),
+		      "the queued move is still delivered");
+	}
 	// The host's messages come late and all at once, with no time in them: each touch and lift is told.
 	{
 		RgfxTrackpadFingers fingers = {};
