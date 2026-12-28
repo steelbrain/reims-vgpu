@@ -663,19 +663,24 @@ and asks for it once more (`qemu_prealloc_mem_collapse`,
 are on huge pages, how long the longest band's collapse took, the number of
 threads, how long they took in all, and the first failure.
 
-Before Linux 7.3.5, QEMU takes that advice back once the RAM is filled
-(`qemu_ram_settle_shared_file`, `util/oslib-posix.c`; by
-`qemu_linux_release_collapses_files_safely`, `util/cutils.c`). With it,
-khugepaged may collapse the memfd's pages into huge ones for as long as the VM
-runs, and those kernels can lose bytes of a file in use as they do it:
+QEMU takes that advice back once the RAM is filled, on every kernel
+(`qemu_ram_settle_shared_file`, `util/oslib-posix.c`). With it, khugepaged may
+collapse the memfd's pages into huge ones for as long as the VM runs, and
+kernels lose bytes of a file in use as they do it, by one fault after another:
 - `1f54708f40b8`: the collapse drops the dirty bit of pages a huge page was
   split into, so reclaim can throw their new bytes away (on a host with swap);
 - `6ac69b444b85`: udmabuf can pin the page a collapse has just replaced, so the
   GPU reads old bytes and what it writes is lost;
 - `8c4adb787f77`: a collapse that fails can leave a CPU a mapping of a page
-  already freed.
+  already freed;
+- `5cac0245ebe6` (mainline `ca13678be3c2`), on a host that swaps: reclaim takes
+  a written page out of the page tables, puts the TLB flush off, decides to keep
+  the page and unlocks it. A collapse then finds it unmapped, has nothing to
+  flush, and copies it while other CPUs still write to the old page.
 
-7.3.5 has all three fixes; no 7.2 release has them, nor 7.3 to 7.3.4.
+7.3.5 has the first three fixes, 7.3.9 the fourth; no 7.2 release has any of
+them. The fourth fault is read from the sources of 7.3.8, whose own collapse
+flushes the TLB before it copies on every path.
 **Measured** with a test on Linux 7.3.1, whose pages move by `MADV_COLLAPSE`:
 of 159,386 dma-bufs made over a block of a memfd just being collapsed, 1,323
 did not show the memfd's bytes, and never did again until they were freed. Of
@@ -694,13 +699,15 @@ Linux 7.3.1 in small VMs, with khugepaged's scan at its fastest:
   host (49 million rounds) and two on the AMD one (164 and 186 million);
 - a vCPU's writes: none lost, in any run.
 
-That the writes went by the lost dirty bit (`1f54708f40b8`) is read from the
-kernel's source, and not proven. Without the guard below, guest memory that
+Which fault took the writes is not proven. The fourth fits best, by the
+sources: it needs swapping, takes many pages of one block at one time, and
+spares a vCPU's writes, as KVM's mappings of a page go at once and only a
+process's own are flushed later. Without the guard below, guest memory that
 QEMU writes itself, such as what a disk read brings, could turn old again on a
 host that swaps. These are stress loops, and say nothing of how often it
 happens in use. No loss in a macOS VM is traced to it.
 
-The RAM, the region and the displays' scanouts take `MADV_NOHUGEPAGE` there,
+The RAM, the region and the displays' scanouts take `MADV_NOHUGEPAGE`,
 which refuses khugepaged whatever `shmem_enabled` says (without either advice
 it still takes a memfd's pages at `always` and `within_size`). The advice
 belongs to one mapping, so the library gives it to its own mappings of those
@@ -708,6 +715,12 @@ files (`crates/reims-vgpu-vulkan/src/os/linux/vm.rs`, "No huge page made of
 them"). The Shared pool's pieces need none: they are the GPU driver's memory,
 which khugepaged can't take. The prealloc's own collapse stays, as no vCPU or
 device uses the RAM yet.
+
+**What it doesn't cover**, before 7.3.9 on a host that swaps: the fourth fault
+needs no khugepaged. Where another reclaimer writes such a page to swap before
+the first one's flush, what QEMU or another program writes to it in that moment
+is lost, a vCPU's writes again excepted. That is read from the sources too, and
+seen in no run.
 
 QEMU gives the advice to every block it maps from a shared file as it makes it
 (`qemu_ram_kept_from_khugepaged`, `system/physmem.c`): any memory backend's,
@@ -717,13 +730,14 @@ huge pages on again. `reims-ctl` starts no VM of the last two kinds.
 
 **Measured** on Linux 7.3.1 (64 MiB of a memfd, `shmem_enabled` `advise`):
 after the advice every huge page is still there, KVM maps all of them at 2 MiB,
-and khugepaged may no longer take the mapping. Two things are lost: a huge page
-whose mapping goes, as a swapped one's does, comes back as 4 KiB pages, and the
-region and the scanouts, which nothing fills first, are on 4 KiB pages from the
-start.
+and khugepaged may no longer take the mapping. Three things are lost: a huge
+page whose mapping goes, as a swapped one's does, comes back as 4 KiB pages; a
+block the prealloc got no huge page for stays on 4 KiB pages (the share it gets
+is below); and the region and the scanouts, which nothing fills first, are on
+4 KiB pages from the start.
 
 **Measured** on a Radeon 780M (macOS 26.7.2, 6 GiB, 3840 by 2160, one boot each
-of one build on Linux 7.3.8, the second told that it ran on 7.3.1): the RAM was
+of one build on Linux 7.3.8, the second with the guard): the RAM was
 on huge pages whole in both. Of the region, 44 to 46 MiB were ever touched, 44
 MiB of them on huge pages in the first boot and none in the second. While a
 Safari window was dragged at 60 frames a second, the 4 KiB pages cost nothing
