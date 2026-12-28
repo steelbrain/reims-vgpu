@@ -375,19 +375,31 @@ fn a_stalled_decodes_runs_hold_its_answer_until_they_are_let_go_on_va_api() {
 
 /// Audit 3406 on `arm`: each decode a stalled write fails, the hardware's write into the surface
 /// answered done 6 s after it began, is counted (`vt-decode-failed`), and said at WARN once for
-/// each class of its reason, the rest at debug.
+/// each class of its reason, the rest at debug. A picture after it whose reference went with it
+/// is dropped (`kVTVideoDecoderReferenceMissingErr`), and counted as that
+/// (`vt-decode-reference-missing`), not as a failed decode.
 fn a_stalled_writes_failed_decodes_are_each_counted_and_said_once_a_kind(arm: Arm) {
+    use super::super::vt::VT_DECODE_REFERENCE_MISSING;
+    use reims_vgpu_video::paravirt::status::VIDEO_DECODER_REFERENCE_MISSING;
+
     let schedule = Schedule::new().with(Point::WriteWait, 0, Duration::from_secs(6));
+    let before = crate::platform::counted(VT_DECODE_REFERENCE_MISSING);
     let (played, counted, _) = failed_decodes_said_once_a_kind(|| played(arm, Some(3), schedule));
-    let failed = (played.frames.iter())
-        .filter(|frame| frame.emitted.is_some_and(|status| status != 0))
-        .count();
+    let dropped = crate::platform::counted(VT_DECODE_REFERENCE_MISSING) - before;
+    let (missing, failed): (Vec<_>, Vec<_>) = (played.frames.iter())
+        .filter_map(|frame| frame.emitted.filter(|&status| status != 0))
+        .partition(|&status| status == VIDEO_DECODER_REFERENCE_MISSING);
     assert!(
-        failed > 0,
+        !failed.is_empty(),
         "the stalled write's picture fails: {}",
         played.report()
     );
-    assert_eq!(counted, failed as u64, "{}", played.report());
+    assert_eq!(
+        (counted, dropped),
+        (failed.len() as u64, missing.len() as u64),
+        "failed and dropped, as counted and as emitted: {}",
+        played.report()
+    );
     played.assert_kept();
 }
 
