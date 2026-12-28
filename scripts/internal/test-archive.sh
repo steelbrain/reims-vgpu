@@ -340,7 +340,7 @@ for card in "${cards[@]}"; do
     echo "FAIL $card (exit $rc): $summary, log $out/$name.log"
     [ -z "$workspace" ] || echo "     again: potluck dispatch --timeout 30m --ram ${TEST_RAM:-6} --gpu ${card%%/*} --workspace $workspace --without-submodule vendor/qemu -- bash -lc \"exec $script --job run - 1/1 -E 'test(=NAME)'\""
   fi
-  sed -n 's/^test-archive: \(\(skipped by\|died by\|repeated\|kernel:\) .*\)$/     \1/p' "$out/$name.log" 2> /dev/null
+  sed -nE 's/^test-archive: ((skipped by|died by|repeated|kernel:) .*)$/     \1/p' "$out/$name.log" 2> /dev/null
   [ -z "$workspace" ] || echo "     done with it: potluck release $workspace"
 done
 echo "$(($(date +%s) - start)) s in all"
