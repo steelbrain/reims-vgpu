@@ -8799,7 +8799,7 @@ fn naming_no_function(mut create: Vec<u8>) -> Vec<u8> {
 /// device refused the library its program's functions were to come from, is answered refused and
 /// counted as `decode-no-function`, not as the guest protocol error `decode-bad-reference`, which
 /// a create naming a library the device never held still is. The first create of each why and
-/// kind is logged at warn, naming its kind, and the rest are folded under it
+/// kind is logged at warn, naming its kind and its functions, and the rest are folded under it
 #[test]
 fn a_create_naming_no_function_is_counted_apart_from_a_bad_reference() {
     let count = crate::platform::counted;
@@ -8838,9 +8838,12 @@ fn a_create_naming_no_function_is_counted_apart_from_a_bad_reference() {
             .count()
     };
     assert_eq!(not_carried_out.len(), 3, "{not_carried_out:?}");
-    assert_eq!(logged("a render pipeline create", "NoFunction"), 1);
+    // Each line ends with the functions its create names, where it names one.
+    let named = "NoFunction; by name: fragment fmain";
+    assert_eq!(logged("a render pipeline create", named), 1, "{lines:?}");
     assert_eq!(logged("a compute pipeline create", "NoFunction"), 1);
-    assert_eq!(logged("a compute pipeline create", "BadReference"), 1);
+    let named = "BadReference; by name: kernel cmain";
+    assert_eq!(logged("a compute pipeline create", named), 1, "{lines:?}");
 }
 
 /// A `HEAP_CREATE` of a Private Automatic heap `obj_id` of 1 MiB.
