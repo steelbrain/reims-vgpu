@@ -29,7 +29,8 @@
 # A card's job runs on the GPU it holds and opens no other: it names the card to the library
 # (MESA_VK_DEVICE_SELECT) and to the VA-API tests (RVG_VAAPI_NODE), offers Vulkan its vendor's
 # driver alone and CUDA nothing unless it is an NVIDIA card. An NVIDIA card's tests run under
-# nextest's `nvidia` profile (.config/nextest.toml). No job leaves core dumps: the death tests
+# nextest's `nvidia` profile (.config/nextest.toml), and a Radeon's under a kernel whose amdgpu can lock
+# the machine up without the tests that would (`radeon-userptr`). No job leaves core dumps: the death tests
 # crash on purpose.
 #
 # Environment: PRIORITY (the jobs' potluck priority, default 3), LANE (their `lane` label, default
@@ -68,6 +69,17 @@ while b := sys.stdin.buffer.read(1 << 20):
     sys.stdout.buffer.write(b)
     n += len(b)
     time.sleep(max(0, start + n / rate - time.time()))' "$1"
+}
+
+# profile_of ID KERNEL: the nextest profile for the card with PCI ID under Linux KERNEL (.config/nextest.toml).
+profile_of() {
+  case $1 in
+    10de:*) echo nvidia ;;
+    1002:*)
+      [ "$(printf '%s\n' 7.3.10 "$2" | sort -V | head -1)" = 7.3.10 ] && echo default || echo radeon-userptr
+      ;;
+    *) echo default ;;
+  esac
 }
 
 # said_skipped: nextest's output, run with --success-output immediate, without what the tests that
@@ -142,9 +154,9 @@ if [ "${1:-}" = --job ]; then
       id=${gpu%%@*} pci=${gpu#*@}
       export MESA_VK_DEVICE_SELECT="$id!"
       node=$(readlink -f "/dev/dri/by-path/pci-$pci-render") && export RVG_VAAPI_NODE="$node"
-      profile=default driver=
+      profile=$(profile_of "$id" "$(uname -r)") driver=
       case $id in
-        10de:*) profile=nvidia driver=nvidia_icd ;;
+        10de:*) driver=nvidia_icd ;;
         1002:*) driver=radeon_icd ;;
         8086:*) driver=intel_icd ;;
       esac
@@ -161,9 +173,16 @@ if [ "${1:-}" = --job ]; then
       say "GPU $id at $pci, profile $profile, $VK_DRIVER_FILES"
       zstd -dc "$file" | paced 50e6 | tar -x -C target/tests || die "unpacking the archive failed"
       unpacked=$((SECONDS - copied)) began=$(date +%s)
-      tests=(cargo-nextest nextest run --cargo-metadata target/tests/target/nextest/cargo-metadata.json
+      archived=(--cargo-metadata target/tests/target/nextest/cargo-metadata.json
         --binaries-metadata target/tests/target/nextest/binaries-metadata.json
-        --target-dir-remap target/tests/target --workspace-remap . --profile "$profile" --no-fail-fast)
+        --target-dir-remap target/tests/target --workspace-remap . --profile "$profile")
+      tests=(cargo-nextest nextest run "${archived[@]}" --no-fail-fast)
+      if [ "$profile" = radeon-userptr ]; then # said first, for a machine that hangs all the same
+        left=$(cargo-nextest nextest list "${archived[@]}" --run-ignored all --ignore-default-filter \
+          -E 'not default()' --message-format oneline | sed 's/.*[ :]//' | paste -sd , - | sed 's/,/, /g')
+        [ -n "$left" ] || die "nextest's $profile profile names no test to leave out"
+        say "not run here, as they import memory by its pointer and this kernel is $(uname -r): $left"
+      fi
       "${tests[@]}" --success-output immediate "$@" 2>&1 | said_skipped
       rc=${PIPESTATUS[0]}
       if [ -n "$ignored" ]; then # whatever the others gave: a red of each is worth knowing at once
@@ -351,7 +370,7 @@ for card in "${cards[@]}"; do
     echo "FAIL $card (exit $rc): $summary, log $out/$name.log"
     [ -z "$workspace" ] || echo "     again: potluck dispatch --timeout 30m --ram ${TEST_RAM:-6} --gpu ${card%%/*} --workspace $workspace --without-submodule vendor/qemu -- bash -lc \"exec $script --job run - 1/1 -E 'test(=NAME)'\""
   fi
-  sed -nE 's/^test-archive: ((skipped by|died by|repeated|kernel:) .*)$/     \1/p' "$out/$name.log" 2> /dev/null
+  sed -nE 's/^test-archive: ((skipped by|not run here|died by|repeated|kernel:).*)$/     \1/p' "$out/$name.log" 2> /dev/null
   [ -z "$workspace" ] || echo "     done with it: potluck release $workspace"
 done
 echo "$(($(date +%s) - start)) s in all"

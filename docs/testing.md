@@ -44,6 +44,13 @@ that faults the GPU or reserves most of its memory on purpose; one added would b
 (`.config/nextest.toml`). A GPU test can still fail beside GPU work or heavy load elsewhere on the
 host; one that passes run again alone is not a failure.
 
+On a Radeon, Linux older than 7.3.10 can lock up the whole machine when an import of a process's memory
+by its pointer is closed while the kernel compacts memory: a machine that answered pings and nothing
+else was the sign. Ten tests make such imports, and nextest's `radeon-userptr` profile leaves them out.
+`scripts/internal/test-archive.sh` picks it by the card and the kernel and says so; a run by hand there
+names it. They run on the other vendors' cards. A VM on a Radeon makes no such import: it imports the
+guest's RAM as dma-bufs (**read**, and none in the logs of 61 VMs, **measured** 2026-12-28).
+
 ## Tags
 
 A claim about Metal, a driver or the hardware is tagged:

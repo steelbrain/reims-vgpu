@@ -206,6 +206,7 @@ The video crates' checks:
   ulimit -c 0
   cargo nextest run --workspace --no-fail-fast
   # on the NVIDIA host, the same with --profile nvidia
+  # on a Radeon under a kernel older than 7.3.10, with --profile radeon-userptr (docs/testing.md)
   cargo nextest run -p reims-vgpu-video --run-ignored only -E 'test(/^vaapi::/)'   # the VA-API host
   cargo nextest run -p reims-vgpu-video --run-ignored only -E 'test(/^nvidia::/)'  # the NVIDIA host
   ```

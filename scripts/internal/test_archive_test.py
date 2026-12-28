@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""test-archive.sh: every job it sends has metal2vulkan at the commit Cargo.toml names, the cards' jobs too. Stand-ins
-for dispatch.sh and potluck note what they were given. xtask's tests run it."""
+"""test-archive.sh: every job it sends has metal2vulkan at the commit Cargo.toml names, the cards' jobs too, and a
+Radeon under a kernel that its tests could lock up runs without those. Stand-ins for dispatch.sh and potluck note
+what they were given. xtask's tests run it."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -88,6 +90,33 @@ class Carried(unittest.TestCase):
     def test_without_a_checkout_beside_the_jobs_go_as_they_are(self):
         shutil.rmtree(self.runtime)
         self.assertEqual(self.carried(self.main)[:2], (0, [[]] * 3))
+
+
+@unittest.skipIf(sys.platform == "win32", "no card's job runs this on Windows")
+class Profile(unittest.TestCase):
+    def of(self, card, kernel):
+        run = 'eval "$(sed -n "/^profile_of()/,/^}/p" "$0")"; profile_of "$@"'
+        return subprocess.run(["bash", "-c", run, HERE / "test-archive.sh", card, kernel], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def test_a_radeon_leaves_the_imports_by_pointer_out_until_the_kernel_with_the_fix(self):
+        for kernel in ("7.2.9-arch1-1", "7.3.9", "7.3.9-3-x", "7.3"):
+            self.assertEqual(self.of("1002:15bf", kernel), "radeon-userptr", kernel)
+        for kernel in ("7.3.10", "7.3.10-1-x", "7.4.0-arch1-1", "7.10.1"):
+            self.assertEqual(self.of("1002:15bf", kernel), "default", kernel)
+        self.assertEqual((self.of("10de:1e87", "7.3.9"), self.of("8086:a7a0", "7.3.9")), ("nvidia", "default"))
+
+    def test_each_test_left_out_is_one(self):
+        root = HERE.parent.parent
+        # Not with tomllib, which a Mac's own Python 3.9 lacks.
+        profile = (root / ".config/nextest.toml").read_text().split("\n[profile.radeon-userptr]\n")[1]
+        left = profile.split("'''")[1]
+        names = re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", left)
+        self.assertEqual(len(names), 10)
+        code = "".join(path.read_text() for name in ("reims-vgpu-vulkan", "reims-vgpu")
+                       for path in (root / "crates" / name / "src").rglob("[!.]*.rs"))
+        for name in names:
+            self.assertEqual(len(re.findall(rf"#\[test\]\n(?:\s*#\[.*\]\n)*\s*fn {name}\(", code)), 1, name)
 
 
 if __name__ == "__main__":

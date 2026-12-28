@@ -97,6 +97,31 @@ filter = '''
 '''
 test-group = "nvenc-sessions"
 
+# The profile of a Radeon under a Linux kernel older than 7.3.10 (scripts/internal/test-archive.sh
+# picks it): every test but those that import memory of the process by its pointer. amdgpu there can
+# lock up the machine as such an import is closed while the kernel compacts memory. Found by reading
+# the tests at ef80f8330c; the other tests over such memory have the pointer refused or make a copy, and
+# those over guest RAM import dma-bufs or a memfd's pages, which amdgpu refuses. The last one is ignored
+# by default. test_archive_test.py holds that each named here is a test: one renamed would run.
+[profile.radeon-userptr]
+default-filter = '''
+    not (
+        (package(reims-vgpu-vulkan) & test(/(?x)::(
+            buffers_on_vulkan
+          | textures_over_surface_planes_on_vulkan
+          | a_buffer_s_card_memory_is_a_block_for_buffers_alone_on_vulkan
+          | a_released_no_copy_buffer_is_deallocated_while_the_gpu_stays_busy_on_vulkan
+          | a_buffer_after_a_copy_s_pages_lies_in_its_own_memory_on_vulkan
+          | an_import_of_a_page_comes_before_a_copy_of_it
+          | heaps_on_vulkan
+          | a_memoryless_texture_takes_none_of_its_heap_on_vulkan
+          | an_import_s_record_goes_at_its_release_on_vulkan
+        )$/))
+      | (package(reims-vgpu)
+            & test(/::a_frame_filled_by_the_gpu_encodes_as_the_uploaded_frame_byte_for_byte$/))
+    )
+'''
+
 # GitHub CI's profile (.github/workflows/ci.yml, docs/development.md "CI"), whose runners have no
 # GPU: every test but those that make an rt device. They are the tests the nvidia profile's
 # `vulkan-devices` group holds (above), and reims-vgpu's tests named `on_rt_`, which make one too.
