@@ -4192,7 +4192,9 @@ fn stop_qemu(
         let mut looked = Instant::now();
         while let Some(asked) = asked {
             let spent = waited.look();
-            if timeout.is_some_and(|t| spent >= t) {
+            // Never before the button and the request, though a stall on a busy computer passed
+            // both their times and the timeout: the guest was to be asked by them too.
+            if timeout.is_some_and(|t| spent >= t) && button && requested {
                 break;
             }
             if qemu.ended() {
@@ -9102,7 +9104,8 @@ mod tests {
     /// beside the power button, by a `qom-set` of the display device's `x-stop-request`, and says
     /// so where they took it. Where they did not (older drivers, an arm64 VM's, VMware SVGA, an
     /// older QEMU), QMP's refusal changes nothing the stop says or does: the stop goes on as it
-    /// did before the request. A stop with no timeout sends none.
+    /// did before the request. A stop with no timeout sends none. However late the stop comes to
+    /// look again, it presses the button and sends the request before it powers the VM off.
     #[test]
     fn a_stop_asks_the_guests_drivers_a_third_of_its_timeout_in() {
         let timeout = Some(Duration::from_secs(1));
@@ -9141,6 +9144,13 @@ mod tests {
                 "quit"
             ]
         );
+
+        // A timeout over before the stop's second look, as after a stall on a busy computer.
+        let f = FakeQemu::new("stalled", "running", false);
+        let mut steps = Vec::new();
+        let short = Some(Duration::from_millis(100));
+        stop(&f.vm, false, short, |s| steps.push(s.to_string())).unwrap();
+        assert_eq!(steps, [keys, button, REQUESTED, NO_SHUTDOWN, "powered off"]);
 
         assert_eq!(qmp::DISPLAY_PATH, "/machine/peripheral/gfx");
         assert_eq!(STOP_REQUEST_PROPERTY, "x-stop-request");
