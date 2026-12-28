@@ -372,7 +372,10 @@ private:
 			to = passedUs;
 		toldUs = to;
 		RgfxTouched now = passed;
-		if (waiting && same(words[0].touched, passed))
+		// A touch has a report of its own. A move with the same timestamp
+		// can still be waiting behind it. Keep the touch at its own position
+		// until the next step consumes the move.
+		if (waiting && words[0].atUs > passedUs && same(words[0].touched, passed))
 			for (uint32_t i = 0; i < now.count; i++) {
 				RgfxTouch &finger = now.fingers[i];
 				const RgfxTouch *next = find(words[0].touched, finger.finger);
