@@ -148,16 +148,6 @@ fn publish_unrung(rig: &mut Rig, mut command: Vec<u8>) -> u64 {
     rig.seqno
 }
 
-/// Waits, [`PATIENCE`] polls at most, for the control thread to sleep: ring 0's `consumer_idle`
-/// set and the thread past its last look at the ring.
-fn wait_control_asleep(rig: &Rig) {
-    assert!(
-        eventually(|| rig.device.shared.submit.lock().asleep),
-        "the control thread never slept"
-    );
-    assert_eq!(control_idle(rig), 1);
-}
-
 /// Ring 0's `consumer_idle`.
 fn control_idle(rig: &Rig) -> u32 {
     rig.region()
@@ -175,7 +165,8 @@ fn a_buffer_s_thread_takes_the_ring_0_messages_it_waits_for_in_ring_order() {
     let host = HelpHost::default();
     let mut rig = queue_rig(&host);
     host.answers.store(true, Ordering::SeqCst);
-    wait_control_asleep(&rig);
+    wait_control_parked(&rig);
+    assert_eq!(control_idle(&rig), 1);
     let sent: Vec<u64> = [
         (RGFX_CMD_BUFFER_AT_OFFSET, object(2)),
         (RGFX_CMD_EVENT_CREATE, object(3)),
@@ -227,7 +218,8 @@ fn a_buffer_s_thread_leaves_ring_0_at_a_message_of_no_context_s_lane() {
     let host = HelpHost::default();
     let mut rig = queue_rig(&host);
     host.answers.store(true, Ordering::SeqCst);
-    wait_control_asleep(&rig);
+    wait_control_parked(&rig);
+    assert_eq!(control_idle(&rig), 1);
     let first = publish_unrung(
         &mut rig,
         object_message(RGFX_CMD_BUFFER_AT_OFFSET, object(2)),
