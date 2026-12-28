@@ -21,7 +21,7 @@
 //! A guest that stands still at that move, as one under emulation or on a loaded host does, shows
 //! the cursor only once it goes on, so the settle is time the guest answered in
 //! ([`PointerMotion::settle`]). A guest that answers all the while may still take longer than that
-//! over typing's hide: an emulated arm64 one showed the cursor 176 ms into the move in the median
+//! over typing's hide: an emulated arm64 one showed the cursor up to 646 ms into the move
 //! ([`TYPED_SETTLE_NS`]). The window knows the keys, so a hide that began as the person typed
 //! ([`Game::typed`]) settles for longer, and in time the pointer moved alone. One that takes nothing for [`UNANSWERED_NS`] while the pointer
 //! drives its mouse has the pointer let go ([`Game::moved`]): its picture stands, and the pointer
@@ -67,14 +67,16 @@ use crate::config::PointerMotion;
 pub const SETTLE_NS: u64 = 50_000_000;
 
 /// [`SETTLE_NS`] of a hide that began as the person typed ([`Game::typed`]), in which the pointer
-/// also has to have moved for as long. Measured on an arm64 macOS 27.3 guest under emulation, its
-/// CPUs running all the while, in 16 tries of typing and then moving: the cursor showed again
-/// 176 ms after the first move in the median and 199 ms at most, over 50 ms in 14 of them. This is
-/// two and a half times the most. Whether macOS waits for the time or for the distance is not
-/// known, so what counts is time the pointer moves ([`MOVE_COUNTS_NS`]): a nudge and a rest settle
-/// nothing. A game that hides the cursor at a key that types gets its lock half a second of motion
-/// later, once a hide; at Escape, which leaves many a game's menu, as ever.
-pub const TYPED_SETTLE_NS: u64 = 500_000_000;
+/// also has to have moved for as long: longer than the slowest show measured, 646 ms after the
+/// first move. That was on an emulated arm64 macOS 27.3 guest, its CPUs running all the while, with
+/// the mouse moved slowly, one pixel each 8 ms, with a first step of 60 pixels or without: 79 to
+/// 646 ms, over 627 in the median, in 20 tries. Moved in a quick circle at 1,000 reports a second,
+/// the guest showed the cursor after 176 ms in the median and 199 at most where nothing locked the
+/// pointer. An x86-64 one shows it after about 1 ms ([`SETTLE_NS`]). A lock not meant costs a
+/// person the mouse, where a late one costs a game a second of motion, once a hide, and only where
+/// a key that types hid the cursor; Escape, which leaves many a game's menu, is none. A nudge and
+/// a rest settle nothing, as time the pointer rests does not count ([`MOVE_COUNTS_NS`]).
+pub const TYPED_SETTLE_NS: u64 = 1_000_000_000;
 
 /// How long after a key a hide of the cursor is still taken for typing's: macOS hides it as the
 /// text changes, which an emulated or loaded guest does late.
@@ -738,7 +740,7 @@ pub(crate) mod tests {
     const KEY: u64 = 100_000_000_000;
 
     /// A hide that began as the person typed is typing's for as long as an emulated guest takes to
-    /// show its cursor into a move: a show 200 ms into it leaves the pointer the window's, and
+    /// show its cursor into a move, 646 ms at the most measured: a show 700 ms into it leaves the pointer the window's, and
     /// nothing goes to the guest's mouse. A hide no key began, the person typing before it or
     /// after, locks after the settle as ever
     #[test]
@@ -747,12 +749,12 @@ pub(crate) mod tests {
         let mut game = Game::new();
         let settle_ms = SETTLE_NS / 1_000_000;
         let ms = |ms: u64| MonoTime::from_nanos(KEY + ms * 1_000_000);
-        // Typed for 3 s, the cursor hidden 20 ms into it; then the move, shown at 200 ms.
+        // Typed for 3 s, the cursor hidden 20 ms into it; then the move, shown at 700 ms.
         for key in 0..30 {
             game.typed(ms(key * 100));
         }
         let hid = KEY + 20_000_000;
-        assert_eq!(moves_of_a_hide(&mut game, &mouse, hid, 4_000, 200), None);
+        assert_eq!(moves_of_a_hide(&mut game, &mouse, hid, 4_000, 700), None);
         mouse.show();
         assert_eq!(game.shown(&mouse, None), None);
         assert_eq!(mouse.take(), vec![]);
@@ -779,21 +781,21 @@ pub(crate) mod tests {
         let typed_ms = TYPED_SETTLE_NS / 1_000_000;
         let hid = KEY + 30_000_000;
         game.typed(MonoTime::from_nanos(KEY));
-        let locked = moves_of_a_hide(&mut game, &mouse, hid, 500, 1_000);
+        let locked = moves_of_a_hide(&mut game, &mouse, hid, 500, 2_000);
         assert_eq!(locked, Some(typed_ms));
         mouse.show();
         assert!(game.shown(&mouse, None).is_some());
-        // A nudge, a rest of 3 s, and a flick of 300 ms: moved for 351 ms with the rest's part.
+        // A nudge, a rest of 3 s, and a flick of 300 ms: moved for 350 ms, 50 of them the rest's.
         let mut nudged = Game::new();
         nudged.typed(MonoTime::from_nanos(KEY));
         assert_eq!(moves_of_a_hide(&mut nudged, &mouse, hid, 500, 2), None);
         assert_eq!(moves_of_a_hide(&mut nudged, &mouse, hid, 3_500, 300), None);
-        assert!(moves_of_a_hide(&mut nudged, &mouse, hid, 3_800, 200).is_some());
+        assert!(moves_of_a_hide(&mut nudged, &mouse, hid, 3_800, 1_000).is_some());
         // The guest stands still through the longer settle too.
         let mut stood = Game::new();
         stood.typed(MonoTime::from_nanos(KEY));
         mouse.stands.store(true, Ordering::Relaxed);
-        assert_eq!(moves_of_a_hide(&mut stood, &mouse, hid, 500, 2_000), None);
+        assert_eq!(moves_of_a_hide(&mut stood, &mouse, hid, 500, 3_000), None);
     }
 
     /// A hide that reads shorter than it did at the hide's first move is a later hide, the

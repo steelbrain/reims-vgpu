@@ -613,34 +613,34 @@ Unset or unparsable values give the defaults below.
   cursor the move is to show, so the pointer stays the absolute one until the
   guest goes on; a hide that began within 2 s of a key that types (no
   modifier, Escape or function key, and neither Command nor Control held)
-  waits for 500 ms of moving and answering, as an emulated guest shows the
-  cursor typing hid up to 199 ms into the move, so a game that hides the
-  cursor at such a key gets the pointer half a second of motion later; a hide
-  while the guest has yet to show the cursor on the display a crossing moves
-  it to counts from a second after the crossing began), as a game does that
-  turns its camera by the mouse's motion, the pointer drives the guest's own
-  mouse (`POINTER_MOTION`, docs/graphics-kext/design.md, "A pointer for
-  games"), so the camera turns however far the mouse moves, past the image's
-  edge. Where the guest's kext reports where its hidden cursor goes
-  (`HIDDEN_PLACES`: an x86-64 guest's), a hide counts only once that hidden
-  cursor has followed the absolute pointer to a new place, as a game's does
-  ("The hidden cursor's place"); the cursor macOS hides while it records the
-  guest's screen stays where it was, so the pointer stays the absolute one
-  through a recording, a game in it included. A game's camera turns by the
-  absolute pointer for its first moves. Measured on Linux with an x86-64 macOS
-  26.7.2 guest, moves of 25 reports 8 ms apart: the pointer drove the guest's
-  mouse on the hide's second move, 17 to 381 ms after that move's first
-  report, in 8 games of 8, never on its first; a game that shows its cursor
-  and hides it again needs two moves again after each hide, where a guest that
-  reports no hidden places needs one (the pointer drove its mouse 57 ms after
-  a move's first report, at its 8th report). Through a system recording it
-  never drove the guest's mouse, and macOS's Screen Sharing hid no cursor, so
-  the pointer stayed the absolute one through it too. The hide is the one
-  sign: nothing in the guest's kernel tells a game's pointer lock from any
-  other hide (measured on an x86-64 26.7.2 guest, potluck job 85480). A cursor
-  hidden until the mouse moves, as macOS hides it while text is typed, shows
-  at that first move, so the pointer never drives the guest's mouse for it and
-  no move is lost. The window holds the host's pointer still
+  waits for 1 s of moving and answering, as an emulated guest shows the cursor
+  typing hid up to 646 ms into a slow move, so a game that hides the cursor at
+  such a key gets the pointer a second of motion later; a hide while the guest
+  has yet to show the cursor on the display a crossing moves it to counts from
+  a second after the crossing began), as a game does that turns its camera by
+  the mouse's motion, the pointer drives the guest's own mouse
+  (`POINTER_MOTION`, docs/graphics-kext/design.md, "A pointer for games"), so
+  the camera turns however far the mouse moves, past the image's edge. Where
+  the guest's kext reports where its hidden cursor goes (`HIDDEN_PLACES`: an
+  x86-64 guest's), a hide counts only once that hidden cursor has followed the
+  absolute pointer to a new place, as a game's does ("The hidden cursor's
+  place"); the cursor macOS hides while it records the guest's screen stays
+  where it was, so the pointer stays the absolute one through a recording, a
+  game in it included. A game's camera turns by the absolute pointer for its
+  first moves. Measured on Linux with an x86-64 macOS 26.7.2 guest, moves of
+  25 reports 8 ms apart: the pointer drove the guest's mouse on the hide's
+  second move, 17 to 381 ms after that move's first report, in 8 games of 8,
+  never on its first; a game that shows its cursor and hides it again needs
+  two moves again after each hide, where a guest that reports no hidden places
+  needs one (the pointer drove its mouse 57 ms after a move's first report, at
+  its 8th report). Through a system recording it never drove the guest's
+  mouse, and macOS's Screen Sharing hid no cursor, so the pointer stayed the
+  absolute one through it too. The hide is the one sign: nothing in the
+  guest's kernel tells a game's pointer lock from any other hide (measured on
+  an x86-64 26.7.2 guest, potluck job 85480). A cursor hidden until the mouse
+  moves, as macOS hides it while text is typed, shows at that first move, so
+  the pointer never drives the guest's mouse for it and no move is lost. The
+  window holds the host's pointer still
   (`CGAssociateMouseAndMouseCursorPosition`) and hands the guest's mouse its
   unaccelerated motion, the buttons pressed meanwhile and a mouse wheel's
   notches; the guest accelerates the motion once, as its own mouse settings
