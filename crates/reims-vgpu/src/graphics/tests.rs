@@ -11860,11 +11860,13 @@ fn on_vulkan_a_shown_cached_block_s_release_is_answered_with_no_present_after_it
         "the display shows the surface"
     );
     let shapes_in_place = counted(IN_PLACE) - made_in_place;
-    // Nothing but the block's pages is imported by now.
-    if in_place {
+    // Nothing but the block's pages is imported by now, and not even they where the platform
+    // refuses the shape over the host's memory, as on a Mac.
+    let by_address = counted("rt-imports-pointer") != 0;
+    let as_dma_bufs = counted("rt-imports-dma-buf") + counted("rt-imports-dma-bufs") != 0;
+    if in_place && (by_address || as_dma_bufs) {
         assert_eq!(
-            hold,
-            counted("rt-imports-pointer") != 0,
+            hold, by_address,
             "the hold offered where the block's pages were imported by their address"
         );
     }
