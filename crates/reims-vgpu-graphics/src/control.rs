@@ -765,7 +765,7 @@ fn set_vblank(shared: &Shared, command: &RgfxSetVblank) -> u32 {
     let Some(display) = shared.seen_display(command.display) else {
         return RGFX_STATUS_NO_DISPLAY;
     };
-    display.state.lock().vblank = command.enabled != 0;
+    display.state.lock().set_vblank(command.enabled != 0);
     // Its refreshes send them now: its refresh thread may wait with no timer.
     display.wake_idle();
     RGFX_STATUS_OK

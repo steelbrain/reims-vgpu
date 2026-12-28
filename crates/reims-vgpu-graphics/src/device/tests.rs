@@ -1404,6 +1404,59 @@ fn refresh_times_keep_to_their_grid_under_a_late_wake() {
     );
 }
 
+/// A late wake counts a tick that preceded the enable and tells the host of the refresh.
+/// Only a tick at or after the enable sends the guest a `VBLANK`.
+#[test]
+fn enabling_vblank_does_not_replay_an_earlier_tick() {
+    let mut rig = Rig::new();
+    rig.start();
+    rig.send(scanout(16, 4, 128, RGFX_ALLOCATIONS_OFFSET));
+    rig.complete();
+    let set = |rig: &mut Rig, at, enabled| {
+        rig.device.shared.displays[0].state.lock().vblank_time = at;
+        let seq = rig.send(vblank(enabled));
+        assert_eq!(rig.complete(), (seq, RGFX_STATUS_OK));
+    };
+    set(&mut rig, 200, 1);
+    rig.device.shared.refresh(0, 100);
+    assert!(rig.event_now().is_none());
+    assert_eq!(rig.refreshes.load(Ordering::SeqCst), 1);
+    // The second enable leaves the first one's tick eligible.
+    set(&mut rig, 210, 2);
+    rig.device.shared.refresh(0, 200);
+    let v = RgfxVblank::read_from_bytes(&rig.event().unwrap()).unwrap();
+    assert_eq!((v.count, v.host_time_ns), (2, 200));
+    set(&mut rig, 250, 0);
+    rig.device.shared.refresh(0, 300);
+    set(&mut rig, 401, 1);
+    rig.device.shared.refresh(0, 400);
+    assert!(rig.event_now().is_none());
+    rig.device.shared.refresh(0, 500);
+    let v = RgfxVblank::read_from_bytes(&rig.event().unwrap()).unwrap();
+    assert_eq!((v.count, v.host_time_ns), (5, 500));
+    assert_eq!(rig.refreshes.load(Ordering::SeqCst), 5);
+}
+
+/// A saved display keeps its enable and count across a change of the host's clock.
+#[test]
+fn a_restored_vblank_does_not_inherit_the_old_host_clock() {
+    let mut saver = Rig::new();
+    saver.start();
+    saver.send(scanout(16, 4, 128, RGFX_ALLOCATIONS_OFFSET));
+    saver.complete();
+    saver.device.shared.displays[0].state.lock().vblank_time = 50_000;
+    let seq = saver.send(vblank(1));
+    assert_eq!(saver.complete(), (seq, RGFX_STATUS_OK));
+    saver.device.shared.refresh(0, 51_000);
+    let first = RgfxVblank::read_from_bytes(&saver.event().unwrap()).unwrap();
+    let mut loader = Rig::new();
+    load(&saver, &mut loader);
+    loader.device.shared.refresh(0, 200);
+    let resumed = RgfxVblank::read_from_bytes(&loader.event().unwrap()).unwrap();
+    assert_eq!(resumed.count, first.count + 1);
+    assert_eq!(resumed.host_time_ns, 200);
+}
+
 /// A refresh after skipped ticks moves `VBLANK`'s count on by every tick, so the guest's period
 /// (time over count between two `VBLANK`s) stays the display's, not a multiple of it
 #[test]
