@@ -681,9 +681,15 @@ of 159,386 dma-bufs made over a block of a memfd just being collapsed, 1,323
 did not show the memfd's bytes, and never did again until they were freed. Of
 5,414 made anywhere in the file while its blocks moved, 34 did not. A page
 first touched by a read, then written and collapsed, lost its write each time;
-one first touched by a write, as the prealloc touches the RAM, lost none. That
-khugepaged does the same is read from the kernel's sources, and no loss in a VM
-is traced to it.
+one first touched by a write, as the prealloc touches the RAM, lost none.
+
+khugepaged breaks such dma-bufs without any `MADV_COLLAPSE` too. **Measured**
+with a test on an AMD host, on Linux 7.3.1 in a small VM, with khugepaged's
+scan at its fastest and 64 MiB of shared memory: 6 of 27,477 dma-bufs no longer
+showed the memory, while khugepaged moved 246 blocks. No write was lost, in 32
+million rounds of a vCPU's and 349 million of a process's, with 710 and 919
+blocks collapsed beside them. That is a stress loop, and says nothing of how
+often it happens in use. No loss in a macOS VM is traced to it.
 
 The RAM, the region and the displays' scanouts take `MADV_NOHUGEPAGE` there,
 which refuses khugepaged whatever `shmem_enabled` says (without either advice
