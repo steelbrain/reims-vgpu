@@ -1185,10 +1185,12 @@ GPU driver lays the texture out first, and we copy the bytes back over it. The c
 under 4 ms. A write the guest makes to those bytes in that time is lost, and a read may see other
 bytes, where a real Mac keeps the write and reads the guest's bytes. The guest's usual writes wait
 for the copy: a write under a lock of the surface for writing, and the writes of the thread that
-made a texture over a buffer of its own memory once the make returns. What still loses a write is
-another thread writing those bytes with no lock during the copy, or a device other than the CPU
-(another device's DMA) writing them then. A lock for reading waits for nothing, so a read under it
-during the copy may see other bytes. We know of no app that does any of these.
+made a texture over a buffer of the app's own memory (`newBufferWithBytesNoCopy:`) once the make
+returns. What still loses a write is another thread writing those bytes with no lock during the
+copy, a device other than the CPU (another device's DMA) writing them then, or any thread writing a
+buffer whose memory Metal allocated right after a texture was made over it, as such a make doesn't
+wait. A lock for reading waits for nothing, so a read under it during the copy may see other bytes.
+We have seen no app do any of these.
 
 | Host | Copies the memory out and back |
 |---|---|
