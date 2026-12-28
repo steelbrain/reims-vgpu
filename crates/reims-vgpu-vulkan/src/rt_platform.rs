@@ -111,12 +111,12 @@ use crate::os::{OsClock, OsThreads, OsVm};
 use crate::recorder::recorded;
 
 pub use blit::RtBlitEncoder;
-#[cfg(target_os = "linux")]
-pub use buffer::import_host_block;
 pub use buffer::{
     BlockHolds, IMPORTS_SCATTERED, KnownBlocks, RestoreFence, RtBuffer, holds_at_its_pitch,
-    import_known, import_known_runs, pages_memory_kind, takes_pointer,
+    import_known, import_known_runs, pages_memory_kind,
 };
+#[cfg(target_os = "linux")]
+pub use buffer::{import_host_block, takes_pointer};
 pub use command::RtCommandBuffer;
 pub use compute::RtComputeEncoder;
 pub use descriptor::{RateMapFields, RecordedPassDescriptor, TextureFields};
