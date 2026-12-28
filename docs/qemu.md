@@ -2331,6 +2331,19 @@ and reims-ctl's (`crates/reims-ctl/src/usb/windows.rs`):
 - QEMU asks libusb for UsbDk at every start. Where UsbDk is not installed,
   libusb's WinUSB backend opens only a device whose Windows driver is
   WinUSB, libusbK or libusb0 (Zadig gives a device one).
+- libusb has no file descriptors on Windows for the main loop to watch, so a
+  timer has it look for the transfers that are done (`usb_host_poll`): each
+  millisecond while any device has a transfer in flight, isochronous ones
+  among them, and each second otherwise. Until 2026-12-28 isochronous ones
+  did not count. A stream whose device had no other transfer in flight was
+  looked at each second, while its buffers hold 16 ms (128 packets, 8 a
+  millisecond). A user's USB audio interface failed within 100 ms of each
+  start in a 26.7.5 guest: that this was the cause is **inferred**, not
+  shown. **Tested** with a stand-in for libusb without descriptors
+  (`/xhci/pci/usb-host/iso-polled` in tests/qtest/usb-hcd-xhci-test.c).
+  **Measured** on a Windows host on 2026-12-28 with no guest running: a look
+  each millisecond takes 5 % of one processor thread, one each second 2 %. A
+  QEMU with no `usb-host` device has no such timer.
 - reims-ctl lists the devices through QEMU's own `libusb-1.0.dll`, beside
   QEMU's binary, as QEMU asks for them. With no QEMU installed, or no libusb
   beside it, it lists none, and says so. Names and drivers come from
@@ -2360,8 +2373,9 @@ QEMU could open, and named the disk Windows ran from on one of them, and
 `usb --add` and a start refused that one.
 
 **Unknown**: a device in a guest through `usb-host` on a Windows host,
-through WinUSB or UsbDk: none has been given one, and UsbDk has not been
-installed on a Windows host of ours.
+through WinUSB or UsbDk: none of ours has been given one, and UsbDk has not
+been installed on a Windows host of ours. A user gave one a USB audio
+interface through UsbDk: macOS listed it and its MIDI worked.
 ### x86-64 macOS guests: sleep
 
 Give an x86-64 macOS guest no ACPI S3:

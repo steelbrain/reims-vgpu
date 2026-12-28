@@ -325,6 +325,19 @@ blocks of 0.085 s. That driver tells macOS a delay of about 2 ms, whatever the h
 macOS the real one needs a driver of ours in the guest, which we don't have yet. We don't know of a
 workaround.
 
+## A USB audio interface may not play in a VM on a Windows host
+
+On a Windows host, a USB audio interface, sound card or headset that you give a VM with
+`reims-ctl usb` can show up in macOS and then lose its sound within a moment, over and over, in every
+app. A user reported it with an interface used through UsbDk. We found and fixed one cause: while
+nothing else of the device was in use, QEMU picked up its finished sound only once a second. We
+haven't tried a real device on a Windows host, so its sound may still break up. On a Linux host, the
+one device that has played in our tests was made in software.
+
+If your device's sound breaks up, use it through Windows instead: take it back with `reims-ctl usb
+VM --remove DEVICE`, choose it as Windows' sound output, and play through the VM's own sound device.
+That sound comes later ([Sound comes after video](#sound-comes-after-video)).
+
 ## A recording made in a VM on a busy computer has short gaps
 
 When all of your computer's processors are busy, as during a large build, what an app in a macOS VM
