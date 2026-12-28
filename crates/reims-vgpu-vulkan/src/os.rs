@@ -142,7 +142,7 @@ pub fn ask_wake_slice() {}
 pub(crate) use host_os::thread_cpu_ns;
 /// Each live thread of the process, its OS ID, name and CPU time, read at a host's ask for the
 /// pacing line (`crate::pacing`): from `/proc/self/task` on Linux, with the Mach thread info calls
-/// on macOS, and from a ToolHelp snapshot with `GetThreadTimes` on Windows
+/// on macOS, and from a process thread snapshot and `GetThreadTimes` on Windows
 /// (`os/<os>/thread_times.rs`).
 pub(crate) use host_os::thread_times;
 /// The views mapped from their files as more than one dma-buf holds, and the most runs of one, on

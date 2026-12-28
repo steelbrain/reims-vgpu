@@ -35,7 +35,7 @@
 //!   ours with a longer name keeps its whole name for the line while it lives
 //!   ([`name_this_thread`]); on macOS the Mach thread info calls (`task_threads`, then
 //!   `thread_info`'s `THREAD_EXTENDED_INFO`, its user and system time and its pthread name, and
-//!   `THREAD_IDENTIFIER_INFO`, its thread ID); on Windows a ToolHelp snapshot of the process's
+//!   `THREAD_IDENTIFIER_INFO`, its thread ID); on Windows a snapshot of the process's
 //!   threads, `GetThreadTimes`' kernel and user time and `GetThreadDescription`'s name. A thread
 //!   that ended in the span is not in it. Three groups: QEMU's vCPU threads (`CPU <n>/<accel>`,
 //!   as QEMU names them), with the busiest one; ours (the library's threads, named
