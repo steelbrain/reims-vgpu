@@ -76,4 +76,3 @@ private:
 	/// When the host last refused one, 0 before the first.
 	std::atomic<uint64_t> m_last{0};
 };
-};
