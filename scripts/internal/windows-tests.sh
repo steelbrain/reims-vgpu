@@ -8,11 +8,20 @@
 # until the script says the tests are queued (potluck refuses to dispatch from a dirty tree).
 #
 #   scripts/internal/windows-tests.sh [-p PACKAGE]... [-- NEXTEST-ARGS...]
+#   scripts/internal/windows-tests.sh ctl [-- NEXTEST-ARGS...]
 #
 #   -p PACKAGE     a crate whose tests run (default: the library's crates, reims-vgpu-graphics,
 #                  reims-vgpu-vulkan, reims-vgpu-window, reims-vgpu, reims-vgpu-c,
 #                  reims-vgpu-video and reims-vgpu-wireless)
 #   NEXTEST-ARGS   more arguments for the tests' `cargo nextest run`, as a filter (`-E EXPR`)
+#   ctl            the tests of reims-ctl, reims-ctl-gui and reims-restore, workspaces of their own, in
+#                  one job that builds them from nothing and holds no GPU. REIMS_CTL_TEST_QEMU_IMG names
+#                  a qemu-img.exe on the machine; without one the tests that need it are left out
+#
+# Every temporary directory of the tests is in the job's own: %TEMP%, and the user's, which a test of
+# reims-ctl's copies writes to as well where it is another. So is the user's local application data,
+# where the library keeps its caches. Nothing goes to the machine's system drive so. A run whose tests
+# pass and leave a file or directory in a temporary directory fails, and names it.
 #
 # Both jobs build for x86_64-pc-windows-gnullvm in MSYS2 CLANG64, whose clang the gnullvm target
 # links with and SDL3's CMake build compiles with. They carry metal2vulkan at the commit
@@ -54,7 +63,7 @@
 # (job 167044), so they reserve 8 and leave the machine's memory to other jobs. A filter that keeps
 # most of the tests needs TEST_RAM=26.
 #
-# In a job, on Windows, it runs as `windows-tests.sh --job build|test [-p PACKAGE]... [-- ARGS]`.
+# In a job, on Windows, it runs as `windows-tests.sh --job build|test|ctl [-p PACKAGE]... [-- ARGS]`.
 set -u
 
 node=homelab-mac-mini-2018
@@ -64,15 +73,20 @@ default_packages="reims-vgpu-graphics reims-vgpu-vulkan reims-vgpu-window reims-
 
 job=
 if [ "${1:-}" = --job ]; then
-  job=${2:?--job build|test}
+  job=${2:?--job build|test|ctl}
   shift 2
+fi
+ctl=
+if [ "${1:-}" = ctl ]; then
+  ctl=1
+  shift
 fi
 packages=()
 while [ $# -gt 0 ]; do
   case $1 in
     -p) packages+=("${2:?-p PACKAGE}"); shift 2 ;;
     --) shift; break ;;
-    *) echo "usage: scripts/internal/windows-tests.sh [-p PACKAGE]... [-- NEXTEST-ARGS...]" >&2; exit 2 ;;
+    *) echo "usage: scripts/internal/windows-tests.sh [ctl | -p PACKAGE...] [-- NEXTEST-ARGS...]" >&2; exit 2 ;;
   esac
 done
 [ ${#packages[@]} -gt 0 ] || read -r -a packages <<< "$default_packages"
@@ -82,6 +96,30 @@ done
 if [ -n "$job" ]; then
   export PATH="/c/msys64/clang64/bin:$PATH" CMAKE_GENERATOR=Ninja
   . scripts/internal/dev-env.sh
+  # own_temp: gives the tests run after it temporary directories of their own, in the job's.
+  own_temp() {
+    # Short names, as a socket's path has at most 107 bytes and some are made in these.
+    temp=$(cygpath -u "${TMPDIR:-${TEMP:?}}")/t
+    rm -rf -- "$temp"
+    mkdir -p "$temp/t" "$temp/u/AppData/Local/Temp" || exit 1
+    # Cargo's and rustup's own directories stay the user's.
+    export CARGO_HOME="${CARGO_HOME:-$USERPROFILE\\.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$USERPROFILE\\.rustup}"
+    USERPROFILE=$(cygpath -w "$temp/u") TEMP=$(cygpath -w "$temp/t")
+    export USERPROFILE TEMP TMP="$TEMP" TMPDIR="$TEMP"
+    # Windows' own answer for the folder follows USERPROFILE, and the two are to agree.
+    export LOCALAPPDATA="$USERPROFILE\\AppData\\Local"
+  }
+  # left_none RC: RC, or 1 where the tests passed and left something in their directories. A test
+  # that fails or is ended may leave what it made.
+  left_none() {
+    local left
+    left=$(cd "$temp" && find t u/AppData/Local/Temp -mindepth 1 -maxdepth 1)
+    [ -z "$left" ] || echo "== windows-tests: left in the tests' temporary directories:" $left
+    cd "$root" && rm -rf -- "$temp"
+    [ "$1" != 0 ] && return "$1"
+    [ -z "$left" ]
+  }
+  root=$PWD
   echo "== windows-tests $job on $(hostname) at $(git rev-parse --short HEAD), workspace $(basename "$PWD"), gpus ${POTLUCK_GPUS:-none}"
   rev=$(grep -E '^metal2vulkan(-runtime)? *=' Cargo.toml | grep -oE 'rev = "[0-9a-f]{40}"' | head -1 | cut -d'"' -f2)
   if [ -n "${POTLUCK_MIRROR_metal2vulkan:-}" ]; then
@@ -117,6 +155,7 @@ if [ -n "$job" ]; then
       screen=$!
       for _ in $(seq 1 60); do [ -s "$mark" ] && break; sleep 1; done
       echo "== windows-tests: the screen is $(cat "$mark" 2>/dev/null || echo unknown)"
+      own_temp
       cargo nextest run --target "$target" "${args[@]}" --no-fail-fast "$@"
       rc=$?
       if [ $# = 0 ]; then
@@ -125,13 +164,34 @@ if [ -n "$job" ]; then
           -E 'test(/vulkan/)' || rc=$?
       fi
       kill "$screen" 2>/dev/null
-      (exit "$rc")
+      left_none "$rc"
       ;;
-    *) echo "windows-tests: --job build|test" >&2; exit 2 ;;
+    ctl)
+      # C for ring, under ureq's rustls, as on GitHub's Windows runner (.github/workflows/ci.yml).
+      export CC=clang CXX=clang++ AR=llvm-ar
+      export CC_x86_64_pc_windows_gnullvm=clang AR_x86_64_pc_windows_gnullvm=llvm-ar
+      export REIMS_CTL_TEST_QEMU_IMG="${REIMS_CTL_TEST_QEMU_IMG:-none}"
+      ctl_tests() {
+        cargo nextest run --config-file .config/nextest-ctl.toml --profile default \
+          --manifest-path "crates/$1/Cargo.toml" --workspace "${@:2}"
+      }
+      rc=0
+      for w in reims-ctl reims-ctl-gui reims-restore; do ctl_tests "$w" --no-run || rc=$?; done
+      if [ "$rc" = 0 ]; then
+        own_temp
+        for w in reims-ctl reims-ctl-gui reims-restore; do
+          ctl_tests "$w" --no-fail-fast --no-tests=pass "$@" || rc=$?
+        done
+        left_none "$rc"
+      else
+        (exit "$rc")
+      fi
+      ;;
+    *) echo "windows-tests: --job build|test|ctl" >&2; exit 2 ;;
   esac
   rc=$?
   git checkout -- Cargo.lock
-  [ $rc = 0 ] || bash scripts/internal/mini-base.sh failed
+  [ $rc = 0 ] || [ "$job" = ctl ] || bash scripts/internal/mini-base.sh failed
   echo "== windows-tests $job exit $rc in $(( $(date +%s) - start )) s"
   exit $rc
 fi
@@ -206,6 +266,21 @@ build_failed() {
   exit 1
 }
 
+# results LOG: the lines of the tests' log that say how they went.
+results() {
+  grep -aE '^ +(FAIL|ABORT|SIGSEGV|SIGABRT|TIMEOUT) \[|^ +Summary|^mini-base: this|^== windows-tests' "$1" | tail -40
+}
+
+if [ -n "$ctl" ]; then
+  test=$(dispatch ctl --key "$key-ctl" --ram "${TEST_RAM:-8}" --timeout 60m --hold 1h \
+    --env "REIMS_CTL_TEST_QEMU_IMG=${REIMS_CTL_TEST_QEMU_IMG:-}" -- --job ctl -- "$@") || exit 1
+  echo "windows-tests: tests $test at $head, key $key-ctl (log $out/$head-ctl.log)"
+  wait_job "$test" "$out/$head-ctl.log"
+  rc=$?
+  results "$out/$head-ctl.log"
+  exit "$rc"
+fi
+
 build=$(dispatch build --key "$key-build" --ram "${BUILD_RAM:-12}" --timeout 45m --hold 2h \
   -- --job build "${job_args[@]}") || exit 1
 echo "windows-tests: build $build at $head, key $key-build (log $out/$head-build.log); keep this checkout clean until the tests are queued"
@@ -233,7 +308,7 @@ if ! wait_job "$build" "$out/$head-build.log"; then
 fi
 wait_job "$test" "$out/$head-test.log"
 rc=$?
-grep -aE '^ +(FAIL|ABORT|SIGSEGV|SIGABRT|TIMEOUT) \[|^ +Summary|^mini-base: this|^== windows-tests' "$out/$head-test.log" | tail -40
+results "$out/$head-test.log"
 potluck why "$test" 2>&1 | grep -E 'peak memory'
 echo "windows-tests: exit $rc; workspace $workspace held for an hour (potluck release $workspace ends it)"
 exit "$rc"
