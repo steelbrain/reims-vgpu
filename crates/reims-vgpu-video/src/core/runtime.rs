@@ -82,6 +82,12 @@ pub trait Runtime: Send + Sync {
     /// asked for, or ends the process.
     fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
 
+    /// Start optional work only on a host with a fallible thread launcher.
+    #[cfg(windows)]
+    fn try_spawn_video_spare(&self, _body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// Now, on the monotonic clock, which counts the time the host sleeps.
     fn now(&self) -> MonoTime;
 

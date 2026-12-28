@@ -350,6 +350,13 @@ impl<T: Send + Sync + 'static> Lease<T> {
         }
     }
 
+    /// Whether this GPU still belongs to a running host. An optional worker
+    /// makes no new decoders when only the outstanding leases remain.
+    #[cfg(windows)]
+    pub(crate) fn has_owner(&self) -> bool {
+        !self.shared.state.lock().gone
+    }
+
     /// Whether [`Self::gpu`] would wait: the GPU is neither open nor failed to open.
     pub fn is_opening(&self) -> bool {
         !matches!(

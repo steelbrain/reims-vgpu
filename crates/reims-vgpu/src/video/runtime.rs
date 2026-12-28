@@ -57,6 +57,11 @@ impl<P: Platform> Runtime for PlatformRuntime<P> {
         Ok(())
     }
 
+    #[cfg(windows)]
+    fn try_spawn_video_spare(&self, body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        crate::singleton::spawn_off_wake_path("reims-vgpu-video.nvdec-spare", body).map(drop)
+    }
+
     fn now(&self) -> MonoTime {
         MonoTime::from_nanos(self.0.clock().now_mono().as_nanos())
     }
