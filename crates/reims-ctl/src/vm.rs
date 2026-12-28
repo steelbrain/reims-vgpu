@@ -26,7 +26,7 @@ pub const CONFIG_FILE: &str = "vm.toml";
 /// VM's installer kind and SMC key, which settings held before 2026-10-12; and a VM's own QEMU,
 /// an x86-64 VM's own accelerator, CPU and option ROM, and the keeping of its OpenCore image as
 /// it was, which settings held from 2026-12-11 ([`RETIRED_PER_VM`]).
-pub(crate) const RETIRED: [&str; 10] = [
+const RETIRED: [&str; 10] = [
     "video_acceleration",
     "display.hidpi",
     "display.refresh",
@@ -1445,6 +1445,15 @@ pub fn parse_usb_port(p: &str) -> Option<(u32, &str)> {
 }
 
 impl VmConfig {
+    /// These settings written over `old`, the text of `file`, a `vm.toml` or a snapshot's copy of
+    /// one, where there is one ([`crate::record::text_over`]): the keys this build retired
+    /// ([`RETIRED`]) go, and an ECID that is an integer past 2^63 becomes text ([`ecid::as_text`]),
+    /// which the edit could not read. The one way to edit a VM's settings.
+    pub(crate) fn text_over(&self, file: &Path, old: Option<String>) -> Result<String> {
+        let old = old.map(ecid::as_text);
+        crate::record::text_over(self, file, old.as_deref(), &RETIRED)
+    }
+
     /// Refuses settings no VM can have, and those that lack the ones of its machine.
     pub fn check(&self) -> Result<()> {
         self.check_settings()?;
@@ -1921,10 +1930,9 @@ impl Vm {
 
     /// Writes the settings into `vm.toml`, over the file as it is: what another build of
     /// reims-ctl wrote there and this one does not know stays in its place and form, and the
-    /// keys an older build wrote that this one retired ([`RETIRED`]) go
-    /// ([`crate::record::text_over`]). An ECID that is an integer past 2^63 becomes text
-    /// (`ecid::as_text`). Refused, with the file left as it is, where this build
-    /// can't read it, or can't keep what it holds through the save ([`crate::record::Refused`]);
+    /// keys an older build wrote that this one retired go ([`VmConfig::text_over`]). Refused, with
+    /// the file left as it is, where this build can't read it, or can't keep what it holds through
+    /// the save ([`crate::record::Refused`]);
     /// and while the VM is suspended ([`crate::suspend`]), as it comes back with those it had, or
     /// held by another command ([`crate::hold`]), as a start is by one that saves them too.
     pub fn save(&self) -> Result<()> {
@@ -1932,8 +1940,8 @@ impl Vm {
         crate::suspend::refuse_saved(self, "its settings can't change")?;
         self.config.check()?;
         let file = self.dir.join(CONFIG_FILE);
-        let old = crate::record::old_text(&file)?.map(ecid::as_text);
-        let text = crate::record::text_over(&self.config, &file, old.as_deref(), &RETIRED)?;
+        let old = crate::record::old_text(&file)?;
+        let text = self.config.text_over(&file, old)?;
         crate::record::replace(&file, text.as_bytes())
             .with_context(|| format!("write {}", file.display()))
     }
@@ -2532,9 +2540,9 @@ pub(crate) mod tests {
             for b in &devices {
                 cfg.audio.input = a.clone();
                 cfg.audio.output = b.clone();
-                let text =
-                    crate::record::text_over(&cfg, Path::new("vm.toml"), Some(&old), &RETIRED)
-                        .unwrap_or_else(|e| panic!("save refused for {a:?}/{b:?}: {e:#}"));
+                let text = cfg
+                    .text_over(Path::new("vm.toml"), Some(old.clone()))
+                    .unwrap_or_else(|e| panic!("save refused for {a:?}/{b:?}: {e:#}"));
                 let back: VmConfig = toml::from_str(&text).unwrap();
                 assert_eq!(&back.audio.input, a, "input {a:?}");
                 assert_eq!(&back.audio.output, b, "output {b:?}");

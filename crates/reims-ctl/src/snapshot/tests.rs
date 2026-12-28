@@ -1238,6 +1238,29 @@ fn an_arm64_vm_s_snapshot_keeps_its_auxiliary_storage() {
     assert_eq!(leftovers(&vm), Vec::<String>::new());
 }
 
+/// An arm64 VM whose settings hold its ECID as an integer past 2^63, as a person may write them,
+/// goes back to its snapshot, as it opens and saves: the ECID is written as text there.
+#[test]
+fn an_arm64_vm_with_its_ecid_as_a_large_integer_goes_back() {
+    let env = Env::new("snap-arm64-ecid");
+    let mut vm = arm64_vm(&env);
+    vm.config.vmapple.as_mut().unwrap().ecid = 0xc208_f7ea_febd_c581;
+    vm.save().unwrap();
+    let file = vm.dir.join(CONFIG_FILE);
+    let ours = std::fs::read_to_string(&file).unwrap();
+    let hand = ours.replace("\"0xc208f7eafebdc581\"", "13981697631839962497");
+    assert_ne!(hand, ours);
+    std::fs::write(&file, &hand).unwrap();
+    let cancel = AtomicBool::new(false);
+    let s = take(&vm, Some("one"), &mut |_| {}, &cancel).unwrap();
+    let kept = std::fs::read_to_string(dir_of(&vm, &s.id).join(CONFIG_FILE)).unwrap();
+    assert_eq!(kept, hand, "the copy is the file's bytes");
+    restore(&vm, "one", &mut |_| {}, &cancel).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), ours);
+    assert_eq!(Vm::load(&vm.dir).unwrap().config, vm.config);
+    assert_eq!(leftovers(&vm), Vec::<String>::new());
+}
+
 /// An arm64 VM's qcow2 disk is kept inside itself, as an x86-64 VM's is, and goes back with the
 /// small files.
 #[test]

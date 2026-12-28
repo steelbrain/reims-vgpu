@@ -1086,8 +1086,7 @@ fn mark_by_go_back(vm: &Vm, s: &Snapshot) -> Result<()> {
 /// The settings a restore writes, and what they read as: `then`, the text of `file`, a
 /// snapshot's copy of `vm.toml`, with `vm`'s name now and its installer now in place of the ones
 /// then (an installer is not the VM's state), written over it as a save writes the VM's settings
-/// ([`crate::record::text_over`]). Every other byte is the copy's, but for the keys a save drops
-/// ([`crate::vm::RETIRED`]).
+/// ([`VmConfig::text_over`]). Every other byte is the copy's, but for what a save changes too.
 fn settings_now(vm: &Vm, file: &Path, then: &str) -> Result<(String, VmConfig)> {
     let mut config: VmConfig =
         toml::from_str(then).with_context(|| format!("parse {}", file.display()))?;
@@ -1096,7 +1095,7 @@ fn settings_now(vm: &Vm, file: &Path, then: &str) -> Result<(String, VmConfig)> 
     if let (Some(t), Some(n)) = (&mut config.q35, &vm.config.q35) {
         t.installer = n.installer.clone();
     }
-    let text = crate::record::text_over(&config, file, Some(then), &crate::vm::RETIRED)?;
+    let text = config.text_over(file, Some(then.to_owned()))?;
     Ok((text, config))
 }
 
