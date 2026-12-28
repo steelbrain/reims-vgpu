@@ -4,7 +4,9 @@
 # commit changed. In MSYS2's bash, in the job's workspace:
 #
 #   scripts/internal/mini-base.sh seed [--nv]   before the job's build
-#   scripts/internal/mini-base.sh built         after a build that passed: that it is of this commit
+#   scripts/internal/mini-base.sh built [-p PACKAGE]...
+#                                               after a build that passed, of the packages: that it is of
+#                                               this commit
 #   scripts/internal/mini-base.sh publish       in a job whose build passed: that it is the next base
 #   scripts/internal/mini-base.sh show          the base a job would copy
 #   scripts/internal/mini-base.sh failed        after a build that failed: says it was seeded
@@ -48,7 +50,9 @@
 # built, which a job runs once its build passed, looks at what the compiler read, by its own lists: a
 # file that differs from the base's, and that a unit in target/ was compiled from, has to have been
 # read by a unit compiled since the seed. Where one was not, the build is of the base's code, and
-# built fails, and the job with it.
+# built fails, and the job with it. With -p, the packages that the build named, it looks only at the
+# units that such a build is of: the packages' own, and those of what they depend on but for its tests.
+# The base has every crate's, and one that nothing named needs is not built again and is in no result.
 #
 # failed, which a job runs after its build or tests failed, prints where the workspace's target/ came
 # from (nothing, where it was not seeded) and that MINIBASE=0 builds it again without the seed, so a
@@ -103,11 +107,23 @@ files() {
 # differ COMMIT: this tree's files that differ from COMMIT's.
 differ() { git -c core.quotepath=off diff --no-renames --name-only "$1" | files; }
 
-# The files that the units were compiled from whose fingerprint/invoked.timestamp, which cargo writes
-# as it calls the compiler, find's test "$@" takes: rustc's lists (out/*.d), a path a line.
+# of_the_build FILE: whether the unit whose fingerprint/invoked.timestamp is FILE, of
+# target/TARGET/PROFILE/build/PACKAGE/HASH, is of a build of the packages `asked`: every unit is where
+# that names none.
+of_the_build() {
+  local at=${1%/*/fingerprint/*} name f
+  name=${at##*/}
+  case " $asked " in "  " | *" $name "*) return 0 ;; esac
+  case " $needed " in *" $name "*) ;; *) return 1 ;; esac
+  for f in "${1%/*}"/test-*; do [ -e "$f" ] && return 1; done
+  return 0
+}
+
+# The files that the units of this build were compiled from whose fingerprint/invoked.timestamp, which
+# cargo writes as it calls the compiler, find's test "$@" takes: rustc's lists (out/*.d), a path a line.
 read_by_units() {
   find target -path '*/build/*/fingerprint/invoked.timestamp' "$@" | while IFS= read -r f; do
-    cat "${f%/fingerprint/*}"/out/*.d 2>/dev/null
+    of_the_build "$f" && cat "${f%/fingerprint/*}"/out/*.d 2>/dev/null
   done | tr '\\' '/' | sed -E 's/:( |$)/ /' | tr ' \r' '\n\n' | grep . | sort -u
 }
 
@@ -115,6 +131,12 @@ built() (
   set -o pipefail
   seeded=target/minibase.seeded
   [ -f $seeded ] || return 0
+  asked='' needed='' args=()
+  while [ "${1:-}" = -p ]; do asked="$asked $2" args+=(-p "$2"); shift 2; done
+  if [ -n "$asked" ]; then
+    needed=$(cargo tree --target all -e normal,build,dev --prefix none -f '{p}' "${args[@]}" | cut -d' ' -f1 | sort -u | tr '\r\n' '  ') ||
+      { say "RED: cargo does not say what the packages$asked depend on"; return 1; }
+  fi
   bc=$(field commit $seeded) list=target/minibase.read
   differ "$bc" > $list.differ && read_by_units -type f > $list.all &&
     read_by_units -newer $seeded > $list.new || true # none is compiled where nothing differs
@@ -285,9 +307,9 @@ main() {
     seed) shift; seed "$@" ;;
     publish) publish ;;
     show) cat "$dir/current" 2> /dev/null || say "no base is published" ;;
-    built) built ;;
+    built) shift; built "$@" ;;
     failed) failed ;;
-    *) echo "usage: mini-base.sh seed [--nv] | built | publish | show | failed" >&2; return 2 ;;
+    *) echo "usage: mini-base.sh seed [--nv] | built [-p PACKAGE]... | publish | show | failed" >&2; return 2 ;;
   esac
 }
 main "$@"

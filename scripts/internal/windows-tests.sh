@@ -158,7 +158,7 @@ if [ -n "$job" ]; then
       bash scripts/internal/mini-base.sh seed || exit 1
       cargo nextest list --target "$target" "${args[@]}" --list-type binaries-only --message-format json > "$programs" &&
         cargo metadata --format-version 1 > "$metadata" &&
-        bash scripts/internal/mini-base.sh built && git rev-parse HEAD > "$built"
+        bash scripts/internal/mini-base.sh built "${args[@]}" && git rev-parse HEAD > "$built"
       ;;
     test)
       [ -n "${POTLUCK_GPUS:-}" ] || { echo "windows-tests: the tests' job holds no GPU" >&2; exit 1; }

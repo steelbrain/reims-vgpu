@@ -17,6 +17,8 @@ TOOLS = {
     # What the script has there and a Linux or a Mac has not.
     "cygpath": 'shift; echo "$1"',
     "robocopy": 'cp -pR "$1/." "$2/"',
+    # What the packages asked for need, in cargo tree's lines.
+    "cargo": 'printf "%s v0.1.0 (P:\\\\w)\\r\\n" $NEEDS',
 }
 OLD = 978307200  # 2001
 
@@ -62,12 +64,13 @@ class Seed(unittest.TestCase):
         self.said = ran.stdout + ran.stderr
         return ran.returncode
 
-    def unit(self, tree, name, *read):
+    def unit(self, tree, name, *read, kind="lib"):
         """One that cargo has the compiler make now, from the files READ, as it lists them on Windows."""
         unit = tree / f"target/x86_64-pc-windows-gnullvm/debug/build/{name}/0123"
         for part in ("fingerprint", "out"):
             (unit / part).mkdir(parents=True, exist_ok=True)
         (unit / "fingerprint/invoked.timestamp").write_text("")
+        (unit / f"fingerprint/{kind}-{name}").write_text("")
         (unit / f"out/{name}.d").write_text(f"P:\\w\\{name}.d: {' '.join(read)}\n\n" + "".join(f"{f}:\n" for f in read))
 
     def change(self):
@@ -96,6 +99,26 @@ class Seed(unittest.TestCase):
         self.assertEqual(self.run_script(self.job, "built"), 1, self.said)
         self.assertIn("this build has the base's code", self.said)
         self.assertIn("crates/a/changed.rs", self.said)
+
+    def built_of_b(self, *needs):
+        """What `built` answers of a build of package b, which needs NEEDS and compiled b alone."""
+        self.change()
+        self.assertEqual(self.run_script(self.job, "seed"), 0, self.said)
+        self.unit(self.job, "b", "crates\\b\\n\u00e9w.rs", "b\\n\u00e9w.rs")
+        self.env["NEEDS"] = " ".join(("b", *needs))
+        return self.run_script(self.job, "built", "-p", "b")
+
+    def test_a_package_that_the_build_does_not_need_may_stay_the_bases(self):
+        self.assertEqual(self.built_of_b(), 0, self.said)
+
+    def test_a_package_that_the_build_needs_may_not(self):
+        self.assertEqual(self.built_of_b("a"), 1, self.said)
+        self.assertIn("crates/a/changed.rs", self.said)
+
+    def test_the_tests_of_a_package_that_the_build_needs_may(self):
+        self.unit(self.base, "a", "crates\\a\\changed.rs", kind="test-lib")
+        (self.base / "target/x86_64-pc-windows-gnullvm/debug/build/a/0123/fingerprint/lib-a").unlink()
+        self.assertEqual(self.built_of_b("a"), 0, self.said)
 
     def test_the_bases_own_commit_builds_nothing_again(self):
         self.assertEqual(self.run_script(self.job, "seed"), 0, self.said)
