@@ -3,6 +3,14 @@
 //! take seconds, a card's try, runs on a second one, during which no guest gets the radio: a guest's
 //! process waits for no answer longer than some seconds, and is told at once that the radio is busy.
 //!
+//! On an AX200 connected on channel 6 at 20 MHz, a MacBook sent 32 MB files to
+//! a VM by AirDrop. With two receive streams advertised, uploads took 299 and
+//! 267 seconds and 99.5% of incoming unicast data frames had the retry bit set.
+//! With only HT MCS 0 through 7 from discovery, the three uploads between those
+//! two took 41 to 46 seconds and 6.9% had the bit set (**measured**). Limit the
+//! offer on the way to the radio. The guest reads its capabilities once and
+//! can later use a different channel without starting again.
+//!
 //! # What may happen during each step with a card
 //!
 //! A join is any sign of one on the card, and so are events that the kernel lost during a try. A dump
@@ -2211,7 +2219,7 @@ impl Service {
         let Frame {
             number,
             one,
-            bytes,
+            mut bytes,
             lasts,
             ..
         } = frame;
@@ -2219,6 +2227,16 @@ impl Service {
         let Some(used) = &mut self.radio else {
             return Some(false);
         };
+        // Start with the first announcement. A switch during a transfer
+        // left retries high for a minute. Keep both streams available
+        // when the radio can follow a peer to 5 GHz.
+        if Frame::acts(&bytes)
+            && used.radio.at() == (6, 2437)
+            && used.seat.as_ref().is_some_and(|s| s.driver == shown::AX200)
+            && used.may.iter().chain(&used.planned).all(|p| *p == (6, 2437))
+        {
+            frame::offer_one_stream(&mut bytes);
+        }
         let InUse {
             radio,
             card,
@@ -2993,6 +3011,55 @@ mod tests {
         let mut buffer = [0; 512];
         let went = (0..6).map_while(|_| card.recv(&mut buffer).ok()).count();
         assert_eq!((went, service.counts.crowded), (5, 0));
+    }
+
+    #[test]
+    fn the_ax200_offers_one_stream_only_while_it_stays_on_six() {
+        let (mut service, _guest, card) = service();
+        let mut used = in_use();
+        used.card = Card::made_up(2, &[2437, 5745]);
+        *used.radio.card() = used.card.clone();
+        used.radio.takes_all(|_| {});
+        service.radio = Some(used);
+        let action = |second| {
+            let mut ht = [0_u8; 20];
+            ht[..7].copy_from_slice(&[0, 0, 12, 0, 0, 255, second]);
+            let mut body = begin_body(frame::FULL);
+            element::add(&mut body, element::HT, &ht);
+            write_action(Address::ALL, OWN, &body)
+        };
+        let sent = |s: &mut Service| {
+            let frame = Frame {
+                number: 1,
+                one: false,
+                bytes: action(255),
+                lasts: 0,
+                waited: Waited::default(),
+            };
+            assert_eq!(s.send(frame), Some(true));
+            let mut buf = [0; 512];
+            let n = card.recv(&mut buf).unwrap();
+            radiotap::read(&buf[..n]).unwrap().frame.to_vec()
+        };
+        assert_eq!(sent(&mut service), action(255));
+        service.radio.as_mut().unwrap().seat = Some(Seat::made_up("iwlmvm"));
+        assert_eq!(sent(&mut service), action(255));
+        let used = service.radio.as_mut().unwrap();
+        used.seat = Some(Seat::made_up(shown::AX200));
+        used.may = vec![(6, 2437), (149, 5745)];
+        assert_eq!(sent(&mut service), action(255));
+        let used = service.radio.as_mut().unwrap();
+        used.may.clear();
+        used.planned.push((149, 5745));
+        assert_eq!(sent(&mut service), action(255));
+        service.radio.as_mut().unwrap().planned.clear();
+        assert_eq!(sent(&mut service), action(0), "fixed on channel 6");
+        let used = service.radio.as_mut().unwrap();
+        assert_eq!(
+            used.radio.go((149, 5745), 0, || false).0.unwrap(),
+            Some(true)
+        );
+        assert_eq!(sent(&mut service), action(255));
     }
 
     #[test]

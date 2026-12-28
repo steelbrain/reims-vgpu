@@ -166,6 +166,38 @@ pub fn read(bytes: &[u8]) -> Result<Frame<'_>, Refused> {
     })
 }
 
+/// Advertise one receive stream in a discovery frame with a two-stream HT
+/// element. Its ten receive mask bytes start at byte five of the value.
+/// The first two cover MCS 0 through 7 and 8 through 15 respectively.
+/// Leave other formats and frames with a separate 802.11ac offer alone.
+pub fn offer_one_stream(bytes: &mut [u8]) {
+    const TWO_STREAMS: [u8; 10] = [255, 255, 0, 0, 0, 0, 0, 0, 0, 0];
+    if !bytes.starts_with(&[0xd0, 0]) {
+        return;
+    }
+    let Ok(Frame {
+        is: Is::Action(action),
+        ..
+    }) = read(bytes)
+    else {
+        return;
+    };
+    let mut offers = action.elements.iter().filter(|e| e.kind == element::HT);
+    let Some(ht) = offers.next() else { return };
+    if !matches!(action.kind, PERIODIC | FULL)
+        || offers.next().is_some()
+        || element::first(&action.elements, element::VHT).is_some()
+        || ht.value.len() != 20
+        || ht.value.get(5..15) != Some(TWO_STREAMS.as_slice())
+    {
+        return;
+    }
+    // Element::at already points past the element's header.
+    if let Some(mask) = bytes.get_mut(ht.at.saturating_add(24 + ELEMENTS_AT + 6)) {
+        *mask = 0;
+    }
+}
+
 /// Reads an action frame's body, from its category on.
 pub fn action(to: Address, from: Address, body: &[u8]) -> Result<Action<'_>, Refused> {
     if !body.starts_with(&ACTION) {
@@ -378,6 +410,56 @@ mod tests {
         };
         assert_eq!((a.from, a.kind, a.body), (A, FULL, &body[..]));
         assert_eq!(a.elements[0].value, [0x34, 1]);
+    }
+
+    #[test]
+    fn a_single_stream_offer_clears_only_the_second_ht_receive_mask() {
+        let mut ht = [0_u8; 20];
+        ht[..7].copy_from_slice(&[0, 0, 12, 0, 0, 255, 255]);
+        let make = |kind, value: &[u8], extra| {
+            let mut body = begin_body(kind);
+            element::add(&mut body, 99, &ht);
+            element::add(&mut body, element::HT, value);
+            if let Some(tag) = extra {
+                element::add(&mut body, tag, &ht);
+            }
+            element::add(&mut body, element::VERSION, &[0x34, 1]);
+            write_action(Address::ALL, A, &body)
+        };
+        let change = |mut bytes: Vec<u8>| {
+            offer_one_stream(&mut bytes);
+            bytes
+        };
+        let mut single = ht;
+        single[6] = 0;
+        for kind in [PERIODIC, FULL] {
+            let original = make(kind, &ht, None);
+            let expected = make(kind, &single, None);
+            assert_eq!(change(original.clone()), expected);
+            assert_eq!(change(expected.clone()), expected);
+            for cut in 0..original.len() {
+                let part = original[..cut].to_vec();
+                if read(&part).is_err() {
+                    assert_eq!(change(part.clone()), part);
+                }
+            }
+        }
+        for bytes in [
+            make(8, &ht, None),
+            make(FULL, &ht, Some(element::HT)),
+            make(FULL, &ht, Some(element::VHT)),
+            make(FULL, &ht[..19], None),
+            make(FULL, &[ht.as_slice(), &[0]].concat(), None),
+            write_data(B, A, 1, &make(FULL, &ht, None)),
+        ] {
+            assert_eq!(change(bytes.clone()), bytes);
+        }
+        for i in [5, 6, 7, 8, 14] {
+            let mut other = ht;
+            other[i] ^= 1;
+            let bytes = make(FULL, &other, None);
+            assert_eq!(change(bytes.clone()), bytes);
+        }
     }
 
     #[test]

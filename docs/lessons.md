@@ -308,6 +308,11 @@ The other 10 were upkeep of the build and the releases.
   list succeeded. With the service running and the network missing from the list, the link
   paused on 6, then resumed on 149 and the host received all 510 ping replies. Check the
   frequency as well as the channel number. Both 5 GHz and 6 GHz have a channel 149.
+- Compare receive rates from the first discovery frame. On channel 6 a MacBook
+  kept sending two-stream data to an AX200 with the retry bit set for about a
+  minute after the receiver began advertising one stream. A later change took
+  effect sooner (**measured**). Count the rates and retries on the frames that
+  arrive. Repeating the announcement tells you only what the receiver offered.
 - Check the primary and center frequencies together when sharing a wide channel.
   With an AX200 on an 80 MHz connection centered on 5775 MHz, the direct link used
   the 20 MHz primary at 5745 MHz and the host kept all 80 MHz (**measured**).

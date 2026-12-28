@@ -162,6 +162,11 @@ must allow transmission on channels 149, 153, 157 and 161. Check the connected
 interface in `iw dev` on the host. Look for `channel 149 (5745 MHz)` and, at
 80 MHz, `center1: 5775 MHz`. Starting a VM never moves the host to a faster channel.
 
+When the direct link has to stay on channel 6, the service asks the other
+device to send to the AX200 on one spatial stream. It leaves rate selection
+for the host's own Wi-Fi connection alone. Other cards and links that can
+move to 5 GHz keep their usual settings.
+
 A MacBook sent 32 MB files by AirDrop to a macOS 26.7.2 VM. The host's connection
 and the AirDrop link shared the real card. The guest saw a simulated Wi-Fi network.
 These are the upload times of files with matching checksums, excluding discovery
@@ -169,16 +174,26 @@ and pairing. The time the other device spends on the same channel can vary.
 
 | Host connection | Files | Upload time | Rate |
 |---|---:|---:|---:|
-| Channel 6 at 20 MHz | 1 | 226 s | 1.13 Mbit/s |
+| Channel 6 at 20 MHz | 3 | 40.9–45.9 s | 5.6–6.3 Mbit/s |
 | Channel 149 at 20 MHz | 5 | 11.6–16.1 s | 15.9–22.1 Mbit/s |
 | Channel 149 at 80 MHz | 3 | 12.2–15.3 s | 16.7–21.0 Mbit/s |
 
-On channel 6, another VM ran on the host for part of the test. On 149 at 20 MHz
-the median upload took 12.4 seconds. From the offer through the checksum, the
-five files took 18 to 32 seconds each. The host received all 18,747 ping replies
-over three sessions. A download on the host can slow down while you use AirDrop.
-In one session it went from 113 Mbit/s before the VM started to 51 Mbit/s during
-the upload. In another it went from 91 to 98 Mbit/s.
+On channel 6 the median upload took 44.1 seconds. From the offer through the
+checksum, each file took 48 to 59 seconds. The MacBook advertised about 5 of
+every 16 time slots on this channel. We also tested two streams before and
+after the three uploads. Those uploads took 299 and 267 seconds. Of the
+unicast data frames received for the VM, 99.5% were marked as retries with
+two streams and 6.9% with one.
+
+In the test with one stream the host received all 8,651 ping replies.
+Short downloads on the host ran at 97 Mbit/s before the VM started, 74 Mbit/s
+during the first upload and 106 Mbit/s just after the VM stopped.
+
+On 149 at 20 MHz the median upload took 12.4 seconds. From the offer through
+the checksum, the five files took 18 to 32 seconds each. The host received
+all 18,747 ping replies over three sessions. A download on the host can slow
+down while you use AirDrop. In one session it went from 113 Mbit/s before the
+VM started to 51 Mbit/s during the upload. In another it went from 91 to 98 Mbit/s.
 
 On the 80 MHz network the three uploads used 20 MHz frames. The median upload
 took 14.3 seconds. From the offer through the checksum, each file took 21 to

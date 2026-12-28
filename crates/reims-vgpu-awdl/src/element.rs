@@ -15,6 +15,8 @@ pub const HT: u8 = 7;
 pub const DATA_PATH: u8 = 12;
 /// The node's name.
 pub const NAME: u8 = 16;
+/// The node's 802.11ac capabilities.
+pub const VHT: u8 = 17;
 /// The channel sequence.
 pub const SEQUENCE: u8 = 18;
 /// The nodes on the way to the master, by address.
