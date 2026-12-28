@@ -1093,24 +1093,38 @@ pub(crate) mod tests {
 
     /// The person shakes the pointer to find it, and the guest hides its cursor for the large one it
     /// draws: every place goes to the tablet, and nothing to the guest's mouse, for as long as the
-    /// shake lasts
+    /// shake lasts, 11 s here, a click or a step of the wheel each 25 ms meanwhile
     #[test]
     fn a_shaken_pointer_stays_the_tablet_s() {
         let mouse = Arc::new(Mouse::default());
         let mut input = linked(Some(Arc::clone(&mouse)));
-        for ms in 0..5_000 {
+        for ms in 0..11_000 {
             if ms >= 1_000 {
                 mouse.hide_for((ms - 1_000) * 1_000_000);
             }
-            let now = MonoTime::from_nanos((1_000 + ms) * 1_000_000);
-            input.moved_at(&at(sweep(ms, 50.0, 100)), true, now);
+            let (at, now) = (
+                at(sweep(ms, 50.0, 100)),
+                MonoTime::from_nanos((1_000 + ms) * 1_000_000),
+            );
+            input.moved_at(&at, true, now);
+            match ms % 50 {
+                10 => input.button_down(BUTTON_LEFT, None, &at),
+                20 => input.button_up(BUTTON_LEFT, &at),
+                // A wheel's step says where the pointer is once more.
+                35 => input.moved_at(&at, true, now),
+                _ => {}
+            }
             assert_eq!(input.take_hold(), None, "{ms} ms");
         }
         mouse.show();
         input.cursor_changed(&at((30.0, 25.0)));
         assert_eq!(input.take_hold(), None, "the pointer was never held");
         assert_eq!(mouse.take(), vec![]);
-        assert_eq!(sent(&mut input).last(), Some(&pointer(41, 50, 0)));
+        let sent = sent(&mut input);
+        assert_eq!(sent.last(), Some(&pointer(41, 50, 0)));
+        let downs = |event: &ToHost| matches!(event, ToHost::Pointer(p) if p.buttons != 0);
+        let clicks = sent.windows(2).filter(|w| !downs(&w[0]) && downs(&w[1]));
+        assert_eq!(clicks.count(), 220, "each click the tablet's");
     }
 
     /// The person types, the guest hides its cursor for it and takes nothing for 5.6 s, the mouse
