@@ -8,7 +8,7 @@ use std::path::Path;
 
 /// The parts of `f`, `len` bytes long, that hold data, as `[start, end)`: all of it where the file
 /// system tells no holes.
-pub(super) fn data_ranges(f: &File, len: u64) -> Vec<(u64, u64)> {
+pub(crate) fn data_ranges(f: &File, len: u64) -> Vec<(u64, u64)> {
     let seek = |at: u64, whence| {
         // SAFETY: lseek on an open descriptor.
         let r = unsafe { libc::lseek(f.as_raw_fd(), at as libc::off_t, whence) };

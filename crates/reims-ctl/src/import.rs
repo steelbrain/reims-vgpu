@@ -278,10 +278,10 @@ pub(crate) mod testkit {
     /// The file name UTM gives a disk.
     pub(crate) const DISK: &str = "5F0E6C1A-0000-4000-8000-000000000001.img";
 
-    /// More than the data of a made-up VM's disk takes, and far less than the disk's 32 GiB.
+    /// More than the data of a made-up VM's disk takes, and far less than the disk's length.
     pub(crate) const ROOM: u64 = 256 << 20;
 
-    /// Refuses a disk of 32 GiB whose holes take space.
+    /// Refuses a made-up VM's disk whose holes take space.
     pub(crate) fn has_holes(disk: &Path) {
         let taken = crate::os::bytes_on_disk(disk).unwrap();
         assert!(taken < ROOM, "{} takes {taken} bytes", disk.display());
@@ -322,8 +322,20 @@ pub(crate) mod testkit {
         let disk = dir.join(DATA).join(DISK);
         let raw = dir.join("raw.img");
         std::fs::rename(&disk, &raw).unwrap();
-        let data = copy::data_of(&raw).unwrap();
         let file = std::fs::File::open(&raw).unwrap();
+        // What holds data, a mebibyte at a time: Windows' copies take all of a file for data.
+        let len = file.metadata().unwrap().len();
+        let mut b = vec![0; 1 << 20];
+        let data: Vec<(u64, u64)> = copy::data_ranges(&file, len)
+            .into_iter()
+            .flat_map(|(from, to)| (from >> 20..to.div_ceil(1 << 20)).map(|n| n << 20))
+            .filter(|at| {
+                let n = (len - at).min(1 << 20) as usize;
+                file.read_exact_at(*at, &mut b[..n]).unwrap();
+                !copy::zeros(&b[..n])
+            })
+            .map(|at| (at, (at + (1 << 20)).min(len)))
+            .collect();
         asif::testkit::write(&file, &data, &disk);
         std::fs::remove_file(&raw).unwrap();
     }

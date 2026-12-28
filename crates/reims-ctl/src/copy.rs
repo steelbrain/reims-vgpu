@@ -26,14 +26,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-use unix::{data_ranges, file_system};
+pub(crate) use unix::data_ranges;
+#[cfg(unix)]
+use unix::file_system;
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use reims_restore::sys::{open_to_punch, plain_beside_holes, punch};
 #[cfg(windows)]
-use windows::{data_ranges, file_system};
+pub(crate) use windows::data_ranges;
+#[cfg(windows)]
+use windows::file_system;
 
 /// A full copy of more data than this says so first, and then how far it is: at an NVMe drive's
 /// 2 GB/s, a gigabyte takes half a second. An OpenCore image or OVMF, a few megabytes, copies
@@ -208,17 +212,23 @@ pub fn reflinks_between(from: &Path, to: &Path) -> std::result::Result<(), Strin
     r
 }
 
-/// The bytes of `src` a full copy reads and writes: those of its parts that hold data, its holes
-/// left out.
+/// The most a full copy of `src` writes: the bytes of its parts that hold data, its holes left out.
 pub fn data_bytes(src: &Path) -> Result<u64> {
-    Ok(data_of(src)?.iter().map(|(a, b)| b - a).sum())
+    let fail = || format!("open {}", src.display());
+    #[cfg(windows)]
+    if let Some(held) = windows::held(src).with_context(fail)? {
+        return Ok(held);
+    }
+    let f = steps::open(src).with_context(fail)?;
+    let len = f.metadata()?.len();
+    Ok(data_ranges(&f, len).iter().map(|(a, b)| b - a).sum())
 }
 
-/// The parts of `src` that hold data, each its first byte and the one past its last.
-pub(crate) fn data_of(src: &Path) -> Result<Vec<(u64, u64)>> {
-    let f = steps::open(src).with_context(|| format!("open {}", src.display()))?;
-    let len = f.metadata()?.len();
-    Ok(data_ranges(&f, len))
+/// Whether `bytes`, a mebibyte at most, are all zeros. It compares them at once, as a disk's holes
+/// are read on Windows, tens of gigabytes long.
+pub(crate) fn zeros(bytes: &[u8]) -> bool {
+    static ZEROS: [u8; 1 << 20] = [0; 1 << 20];
+    bytes == &ZEROS[..bytes.len()]
 }
 
 /// A full copy of `src` to `dst`, a file that does not exist yet, where no reflink is made, `why`
@@ -327,8 +337,9 @@ fn full(
             from.read_exact_at(at, &mut buf[..n])?;
             // Each run of blocks not all zeros, written at once.
             let mut run: Option<usize> = None;
-            for (i, block) in buf[..n].chunks(BLOCK).enumerate() {
-                match (block.iter().all(|&b| b == 0), run) {
+            let blocks = if zeros(&buf[..n]) { 0 } else { n };
+            for (i, block) in buf[..blocks].chunks(BLOCK).enumerate() {
+                match (zeros(block), run) {
                     (false, None) => run = Some(i * BLOCK),
                     (true, Some(r)) => {
                         to.write_all_at(&buf[r..i * BLOCK], at + r as u64)?;
@@ -630,6 +641,14 @@ mod tests {
         let d = dir(&std::env::temp_dir(), "image");
         let bytes = sparse_file(&d.join("src"), 4 << 20);
         let need = data_bytes(&d.join("src")).unwrap();
+        assert!(need < bytes.len() as u64, "{need} bytes, with its holes");
+        // One whose holes were filled may be written whole.
+        #[cfg(windows)]
+        {
+            std::fs::write(d.join("filled"), &bytes).unwrap();
+            let filled = data_bytes(&d.join("filled")).unwrap();
+            assert_eq!(filled, bytes.len() as u64);
+        }
         let dst = d.join("dst");
         let copied = |room: u64, cancel: bool| {
             // The refusal leaves its empty file behind, as Linux's does.
@@ -772,12 +791,7 @@ mod tests {
                 } else if i == j && ["btrfs", "apfs", "ReFS"].contains(&a.as_str()) {
                     assert!(seen.is_empty(), "{a}: {seen:?}");
                 } else if i == j && ["tmpfs", "NTFS"].contains(&a.as_str()) {
-                    // What it reads: the data, and on Windows all of it (windows::data_ranges).
-                    let total = if cfg!(windows) {
-                        size(4 << 20)
-                    } else {
-                        size(1)
-                    };
+                    let total = size(1);
                     assert!(said.ends_with("makes none"), "{seen:?}");
                     assert!(
                         said.starts_with(&format!(

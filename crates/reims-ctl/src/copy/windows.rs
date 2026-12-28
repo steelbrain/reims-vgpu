@@ -10,8 +10,20 @@ use std::path::Path;
 /// just after it was written, came back without the range written first, so its copy was zeros
 /// there (job 32291 on Windows 11, 2026-11-15; job 32290 of the same code got the range).
 /// [`super::full`] leaves the blocks of zeros it reads holes, so a copy is as sparse either way.
-pub(super) fn data_ranges(_f: &File, len: u64) -> Vec<(u64, u64)> {
+pub(crate) fn data_ranges(_f: &File, len: u64) -> Vec<(u64, u64)> {
     if len == 0 { Vec::new() } else { vec![(0, len)] }
+}
+
+/// The bytes the sparse file `p` takes on its volume, its holes left out; None where it isn't
+/// sparse, and a copy may write all of it.
+pub(super) fn held(p: &Path) -> std::io::Result<Option<u64>> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SPARSE_FILE;
+    let m = std::fs::metadata(p)?;
+    if m.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE == 0 {
+        return Ok(None);
+    }
+    crate::os::bytes_on_disk(p).map(Some)
 }
 
 /// The type of the file system `dir` is on: NTFS, ReFS, exFAT.
