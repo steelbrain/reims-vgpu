@@ -735,15 +735,25 @@ mod tests {
         let ran = "; the guest's 2 processors ran 1520 s and waited 71 s for one of the host's";
         for by in ["TCG", "RS"] {
             for (task, n) in [(8, 0), (9, 1)] {
-                write(&format!("proc/7/task/{task}/comm"), &format!("CPU {n}/{by}\n"));
+                write(
+                    &format!("proc/7/task/{task}/comm"),
+                    &format!("CPU {n}/{by}\n"),
+                );
             }
             let told = processors(&env.root, Some(7));
             assert!(told.ends_with(ran), "{told}");
         }
         // Rootstock's own threads are none of the guest's processors, and are told together.
-        for (task, name) in [(10, "rootstock-store"), (11, "rootstock-ahead"), (12, "log-later")] {
+        for (task, name) in [
+            (10, "rootstock-store"),
+            (11, "rootstock-ahead"),
+            (12, "log-later"),
+        ] {
             write(&format!("proc/7/task/{task}/comm"), &format!("{name}\n"));
-            write(&format!("proc/7/task/{task}/schedstat"), "2600000000 900000000 5\n");
+            write(
+                &format!("proc/7/task/{task}/schedstat"),
+                "2600000000 900000000 5\n",
+            );
         }
         let told = processors(&env.root, Some(7));
         let own = "; Rootstock's own threads ran 5 s";
@@ -782,7 +792,10 @@ mod tests {
         }
         // Not processors.
         write("sys/devices/system/cpu/cpufreq/scaling_driver", "no");
-        write("sys/devices/system/cpu/cpuidle/cpufreq/scaling_driver", "no");
+        write(
+            "sys/devices/system/cpu/cpuidle/cpufreq/scaling_driver",
+            "no",
+        );
         let same = "frequency: driver acpi-cpufreq, governor schedutil";
         assert_eq!(power(&env.root), same);
 
