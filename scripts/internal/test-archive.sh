@@ -20,11 +20,13 @@
 # last lines on such deaths since the tests began.
 #
 # The archive goes from the build to the runs over network storage every Linux node mounts at the
-# same path (DIR/test-archives below), in a directory of the run's own, where it stays only until
-# each card's job has copied it into its workspace: the last to do so removes the directory. A job
-# that never gets there leaves it, and the next build removes any older than six hours. Each half
-# first checks that a network share is mounted there, and stops with the node's name where none is,
-# so that no archive lands on a node's own disk.
+# same path. Git's configuration names a directory for the archives alone there:
+#   git config land.archives DIRECTORY
+# Each run has a directory of its own in it, where the archive stays only until each card's job has
+# copied it into its workspace, and found it to have the checksum the build wrote: the last to do so
+# removes the directory. A job that never gets there leaves it, and the next build removes any older
+# than six hours. Each half first checks that the path is on a network share, and stops with the
+# node's name where it is not, so that no archive lands on a node's own disk.
 #
 # A card's job runs on the GPU it holds and opens no other: it names the card to the library
 # (MESA_VK_DEVICE_SELECT) and to the VA-API tests (RVG_VAAPI_NODE), offers Vulkan its vendor's
@@ -46,19 +48,21 @@
 # the job for the CARDth of CARDS, each of which copies the archive.
 set -uo pipefail
 
-share=/lab
 here=${POTLUCK_NODE:-$(uname -n)}
-root=$share/test-archives
 say() { echo "test-archive: $*"; }
 die() { echo "test-archive: $*" >&2; exit 1; }
 
-# need_share: ends the job unless $share is a network file system's mount on this machine. The
-# directory alone is not enough: it may be there with nothing mounted. Reading it first mounts it
-# where systemd does so on use.
+# need_share ROOT: ends the job unless ROOT, a directory that may not be there yet, is on a network
+# file system on this machine. One with nothing mounted over it is on the node's own. Reading it first
+# mounts what systemd mounts on use.
 need_share() {
-  timeout 30 ls "$share/" > /dev/null 2>&1
-  findmnt --noheadings --types nfs,nfs4 --mountpoint "$share" > /dev/null ||
-    die "$here has no network share mounted at $share, over which the archive travels"
+  local at=$1
+  timeout 30 ls "$at/" > /dev/null 2>&1
+  until [ -d "$at" ]; do at=$(dirname "$at"); done
+  case $(findmnt --noheadings --output FSTYPE --target "$at" | tail -1) in
+    nfs | nfs4) ;;
+    *) die "$here has no network share mounted at $1, over which the archive travels" ;;
+  esac
 }
 
 # paced BYTES_PER_S: its standard input to its standard output, no faster than that.
@@ -118,14 +122,15 @@ if [ "${1:-}" = --job ]; then
   say "$job ${head:0:12} on $here, workspace $(basename "$PWD")"
   case $job in
     build)
-      need_share
+      root=$(dirname "$dir")
+      need_share "$root"
       # Directories of runs that ended before every card took its copy.
       find "$root" -mindepth 1 -maxdepth 1 -type d -mmin +360 -exec rm -r {} + 2> /dev/null
       SECONDS=0
       cargo nextest archive --workspace --archive-file "$file" || die "the build failed"
       built=$SECONDS
       mkdir -p "$dir" && cp "$file" "$dir/tests.part" && echo "$head" > "$dir/commit" &&
-        mv "$dir/tests.part" "$dir/tests.tar.zst" || die "writing $dir failed"
+        sha256sum < "$file" > "$dir/sha256" && mv "$dir/tests.part" "$dir/tests.tar.zst" || die "writing $dir failed"
       say "built $head in $built s, $(($(wc -c < "$file") / 1048576)) MiB, copied in $((SECONDS - built)) s"
       ;;
     run)
@@ -135,10 +140,12 @@ if [ "${1:-}" = --job ]; then
       [ "${1:-}" != --ignored ] || { ignored=${2:?--ignored FILTER}; shift 2; }
       SECONDS=0
       if [ ! -f "$file" ]; then # a run again in the same workspace has it
-        need_share
+        need_share "$(dirname "$dir")"
         [ -f "$dir/tests.tar.zst" ] || die "$dir/tests.tar.zst is gone"
         [ "$(cat "$dir/commit")" = "$head" ] || die "$dir is another commit's archive"
-        cp "$dir/tests.tar.zst" "$file.part" && mv "$file.part" "$file" || die "copying the archive failed"
+        cp "$dir/tests.tar.zst" "$file.part" || die "copying the archive failed"
+        [ "$(sha256sum < "$file.part")" = "$(cat "$dir/sha256")" ] || die "the archive in $dir is not as it was written"
+        mv "$file.part" "$file" || die "copying the archive failed"
         : > "$dir/taken.${card%/*}"
         taken=("$dir"/taken.*)
         [ ${#taken[@]} -lt "${card#*/}" ] || rm -r "$dir"
@@ -234,6 +241,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$build_on" ] && [ ${#cards[@]} -gt 0 ] || usage
 
+root=$(git config land.archives) || die "git's configuration names no land.archives, the directory on network storage for the archives"
 commit=$(git rev-parse HEAD) || exit 1
 if [ -z "${CARRY:-}" ]; then
   beside=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/../metal2vulkan

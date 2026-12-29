@@ -41,6 +41,7 @@ class Carried(unittest.TestCase):
         shutil.copy(HERE / "test-archive.sh", self.main / "scripts/internal")
         self.pins(self.rev)
         self.repository(self.main)
+        self.git(self.main, "config", "land.archives", "/share/archives")
 
     def put(self, path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -87,6 +88,12 @@ class Carried(unittest.TestCase):
         self.assertEqual((code, jobs), (1, []))
         self.assertIn("fetch it there", said)
 
+    def test_nothing_is_sent_where_no_directory_for_the_archives_is_named(self):
+        self.git(self.main, "config", "--unset", "land.archives")
+        code, jobs, said = self.carried(self.main)
+        self.assertEqual((code, jobs), (1, []))
+        self.assertIn("land.archives", said)
+
     def test_without_a_checkout_beside_the_jobs_go_as_they_are(self):
         shutil.rmtree(self.runtime)
         self.assertEqual(self.carried(self.main)[:2], (0, [[]] * 3))
@@ -117,6 +124,55 @@ class Profile(unittest.TestCase):
                        for path in (root / "crates" / name / "src").rglob("[!.]*.rs"))
         for name in names:
             self.assertEqual(len(re.findall(rf"#\[test\]\n(?:\s*#\[.*\]\n)*\s*fn {name}\(", code)), 1, name)
+
+
+@unittest.skipIf(sys.platform != "linux", "the jobs run on Linux")
+class Copied(unittest.TestCase):
+    """What a card's job says of an archive on a share that FINDMNT stands in for."""
+
+    def run_of(self, kind, spoil):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            tree, run = root / "tree", root / "archives/run"
+            (tree / "scripts/internal").mkdir(parents=True)
+            (root / "bin").mkdir()
+            run.mkdir(parents=True)
+            (root / "bin/findmnt").write_text(f"#!/bin/sh\necho {kind}\n")
+            (root / "bin/findmnt").chmod(0o755)
+            shutil.copy(HERE / "test-archive.sh", tree / "scripts/internal")
+            (tree / "scripts/internal/dev-env.sh").write_text("")
+            env = {**os.environ, "PATH": f"{root}/bin:{os.environ['PATH']}", "GIT_CONFIG_GLOBAL": os.devnull}
+            for name in ("GIT_DIR", "GIT_WORK_TREE", "JOB_GPU", "POTLUCK_GPUS"):
+                env.pop(name, None)
+            git = ["git", "-c", "user.name=a", "-c", "user.email=a@example.org"]
+            for words in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "a"]):
+                subprocess.run([*git, *words], cwd=tree, env=env, check=True)
+            head = subprocess.run([*git, "rev-parse", "HEAD"], cwd=tree, env=env, check=True, capture_output=True).stdout
+            (run / "commit").write_bytes(head)
+            (run / "tests.tar.zst").write_bytes(b"as built")
+            with open(run / "sha256", "wb") as f:
+                subprocess.run(["sha256sum"], input=b"as built", stdout=f, check=True)
+            if spoil:
+                (run / "tests.tar.zst").write_bytes(b"as buil\0")
+            ran = subprocess.run(["bash", "scripts/internal/test-archive.sh", "--job", "run", run, "1/1"], cwd=tree,
+                                 env=env, capture_output=True, text=True)
+            return ran.stderr.strip(), (tree / "target/tests.tar.zst").exists(), run.exists()
+
+    def test_an_archive_that_is_not_as_written_is_not_run(self):
+        said, copied, left = self.run_of("nfs4", spoil=True)
+        self.assertIn("is not as it was written", said)
+        self.assertEqual((copied, left), (False, True))
+
+    def test_one_as_written_is_taken_and_its_directory_goes_with_the_last_card(self):
+        # It ends at the card, which this job holds none of.
+        said, copied, left = self.run_of("nfs4", spoil=False)
+        self.assertIn("the job holds no GPU", said)
+        self.assertEqual((copied, left), (True, False))
+
+    def test_a_directory_on_the_machines_own_disk_is_refused(self):
+        said, copied, _ = self.run_of("ext4", spoil=False)
+        self.assertIn("no network share", said)
+        self.assertFalse(copied)
 
 
 if __name__ == "__main__":
