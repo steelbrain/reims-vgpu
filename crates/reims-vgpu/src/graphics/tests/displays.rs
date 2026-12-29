@@ -924,6 +924,9 @@ fn a_display_s_screen_passes_on_the_rate_set_for_it() {
         fn fixed_rate(&self) -> Option<u32> {
             Some(60_000)
         }
+        fn host_rate(&self) -> Option<u32> {
+            Some(120_000)
+        }
         fn scanout(&self, _scanout: Option<Scanout>) {}
         fn present(&self) {}
         fn cursor_image(&self, _image: Option<CursorImage>) {}
@@ -937,6 +940,7 @@ fn a_display_s_screen_passes_on_the_rate_set_for_it() {
         (slot.mode(), slot.rates(), slot.fixed_rate()),
         (Set.mode(), Set.rates(), Some(60_000))
     );
+    assert_eq!(slot.host_rate(), Some(120_000));
 }
 
 /// A device of `count` displays with a connected state, display `i` plugged in where bit `i` of

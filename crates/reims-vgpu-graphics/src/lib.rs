@@ -36,6 +36,7 @@ pub mod managed;
 pub mod open_wait;
 pub mod ops;
 pub mod region;
+mod rate_log;
 mod ring;
 pub mod snapshot;
 pub mod threads;

@@ -72,7 +72,7 @@
 //! ([`Minute`]). A display with none so long has the line for those counts alone where the late
 //! frames are [`SMALL_LEAST`] or more and one in [`SMALL_SHARE`] or more of those shown, which a
 //! person may see as an uneven picture: a few are in nearly every minute a guest draws in, and
-//! have no line. The counts line has them all. So a log tells a guest that draws unevenly from a
+//! have no line. It has the rates of the guest's display and of the window's screen too. The counts line has them all. So a log tells a guest that draws unevenly from a
 //! picture that stood, and when each did. Where the host's CPU was throttled for heat meanwhile and
 //! the OS says so (`reims_vgpu_vulkan::os::throttled_for_heat_ms`), the line says for how long; that
 //! alone brings no line. A frame a second of a window that is not visible brings
@@ -278,6 +278,17 @@ pub(crate) struct Route {
     pub(crate) guest: u64,
     /// A refresh of the window's screen, in nanoseconds; 0 where it is not known.
     pub(crate) screen: u64,
+}
+
+impl Route {
+    /// The two rates, as the lines have them.
+    fn rates(&self) -> String {
+        format!(
+            "the guest's display at {}, the screen at {}",
+            hertz(self.guest),
+            hertz(self.screen)
+        )
+    }
 }
 
 /// A late frame.
@@ -566,8 +577,9 @@ impl Record {
             return None;
         }
         let mut out = format!(
-            "reims-vgpu: display {display} showed {} frames in the last minute, {}{}",
+            "reims-vgpu: display {display} showed {} frames in the last minute, {}, {}{}",
             minute.shown,
+            self.route.rates(),
             match minute.throttled {
                 0 => String::new(),
                 ms => format!("with the CPU throttled for heat for {ms} ms, "),
@@ -654,9 +666,8 @@ impl Record {
         let route = &self.route;
         let _ = write!(
             out,
-            "; the guest's display at {}, the screen at {}, {} through {}",
-            hertz(route.guest),
-            hertz(route.screen),
+            "; {}, {} through {}",
+            route.rates(),
             route.mode,
             route.system.unwrap_or("a window system not known")
         );
@@ -1207,8 +1218,8 @@ mod tests {
         }
         assert_eq!(record.late[1], 3);
         let line = record.minute_line(2, at).expect("two were as late");
-        let began = "reims-vgpu: display 2 showed 123 frames in the last minute, late by one \
-                     refresh: guest 0, other 0; by two: guest 0, other 0; by more: guest 0, other \
+        let began = "reims-vgpu: display 2 showed 123 frames in the last minute, the guest's \
+                     display at 60.00 Hz, the screen at 60.00 Hz, late by one refresh: guest 0, other 0; by two: guest 0, other 0; by more: guest 0, other \
                      3; 2 of them 50 ms or more late, by the seconds before this line: ";
         assert!(line.starts_with(began), "{line}");
         let words = ": 66.7 ms, guest's GPU work +50.0, 1 waits for one, the longest 60.0 ms; ";
@@ -1284,8 +1295,8 @@ mod tests {
                 at = late_by(&mut record, at, by * HZ60, guest);
             }
         }
-        let small = "reims-vgpu: display 1 showed 60 frames in the last minute, late by one refresh: \
-                     guest 6, other 3; by two: guest 4, other 2; by more: guest 0, other 0\n";
+        let small = "reims-vgpu: display 1 showed 60 frames in the last minute, the guest's display \
+                     at 60.00 Hz, the screen at 60.00 Hz, late by one refresh: guest 6, other 3; by two: guest 4, other 2; by more: guest 0, other 0\n";
         assert_eq!(record.minute_line(1, at).as_deref(), Some(small));
         assert_eq!(record.late.iter().sum::<u64>(), 15);
         assert_eq!(record.late[0], 10, "the guest's");
@@ -1293,10 +1304,12 @@ mod tests {
         for (by, guest) in [(1, false), (3, true), (3, true), (5, false)] {
             at = late_by(&mut record, at, by * HZ60, guest);
         }
+        // The window moved to a faster screen since, whose rate the line has.
+        record.route.screen = HZ60 / 2;
         let line = record.minute_line(1, at).expect("three were 50 ms late");
-        let began = "reims-vgpu: display 1 showed 8 frames in the last minute, late by one refresh: \
-                     guest 0, other 1; by two: guest 0, other 0; by more: guest 2, other 1; 3 of \
-                     them 50 ms or more late, by the seconds before this line: ";
+        let began = "reims-vgpu: display 1 showed 8 frames in the last minute, the guest's display \
+                     at 60.00 Hz, the screen at 120.00 Hz, late by one refresh: guest 0, other 1; \
+                     by two: guest 0, other 0; by more: guest 2, other 1; 3 of them 50 ms or more late, by the seconds before this line: ";
         assert!(line.starts_with(began), "{line}");
         assert_eq!(record.late.iter().sum::<u64>(), 19);
     }
@@ -1314,9 +1327,9 @@ mod tests {
             record.minute.throttled = throttled;
             let line = record.minute_line(0, at).expect("one was 50 ms late");
             let words = match throttled {
-                0 => "in the last minute, late by one refresh: ",
+                0 => "the screen at 60.00 Hz, late by one refresh: ",
                 _ => {
-                    "in the last minute, with the CPU throttled for heat for 12300 ms, late by one "
+                    "the screen at 60.00 Hz, with the CPU throttled for heat for 12300 ms, late by "
                 }
             };
             assert!(line.contains(words), "{line}");

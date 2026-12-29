@@ -8500,6 +8500,10 @@ impl Screen for HeadlessScreen {
         self.mode
     }
 
+    fn host_rate(&self) -> Option<u32> {
+        None
+    }
+
     fn scanout(&self, scanout: Option<Scanout>) {
         self.shown.set_scanout(scanout);
     }
@@ -8702,6 +8706,10 @@ impl Screen for ScreenSlot {
 
     fn fixed_rate(&self) -> Option<u32> {
         self.state.lock().screen.fixed_rate()
+    }
+
+    fn host_rate(&self) -> Option<u32> {
+        self.state.lock().screen.host_rate()
     }
 
     fn shape_step(&self) -> Option<(u32, u32)> {
@@ -9020,11 +9028,10 @@ impl Screen for WindowScreen {
             (None, None) => geometry::offered_mode(pixels),
         };
         let clamp = |v: u64| u32::try_from(v.max(1)).unwrap_or(u32::MAX);
-        let on = self.window.screen();
         Mode {
             width: clamp(width),
             height: clamp(height),
-            refresh_mhz: on.map_or(self.refresh_mhz, |s| hz_to_mhz(s.refresh_hz)),
+            refresh_mhz: self.host_rate().unwrap_or(self.refresh_mhz),
             scale_120ths: drawn.map_or(0, |d| scale_in_120ths(d.scale)),
         }
     }
@@ -9043,6 +9050,11 @@ impl Screen for WindowScreen {
     /// borderless: the display offers every size at it alone, at most the screen's rate.
     fn fixed_rate(&self) -> Option<u32> {
         reims_vgpu_window::env::settings().refresh_mhz
+    }
+
+    /// The rate of the host screen the window is on now, as its OS's side last found it.
+    fn host_rate(&self) -> Option<u32> {
+        self.window.screen().map(|s| hz_to_mhz(s.refresh_hz))
     }
 
     /// Its mode changes with the drawable the window last drew into ([`Shown::drawn`]) and with

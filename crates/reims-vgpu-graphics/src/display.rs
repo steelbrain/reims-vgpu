@@ -561,6 +561,12 @@ pub trait Screen: Send + Sync + 'static {
         None
     }
 
+    /// The refresh rate, in thousandths of a hertz, of the host's screen a window shows the display
+    /// on, which [`Screen::mode`] has then too; `None` where there is no window, or its screen is
+    /// not known. For the log alone ([`RateLog`](crate::rate_log::RateLog)). It has no default, so
+    /// that a screen that passes another's answers on can't leave this one out.
+    fn host_rate(&self) -> Option<u32>;
+
     /// The step, in pixels (width, then height), of the shape the screen's window keeps, where it
     /// keeps one (`reims-vgpu-window`'s `geometry::Shape`): [`Screen::mode`] is then a whole
     /// number of steps, and so is every other mode the display offers
@@ -631,6 +637,10 @@ pub struct FixedScreen(pub Mode);
 impl Screen for FixedScreen {
     fn mode(&self) -> Mode {
         self.0
+    }
+
+    fn host_rate(&self) -> Option<u32> {
+        None
     }
 
     fn scanout(&self, _scanout: Option<Scanout>) {}

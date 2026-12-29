@@ -24,6 +24,9 @@ impl Screen for Resized {
             scale_120ths: 0,
         }
     }
+    fn host_rate(&self) -> Option<u32> {
+        None
+    }
     fn scanout(&self, _scanout: Option<Scanout>) {}
     fn present(&self) {}
     fn cursor_image(&self, _image: Option<CursorImage>) {}

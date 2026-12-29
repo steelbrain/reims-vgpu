@@ -106,6 +106,9 @@ impl Screen for TestScreen {
     fn fixed_rate(&self) -> Option<u32> {
         *self.fixed.lock()
     }
+    fn host_rate(&self) -> Option<u32> {
+        Some(self.mode.lock().refresh_mhz)
+    }
     fn scanout(&self, scanout: Option<Scanout>) {
         self.told.lock().push(Told::Scanout(scanout));
     }
@@ -1820,6 +1823,67 @@ fn a_display_s_refreshes_run_at_the_rate_the_guest_set() {
     rig.device
         .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
     assert_eq!(refresh_period(&rig), AT_120);
+}
+
+/// The log has a display's rate once the guest sets one, with who chose it and its screen's, and
+/// each change of either: nothing before the guest set it, nor at a refresh that changes nothing,
+/// nor at a guest that starts again at the same rate
+#[test]
+fn the_log_has_the_rate_a_display_refreshes_at_and_each_change() {
+    let mut rig = rig_of_rates(true);
+    *rig.rates.lock() = vec![60_000];
+    rig.send(get_displays());
+    rig.event().unwrap();
+    // Refreshes a while on, twice, and the lines said since the last such.
+    let said = |rig: &Rig| {
+        let log = &rig.device.shared.displays[0].rate_log;
+        log.let_go();
+        refresh_period(rig);
+        log.let_go();
+        refresh_period(rig);
+        std::mem::take(&mut *log.lines.lock())
+    };
+    let set = |rig: &mut Rig, rate: u32| {
+        let s = rig.send(display_rate(0, rate));
+        assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
+    };
+    assert_eq!(said(&rig), [""; 0], "no rate set yet");
+    set(&mut rig, 120_000);
+    let at_120 = "display 0 refreshes at 120.00 Hz, which the guest chose (its screen's is \
+                  120.00 Hz)";
+    assert_eq!(said(&rig), [at_120]);
+    set(&mut rig, 120_000);
+    assert_eq!(said(&rig), [""; 0], "the same again");
+    set(&mut rig, 60_000);
+    let at_60 = "display 0 refreshes at 60.00 Hz, which the guest chose (its screen's is 120.00 \
+                 Hz)";
+    assert_eq!(said(&rig), [at_60]);
+    // The window moves to a screen that lists the rate not.
+    rig.rates.lock().clear();
+    rig.mode.lock().refresh_mhz = 144_000;
+    rig.refresh();
+    changed(&mut rig);
+    let moved = "display 0 refreshes at 144.00 Hz, as it doesn't offer the 60.00 Hz the guest set \
+                 (its screen's is 144.00 Hz)";
+    assert_eq!(said(&rig), [moved]);
+    // The VM's settings set one, which the guest then sets.
+    *rig.fixed.lock() = Some(60_000);
+    rig.refresh();
+    changed(&mut rig);
+    let settings = "display 0 refreshes at 60.00 Hz, which the VM's settings set (its screen's is \
+                    144.00 Hz)";
+    assert_eq!(said(&rig), [settings]);
+    // A screen whose modes are not its own yet says nothing.
+    rig.settled.store(false, Ordering::SeqCst);
+    rig.mode.lock().refresh_mhz = 120_000;
+    assert_eq!(said(&rig), [""; 0], "not settled");
+    rig.settled.store(true, Ordering::SeqCst);
+    let settled = "display 0 refreshes at 60.00 Hz, which the VM's settings set (its screen's is \
+                   120.00 Hz)";
+    assert_eq!(said(&rig), [settled]);
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    assert_eq!(said(&rig), [""; 0], "a reset");
 }
 
 /// The option ROM and Ambrosia's module, which never take `DISPLAY_RATE`, are offered each size at
