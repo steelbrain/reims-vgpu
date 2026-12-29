@@ -460,7 +460,7 @@ impl PoolLedger {
     /// headroom is short ([`State::keep_headroom`]): at a boot's take, every one, and after a
     /// reset that left the headroom's pieces empty, none. Whether it asked; waits for nothing.
     pub(crate) fn keep_headroom(&self) -> bool {
-        let asked = self.shared.state.lock().keep_headroom();
+        let asked = self.shared.state.lock().keep_headroom(super::HEADROOM);
         self.shared.wake();
         log::info!(
             "pool: the guest's driver took the pool: {}",
@@ -473,8 +473,9 @@ impl PoolLedger {
         asked
     }
 
-    /// The guest presents a surface: the empty pieces above the headroom stay while it draws (the
-    /// pool's module doc, "While the guest draws"). Takes no lock.
+    /// The guest presents a surface: the empty pieces above the headroom stay while it draws, and
+    /// the headroom is made whole again once it pauses (the pool's module doc, "While the guest
+    /// draws"). Takes no lock.
     pub(crate) fn presented(&self) {
         self.shared.presented.set((self.shared.now)());
     }
@@ -545,7 +546,7 @@ impl PoolLedger {
         taker.working = true;
         st.workers = st.workers.saturating_add(1);
         drop(st);
-        // The carve may have asked the pool's thread for a block, as headroom.
+        // The carve may have left the headroom short, which the pool's thread looks at.
         self.shared.wake();
         let hold = ThreadHold::of(&self.shared);
         let spawned =
@@ -1169,7 +1170,7 @@ impl Shared {
                 return Grown::Stale;
             }
             if let Some((at, serial)) = st.carve(context, len) {
-                // The carve may have asked the pool's thread for a block, as headroom.
+                // The carve may have left the headroom short, which the pool's thread looks at.
                 self.wake();
                 let waited = asked.map(|since| (self.now)().saturating_duration_since(since));
                 return Grown::At(at, serial, waited, None, sourced);

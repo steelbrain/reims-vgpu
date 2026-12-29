@@ -35,7 +35,8 @@
 //! again once its last block went back. The pool keeps [`HEADROOM`] bytes of empty pieces as
 //! headroom, each [`BLOCK_LEN`] long, metal2vulkan-runtime's unit: where the guest's use of a piece
 //! leaves the empty pieces, with the asks for more pool no take waits on, fewer bytes than that,
-//! the pool asks for a block more for each piece short ([`State::keep_headroom`]). It keeps them
+//! the pool asks for a block more for each piece short ([`State::keep_headroom`]), at once or, while
+//! the guest draws, once it pauses (below, "While the guest draws"). It keeps them
 //! from the moment the guest's driver takes the pool (`PoolLedger::keep_headroom`), before any
 //! take, so the guest's first takes find pieces made and mapped. The headroom is the lowest empty
 //! pieces the guest may use, each one whose empty pieces below it hold fewer than [`HEADROOM`]
@@ -47,11 +48,18 @@
 //! each piece that goes back is an event of it, `poolback`, with its length and how long it stood
 //! empty.
 //!
-//! **While the guest draws.** A driver may hold the device's submits for the whole of a free,
-//! longer the longer the block: on an RTX 2080 one of 16 MiB took 10.2 ms at the median and
-//! 32.9 ms at most, and a game that let go of some 20 pieces at once drew frames of 40 to 100 ms
-//! (**measured**, 12-25). So what an empty piece above the headroom waits for depends on what the
-//! guest does ([`Shared::due`]):
+//! **While the guest draws.** A block the pool takes has the source make the next, and a driver may
+//! hold the device's submits and the guest's first touches of its memory for the whole of that
+//! make ([`BLOCK_LEN`]): on a Radeon 780M a window dragged at 120 Hz stood still for 240 and for
+//! 390 ms behind two (**measured**, 12-29). So while the guest presents, a surface within [`GAP`],
+//! a use of a piece has blocks asked only for the pieces short of [`DRAWING_HEADROOM`], and the
+//! rest of the headroom is asked for at the guest's first pause of [`GAP`], where it is still short
+//! then ([`Shared::refill`]): often it is not, as the guest gave back what it took.
+//!
+//! A driver may hold the device's submits for the whole of a free, longer the longer the block: on
+//! an RTX 2080 one of 16 MiB took 10.2 ms at the median and 32.9 ms at most, and a game that let go
+//! of some 20 pieces at once drew frames of 40 to 100 ms (**measured**, 12-25). So what an empty
+//! piece above the headroom waits for depends on what the guest does ([`Shared::due`]):
 //! - Nothing presented and no command buffer committed for [`GAP`], as between a game's maps, on a
 //!   desktop that stands still and after an app quits: every piece past [`RELEASE_DELAY`] goes, at
 //!   once. A submit that comes meanwhile may wait for the frees under way.
@@ -295,6 +303,12 @@ pub const TAKE_WAIT_CODES: [(&str, &str); 5] = [
 /// With 1,488 or more free blocks of 2 MiB no length made it compact, on a 780M or
 /// an RX 550.
 ///
+/// What waits is what needs the lock amdgpu holds over the allocation, that of the process's GPU
+/// address space: beside a take of 97 ms with 5 free blocks of 2 MiB a submit stood for 96 ms, in
+/// `drm_exec_lock_obj`, and a first touch of mapped GPU memory for 93, in `ttm_bo_vm_reserve`,
+/// while a page fault on ordinary memory and an `mmap` took 0.2 ms at most (**measured**, 12-29,
+/// a 780M, kernel 7.3.8). So a take on a thread of its own holds the display up all the same.
+///
 /// On a Radeon 780M a growth of 256 MiB (rt's take, the host's add and its populate) took at
 /// most 10.5, 2.3 and 76.0 ms, and a boot with a desktop, a browser, video and two 3D benchmarks
 /// took nothing longer than 16 MiB and carved at most 73 MiB at once outside the benchmarks
@@ -309,6 +323,14 @@ pub const BLOCK_LEN: u64 = metal2vulkan_runtime::MemoryClass::Shared.block_len()
 /// two 3D benchmarks raised the guest's carved memory by at most 28 MiB net within a window, and
 /// no take waited on a growth, with one 64 MiB piece kept (**measured**, 11-19).
 pub const HEADROOM: u64 = 64 << 20;
+
+/// The bytes of empty pieces the pool keeps while the guest draws (the module doc's "While the
+/// guest draws"): half of [`HEADROOM`], more than the 28 MiB net by which the walks measured there
+/// raised the carved memory within a window. In four sessions of a desktop, a browser and dragged
+/// windows the guest used one to three pieces after the first minute, so a headroom whole at a
+/// pause never fell below this, and none of the 38 blocks asked for then would have been asked
+/// for while it drew (**read** from their logs, 12-29).
+pub const DRAWING_HEADROOM: u64 = HEADROOM / 2;
 
 /// The alignment of a piece's guest physical address and of a pool's range: 2 MiB, a large page of
 /// the guest's and of the hypervisors' second-level tables. A piece's length need not be a multiple
@@ -794,6 +816,8 @@ struct State {
     /// The length of the ask the pool's taker serves, from its take off [`Self::asks`] until its
     /// block is in [`Self::ahead`] or no block came of it; 0 while it serves none.
     serving: u64,
+    /// What the pool's thread still has to ask for the headroom ([`Shared::refill`]).
+    short: Short,
     /// The blocks the pool's taker took, oldest first, for the pool's thread to place after
     /// [`Self::own`]'s.
     ahead: VecDeque<BlockInfo>,
@@ -847,6 +871,18 @@ struct State {
     full_logged: bool,
 }
 
+/// What the pool's thread still has to ask for the headroom ([`Shared::refill`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Short {
+    /// Nothing: no piece was used since the headroom was last asked for whole.
+    #[default]
+    No,
+    /// The guest used an empty piece, and the pool's thread has not looked at the headroom since.
+    Used,
+    /// The guest drew as the pool's thread looked: the whole headroom is asked for at its pause.
+    Paused,
+}
+
 /// An ask for at least `length` more bytes of pool that no take waits on.
 #[derive(Clone, Copy, Debug)]
 struct Ask {
@@ -890,28 +926,28 @@ impl State {
         self.serial
     }
 
-    /// The guest put something in the piece at `at`: the pool keeps its headroom
-    /// ([`Self::keep_headroom`]).
+    /// The guest put something in the piece at `at`: the pool's thread, which the caller wakes,
+    /// keeps the headroom ([`Shared::refill`]).
     fn use_piece(&mut self, at: u64) {
         let Some(p) = self.pieces.get_mut(&at) else {
             return;
         };
         p.empty_since = None;
-        self.keep_headroom();
+        self.short = Short::Used;
     }
 
     /// Where the empty pieces the guest may use, the asks for more pool no take waits on, the one
     /// the pool's taker serves among them, and the blocks it took that wait for their places,
-    /// hold fewer than [`HEADROOM`] bytes, asks for a block of [`BLOCK_LEN`] for each piece short,
+    /// hold fewer than `least` bytes, asks for a block of [`BLOCK_LEN`] for each piece short,
     /// so they hold that many: whether it asked.
-    fn keep_headroom(&mut self) -> bool {
+    fn keep_headroom(&mut self, least: u64) -> bool {
         let empty = (self.empties()).fold(0, |all: u64, (_, p, _)| all.saturating_add(p.block.len));
         let asked =
             (self.asks.iter()).fold(self.serving, |all: u64, a| all.saturating_add(a.length));
         let taken = (self.ahead.iter()).fold(asked, |all: u64, b| all.saturating_add(b.len));
         let mut held = empty.saturating_add(taken);
-        let ask = held < HEADROOM;
-        while held < HEADROOM {
+        let ask = held < least;
+        while held < least {
             self.asks.push_back(Ask { length: BLOCK_LEN });
             held = held.saturating_add(BLOCK_LEN);
         }
@@ -1316,7 +1352,7 @@ impl Pool {
     }
 
     /// The guest put something in the piece at `physical_address`, as a context's first block
-    /// in it does (`takes`): the pool keeps its headroom ([`State::keep_headroom`]).
+    /// in it does (`takes`): the pool keeps its headroom ([`Shared::refill`]).
     /// [`Error::InvalidArgument`] for an address where no piece the guest may use starts. For the
     /// tests, which drive a piece's use without the takes.
     #[cfg(test)]
@@ -1766,6 +1802,7 @@ impl Shared {
                 }
                 return;
             }
+            let pause = self.refill(&mut st);
             let next = match st.own.pop_front() {
                 Some(own) => Some((own.block, Some(own.take))),
                 None => st.ahead.pop_front().map(|block| (block, None)),
@@ -1807,12 +1844,40 @@ impl Shared {
                 });
                 continue;
             }
-            let next = match (next, st.warn_going(now)) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
+            let next = [next, st.warn_going(now), pause]
+                .into_iter()
+                .flatten()
+                .min();
             MutexGuard::unlocked(&mut st, || self.bell.wait(seen, next));
         }
+    }
+
+    /// Asks for the blocks the headroom is short of since the guest last used an empty piece
+    /// ([`Short`]), which the pool's taker takes: all of them, or where the guest draws those short
+    /// of [`DRAWING_HEADROOM`], once a use, and the rest once it paused (the module doc's "While
+    /// the guest draws"): how long until it may have, where some wait for that. Nothing while the
+    /// device is quiesced ([`State::still`]), whose end wakes the pool's thread.
+    fn refill(&self, st: &mut State) -> Option<Duration> {
+        if st.short == Short::No || st.still {
+            return None;
+        }
+        let now = (self.now)();
+        let drawing = self.presented.until(now);
+        let asked = match (drawing, st.short) {
+            (None, _) => {
+                st.short = Short::No;
+                st.keep_headroom(HEADROOM)
+            }
+            (Some(_), Short::Used) => {
+                st.short = Short::Paused;
+                st.keep_headroom(DRAWING_HEADROOM)
+            }
+            (Some(_), _) => false,
+        };
+        if asked {
+            self.changed.notify_all();
+        }
+        drawing.map(|until| until.saturating_duration_since(now))
     }
 
     /// The pool's taker: takes a Shared block for each ask no take waits on ([`State::asks`]),

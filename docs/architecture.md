@@ -1098,7 +1098,9 @@ than a unit has a piece of its own length. A piece's length is its block's, the 
 the length asked (rt's 64 KiB, or the GPU's `bufferImageGranularity` where larger), and need not be whole 2 MiB: pieces start 2 MiB-aligned (`PIECE_ALIGN`),
 and carves stay on 64 KiB. The pool keeps 64 MiB of empty pieces as headroom
 (`HEADROOM`), from the guest driver's take of `POOL` on (`Host::pool_taken`), so the guest's first
-takes find them, and gives a piece above them that stays empty past `RELEASE_DELAY` back to the
+takes find them. While the guest presents, a use of one has a block made only below 32 MiB
+(`DRAWING_HEADROOM`) and the rest at its first half second with no present, as a driver's allocation
+may hold the display's submits. The pool gives a piece above them that stays empty past `RELEASE_DELAY` back to the
 source, which keeps it ready or frees it. While the guest draws, those pieces stay until its first
 half second with no present and no commit, or 5 minutes, as a driver's free may hold a frame's
 submits (`pool.rs`, "While the guest draws"). Before a block goes back the pool takes its piece out of
