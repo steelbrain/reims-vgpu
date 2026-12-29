@@ -31,7 +31,7 @@
 //!
 //! What the guest's kernel wrote to its console at a first boot is in the VM's serial log too
 //! (crate::qemu), whatever its logs are set to. Where macOS stopped with an error there, a kernel
-//! panic, which resets the VM, the log is what says so ([`panic`]), to the user and in a report; it
+//! panic, which resets the VM, the log is what says so ([`panic()`]), to the user and in a report; it
 //! goes once such a boot ends well ([`finish`]).
 //!
 //! [`finish_eacs`]: reims_restore::pipeline::finish_eacs
@@ -135,7 +135,7 @@ pub fn panic(vm: &Vm) -> Option<String> {
     })
 }
 
-/// The most characters of a panic that [`panic`] gives.
+/// The most characters of a panic that [`panic()`] gives.
 const PANIC_LEN: usize = 160;
 
 /// What hears the finish's outcome before QEMU starts, with the start's `progress`: its error
