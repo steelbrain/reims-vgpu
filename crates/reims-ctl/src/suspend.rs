@@ -14,7 +14,9 @@
 //!   that firmware's configuration. Another build of the library refuses the state, so an update of
 //!   reims-ctl, which replaces QEMU, leaves the way back whole. A VM brought back runs on it, and
 //!   the VM's next boot removes it. One that is only ever suspended so stays on it, which reims-ctl
-//!   says once another is installed ([`old_build`]).
+//!   says once another is installed ([`old_build`]). Where a script beside QEMU started it, as a
+//!   package may put one in QEMU's place, the way back runs that script ([`note_program`]), and
+//!   QEMU itself where the script does not run it as it ran ([`Saved::runs`]).
 //!
 //! A suspend builds `suspended.part/` and renames it into place last, once the state and the
 //! record are on the disk; QEMU quits after that. Any failure before the rename removes it and
@@ -169,6 +171,9 @@ struct Record {
     suspended: String,
     /// The QEMU to run, in [`QEMU`] where its build's directory was kept.
     program: PathBuf,
+    /// The script beside [`Self::program`] that started it, where one did ([`script_of`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    script: Option<PathBuf>,
     /// Its arguments, as the VM ran on but for the host's USB devices, which are given to the
     /// guest again once it is back.
     args: Vec<String>,
@@ -730,10 +735,12 @@ fn stand(
         let _ = steps::remove_dir_all(vm.dir.join(left));
     }
     let runs_on_kept = runs_on(&steps::canonicalize(&vm.dir)?.join(QEMU), &exe, &args);
+    let script = script_of(pid, &exe);
     let (program, args) = keep_qemu(&vm.dir, &exe, args)?;
     let record = Record {
         version: RECORD_VERSION,
         suspended: crate::os::now_stamp("%Y-%m-%d %H:%M:%S"),
+        script: script.map(|s| program.with_file_name(s)),
         program,
         args,
         tsc_frequency,
@@ -998,6 +1005,32 @@ fn running_command(pid: i32) -> Result<(PathBuf, Vec<String>)> {
 #[cfg(not(target_os = "linux"))]
 fn running_command(_pid: i32) -> Result<(PathBuf, Vec<String>)> {
     bail!("suspend works only on Linux in this version")
+}
+
+/// The variable of QEMU's environment that names the program a start ran ([`note_program`]).
+const STARTED: &str = "REIMS_CTL_STARTED";
+
+/// Notes `program` in the environment of the QEMU that `cmd` starts with it: it may be a script that
+/// sets things up and runs the QEMU beside it by `exec`, of which /proc tells nothing. The note is the
+/// process's own, so it is never one of another start, and it names the real directory, which an
+/// update that moves a symbolic link leaves.
+pub fn note_program(cmd: &mut std::process::Command, program: &Path) {
+    let dir = program.parent().and_then(|d| steps::canonicalize(d).ok());
+    match dir.zip(program.file_name()) {
+        Some((dir, name)) => cmd.env(STARTED, dir.join(name)),
+        None => cmd.env_remove(STARTED),
+    };
+}
+
+/// The name of the script that started QEMU `pid`, whose program is `exe`, where it notes one
+/// ([`note_program`]) that lies beside `exe`.
+fn script_of(pid: i32, exe: &Path) -> Option<std::ffi::OsString> {
+    let env = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let noted = (env.split(|&b| b == 0))
+        .find_map(|v| v.strip_prefix(STARTED.as_bytes())?.strip_prefix(b"="))?;
+    let noted = Path::new(std::str::from_utf8(noted).ok()?);
+    let beside = noted.parent() == exe.parent() && noted != exe && noted.is_file();
+    noted.file_name().filter(|_| beside).map(Into::into)
 }
 
 /// The guest's TSC frequency in Hz, as every vCPU has it.
@@ -1914,6 +1947,18 @@ impl Saved {
     /// The QEMU to run.
     pub fn program(&self) -> PathBuf {
         self.record.program.clone()
+    }
+
+    /// The script to start it with, where one did and is there.
+    pub fn script(&self) -> Option<PathBuf> {
+        self.record.script.clone().filter(|s| s.is_file())
+    }
+
+    /// Whether process `pid` is [`Self::program`] with [`Self::args`]: a script can add arguments,
+    /// which are there already, or name a QEMU by a path that an update gave to another build.
+    pub fn runs(&self, pid: i32) -> bool {
+        running_command(pid)
+            .is_ok_and(|(exe, args)| exe == self.record.program && args == self.args())
     }
 
     /// Its arguments: the VM's as it ran, standing still until its state is loaded, on a CPU whose

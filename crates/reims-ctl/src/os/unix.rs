@@ -692,6 +692,7 @@ pub fn spawn_detached(mut cmd: Command, log: std::fs::File) -> io::Result<Detach
         });
     }
     let mut child = cmd.spawn()?;
+    let group = child.id() as i32;
     #[expect(clippy::disallowed_methods, reason = "it forks and ends")]
     let _ = child.wait();
     // Its pid is in the pipe once the first child has exited; with this end closed, a pipe it
@@ -699,7 +700,7 @@ pub fn spawn_detached(mut cmd: Command, log: std::fs::File) -> io::Result<Detach
     drop(tell);
     let mut b = [0; 4];
     let pid = pids.read_exact(&mut b).ok().map(|_| i32::from_ne_bytes(b));
-    Ok(Detached { pid })
+    Ok(Detached { pid, group })
 }
 
 /// The descriptors past the first three that whoever started this process gave it, by their numbers
@@ -726,9 +727,17 @@ pub fn note_given() {
 pub struct Detached {
     /// Its pid, where the first fork's child sent it.
     pid: Option<i32>,
+    /// Its process group, which the first fork's child began with its session.
+    group: i32,
 }
 
 impl Detached {
+    /// Kills it and what it started, but for what left its process group.
+    pub fn end_all(&self) {
+        // SAFETY: a plain signal, to a group no other process can begin while one is in it.
+        unsafe { libc::kill(-self.group, libc::SIGKILL) };
+    }
+
     /// Whether it has ended: no process has its pid, or, on Linux, the process is a zombie its
     /// new parent has not collected yet. Never where its pid did not come.
     ///

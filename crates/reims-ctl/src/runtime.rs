@@ -3491,7 +3491,8 @@ pub fn start_after(
         progress(&format!("the VM {note}"));
     }
     let inv = qemu::invocation(vm, &ctx)?;
-    let (pid, launch_note, notes) = run_qemu(vm, host, &ctx, &inv, left_copy, extras, progress)?;
+    let boot = Runs::Boot { left_copy };
+    let (pid, launch_note, notes) = run_qemu(vm, host, &ctx, &inv, boot, extras, progress)?;
     drop(held);
     let window = start_window(vm, &ctx, progress);
     // Powered off meanwhile, or stopped as its QEMU was coming up.
@@ -3545,12 +3546,13 @@ fn bring_back(
         ..context(vm, host, Purpose::WayBack, asked)?
     };
     let inv = Invocation {
-        program: saved.program(),
+        program: saved.script().unwrap_or_else(|| saved.program()),
         args: saved.args(),
         ..qemu::invocation(vm, &ctx)?
     };
     let loading = crate::suspend::LOADING.one();
-    let (pid, launch_note, mut notes) = run_qemu(vm, host, &ctx, &inv, false, extras, progress)
+    let back = Runs::Back(&saved);
+    let (pid, launch_note, mut notes) = run_qemu(vm, host, &ctx, &inv, back, extras, progress)
         .map_err(|e| match e.is::<CalledOff>() {
             true => e,
             false => anyhow!("{}", crate::suspend::kept(vm, &e)),
@@ -3583,12 +3585,31 @@ fn bring_back(
     })
 }
 
+/// What [`run_qemu`] runs a VM's QEMU for.
+#[derive(Clone, Copy)]
+enum Runs<'a> {
+    /// A boot, with [`Ready::left_copy`].
+    Boot { left_copy: bool },
+    /// The way back from a suspend.
+    Back(&'a crate::suspend::Saved),
+}
+
+/// Whether `came`, what came of a start of the suspended VM `saved` by its script, is not the QEMU
+/// the VM ran on, as it ran.
+fn script_failed(saved: &crate::suspend::Saved, came: &CameUp) -> bool {
+    match came {
+        CameUp::Running(p) => !saved.runs(*p),
+        CameUp::Exited | CameUp::NotStarted => true,
+        CameUp::Another(_) => false,
+    }
+}
+
 /// Runs `inv`, a QEMU command of `vm`'s, and waits until it answers QMP: its pid, and what the
 /// start says of how it was launched ([`launch_note`]), of the memory it leaves the host
 /// ([`short_host_note`]) and of sound nobody hears ([`qemu::unheard_note`]). A start Windows refused the VM's RAM runs once more after a wait
 /// ([`retry_after`]), and one that did not load every Vulkan driver, on which the library opened no
-/// GPU, once more with every driver ([`every_driver_after`]).
-/// `left_copy` is [`Ready::left_copy`]. Where another QEMU runs the VM first
+/// GPU, once more with every driver ([`every_driver_after`]). A VM brought back whose script did not
+/// run its QEMU as it ran ([`script_failed`]) is started once more by QEMU itself. Where another QEMU runs the VM first
 /// ([`CameUp::Another`]), as one a script of `reims-ctl command` runs, which holds the VM from no
 /// start ([`crate::hold`]), the start is refused and names it: the pid returned is one this start
 /// launched, which its caller may end. Of `extras` it takes only whether the start was called off,
@@ -3598,7 +3619,7 @@ fn run_qemu(
     host: Host,
     ctx: &Ctx,
     inv: &Invocation,
-    left_copy: bool,
+    runs: Runs<'_>,
     extras: &StartExtras,
     progress: &mut dyn FnMut(&str),
 ) -> Result<(i32, Option<String>, Vec<String>)> {
@@ -3633,6 +3654,10 @@ fn run_qemu(
 
     let mut inv = inv.clone();
     let mut tries = 0;
+    let (left_copy, mut by_script) = match runs {
+        Runs::Boot { left_copy } => (left_copy, None),
+        Runs::Back(saved) => (false, saved.script().map(|_| saved)),
+    };
     'start: loop {
         extras.go()?;
         let mut log = std::fs::OpenOptions::new()
@@ -3666,11 +3691,29 @@ fn run_qemu(
         let run = launched(inv.clone(), vm.name(), &launch, manager.systemd_run);
         let mut cmd = run.command();
         cmd.current_dir(&vm.dir);
+        crate::suspend::note_program(&mut cmd, &inv.program);
         let detached = crate::os::spawn_detached(cmd, log)
             .with_context(|| format!("run {}", run.program.display()))?;
 
         let answers = || qmp::Qmp::connect(&sock, Duration::from_secs(2)).is_ok();
-        match came_up(&|| pid(vm), &answers, &detached, PID_FILE_WAIT) {
+        let came = came_up(&|| pid(vm), &answers, &detached, PID_FILE_WAIT);
+        if let Some(saved) = by_script.take_if(|saved| script_failed(saved, &came)) {
+            if let CameUp::Running(p) = came {
+                power_off(vm, p, &mut |_: &str| {})?;
+            }
+            detached.end_all();
+            let line = format!(
+                "{} did not run {}'s QEMU as it ran before the suspend: {AGAIN} without it",
+                crate::paths::tilde(&inv.program),
+                vm.name()
+            );
+            progress(&line);
+            log_again(vm, &line);
+            inv.program = saved.program();
+            last_ended()?;
+            continue 'start;
+        }
+        match came {
             CameUp::Another(p) => bail!("{} already runs (pid {p})", vm.name()),
             CameUp::Running(p) => {
                 if let Err(e) = extras.go() {
@@ -5250,7 +5293,10 @@ pub(crate) fn test_qemu(pidfile: &Path) -> std::process::Child {
 /// returns it once the file names it. It has no limit of its own: a program loads as slowly as the
 /// disk is busy, and nextest ends a test that is stuck.
 #[cfg(test)]
-fn writes_its_pid(command: &mut std::process::Command, pidfile: &Path) -> std::process::Child {
+pub(crate) fn writes_its_pid(
+    command: &mut std::process::Command,
+    pidfile: &Path,
+) -> std::process::Child {
     let mut child = (command.stdin(std::process::Stdio::piped()).spawn()).unwrap();
     keeps_its_input_open(&mut child);
     let id = child.id();
@@ -7590,11 +7636,82 @@ mod tests {
             })
         });
         let ctx = crate::qemu::tests::ctx(host);
-        let e = run_qemu(&vm, host, &ctx, &inv, false, &extras, &mut |_| {}).unwrap_err();
+        let boot = Runs::Boot { left_copy: false };
+        let e = run_qemu(&vm, host, &ctx, &inv, boot, &extras, &mut |_| {}).unwrap_err();
         let asked = stops.join().unwrap();
         assert!(e.is::<CalledOff>(), "{e:#}");
         assert_eq!(pid(&vm), None);
         assert!(asked.lock().unwrap().contains(&"quit".to_string()));
+    }
+
+    /// A VM suspended on a QEMU that a script started comes back by the script, or, where that ends
+    /// without a QEMU, adds an argument the QEMU has already or runs another QEMU, by the QEMU itself,
+    /// which notes no script: a line says so, what the script started has ended, and the state is
+    /// still there to load
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_way_back_runs_qemu_itself_where_its_script_does_not() {
+        let env = crate::testenv::Env::new("back-by-script");
+        let started = env.root.join("started");
+        let beside = format!("sleep 1000 & echo $! > '{}'\n", started.display());
+        let exec = "exec \"${0%/*}/qemu\" \"$@\"";
+        let other = crate::suspend::tests::sh_as_qemu(&env.root);
+        for (at, (script, by_script)) in [
+            (exec.to_owned(), true),
+            (format!("{beside}exit 1"), false),
+            (format!("{beside}{exec} -added"), false),
+            (format!("exec '{}' \"$@\"", other.display()), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut vm = two_on_one_disk(&env).remove(0);
+            vm.config.name = format!("by-script-{at}-{}", std::process::id());
+            let ran = ["-c", RUNS_WITH_ITS_PID_FILE, vm.pidfile().to_str().unwrap()];
+            crate::suspend::tests::leave_started_by(&vm, &script, &ran.map(String::from));
+            let saved = crate::suspend::open(&vm).unwrap();
+            let host = Host::current();
+            let inv = Invocation {
+                program: saved.script().unwrap(),
+                args: saved.args(),
+                env: vec![],
+                unset: vec![],
+                dirs: vec![],
+            };
+            let of = vm.clone();
+            let answers = std::thread::spawn(move || {
+                assert!(until(Duration::from_secs(20), || pid(&of).is_some()));
+                let sock = of.qmp_socket();
+                crate::testenv::fake_qmp(&sock, move |asked| {
+                    if asked["execute"] == "quit" {
+                        // SAFETY: the process this test started.
+                        unsafe { libc::kill(pid(&of).unwrap(), libc::SIGKILL) };
+                    }
+                    json!({ "return": {} })
+                })
+            });
+            let ctx = crate::qemu::tests::ctx(host);
+            let (mut said, none) = (Vec::new(), StartExtras::default());
+            let mut tell = |line: &str| said.push(line.to_owned());
+            let back = Runs::Back(&saved);
+            let ran = run_qemu(&vm, host, &ctx, &inv, back, &none, &mut tell);
+            answers.join().unwrap();
+            let (p, ..) = ran.unwrap();
+            let (as_saved, noted) = (saved.runs(p), crate::suspend::tests::noted_script(p));
+            std::fs::remove_file(vm.pidfile()).unwrap();
+            assert!(as_saved, "{script}");
+            assert_eq!(noted.as_deref(), by_script.then_some("start"), "{script}");
+            let fell_back = said.iter().any(|l| l.ends_with("once more without it"));
+            assert_eq!(fell_back, !by_script, "{said:?}");
+            assert!(crate::suspend::saved(&vm));
+            if let Ok(left) = std::fs::read_to_string(&started) {
+                let left: i32 = left.trim().parse().unwrap();
+                assert!(until(Duration::from_secs(20), || !alive(left)), "{script}");
+                std::fs::remove_file(&started).unwrap();
+            }
+            assert!(script_failed(&saved, &CameUp::NotStarted));
+            std::fs::remove_dir_all(&vm.dir).unwrap();
+        }
     }
 
     /// VMs a and b in the list of VMs, both on one disk and one OpenCore image, each used in

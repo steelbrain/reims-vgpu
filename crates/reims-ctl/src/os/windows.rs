@@ -580,6 +580,10 @@ pub fn spawn_detached(cmd: Command, log: std::fs::File) -> io::Result<Detached> 
 pub struct Detached(Process);
 
 impl Detached {
+    /// Nothing: elsewhere this ends a script that ran no QEMU for a VM brought back from a suspend,
+    /// and none is suspended here.
+    pub fn end_all(&self) {}
+
     /// Whether it has ended.
     pub fn ended(&self) -> bool {
         self.0.ended()

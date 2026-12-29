@@ -63,6 +63,42 @@ pub(crate) fn leave_with(vm: &Vm, memory: &str) {
     write_record(&dir.join(RECORD), &record).unwrap();
 }
 
+/// [`leave_with`], on a QEMU, a copy of `sh`, that ran with `args`, which a script beside it, holding
+/// `script`, started.
+#[cfg(target_os = "linux")]
+pub(crate) fn leave_started_by(vm: &Vm, script: &str, args: &[String]) {
+    leave_with(vm, "open");
+    let bin = vm.dir.join(QEMU).join("build/bin");
+    let mut r = read(vm).unwrap();
+    r.program = sh_as_qemu(&bin);
+    let script = format!("#!/bin/sh\n{script}\n");
+    r.script = Some(crate::testenv::program(&bin.join("start"), &script));
+    r.args = args.to_vec();
+    write_record(&vm.dir.join(DIR).join(RECORD), &r).unwrap();
+}
+
+/// A copy of `sh` as `bin`'s QEMU, by its real path. A child makes it ([`crate::testenv::program`]).
+#[cfg(target_os = "linux")]
+pub(crate) fn sh_as_qemu(bin: &Path) -> PathBuf {
+    let qemu = std::fs::canonicalize(bin).unwrap().join("qemu");
+    let mut cp = std::process::Command::new("cp");
+    assert!(
+        cp.args(["-L", "/bin/sh"])
+            .arg(&qemu)
+            .status()
+            .unwrap()
+            .success()
+    );
+    qemu
+}
+
+/// The script that process `pid` notes started it.
+#[cfg(target_os = "linux")]
+pub(crate) fn noted_script(pid: i32) -> Option<String> {
+    let (exe, _) = running_command(pid).unwrap();
+    script_of(pid, &exe).map(|s| s.into_string().unwrap())
+}
+
 /// What the state of the suspended `vm` holds, whole as its start finds it, which uses it up.
 pub(crate) fn use_up(vm: &Vm) -> Result<String> {
     let saved = open(vm)?;
@@ -92,6 +128,7 @@ fn record(vm: &Vm) -> Record {
         version: RECORD_VERSION,
         suspended: "2026-12-22 03:00:00".into(),
         program: vm.dir.join("disk.img"),
+        script: None,
         args: ["-cpu", "Skylake,+invtsc", "-nographic"]
             .map(String::from)
             .to_vec(),
@@ -1735,6 +1772,74 @@ fn a_vm_is_suspended_and_brought_back_again_and_again() {
         assert!(!saved(&vm));
         let_go_of_kept(&vm, false);
         assert!(!dir.join(QEMU).exists());
+    }
+}
+
+/// A QEMU that a script beside it ran by `exec` is suspended with the script's name, however often:
+/// the way back runs the kept script, which runs the kept QEMU as it ran, once an update has taken
+/// both away. One started with no note, as by an older reims-ctl, or by a program elsewhere, has none
+#[test]
+#[cfg(target_os = "linux")]
+fn a_vm_a_script_started_comes_back_by_the_script() {
+    let env = Env::new("suspend-script");
+    let vm = vm(&env);
+    let kept = std::fs::canonicalize(&vm.dir).unwrap().join(QEMU);
+    let bin = std::fs::canonicalize(&env.root).unwrap().join("1/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink("1", env.root.join("current")).unwrap();
+    let mut exe = sh_as_qemu(&bin);
+    let script = "#!/bin/sh\nexec \"${0%/*}/qemu\" \"$@\"\n";
+    crate::testenv::program(&bin.join("start"), script);
+    let mut program = env.root.join("current/bin/start");
+    let elsewhere = env.root.join("start");
+    std::fs::write(&elsewhere, script).unwrap();
+    let pidfile = vm.pidfile().to_str().unwrap().to_owned();
+    let runs = "echo $$ > \"$0\"; while [ -e \"$0\" ]; do sleep 0.1; done";
+    let mut args = vec!["-c".to_owned(), runs.to_owned(), pidfile];
+    let ran = |program: &Path, args: &[String], noted: Option<&Path>| {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args).env_remove(STARTED);
+        if let Some(noted) = noted {
+            note_program(&mut cmd, noted);
+        }
+        runtime::writes_its_pid(&mut cmd, &vm.pidfile())
+    };
+    let end = |mut qemu: std::process::Child| {
+        std::fs::remove_file(vm.pidfile()).unwrap();
+        qemu.wait().unwrap();
+    };
+    for noted in [
+        None,
+        Some(&*elsewhere),
+        Some(&*exe),
+        Some(Path::new("qemu")),
+    ] {
+        let qemu = ran(&program, &args, noted);
+        assert_eq!(noted_script(qemu.id() as i32), None, "{noted:?}");
+        end(qemu);
+    }
+    for round in 0..3 {
+        let qemu = ran(&program, &args, Some(&program));
+        let pid = qemu.id() as i32;
+        let (now, with) = running_command(pid).unwrap();
+        assert_eq!(now, exe, "round {round}");
+        let script = script_of(pid, &now);
+        let (qemu_kept, with) = keep_qemu(&vm.dir, &now, with).unwrap();
+        let record = Record {
+            script: script.map(|s| qemu_kept.with_file_name(s)),
+            program: qemu_kept,
+            args: with,
+            ..record(&vm)
+        };
+        end(qemu);
+        let _ = std::fs::remove_dir_all(env.root.join("1"));
+        let dir = vm.dir.join(DIR);
+        let saved = Saved { record, dir };
+        assert_eq!(saved.script(), Some(kept.join("build/bin/start")));
+        (program, exe, args) = (saved.script().unwrap(), saved.program(), saved.args());
+        let back = ran(&program, &args, Some(&program));
+        assert!(saved.runs(back.id() as i32));
+        end(back);
     }
 }
 
