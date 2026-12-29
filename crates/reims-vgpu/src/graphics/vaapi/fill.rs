@@ -9,7 +9,7 @@
 //!   memory exported once and imported on the encoder's display as a surface of the encoder's
 //!   input shape, its format and coded size (`VideoEncoder::import_input`), laid out as the
 //!   encoder says (`VideoEncoder::input_layout`, asked once a shape): as the driver lays out its
-//!   own inputs where it lays them out in Intel's Y tiles, as iHD does, since iHD codes a linear
+//!   own inputs where it lays them out in Intel's Y tiles or Tile4, as iHD does, since iHD codes a linear
 //!   input's frames otherwise than it codes their upload (the VA crate's encoder docs, "Imported
 //!   inputs"); linear otherwise, the luma plane's coded rows from its first byte, then the chroma
 //!   plane's, half as many, at one pitch, the coded row's bytes rounded up to 256, as the arm's
@@ -114,8 +114,8 @@ const BINDING_ALIGNMENT: u64 = 256;
 /// lies in its source buffer as bound, its rows and the bytes its margin repeats, or 0 for rows
 /// with no margin, whose last word keeps the input's bytes past each row (a decode's copy into its
 /// output's planes, `gpu_copy`), the input's words a row, its rows and its words from one row to
-/// the next, how the input lays its words out ([`TILING_LINEAR`] or [`TILING_INTEL_Y`]), and the
-/// bytes of a sample. `videoEncodeFillTexture` takes the same of a plane read from its image,
+/// the next, how the input lays its words out ([`TILING_LINEAR`], [`TILING_INTEL_Y`] or
+/// [`TILING_INTEL_TILE4`]), and the bytes of a sample. `videoEncodeFillTexture` takes the same of a plane read from its image,
 /// whose texels are of `unit` bytes, and reads neither place in a buffer; `videoEncodeFill` does
 /// not read `sample`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, IntoBytes, Immutable)]
@@ -159,6 +159,11 @@ pub(super) fn fill_stand_in(d: &reims_vgpu_vulkan::core::testkit::Dispatch) {
             return y.wrapping_mul(pitch_words).wrapping_add(x);
         }
         let tile = (y >> 5).wrapping_mul(pitch_words >> 5).wrapping_add(x >> 5);
+        if tiling == TILING_INTEL_TILE4 {
+            let block = ((y & 31) >> 3) * 2 + ((x & 31) >> 4);
+            let piece = ((y & 7) >> 2) * 4 + ((x & 15) >> 2);
+            return tile.wrapping_mul(1024) + block * 128 + piece * 16 + (y & 3) * 4 + (x & 3);
+        }
         tile.wrapping_mul(1024) + ((x & 31) >> 2) * 128 + (y & 31) * 4 + (x & 3)
     };
     let [threads_x, threads_y, _] = d.threads();
@@ -206,6 +211,8 @@ pub(crate) fn stand_in_fills(world: &reims_vgpu_vulkan::core::testkit::World) {
 pub(super) const TILING_LINEAR: u32 = 0;
 /// `VideoFillPlane`'s `tiling` of an input in Intel's Y tiles.
 const TILING_INTEL_Y: u32 = 1;
+/// `VideoFillPlane`'s `tiling` of an input in Intel's Tile4.
+const TILING_INTEL_TILE4: u32 = 2;
 
 impl FillPlane {
     /// The threadgroups of its dispatch: a thread a word of the input.
@@ -301,10 +308,22 @@ pub(super) struct PlaneFill {
     pub(super) plane: FillPlane,
 }
 
-/// The rows of a Y tile: an input plane's rows in Intel's Y tiles take whole rows of tiles.
+/// The rows of a Y tile, and of one in Tile4: an input plane's rows in Intel's tiles take whole
+/// rows of tiles.
 const Y_TILE_ROWS: u64 = 32;
-/// The bytes of a Y tile's row: an input's pitch in Intel's Y tiles is a whole number of tiles.
+/// The bytes of a Y tile's row, and of one's in Tile4: an input's pitch in Intel's tiles is a whole
+/// number of tiles.
 const Y_TILE_WIDTH: u64 = 128;
+
+/// The kernels' word for `tiling`, the rows a plane's rows in it are rounded up to and what its
+/// pitch is a multiple of.
+fn kernel_tiling(tiling: TargetTiling) -> (u32, u64, u64) {
+    match tiling {
+        TargetTiling::Linear => (TILING_LINEAR, 1, 4),
+        TargetTiling::IntelY => (TILING_INTEL_Y, Y_TILE_ROWS, Y_TILE_WIDTH),
+        TargetTiling::IntelTile4 => (TILING_INTEL_TILE4, Y_TILE_ROWS, Y_TILE_WIDTH),
+    }
+}
 
 /// The dispatches that write a frame of `size` (luma samples) from `sources`, its luma and chroma
 /// planes, into an input of `shape` laid out as `layout` (module doc): `Err` says why none can.
@@ -336,12 +355,7 @@ fn plane_fills(
             "coded rows of {coded_bytes} bytes, not whole words"
         ));
     }
-    // The kernel's word for the tiling, the rows a plane's rows are rounded up to and what its
-    // pitch is a multiple of.
-    let (tiling, rows_of, pitch_of) = match tiling {
-        TargetTiling::Linear => (TILING_LINEAR, 1, 4),
-        TargetTiling::IntelY => (TILING_INTEL_Y, Y_TILE_ROWS, Y_TILE_WIDTH),
-    };
+    let (tiling, rows_of, pitch_of) = kernel_tiling(tiling);
     if pitch < coded_bytes
         || !pitch.is_multiple_of(pitch_of)
         || !chroma_at.is_multiple_of(BINDING_ALIGNMENT)
@@ -429,7 +443,8 @@ fn plane_fills(
 /// byte of the frame's luma plane in its source as bound, and the bytes from one of its rows to
 /// the next; the same of its chroma plane, as many rows; the frame's pixels a row (even) and its
 /// rows; the input's pixels a row, a word each, and its rows; its words from one row to the next,
-/// and how it lays its words out ([`TILING_LINEAR`] or [`TILING_INTEL_Y`]).
+/// and how it lays its words out ([`TILING_LINEAR`], [`TILING_INTEL_Y`] or
+/// [`TILING_INTEL_TILE4`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, IntoBytes, Immutable)]
 #[repr(C)]
 pub(super) struct RepackY210 {
@@ -485,10 +500,7 @@ fn repack_fill(
         ));
     }
     let coded_bytes = u64::from(coded_width) * shape.format.bytes_per_pixel();
-    let (tiling, rows_of, pitch_of) = match layout.tiling {
-        TargetTiling::Linear => (TILING_LINEAR, 1, 4),
-        TargetTiling::IntelY => (TILING_INTEL_Y, Y_TILE_ROWS, Y_TILE_WIDTH),
-    };
+    let (tiling, rows_of, pitch_of) = kernel_tiling(layout.tiling);
     let pitch = layout.pitch;
     let span = pitch * u64::from(coded_height).next_multiple_of(rows_of);
     if pitch < coded_bytes || !pitch.is_multiple_of(pitch_of) || span > layout.length {

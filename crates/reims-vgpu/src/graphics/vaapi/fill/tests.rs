@@ -27,6 +27,15 @@ fn y_tiled(shape: TargetShape) -> InputLayout {
     }
 }
 
+/// `layout`, in Intel's Y tiles, in Tile4 instead, as the driver lays out its own there: the tiles
+/// are as large.
+fn tile4(layout: InputLayout) -> InputLayout {
+    InputLayout {
+        tiling: TargetTiling::IntelTile4,
+        ..layout
+    }
+}
+
 /// A plane of `height` rows of `row_bytes`, `bytes_per_row` apart from `offset`, in a buffer of
 /// `length` bytes.
 fn source(length: u64, offset: u64, bytes_per_row: u64, row_bytes: u64, height: u64) -> Source {
@@ -63,7 +72,7 @@ fn uploaded(bytes: &[u8], fill: &PlaneFill, coded_bytes: usize) -> Vec<u8> {
 /// A 330x202 frame into an input coded 336x208: each plane bound from its first byte rounded
 /// down to 256, the rows and units the upload reads, the coded rows' words, and the chroma
 /// plane's at the layout's chroma byte, linear at rows of 512 right after the luma plane's coded
-/// rows, or in iHD's Y tiles at rows of 384, 224 rows on.
+/// rows, or in iHD's Y tiles or Tile4 at rows of 384, 224 rows on.
 #[test]
 fn a_frames_planes_fill_the_input_as_the_upload_does() {
     let luma_at = 800;
@@ -98,14 +107,19 @@ fn a_frames_planes_fill_the_input_as_the_upload_does() {
             expected(chroma_at - 32, 32, 101, 2, 104, 512 * 208, linear),
         ])
     );
-    let tiled = (96, TILING_INTEL_Y);
-    assert_eq!(
-        plane_fills(sources, (330, 202), nv12, y_tiled(nv12)),
-        Ok([
-            expected(768, 32, 202, 1, 208, 0, tiled),
-            expected(chroma_at - 32, 32, 101, 2, 104, 384 * 224, tiled),
-        ])
-    );
+    for (layout, tiling) in [
+        (y_tiled(nv12), TILING_INTEL_Y),
+        (tile4(y_tiled(nv12)), TILING_INTEL_TILE4),
+    ] {
+        let tiled = (96, tiling);
+        assert_eq!(
+            plane_fills(sources, (330, 202), nv12, layout),
+            Ok([
+                expected(768, 32, 202, 1, 208, 0, tiled),
+                expected(chroma_at - 32, 32, 101, 2, 104, 384 * 224, tiled),
+            ])
+        );
+    }
     // P010's samples are two bytes: rows of 660 of 672 coded, 768 apart in the input.
     let sources = [
         source(1 << 20, 0, 1024, 660, 202),
@@ -355,7 +369,8 @@ fn pattern(length: usize) -> Vec<u8> {
 /// upload writes it, byte for byte, each byte where the input's layout puts it: every coded row's
 /// bytes, the frame's rows and the margin past them, and nothing else of the input. NV12 and P010,
 /// frames with a margin of columns and rows and with none, from planes at offsets and pitches on
-/// 256 bytes and off them, odd among them, into linear inputs and inputs in iHD's Y tiles.
+/// 256 bytes and off them, odd among them, into linear inputs and inputs in iHD's Y tiles and
+/// Tile4.
 #[test]
 fn on_rt_the_kernel_writes_a_frame_as_the_upload_writes_it() {
     use reims_vgpu_vulkan::RtPlatform;
@@ -379,7 +394,10 @@ fn on_rt_the_kernel_writes_a_frame_as_the_upload_writes_it() {
             (TargetFormat::Nv12, (640, 360), (640, 360), 0, 640),
             (TargetFormat::Nv12, (1280, 720), (1280, 720), 0, 1280),
         ];
-        let laid_out = |shape| [InputLayout::linear(shape), y_tiled(shape)];
+        let laid_out = |shape| {
+            let tiled = y_tiled(shape);
+            [InputLayout::linear(shape), tiled, tile4(tiled)]
+        };
         let cases = cases.into_iter().flat_map(|case| {
             let (format, _, coded, _, _) = case;
             laid_out(shape(format, coded)).map(|layout| (case, layout))
@@ -620,6 +638,7 @@ fn a_422_frames_repack_reads_both_planes_into_the_y210_input() {
         // The linear input's rows on the target's 256-byte alignment: 1344 bytes to 1536.
         (InputLayout::linear(y210), TILING_LINEAR, 1536 / 4),
         (y210_tiled((336, 208)), TILING_INTEL_Y, 1408 / 4),
+        (tile4(y210_tiled((336, 208))), TILING_INTEL_TILE4, 1408 / 4),
     ] {
         let repack = repack_fill(sources, (330, 202), y210, layout).expect("the repack");
         assert_eq!(
@@ -715,7 +734,7 @@ fn a_422_frame_the_repack_cannot_take_is_declined() {
 /// input's layout puts it: each pixel's luma sample and then its pair's Cb or Cr, the margin past
 /// the frame's pixels its last pixel's luma and its last pair, each pixel its own Cb or Cr, and
 /// past its rows the last row; and nothing else of the input. Frames with a margin and with none,
-/// from planes on 256 bytes and off them, into linear inputs and inputs in iHD's Y tiles.
+/// from planes on 256 bytes and off them, into linear inputs and inputs in iHD's Y tiles and Tile4.
 #[test]
 fn on_rt_the_repack_writes_a_422_frame_into_a_y210_input() {
     use reims_vgpu_vulkan::RtPlatform;
@@ -741,6 +760,7 @@ fn on_rt_the_repack_writes_a_422_frame_into_a_y210_input() {
             [
                 InputLayout::linear(shape(TargetFormat::Y210, coded)),
                 y210_tiled(coded),
+                tile4(y210_tiled(coded)),
             ]
         };
         let cases = cases
@@ -980,10 +1000,11 @@ fn on_rt_the_texture_kernels_write_a_frame_as_the_buffer_kernels_write_it() {
         ];
         let laid_out = |format, coded| {
             let laid = InputLayout::linear(shape(format, coded));
-            match format {
-                TargetFormat::Y210 => [laid, y210_tiled(coded)],
-                _ => [laid, y_tiled(shape(format, coded))],
-            }
+            let tiled = match format {
+                TargetFormat::Y210 => y210_tiled(coded),
+                _ => y_tiled(shape(format, coded)),
+            };
+            [laid, tiled, tile4(tiled)]
         };
         let cases = (cases.into_iter())
             .flat_map(|case| laid_out(case.0, case.3).map(|layout| (case, layout)));

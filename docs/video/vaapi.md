@@ -1742,10 +1742,12 @@ picture: the first sample carries the record it belongs with, and
   planes; the SPS says `chroma_format_idc` 2, and the conformance window
   crops rows one by one.
   The input is laid out as `input_layout` says: as the driver lays out its
-  own inputs where it lays them out in Intel's Y tiles, and linear
+  own inputs where it lays them out in Intel's Y tiles or Tile4, and linear
   otherwise, at rows of the coded row's bytes rounded up to 256, the
   chroma plane right after the coded rows. iHD's own inputs are in Y
-  tiles, and it codes a linear import's frames otherwise than their
+  tiles, or by its sources in Tile4 on Meteor Lake and later and on the
+  Arc cards, where no input of ours has run ([bugs.md](bugs.md), U32), and
+  it codes a linear import's frames otherwise than their
   upload: on an Iris Xe (iHD 26.3.5), H.264's P pictures at 640x360 and
   smaller and every HEVC Main 10 picture differed, while a Y-tiled
   import laid out as iHD's own coded as the upload did, byte for byte, in
@@ -1779,7 +1781,7 @@ let rest: Vec<Coded<Error>> = encoder.flush();             // more frames may fo
 encoder.configuration();                                   // avcC or hvcC in use
 encoder.set_rate_control(..)?; encoder.set_frame_rate(..)?; encoder.set_key_frame_interval(..);
 encoder_support(&display);                                 // the profiles the driver encodes
-let layout = encoder.input_layout();                     // Unix: Y tiles on iHD, else linear
+let layout = encoder.input_layout();                     // Unix: Y tiles or Tile4 on iHD, else linear
 let input = encoder.import_input(fd, size, planes, layout.tiling, keep)?; // a dma-buf of input_shape()
 encoder.encode_target(&input, &frame)?;                    // the frame another device wrote there
 ```

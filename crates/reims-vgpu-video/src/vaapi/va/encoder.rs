@@ -22,7 +22,7 @@
 //!
 //! An input imported for another device to write frames into
 //! (`VideoEncoder::import_input`) is laid out as the driver lays out its
-//! own input surfaces where those are in Intel's Y tiles, and linear
+//! own input surfaces where those are in Intel's Y tiles or Tile4, and linear
 //! otherwise (`VideoEncoder::input_layout`). iHD codes a frame from a linear
 //! import differently from the same frame uploaded into a surface of its
 //! own, and as the upload does from a Y-tiled import laid out as its own.
@@ -47,9 +47,16 @@
 //! from its first byte, and linear otherwise; no frame of it is uploaded
 //! (`surfaces`). radeonsi's own inputs are in AMD's 64 KiB swizzle, which no
 //! import here declares; a linear import at rows 256 bytes apart codes as
-//! its upload does there (a Radeon 780M, Mesa 26.2.6). Intel's Tile4, which
-//! later Intel GPUs' drivers may give their own, is not measured, and an
-//! input there is linear.
+//! its upload does there (a Radeon 780M, Mesa 26.2.6).
+//!
+//! Later Intel GPUs have Tile4 (`I915_FORMAT_MOD_4_TILED`) in the Y tiles'
+//! place. By iHD 26.3.5's and gmmlib's sources it lays out its own NV12, P010
+//! and Y210 surfaces in it on Meteor, Arrow, Lunar and Panther Lake and on
+//! the Arc A and B cards, exports them under that modifier, takes an import
+//! under it, and hands a linear import to the encoder as it is. An input
+//! there is laid out in Tile4 as its own; no such GPU has run it. Where its
+//! own are compressed, which it does only when told to, they have another
+//! modifier, and the input is linear.
 
 mod accelerator;
 mod caps;
@@ -441,7 +448,7 @@ impl VideoEncoder {
 
     /// How an input imported for the encoder ([`Self::import_input`]) lays out its planes (module
     /// docs, "Imported inputs"): as the driver lays out its own input surfaces, where it lays them
-    /// out in Intel's Y tiles; linear otherwise, at a pitch of the coded row's bytes rounded up to
+    /// out in Intel's Y tiles or Tile4; linear otherwise, at a pitch of the coded row's bytes rounded up to
     /// [`TARGET_ALIGNMENT`], the chroma plane right after the luma plane's coded rows. The driver's
     /// is read from a surface made as the encoder's are, exported and let go.
     #[cfg(unix)]
@@ -544,36 +551,46 @@ impl InputLayout {
 }
 
 /// The layout the driver gives an input surface of `format` and `shape`'s coded size, made as
-/// the encoder's pool makes its own and exported, where it lays it out in Intel's Y tiles as an
-/// import in them is laid out (`Target::import_as`): both planes in one dma-buf at one pitch, the
-/// luma plane from its first byte, the chroma plane a whole number of rows of tiles after it, at
-/// least the coded height, and the dma-buf's bytes, taken as the layout's length, holding the
-/// chroma plane's rows of tiles. An input of one plane (Y210) is laid out so where its one plane
-/// is in Y tiles from its dma-buf's first byte, the dma-buf holding its coded rows of tiles.
-/// `None` otherwise, and where the driver makes or exports none.
+/// the encoder's pool makes its own and exported, where an import can be laid out as it
+/// ([`import_layout`]). `None` otherwise, and where the driver makes or exports none.
 #[cfg(unix)]
 fn driver_layout(
     display: &Display,
     format: InputFormat,
     shape: TargetShape,
 ) -> Option<InputLayout> {
-    use super::target::{Y_TILE_ROWS, Y_TILE_WIDTH};
     let (width, height) = shape.coded;
     let pool = surfaces::Pool::new(display, format, width, height, 1).ok()?;
     let id = *pool.ids().first()?;
-    let planes = shape.format.planes();
-    let [luma, chroma] = super::dma_buf::exported_planes(display, id, planes).ok()?;
-    drop(pool);
+    let planes = super::dma_buf::exported_planes(display, id, shape.format.planes()).ok()?;
+    import_layout(shape, planes)
+}
+
+/// The layout of an import of `shape` laid out as a surface of the driver's own whose planes it
+/// exported as `luma` and `chroma`, where that surface is in Intel's Y tiles or Tile4, by its
+/// modifier, as an import in them is laid out (`Target::import_as`): both planes in one dma-buf at one pitch, the
+/// luma plane from its first byte, the chroma plane a whole number of rows of tiles after it, at
+/// least the coded height, and the dma-buf's bytes, taken as the layout's length, holding the
+/// chroma plane's rows of tiles. An input of one plane (Y210) is laid out so where its one plane
+/// is in tiles from its dma-buf's first byte, the dma-buf holding its coded rows of tiles. `None`
+/// for any other surface.
+#[cfg(unix)]
+fn import_layout(
+    shape: TargetShape,
+    [luma, chroma]: [super::dma_buf::ExportedPlane; 2],
+) -> Option<InputLayout> {
+    use super::target::{Y_TILE_ROWS, Y_TILE_WIDTH};
+    let tiling = TargetTiling::of_modifier(luma.modifier).filter(|t| *t != TargetTiling::Linear)?;
+    let (width, height) = shape.coded;
     let pitch = luma.pitch;
-    if planes == 1 {
+    if shape.format.planes() == 1 {
         let end = pitch * u64::from(height).next_multiple_of(Y_TILE_ROWS);
-        let tiled = TargetTiling::of_modifier(luma.modifier) == Some(TargetTiling::IntelY)
-            && luma.offset == 0
+        let tiled = luma.offset == 0
             && pitch.is_multiple_of(Y_TILE_WIDTH)
             && pitch >= u64::from(width) * shape.format.bytes_per_pixel()
             && luma.object_size >= end;
         return tiled.then_some(InputLayout {
-            tiling: TargetTiling::IntelY,
+            tiling,
             pitch,
             chroma_at: end,
             length: luma.object_size,
@@ -581,8 +598,7 @@ fn driver_layout(
     }
     let rows = chroma.offset.checked_div(pitch)?;
     let chroma_end = chroma.offset + pitch * (rows / 2).next_multiple_of(Y_TILE_ROWS);
-    let tiled = TargetTiling::of_modifier(luma.modifier) == Some(TargetTiling::IntelY)
-        && chroma.modifier == luma.modifier
+    let tiled = chroma.modifier == luma.modifier
         && chroma.object == luma.object
         && luma.offset == 0
         && chroma.pitch == pitch
@@ -592,7 +608,7 @@ fn driver_layout(
         && rows >= u64::from(height)
         && luma.object_size >= chroma_end;
     tiled.then_some(InputLayout {
-        tiling: TargetTiling::IntelY,
+        tiling,
         pitch,
         chroma_at: chroma.offset,
         length: luma.object_size,
@@ -1325,6 +1341,53 @@ mod tests {
             eprintln!("frame {id}: luma {luma_db:.1} dB");
             assert!(luma_db > 40.0, "frame {id}: {luma_db}");
         }
+    }
+
+    /// A surface of the driver's own in Intel's Y tiles or Tile4 is what an import is laid out as,
+    /// by its modifier: iHD's NV12 of 336x208 and Y210 of 1920x1080. One in another layout is
+    /// not: linear, in AMD's swizzle, in Tile4 compressed (Meteor Lake's), or its planes in two.
+    #[test]
+    fn an_import_is_laid_out_as_the_drivers_own_surface_in_intels_tiles() {
+        use crate::vaapi::va::dma_buf::ExportedPlane;
+        const Y: u64 = 0x0100_0000_0000_0002;
+        const TILE4: u64 = 0x0100_0000_0000_0009;
+        let plane = |modifier, object_size, offset, pitch| ExportedPlane {
+            object: 0,
+            object_size,
+            modifier,
+            offset,
+            pitch,
+        };
+        let nv12 = TargetShape {
+            format: TargetFormat::Nv12,
+            coded: (336, 208),
+        };
+        let y210 = TargetShape {
+            format: TargetFormat::Y210,
+            coded: (1920, 1080),
+        };
+        let two = |m| [plane(m, 135_168, 0, 384), plane(m, 135_168, 86_016, 384)];
+        for (modifier, tiling) in [(Y, TargetTiling::IntelY), (TILE4, TargetTiling::IntelTile4)] {
+            let laid = InputLayout {
+                tiling,
+                pitch: 384,
+                chroma_at: 86_016,
+                length: 135_168,
+            };
+            assert_eq!(import_layout(nv12, two(modifier)), Some(laid));
+            let one = plane(modifier, 8_355_840, 0, 7680);
+            let laid = InputLayout {
+                tiling,
+                pitch: 7680,
+                chroma_at: 8_355_840,
+                length: 8_355_840,
+            };
+            assert_eq!(import_layout(y210, [one; 2]), Some(laid));
+        }
+        for other in [0, 0x0200_0000_1040_1b04, 0x0100_0000_0000_000e] {
+            assert_eq!(import_layout(nv12, two(other)), None, "{other:#x}");
+        }
+        assert_eq!(import_layout(nv12, [two(Y)[0], two(TILE4)[1]]), None);
     }
 
     #[test]

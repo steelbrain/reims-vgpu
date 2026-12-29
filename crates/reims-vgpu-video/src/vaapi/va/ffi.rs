@@ -143,6 +143,8 @@ pub(crate) const VA_EXPORT_SURFACE_SEPARATE_LAYERS: u32 = 0x0004;
 pub(crate) const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 /// `I915_FORMAT_MOD_Y_TILED` (drm_fourcc.h): `fourcc_mod_code(INTEL, 2)`.
 pub(crate) const I915_FORMAT_MOD_Y_TILED: u64 = (0x01 << 56) | 2;
+/// `I915_FORMAT_MOD_4_TILED` (drm_fourcc.h): `fourcc_mod_code(INTEL, 9)`.
+pub(crate) const I915_FORMAT_MOD_4_TILED: u64 = (0x01 << 56) | 9;
 /// `DRM_FORMAT_NV12`, `DRM_FORMAT_P010`, `DRM_FORMAT_XYUV8888` and
 /// `DRM_FORMAT_Y210` (drm_fourcc.h): the same codes as VA's fourccs.
 pub(crate) const DRM_FORMAT_NV12: u32 = VA_FOURCC_NV12;

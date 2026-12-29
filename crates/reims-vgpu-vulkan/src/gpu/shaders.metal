@@ -122,7 +122,7 @@ fragment float4 displayPipeLutFragment(PresentVertex in [[stage_in]],
 // 0 for a row with no margin, whose last word keeps the input's bytes past the row (a decode's
 // copy into its output's planes, graphics/vaapi/gpu_copy.rs); the input's words a row, its rows
 // and its words from one row to the next; how the input lays its words out: 0 linear, 1 in
-// Intel's Y tiles; and the bytes of a sample. videoEncodeFillTexture takes the same of a plane it
+// Intel's Y tiles, 2 in its Tile4; and the bytes of a sample. videoEncodeFillTexture takes the same of a plane it
 // reads from its image, whose texels are of `unit` bytes, and reads neither place in a buffer.
 struct VideoFillPlane {
     uint first;
@@ -147,12 +147,19 @@ static uint video_fill_from(constant VideoFillPlane &plane, uint x) {
 // Where word `x` of row `y` of a plane of the input lies, in words from the plane's first: rows
 // `pitch_words` apart where linear; in Intel's Y tiles, 4 KiB tiles of 128 bytes by 32 rows,
 // `pitch_words / 32` of them to a row of tiles, each 8 columns of 16 bytes by 32 rows one after
-// another, a column's rows 16 bytes apart (the VA crate's `TargetTiling::byte_at`).
+// another, a column's rows 16 bytes apart; in Intel's Tile4, the same tiles of blocks of 64 bytes
+// by 8 rows, 2 to a row, each of pieces of 16 bytes by 4 rows, 4 to a row (the VA crate's
+// `TargetTiling::byte_at`).
 static uint video_fill_word_at(uint x, uint y, uint pitch_words, uint tiling) {
     if (tiling == 0) {
         return y * pitch_words + x;
     }
     uint tile = (y >> 5) * (pitch_words >> 5) + (x >> 5);
+    if (tiling == 2) {
+        uint block = ((y & 31) >> 3) * 2 + ((x & 31) >> 4);
+        uint piece = ((y & 7) >> 2) * 4 + ((x & 15) >> 2);
+        return tile * 1024 + block * 128 + piece * 16 + (y & 3) * 4 + (x & 3);
+    }
     return tile * 1024 + ((x & 31) >> 2) * 128 + (y & 31) * 4 + (x & 3);
 }
 
@@ -212,7 +219,7 @@ kernel void videoEncodeFill(device const uint *source [[buffer(0)]],
 // source as bound and the bytes from one of its rows to the next, the same of its interleaved
 // Cb/Cr plane, as many rows; the frame's pixels a row (even) and its rows; the input's pixels a
 // row, a word each, and its rows; its words from one row to the next, and how it lays them out: 0
-// linear, 1 in Intel's Y tiles.
+// linear, 1 in Intel's Y tiles, 2 in its Tile4.
 struct VideoRepackY210 {
     uint luma_first;
     uint luma_pitch;

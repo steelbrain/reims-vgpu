@@ -37,15 +37,17 @@
 //! - **An encoder's input** is imported the same way (`VideoEncoder::import_input`, of the
 //!   encoder's input shape): another device writes a frame into its memory, its margin to the
 //!   coded size filled, and the encoder codes the picture from it (`VideoEncoder::encode_target`).
-//!   It may be laid out in Intel's Y tiles instead (`Target::import_as`). A 4:2:2 encoder's input
-//!   is of one plane ([`TargetFormat::Y210`]): its rows at the luma plane's offset and pitch, and
-//!   no chroma plane.
+//!   It may be laid out in Intel's Y tiles or Tile4 instead (`Target::import_as`). A 4:2:2
+//!   encoder's input is of one plane ([`TargetFormat::Y210`]): its rows at the luma plane's
+//!   offset and pitch, and no chroma plane.
 //! - **Intel's Y tiles** ([`TargetTiling::IntelY`]): both planes at one pitch, a multiple of 128
 //!   bytes, the luma plane from a tile's first byte and the chroma plane a whole number of rows
 //!   of tiles after it, the surface declared as tall as the luma plane's rows to the chroma
 //!   plane's, at least the coded height, and the chroma plane's half as many rows, rounded up to
 //!   a row of tiles, in the dma-buf: as iHD lays out a surface of its own (the encoder's input,
 //!   `VideoEncoder::input_layout`).
+//! - **Intel's Tile4** ([`TargetTiling::IntelTile4`]): as Y tiles, whose tiles have the same bytes
+//!   and rows, but for where a tile's bytes lie in it. No GPU that has it has run an import in it.
 
 #[cfg(unix)]
 use std::os::fd::{AsRawFd as _, BorrowedFd, OwnedFd};
@@ -146,6 +148,11 @@ pub enum TargetTiling {
     /// 128 bytes by 32 rows, its pitch over 128 of them to a row of tiles; a tile holds 8 columns
     /// of 16 bytes by 32 rows, one after another, each column's rows 16 bytes apart.
     IntelY,
+    /// Intel's Tile4 (`I915_FORMAT_MOD_4_TILED`), which GPUs since Xe-HP have in the Y tiles'
+    /// place: tiles as large and as wide as those, each holding blocks of 64 bytes by 8 rows, two
+    /// to a row of blocks; a block holds pieces of 16 bytes by 4 rows, four to a row of pieces,
+    /// each piece's rows 16 bytes apart.
+    IntelTile4,
 }
 
 impl TargetTiling {
@@ -154,12 +161,23 @@ impl TargetTiling {
         match modifier {
             ffi::DRM_FORMAT_MOD_LINEAR => Some(TargetTiling::Linear),
             ffi::I915_FORMAT_MOD_Y_TILED => Some(TargetTiling::IntelY),
+            ffi::I915_FORMAT_MOD_4_TILED => Some(TargetTiling::IntelTile4),
             _ => None,
         }
     }
 
+    /// The DRM format modifier that names it.
+    #[cfg(unix)]
+    fn modifier(self) -> u64 {
+        match self {
+            TargetTiling::Linear => ffi::DRM_FORMAT_MOD_LINEAR,
+            TargetTiling::IntelY => ffi::I915_FORMAT_MOD_Y_TILED,
+            TargetTiling::IntelTile4 => ffi::I915_FORMAT_MOD_4_TILED,
+        }
+    }
+
     /// Where byte `x` of row `y` of a plane laid out so lies, from the plane's first byte, its
-    /// rows `pitch` bytes apart: a whole number of tiles in Intel's Y tiles.
+    /// rows `pitch` bytes apart: a whole number of tiles in Intel's Y tiles and Tile4.
     pub fn byte_at(self, pitch: u64, x: u64, y: u64) -> u64 {
         match self {
             TargetTiling::Linear => y * pitch + x,
@@ -171,11 +189,18 @@ impl TargetTiling {
                     + (y % Y_TILE_ROWS) * Y_COLUMN_WIDTH
                     + x % Y_COLUMN_WIDTH
             }
+            TargetTiling::IntelTile4 => {
+                let tile = (y / Y_TILE_ROWS) * (pitch / Y_TILE_WIDTH) + x / Y_TILE_WIDTH;
+                let block = (y % Y_TILE_ROWS) / 8 * 2 + (x % Y_TILE_WIDTH) / 64;
+                let piece = (y % 8) / 4 * 4 + (x % 64) / 16;
+                tile * Y_TILE_BYTES + block * 512 + piece * 64 + (y % 4) * 16 + x % 16
+            }
         }
     }
 }
 
-/// A Y tile's width in bytes ([`TargetTiling::IntelY`]).
+/// A Y tile's width in bytes ([`TargetTiling::IntelY`]), and a tile's in Tile4, whose rows and
+/// bytes are a Y tile's too.
 pub(crate) const Y_TILE_WIDTH: u64 = 128;
 /// A Y tile's rows.
 pub(crate) const Y_TILE_ROWS: u64 = 32;
@@ -336,8 +361,8 @@ impl Target {
 
     /// `dma_buf`, of `size` bytes, imported on `display` as a surface of `shape` whose planes lie
     /// at `luma` and `chroma` as `tiling` lays them out, keeping `keep` while the surface lives:
-    /// [`Self::import`]'s, linear, or in Intel's Y tiles as that driver lays out a surface of its
-    /// own (module docs, "Intel's Y tiles"). `Err` where the driver refuses the import, or the
+    /// [`Self::import`]'s, linear, or in Intel's Y tiles or Tile4 as that driver lays out a surface
+    /// of its own (module docs, "Intel's Y tiles"). `Err` where the driver refuses the import, or the
     /// layout does not fit the dma-buf or the tiling.
     #[cfg(unix)]
     pub fn import_as(
@@ -352,10 +377,10 @@ impl Target {
         if tiling == TargetTiling::Linear {
             return Self::import(display, dma_buf, size, shape, [luma, chroma], keep);
         }
-        let Some(laid) = y_tiled(size, shape, luma, chroma) else {
+        let Some(laid) = tiled(tiling, size, shape, luma, chroma) else {
             let (width, height) = shape.coded;
             return Err(Error::Unsupported(format!(
-                "a target of {width}x{height} {:?} in Y tiles whose planes do not fit its {size} \
+                "a target of {width}x{height} {:?} in {tiling:?} whose planes do not fit its {size} \
                  bytes or the tiles: {luma:?}, {chroma:?}",
                 shape.format
             )));
@@ -385,16 +410,22 @@ impl Target {
     }
 }
 
-/// How an import of `shape` in Intel's Y tiles over `size` bytes declares its planes at `luma`
-/// and `chroma` (module docs, "Intel's Y tiles"): the surface as tall as the luma plane's rows to
-/// the chroma plane's. `None` where the planes do not fit the tiles or the dma-buf: pitches that
-/// differ or are not a whole number of tiles wide, narrower than the coded row, a luma plane not
-/// at a tile's first byte, a chroma plane not a whole number of rows of tiles after it or fewer
-/// rows than the coded height, or a chroma plane whose rows of tiles end past `size`. A format of
-/// one plane is declared as tall as the coded height, its plane's rows of tiles within `size`, and
-/// `chroma` is not read.
+/// How an import of `shape` in the tiles of `tiling`, Intel's Y tiles or Tile4, over `size` bytes
+/// declares its planes at `luma` and `chroma` (module docs, "Intel's Y tiles"): the surface as
+/// tall as the luma plane's rows to the chroma plane's. `None` where the planes do not fit the
+/// tiles or the dma-buf: pitches that differ or are not a whole number of tiles wide, narrower
+/// than the coded row, a luma plane not at a tile's first byte, a chroma plane not a whole number
+/// of rows of tiles after it or fewer rows than the coded height, or a chroma plane whose rows of
+/// tiles end past `size`. A format of one plane is declared as tall as the coded height, its
+/// plane's rows of tiles within `size`, and `chroma` is not read.
 #[cfg(unix)]
-fn y_tiled(size: u64, shape: TargetShape, luma: TargetPlane, chroma: TargetPlane) -> Option<Laid> {
+fn tiled(
+    tiling: TargetTiling,
+    size: u64,
+    shape: TargetShape,
+    luma: TargetPlane,
+    chroma: TargetPlane,
+) -> Option<Laid> {
     let (width, height) = shape.coded;
     let row = u64::from(width).checked_mul(shape.format.bytes_per_pixel())?;
     if shape.format.planes() == 1 {
@@ -412,7 +443,7 @@ fn y_tiled(size: u64, shape: TargetShape, luma: TargetPlane, chroma: TargetPlane
             offsets: [u32::try_from(luma.offset).ok()?, 0],
             pitches: [u32::try_from(pitch).ok()?, 0],
             rows: height,
-            modifier: ffi::I915_FORMAT_MOD_Y_TILED,
+            modifier: tiling.modifier(),
         });
     }
     let pitch = luma.bytes_per_row;
@@ -441,7 +472,7 @@ fn y_tiled(size: u64, shape: TargetShape, luma: TargetPlane, chroma: TargetPlane
         ],
         pitches: [u32::try_from(pitch).ok()?; 2],
         rows: u32::try_from(rows).ok()?,
-        modifier: ffi::I915_FORMAT_MOD_Y_TILED,
+        modifier: tiling.modifier(),
     })
 }
 
@@ -521,6 +552,27 @@ mod tests {
             format,
             coded: (width, height),
         }
+    }
+
+    /// [`tiled`] in Intel's Y tiles; Tile4's answer is the same but for its modifier.
+    #[cfg(unix)]
+    fn y_tiled(
+        size: u64,
+        shape: TargetShape,
+        luma: TargetPlane,
+        chroma: TargetPlane,
+    ) -> Option<Laid> {
+        let laid = tiled(TargetTiling::IntelY, size, shape, luma, chroma);
+        let tile4 = tiled(TargetTiling::IntelTile4, size, shape, luma, chroma);
+        let as_y = tile4.map(|l| {
+            assert_eq!(l.modifier, 0x0100_0000_0000_0009);
+            Laid {
+                modifier: ffi::I915_FORMAT_MOD_Y_TILED,
+                ..l
+            }
+        });
+        assert_eq!(as_y, laid);
+        laid
     }
 
     #[cfg(unix)]
@@ -641,6 +693,43 @@ mod tests {
         assert_eq!(TargetTiling::Linear.byte_at(384, 5, 2), 773);
     }
 
+    /// Where a tile of Tile4 puts each of its 64 cache lines of 16 bytes by 4 rows, as Intel's
+    /// public diagram of the tile has them, 8 across and 8 down, and a byte in its cache line, row
+    /// by row: the layout by a table, where `byte_at` computes it.
+    fn tile4_by_the_diagram(pitch: u64, x: u64, y: u64) -> u64 {
+        const LINES: [[u64; 8]; 8] = [
+            [0x000, 0x040, 0x080, 0x0c0, 0x200, 0x240, 0x280, 0x2c0],
+            [0x100, 0x140, 0x180, 0x1c0, 0x300, 0x340, 0x380, 0x3c0],
+            [0x400, 0x440, 0x480, 0x4c0, 0x600, 0x640, 0x680, 0x6c0],
+            [0x500, 0x540, 0x580, 0x5c0, 0x700, 0x740, 0x780, 0x7c0],
+            [0x800, 0x840, 0x880, 0x8c0, 0xa00, 0xa40, 0xa80, 0xac0],
+            [0x900, 0x940, 0x980, 0x9c0, 0xb00, 0xb40, 0xb80, 0xbc0],
+            [0xc00, 0xc40, 0xc80, 0xcc0, 0xe00, 0xe40, 0xe80, 0xec0],
+            [0xd00, 0xd40, 0xd80, 0xdc0, 0xf00, 0xf40, 0xf80, 0xfc0],
+        ];
+        // A row of tiles is as many bytes as its 32 rows.
+        let tile = (y >> 5) * 32 * pitch + ((x >> 7) << 12);
+        let line = LINES[(y as usize >> 2) & 7][(x as usize >> 4) & 7];
+        tile + line + ((y & 3) << 4) + (x & 15)
+    }
+
+    /// Every byte of a plane of 3 by 2 tiles in Tile4 lies where the diagram has it, each in a
+    /// place of its own.
+    #[test]
+    fn a_tile4_byte_lies_where_intels_diagram_has_it() {
+        let tile4 = TargetTiling::IntelTile4;
+        let mut seen = vec![false; 384 * 64];
+        for row in 0..64 {
+            for x in 0..384 {
+                let at = tile4.byte_at(384, x, row);
+                assert_eq!(at, tile4_by_the_diagram(384, x, row), "{x}, {row}");
+                let at = usize::try_from(at).unwrap();
+                assert!(!seen[at], "{x}, {row} at {at} twice");
+                seen[at] = true;
+            }
+        }
+    }
+
     #[test]
     fn the_modifiers_name_their_tilings() {
         assert_eq!(TargetTiling::of_modifier(0), Some(TargetTiling::Linear));
@@ -648,9 +737,16 @@ mod tests {
             TargetTiling::of_modifier(0x0100_0000_0000_0002),
             Some(TargetTiling::IntelY)
         );
-        // AMD's 64 KiB swizzle, as radeonsi gives its own inputs, and Intel's Tile4.
+        assert_eq!(
+            TargetTiling::of_modifier(0x0100_0000_0000_0009),
+            Some(TargetTiling::IntelTile4)
+        );
+        // AMD's 64 KiB swizzle, as radeonsi gives its own inputs, and Intel's Tile4 compressed as
+        // Meteor Lake, Lunar Lake and Battlemage do it.
         assert_eq!(TargetTiling::of_modifier(0x0200_0000_1040_1b04), None);
-        assert_eq!(TargetTiling::of_modifier(0x0100_0000_0000_0009), None);
+        for compressed in [14, 15, 16, 17] {
+            assert_eq!(TargetTiling::of_modifier((1 << 56) | compressed), None);
+        }
     }
 
     #[test]
