@@ -387,6 +387,24 @@ class Fork(FixBranch):
         self.assertEqual((end.exception.code, self.runs, self.at()), (1, [], theirs))
         self.assertIn("is not on top of its fork's ours", said.getvalue())
 
+    def test_a_commit_on_the_way_names_only_what_goes_there(self):
+        self.git("checkout", "-q", "-b", "left", cwd=self.qemu)
+        left = self.qemu_commit("left out")
+        self.git("checkout", "-q", "-b", "kept", self.first, cwd=self.qemu)
+        step, last = self.qemu_commit("a step"), self.qemu_commit("the last")
+        self.move(step)
+        self.move(last)
+        self.assertEqual(self.lands_it(), 0)
+        for end in (self.qemu_commit("the next"), last):
+            self.move(left)
+            named = self.git("rev-parse", "--short=12", "HEAD")
+            self.move(end)
+            with self.assertRaises(SystemExit) as stopped, contextlib.redirect_stderr(io.StringIO()) as said:
+                self.lands_it()
+            self.assertEqual((stopped.exception.code, self.runs, self.at()), (1, [], last))
+            self.assertIn(f"{named} names vendor/qemu's {left[:12]}, which the tip's {end[:12]} does not hold", said.getvalue())
+            self.git("reset", "-q", "--hard", "HEAD~2")
+
 
 class Guards(FixBranch):
     """A `:bug:` commit of product code says what keeps its kind from coming back."""

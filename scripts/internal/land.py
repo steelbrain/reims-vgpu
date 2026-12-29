@@ -17,7 +17,8 @@ and moves origin's development and master to it.
    A branch with a fix of product code, a `:bug:` commit, and no test added or changed in it is
    refused, but where the fix's message has a line `No test: WHY`, which the landing prints. So is a
    fix without a line that says what keeps its kind from coming back, `Guard: ...`, in its message or a
-   later commit's of its branch.
+   later commit's of its branch. So is a landing with a commit that names one of QEMU's its tip's does not
+   hold.
 3. The cheap legs run first, together. One red stops the landing there.
 4. The other legs run together. The first red cancels the rest. A GPU leg whose few failing tests
    pass when run once more, by themselves on the card, is green, but not where one's process died by a
@@ -1376,6 +1377,18 @@ def to_the_fork(main, tree, commit, url, push):
     return True
 
 
+def qemu_on_the_way(main, tree, base, tip):
+    """Refuses a landing one of whose commits, from BASE to TIP, names a commit of QEMU's that TIP's does not hold: it
+    goes nowhere with the landing, and a checkout of that commit, as a bisect makes, could not fetch its QEMU."""
+    here, last = Path(main) / "vendor/qemu", git("rev-parse", f"{tip}:vendor/qemu", cwd=tree, check=False).stdout.strip()
+    for commit in git("rev-list", "--reverse", "--full-history", f"{base}..{tip}", "--", "vendor/qemu", cwd=tree).split():
+        named = git("rev-parse", f"{commit}:vendor/qemu", cwd=tree, check=False)
+        if named.returncode == 0 and named.stdout.strip() != last and (not here.is_dir() or git(
+                "merge-base", "--is-ancestor", named.stdout.strip(), last, cwd=here, check=False).returncode != 0):
+            stop(f"{commit[:12]} names vendor/qemu's {named.stdout[:12]}, which the tip's {last[:12]} does not hold: "
+                 "nobody could build that commit", 1)
+
+
 def published(main, tree, plan, push=False):
     """Refuses a tip that names a commit of QEMU's or metal2vulkan's that nobody else can fetch, but one of QEMU's that
     goes to its fork with the landing (to_the_fork())."""
@@ -1694,6 +1707,7 @@ def call():
     say(f"frozen: {landing.head()} on {base[:12]}, {out}")
     plan = Plan(tree, base, landing.head())
     refuse_skip(tree, plan)
+    qemu_on_the_way(main_checkout, tree, base, landing.head())
     own = own_commits(main_checkout, base, [git("rev-parse", b, cwd=repo) for b in o.branches])
     untested = refuse_untested(own)
     tell_guards(guards(main_checkout, base, own), o.no_guard)
