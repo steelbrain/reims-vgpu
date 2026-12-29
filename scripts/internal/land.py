@@ -192,7 +192,9 @@ LEGS = {
         Step("scripts/internal/mac-tests.sh device", 20, 8, gpu=True),
     ]),
     "tests-gpus": Archive(("amd", "nvidia", "intel")),
-    "video-amd": Archive(("amd",), "--run-ignored", "only", "-E", VIDEO_VAAPI),
+    # On Intel too: its driver lays an encoder's inputs out in tiles, and the test that holds a filled frame to an
+    # uploaded one byte for byte is left out on a Radeon until its machine has Linux 7.3.10 (.config/nextest.toml).
+    "video-vaapi": Archive(("amd", "intel"), "--run-ignored", "only", "-E", VIDEO_VAAPI),
     "video-nvidia": Archive(("nvidia",), "--run-ignored", "only", "-E", VIDEO_NVIDIA),
     "conformance": Leg("conformance", [Step("scripts/internal/conformance.sh", 60, 7, gpu=True)]),
     "videotoolbox": Leg("mac", [Step("crates/reims-vgpu-video/tools/vt-check.sh", 40, 12, gpu=True)]),
@@ -207,10 +209,10 @@ RULES = [(re.compile(pattern), legs) for pattern, legs in (
     (rf"^({BUILD}|\.config/|clippy\.toml|rustfmt\.toml|xtask/|tests/|crates/reims-vgpu[^/]*/)", ("lints",)),
     (r"^crates/reims-vgpu.*/(macos|videotoolbox)(/|\.rs$)", ("lints-mac",)),
     (rf"^({BUILD}|tests/|crates/reims-vgpu(-vulkan|-c|-graphics|-video)?/(?!tools/))", DEVICE_LEGS),
-    (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(vaapi|video)))", ("video-amd",)),
+    (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(vaapi|video)))", ("video-vaapi",)),
     (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(nvidia|video)))", ("video-nvidia",)),
     # The kernels that write a VA-API encoder's inputs and copy a decoded picture are among the platform's.
-    (r"^crates/reims-vgpu-vulkan/(src/gpu/shaders\.metal|metallibs/shaders\.metallib)$", ("video-amd",)),
+    (r"^crates/reims-vgpu-vulkan/(src/gpu/shaders\.metal|metallibs/shaders\.metallib)$", ("video-vaapi",)),
     (r"^crates/reims-vgpu-video/src/(vaapi|codec)", ("conformance",)),
     (r"^crates/reims-vgpu(-video/src/(videotoolbox|codec)|/src/graphics/videotoolbox)", ("videotoolbox",)),
     # reims-ctl: its legs are clippy, and the tests of the modules that changed or read a changed file (Plan).
@@ -679,7 +681,7 @@ VENDORS = {"amd": "1002", "nvidia": "10de", "intel": "8086"}
 def with_the_suite(legs):
     """The legs of ignored tests among LEGS that tests-gpus runs in its own jobs, after the suite of their card: the
     archive has their tests, so they need no build and no unpacking of their own."""
-    return [name for name in legs if name in ("video-amd", "video-nvidia")] if "tests-gpus" in legs else []
+    return [name for name in legs if name in ("video-vaapi", "video-nvidia")] if "tests-gpus" in legs else []
 
 
 def archive_line(leg, repo, cards=(), repeat=None, folded=()):
