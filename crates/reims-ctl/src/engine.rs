@@ -399,10 +399,7 @@ pub fn report(vm: &Vm, host: Host) -> Option<String> {
     }
     let found = installed_for(vm, host);
     let name = of(vm, host);
-    let mut said = format!("runs on {}\n", name.as_deref().unwrap_or("tcg"));
-    for (name, why) in &found.refused {
-        said += &format!("not on {name}, which QEMU lists: {why}\n");
-    }
+    let mut said = runs_on(name.as_deref(), &found.refused);
     if !found.says.is_empty() {
         said += &format!("it says: {}\n", found.says);
     }
@@ -422,6 +419,17 @@ pub fn report(vm: &Vm, host: Host) -> Option<String> {
         said += &format!("its installs name {URL} (sha256 {SHA256}, interface {ABI})\n");
     }
     Some(said)
+}
+
+/// What runs a VM, the accelerator `name` of the QEMU's own or TCG, and why each of the `refused`
+/// doesn't. One that runs it has no such line: while macOS writes to its disk, the disk may not
+/// say which macOS it holds, which is no word on the VM that runs.
+fn runs_on(name: Option<&str>, refused: &[(String, String)]) -> String {
+    let mut said = format!("runs on {}\n", name.unwrap_or("tcg"));
+    for (of, why) in refused.iter().filter(|(of, _)| name != Some(of)) {
+        said += &format!("not on {of}, which QEMU lists: {why}\n");
+    }
+    said
 }
 
 /// The accelerator of the QEMU's own that its command `args` names, if one is there.
@@ -830,6 +838,19 @@ mod tests {
             "{said}"
         );
         assert_eq!(asked(&env, "q").len(), 4);
+    }
+
+    /// A report doesn't say of the accelerator that runs the VM that it can't, as where the disk was
+    /// read while macOS wrote to it.
+    #[test]
+    fn what_runs_a_vm_is_not_said_to_be_refused() {
+        let why = "reims-ctl can't tell which macOS it has".to_owned();
+        let refused = [("swift".to_owned(), why.clone())];
+        assert_eq!(runs_on(Some("swift"), &refused), "runs on swift\n");
+        assert_eq!(
+            runs_on(None, &refused),
+            format!("runs on tcg\nnot on swift, which QEMU lists: {why}\n")
+        );
     }
 
     /// A report names the monitor the VM's last start ran with, which an update replaces while the VM
