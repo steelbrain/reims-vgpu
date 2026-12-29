@@ -1460,7 +1460,7 @@ pub fn has_sound(vm: &Vm, host: Host, engine: Option<&str>) -> bool {
 /// on `host`, whatever its audio setting.
 pub fn silent(profile: Profile, host: Host, engine: Option<&str>) -> Option<&'static str> {
     crate::engine::emulated(profile, host, engine)
-        .then_some("an arm64 VM has sound only on a Mac or an arm64 Linux host")
+        .then_some("QEMU's emulation (TCG) gives an arm64 VM no sound")
 }
 
 /// What a VM of `profile` lacks of its sound on `host`, and why, as its create says it.
@@ -4513,7 +4513,7 @@ pub(crate) mod tests {
         };
         let mut arm = arm64_vm();
         arm.config.audio.enabled = true;
-        let none = "off: an arm64 VM has sound only on a Mac or an arm64 Linux host";
+        let none = "off: QEMU's emulation (TCG) gives an arm64 VM no sound";
         assert_eq!(said(&arm, linux()), none);
         assert_eq!(said(&arm, mac()), "on");
         arm.config.audio.backend = Some("coreaudio".into());

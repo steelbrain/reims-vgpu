@@ -264,8 +264,8 @@ pub fn wait_on(
 fn waiting(name: &str) -> String {
     format!(
         "its first boot runs: macOS makes its Data volume and then resets the VM on its own, \
-         after which this command finishes the VM and starts it again; emulated, as on an x86-64 \
-         host, that boot takes far longer. If this command ends first, reims-ctl start {name} \
+         after which this command finishes the VM and starts it again; where TCG emulates the \
+         VM's CPU, that boot takes far longer. If this command ends first, reims-ctl start {name} \
          finishes the VM"
     )
 }

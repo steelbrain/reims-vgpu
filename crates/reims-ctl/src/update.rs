@@ -370,7 +370,8 @@ pub(crate) fn run_on_console(cmd: &mut Command) -> std::io::Result<std::process:
 /// The install's commit, as recorded, where an update would build it again and change nothing:
 /// the checkout's HEAD is the commit the install was built from, its QEMU build is that commit's
 /// (an install with --skip-qemu keeps an older one, named for the commit it was built at) and
-/// still runs, which one does not once an update of the system took a library it loads, and the
+/// still runs, which one does not once an update of the system took a library it loads, and has
+/// all of Rootstock where it can run arm64 VMs on it ([`crate::engine::lacks_monitor`]), and the
 /// remote branch the checkout's branch tracks is at HEAD now. The remote's branch is read
 /// with `git ls-remote`, which moves no ref, so the script's pull sees the remote-tracking ref as
 /// it was. None wherever one of those does not hold or cannot be read: a detached HEAD, a branch
@@ -415,6 +416,13 @@ fn current(i: &Install) -> Option<String> {
     }
     if let Err(why) = archive::qemus_run(&i.qemu) {
         println!("The installed QEMU doesn't run any more: {why:#}\nBuilding it again.\n");
+        return None;
+    }
+    if crate::engine::lacks_monitor(Host::current(), &i.qemu) {
+        println!(
+            "The installed QEMU lacks Rootstock's part, which could not be downloaded then.\n\
+             Installing it again.\n"
+        );
         return None;
     }
     Some(i.commit.clone())

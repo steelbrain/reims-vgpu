@@ -692,7 +692,7 @@ stops.
 
 An arm64 VM's first start runs its first boot, in which macOS makes its Data volume and then \
 resets the VM. The start waits for that reset, finishes the VM and starts it again on its own; \
-emulated, as on an x86-64 host, that boot takes far longer. Where the start ends first (Ctrl-C, \
+where TCG emulates the VM's CPU, that boot takes far longer. Where the start ends first (Ctrl-C, \
 a closed terminal, a stop), the VM's next start finishes it.
 
 On Linux, the VM's QEMU runs in a systemd user unit of its own, reims-ctl-NAME.scope, so it gets \
@@ -1175,8 +1175,9 @@ fn create_examples_on(host: Host) -> String {
 
     # Download the newest supported macOS's IPSW from Apple (about 25 GB, kept for the next
     # VM; a stopped download continues), restore it onto a new 128G disk, with tickets Apple
-    # signs for the VM, and start it. On x86-64 Linux or Windows the VM runs emulated
-    # (QEMU's TCG), far slower than on an arm64 host
+    # signs for the VM, and start it. On x86-64 Linux it runs on Rootstock where your
+    # computer can (reims-ctl doctor says), with macOS 26 and later. Elsewhere on x86-64
+    # it runs emulated (QEMU's TCG), far slower
     reims-ctl create mac --ipsw latest --start
 
     # An earlier macOS, downloaded the same way, by its version, or by its first number for
@@ -4649,7 +4650,12 @@ fn doctor_on(
     // failure, as TCG runs it without.
     let found = crate::engine::installed(Profile::VmappleArm64, host);
     if let Some(name) = &found.name {
-        line(true, "accelerator", format!("{name}, for arm64 VMs"));
+        // Its sentence says where nobody has tried it on such a CPU.
+        let says = match found.says.is_empty() {
+            true => crate::engine::called(name).into(),
+            false => found.says.clone(),
+        };
+        line(true, "accelerator", format!("for arm64 VMs: {says}"));
     } else if let Some(note) = crate::engine::refused_note(&found, "arm64 VMs run") {
         line(true, "accelerator", note);
     }

@@ -428,10 +428,11 @@ a file and a made-up microphone, and the Mac's part through macOS 26's sound ser
 devices, sample by sample. We haven't listened to it on speakers or headphones, nor spoken into a
 microphone.
 
-## An Apple silicon VM has no sound on an x86-64 host
+## An emulated Apple silicon VM has no sound
 
-Emulated on an x86-64 host, an Apple silicon VM has neither a speaker nor a microphone. On an arm64
-Linux host it has both, and we haven't tried to record there. `reims-ctl show` says what a VM has.
+Where QEMU emulates its CPU, as on Windows and for macOS 14 and 15 on x86-64 Linux, an Apple silicon
+VM has neither a speaker nor a microphone. On Rootstock and on an arm64 Linux host it has both, and
+we haven't tried to record there. `reims-ctl show` says what a VM has.
 
 ## An Apple silicon VM has no pointer authentication on an x86-64 host
 

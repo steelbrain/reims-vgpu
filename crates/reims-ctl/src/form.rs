@@ -50,6 +50,8 @@ pub struct Field {
     pub hide_if: Option<(&'static str, &'static str)>,
     /// The number past which a text field says more, and what ([`Field::note`]).
     pub over: Option<(u32, String)>,
+    /// What there is to say of options of a choice, each while it is picked ([`Field::note`]).
+    pub says: Vec<(String, String)>,
     /// The kind of VM whose RAM a text field sets, which says where that leaves the host too little
     /// ([`Field::note`]).
     pub ram_of: Option<Profile>,
@@ -146,6 +148,7 @@ impl Field {
             show_if: None,
             hide_if: None,
             over: None,
+            says: Vec::new(),
             ram_of: None,
             names: None,
             empty: None,
@@ -183,6 +186,7 @@ impl Field {
             show_if: None,
             hide_if: None,
             over: None,
+            says: Vec::new(),
             ram_of: None,
             names: None,
             empty: None,
@@ -202,6 +206,7 @@ impl Field {
             show_if: None,
             hide_if: None,
             over: None,
+            says: Vec::new(),
             ram_of: None,
             names: None,
             empty: None,
@@ -285,8 +290,13 @@ impl Field {
             .map(|(_, why)| why.as_str())
     }
 
-    /// What to say of the number that is filled in, which is taken all the same.
+    /// What to say of the number that is filled in, or of the option that is picked, which is taken
+    /// all the same.
     pub fn note(&self) -> Option<String> {
+        if let Value::Choice { options, index } = &self.value {
+            let picked = &options.get(*index)?.0;
+            return (self.says.iter().find(|s| s.0 == *picked)).map(|s| s.1.clone());
+        }
         let Value::Text { text, .. } = &self.value else {
             return None;
         };
@@ -678,6 +688,13 @@ impl Form {
     pub fn set_taken(&mut self, new: Vec<Taken>) {
         if let Some((_, taken)) = self.fields.iter_mut().find_map(|f| f.names.as_mut()) {
             *taken = new;
+        }
+    }
+
+    /// What there is to say of options of the choice `key` ([`Field::says`]).
+    pub fn set_says(&mut self, key: &str, says: Vec<(String, String)>) {
+        if let Some(f) = self.fields.iter_mut().find(|f| f.key == key) {
+            f.says = says;
         }
     }
 

@@ -722,8 +722,16 @@ impl App {
                 let _ = crate::engine::installed_for(&vm, host);
             }
             // What runs an arm64 VM here, which the VM's details and the create's choice name.
-            let _ = crate::engine::installed(Profile::VmappleArm64, host);
+            let arm = Profile::VmappleArm64;
+            let runs = crate::engine::installed(arm, host).name;
             let _ = tx.send(Msg::Looked);
+            // And of each macOS that a create offers, which can be one it doesn't run.
+            if let (Some(_), Ok(qemu)) = (runs, install::qemu_binary(arm)) {
+                for v in ipsw_offers(None).into_iter().filter_map(|o| o.version) {
+                    let _ = crate::engine::found(arm, host, &qemu, Some(&v));
+                }
+                let _ = tx.send(Msg::Looked);
+            }
             let version = install::qemu_version(&qemu)
                 .map(|v| v.replace("QEMU emulator version ", "QEMU "))
                 .unwrap_or_else(|_| paths::tilde(&qemu));
@@ -1452,6 +1460,7 @@ impl App {
                 {
                     *body = kinds_here(self.host);
                 }
+                self.say_of_ipsws();
             }
             Msg::Gpus(list) => {
                 let options = gpu_options(&list);
@@ -1469,6 +1478,7 @@ impl App {
                 {
                     f.set_options("source", options);
                 }
+                self.say_of_ipsws();
             }
         }
         self.open_waiting();
@@ -2947,6 +2957,27 @@ impl App {
         }
     }
 
+    /// Has the open form of a new arm64 VM say of each macOS that is known to run emulated here,
+    /// beside others that don't, that it does.
+    fn say_of_ipsws(&mut self) {
+        let Some(Overlay::Form(FormKind::Create(p), f)) = &mut self.overlay else {
+            return;
+        };
+        let (p, host) = (*p, self.host);
+        if p != Profile::VmappleArm64 || crate::engine::known(p, host).own().is_none() {
+            return;
+        }
+        let slow = |o: IpswOffer| {
+            let version = o.version?;
+            let runs = crate::engine::known_with(p, host, &version);
+            let major = version.split('.').next()?;
+            let said = format!("macOS {major} is emulated here, and several times slower.");
+            runs.emulates(p, host).then_some((o.id, said))
+        };
+        let says = ipsw_offers(self.ipsw_catalog.as_ref()).into_iter();
+        f.set_says("source", says.filter_map(slow).collect());
+    }
+
     /// The form of a new VM of `profile`, one the host runs.
     fn open_create_form(&mut self, profile: Profile) {
         if let Some(why) = cannot_make(profile, self.host) {
@@ -3007,6 +3038,7 @@ impl App {
             fields.extend(place_fields(profile));
             let form = Form::new("New arm64 VM", "create", fields);
             self.overlay = Some(Overlay::Form(FormKind::Create(profile), form));
+            self.say_of_ipsws();
             return;
         }
         let mut fields = vec![
@@ -5056,8 +5088,8 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               one, which reims-ctl downloads from Apple (15 to 26 GB) and keeps for the next,
               or an IPSW you have, restored onto its new disk, or as a copy of a VM you have in
               UTM or a similar app. On x86-64 Linux and Windows,
-              which run both, it asks which first; there an arm64 VM is emulated by TCG,
-              several times slower
+              which run both, it asks which first, and says where an arm64 VM is emulated, which
+              is several times slower
   s           start it. An x86-64 VM's About This Mac names this host's processor family,
               Core i3 to i9 or Xeon (a Core Ultra 7 or a Ryzen 7 as Core i7), its cores
               the VM's rounded up to a power of two (reims-ctl start --help says more).
@@ -5517,6 +5549,26 @@ fn kinds_here(host: Host) -> String {
 fn ipsw_options(
     catalog: Option<&Result<Vec<reims_restore::catalog::Entry>, String>>,
 ) -> Vec<(String, String)> {
+    let offers = ipsw_offers(catalog).into_iter();
+    offers.map(|o| (o.id, o.label)).collect()
+}
+
+/// One of [`ipsw_options`].
+struct IpswOffer {
+    id: String,
+    label: String,
+    /// The macOS it is, where that is known.
+    version: Option<String>,
+}
+
+fn ipsw_offers(
+    catalog: Option<&Result<Vec<reims_restore::catalog::Entry>, String>>,
+) -> Vec<IpswOffer> {
+    let offer = |id: String, label: String, version: Option<String>| IpswOffer {
+        id,
+        label,
+        version,
+    };
     use reims_restore::{catalog, releases};
     let have = crate::ipsw::on_disk();
     let listed = catalog
@@ -5530,7 +5582,7 @@ fn ipsw_options(
     let mut latest = Vec::new();
     if newest.is_none() {
         let label = "The newest supported macOS, to download";
-        latest.push(("latest".into(), label.into()));
+        latest.push(offer("latest".into(), label.into(), None));
     }
     let mut rest = Vec::new();
     for e in offers {
@@ -5546,21 +5598,24 @@ fn ipsw_options(
                 false => "the newest supported",
             };
             let label = format!("macOS {}, {which}, to download{size}", e.release());
-            latest.push(("latest".into(), label));
+            latest.push(offer("latest".into(), label, Some(e.version)));
         } else {
             let label = format!("macOS {}, to download{size}", e.release());
-            rest.push((e.version, e.build.clone(), (e.build, label)));
+            let of = offer(e.build.clone(), label, Some(e.version.clone()));
+            rest.push((e.version, e.build, of));
         }
     }
     for o in have {
         let label = format!("macOS {} ({}), downloaded", o.version, o.build);
-        rest.push((o.version, o.build, (o.path.display().to_string(), label)));
+        let of = offer(o.path.display().to_string(), label, Some(o.version.clone()));
+        rest.push((o.version, o.build, of));
     }
     rest.sort_by(|a, b| catalog::newer(&b.0, &b.1, &a.0, &a.1));
-    let mut v: Vec<(String, String)> = latest;
+    let mut v = latest;
     v.extend(rest.into_iter().map(|r| r.2));
-    v.push(("path".into(), "An IPSW of my own".into()));
-    v.push(("vm".into(), "A VM I have in UTM or a similar app".into()));
+    v.push(offer("path".into(), "An IPSW of my own".into(), None));
+    let other = "A VM I have in UTM or a similar app";
+    v.push(offer("vm".into(), other.into(), None));
     v
 }
 

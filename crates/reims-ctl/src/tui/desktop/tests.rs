@@ -281,6 +281,51 @@ fn a_new_vm_is_called_emulated_once_that_is_known() {
     }
 }
 
+/// The form of a new Apple silicon VM says of the macOS that is picked that it is emulated, where
+/// the accelerator runs others and not that one, once QEMU has answered for each.
+#[test]
+fn the_macos_that_is_picked_is_called_emulated_where_it_is() {
+    let env = Env::new("desktop-emulated-macos");
+    let says = "#!/bin/sh\n[ \"$2\" = help ] && { echo swift; exit; }\n\
+                case \"$*\" in *check=1[45].*) exit 2 ;; esac\n";
+    let qemu = crate::testenv::program(&env.root.join("qemu"), says);
+    env.set("REIMS_CTL_QEMU", &qemu);
+    let (mut desk, rx) = session(linux());
+    desk.app.open_create_form(Profile::VmappleArm64);
+    let said = |desk: &Desk| -> Vec<(String, String)> {
+        let Some(Overlay::Form(_, form)) = &desk.app.overlay else {
+            panic!("no form");
+        };
+        let field = form.fields.iter().find(|f| f.key == "source").unwrap();
+        let Value::Choice { options, .. } = &field.value else {
+            panic!("no choice");
+        };
+        let mut form = form.clone();
+        let mut note = |id: &str| {
+            form.choose("source", id);
+            let field = form.fields.iter().find(|f| f.key == "source").unwrap();
+            form.note_of(field)
+        };
+        (options.iter().filter_map(|(id, label)| Some((label.clone(), note(id)?)))).collect()
+    };
+    assert_eq!(said(&desk), []);
+    desk.app.ask_qemu(qemu);
+    while let Ok(event) = rx.recv_timeout(Duration::from_secs(20)) {
+        let last = matches!(event, Event::Msg(Msg::Qemu(_)));
+        told(&mut desk, event);
+        if last {
+            break;
+        }
+    }
+    let said = said(&desk);
+    assert_eq!(said.len(), 2, "{said:?}");
+    for ((label, note), major) in said.iter().zip(["15", "14"]) {
+        assert!(label.starts_with(&format!("macOS {major}.")), "{label}");
+        let is = format!("macOS {major} is emulated here, and several times slower.");
+        assert_eq!(*note, is);
+    }
+}
+
 /// The create form of each kind, and what it asks, filled in and submitted wrongly: the error
 /// shows in the same form, which stays as it was filled in.
 #[test]

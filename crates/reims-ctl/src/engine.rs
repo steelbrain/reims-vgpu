@@ -9,8 +9,8 @@
 //! A QEMU can have an accelerator made for this pair, which QEMU itself has not. So on the hosts of
 //! [`OWN_ON`] a start asks the QEMU it is about to run what accelerators it lists (`-accel help`).
 //! One whose name is none of QEMU's own ([`QEMUS`]) is asked whether it can run the macOS on the
-//! VM's disk here, which it answers without starting a VM ([`checked`]). It alone knows on which
-//! CPUs and with which macOS it was tried, so reims-ctl keeps no list of either.
+//! VM's disk here, which it answers without starting a VM ([`checked`]). It alone knows which CPUs it
+//! can run on and with which macOS it was tried, so reims-ctl keeps no list of either.
 //!
 //! Where it can, the VM runs with it alone, with TCG nowhere behind it, so what is said of the VM,
 //! and the sound devices it gets, are of what runs it. Everywhere else the VM runs on TCG, as it
@@ -51,6 +51,8 @@ const OWN_MIB: u64 = 4096;
 pub struct Found {
     /// The accelerator that runs the VM; None where TCG does.
     pub name: Option<String>,
+    /// What that says of this computer, a sentence.
+    pub says: String,
     /// Those it lists that don't, each with why not, as a clause or sentence.
     pub refused: Vec<(String, String)>,
 }
@@ -240,6 +242,15 @@ pub enum Known {
 }
 
 impl Known {
+    /// What QEMU's answer says, where there is one.
+    fn answered(found: Option<Found>) -> Known {
+        match found.map(|found| found.name) {
+            None => Known::Unasked,
+            Some(None) => Known::Hosts,
+            Some(Some(name)) => Known::Own(name),
+        }
+    }
+
     /// Whether it is known that the CPU of a VM of `profile` on `host` is emulated.
     pub fn emulates(&self, profile: Profile, host: Host) -> bool {
         *self == Known::Hosts && emulated(profile, host, None)
@@ -269,11 +280,25 @@ pub fn known(profile: Profile, host: Host) -> Known {
         return Known::Hosts;
     }
     let qemu = crate::install::qemu_binary(profile).ok();
-    match qemu.and_then(|q| kept(&q, None)).map(|found| found.name) {
-        None => Known::Unasked,
-        Some(None) => Known::Hosts,
-        Some(Some(name)) => Known::Own(name),
+    Known::answered(qemu.and_then(|q| kept(&q, None)))
+}
+
+/// [`known`] of a VM of `profile` with macOS `macos`, which the accelerator may not run.
+pub fn known_with(profile: Profile, host: Host, macos: &str) -> Known {
+    let runs = known(profile, host);
+    if runs.own().is_none() {
+        return runs;
     }
+    let qemu = crate::install::qemu_binary(profile).ok();
+    Known::answered(qemu.and_then(|q| kept(&q, Some(macos))))
+}
+
+/// Whether the QEMU installed in `dir` can run arm64 VMs on Rootstock on `host` but for Rootstock's
+/// own part, which an install lacks where its release could not be downloaded.
+pub fn lacks_monitor(host: Host, dir: &Path) -> bool {
+    let qemu = dir.join("bin").join(Profile::VmappleArm64.qemu_binary());
+    let refused = found(Profile::VmappleArm64, host, &qemu, None).refused;
+    refused.iter().any(|(_, why)| why.contains(NO_MONITOR))
 }
 
 /// Why TCG runs the VMs of a kind here where the QEMU lists an accelerator that could, a sentence:
@@ -390,8 +415,9 @@ fn ask(qemu: &Path, macos: Option<&str>) -> Found {
     let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
     for name in listed.lines().filter_map(|l| own(l.trim())) {
         match checked(qemu, &name, macos) {
-            Ok(()) => {
+            Ok(says) => {
                 found.name = Some(name);
+                found.says = says;
                 break;
             }
             Err(said) => found.refused.push((name, said)),
@@ -402,18 +428,18 @@ fn ask(qemu: &Path, macos: Option<&str>) -> Found {
 
 /// Whether `qemu`'s accelerator `name` can run macOS `macos` on this host, or any, or why not. It
 /// says so itself where it is given `check`, in a sentence, and ends: with 0 where it can, 1 where it
-/// can't, and 2 where nobody has tried it on this CPU or with this macOS, which is no different here:
-/// an untried CPU can start a guest and go wrong in it later. One without `check` ends with QEMU's
-/// refusal of the option, and so runs nothing.
-fn checked(qemu: &Path, name: &str, macos: Option<&str>) -> Result<(), String> {
+/// can't, and 2 where nobody has tried this macOS on it, which is no different here. A CPU that
+/// nobody has tried it tests first, for about a second, and says so in its sentence. One without
+/// `check` ends with QEMU's refusal of the option, and so runs nothing.
+fn checked(qemu: &Path, name: &str, macos: Option<&str>) -> Result<String, String> {
     let mut run = Command::new(qemu);
     run.args(["-machine", "none", "-nodefaults", "-display", "none"]);
     run.args(["-accel", &format!("{name},check={}", macos.unwrap_or("on"))]);
     let out = ask::ask(&mut run).map_err(|e| e.to_string())?;
-    if out.status.success() {
-        return Ok(());
-    }
     let sentence = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if out.status.success() {
+        return Ok(sentence);
+    }
     Err(match sentence.is_empty() {
         false => sentence,
         true => why(&String::from_utf8_lossy(&out.stderr), name)
@@ -621,6 +647,7 @@ mod tests {
         for _ in 0..2 {
             let found = found(ARM, LINUX, &qemu, None);
             assert_eq!(found.name.as_deref(), Some("swift"));
+            assert_eq!(found.says, "swift can run macOS on here");
             assert_eq!(refused_note(&found, "it runs"), None);
         }
         let check = "-machine none -nodefaults -display none -accel swift,check=on";
@@ -807,6 +834,14 @@ mod tests {
             let said = why_slow(ARM, LINUX).unwrap();
             assert!(said.starts_with(why), "{said}");
         }
+        let dir = |at: &str| {
+            let bin = env.root.join(at).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let qemu = env.root.join(at).join("qemu-system-aarch64");
+            std::fs::rename(qemu, bin.join(ARM.qemu_binary())).unwrap();
+            lacks_monitor(LINUX, &env.root.join(at))
+        };
+        assert_eq!(["lost", "said", "own"].map(dir), [true, false, false]);
         // Where there is nothing to ask, the host's accelerator is known at once.
         assert_eq!(
             known(Profile::Q35X86_64, LINUX).describe(Profile::Q35X86_64, LINUX),

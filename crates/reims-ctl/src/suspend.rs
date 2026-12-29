@@ -816,7 +816,7 @@ fn unsaved_cpu(vm: &Vm, host: Host) -> Option<&'static str> {
         Profile::Q35X86_64 => "runs without KVM, which a suspend needs",
         Profile::VmappleArm64 => {
             "runs on this computer's own arm64 CPU, and in this version an arm64 VM can be \
-             suspended only on an x86-64 computer, which emulates its CPU"
+             suspended only on an x86-64 computer"
         }
     })
 }
