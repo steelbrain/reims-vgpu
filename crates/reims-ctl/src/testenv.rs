@@ -142,9 +142,34 @@ thread_local! {
 }
 
 /// Where the services and the adapters are that reims-ctl takes for the host's
-/// ([`crate::bluetooth_sharing::Files::host`]): the host's own, but in a test that made some up.
+/// ([`crate::bluetooth_sharing::Files::host`]), and its bridge ([`crate::bridge`]): the host's own, but in a test that made some up.
 pub fn services_root() -> PathBuf {
     SERVICES.with_borrow(|root| root.clone().unwrap_or_else(|| "/".into()))
+}
+
+/// A host, until `env` drops, with none of the services and nothing of the bridge that reims-ctl
+/// sets up, nor a network interface: the real one's are not looked at.
+pub fn made_up_host(env: &Env) {
+    SERVICES.set(Some(env.root.join("host")));
+}
+
+/// As [`made_up_host`], a host that is set up to bridge VMs onto its network.
+pub fn bridging_host(env: &Env) {
+    made_up_host(env);
+    let host = env.root.join("host");
+    let at = |path: &str| host.join(path.trim_start_matches('/'));
+    for folder in ["br0/bridge", "br0/brif/enp1s0", "enp1s0/device"] {
+        std::fs::create_dir_all(at("/sys/class/net").join(folder)).unwrap();
+    }
+    let list = at(crate::bridge::LIST);
+    std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+    std::fs::write(list, "allow br0\n").unwrap();
+    let helper = at(crate::bridge::HELPER);
+    std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    program(&helper, "#!/bin/sh\n");
+    #[cfg(windows)]
+    std::fs::write(helper, "").unwrap();
 }
 
 /// A host, until `env` drops, whose NetworkManager gives a VM Wi-Fi, whose Wi-Fi card can carry

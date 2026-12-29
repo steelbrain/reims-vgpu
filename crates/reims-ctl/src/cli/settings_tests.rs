@@ -33,7 +33,8 @@ fn values(argument: &str) -> &'static [&'static str] {
             "wide",
             "",
         ],
-        "borderless" | "logs" | "audio" | "network" | "wireless" => &["true", "false"],
+        "borderless" | "logs" | "audio" | "wireless" => &["true", "false"],
+        "network" => &["true", "false", "bridged", "nat"],
         "refresh_rate" => &["auto", "60", "59.94", "144", "0", "-60", "NaN", "100000"],
         "gpu" => &["auto", "/no/such/driver.json"],
         "ssh_port" => &["0", "22", "2222", "65535", "65536"],
@@ -201,6 +202,8 @@ fn vm_of(dir: &Path, profile: Profile, graphics: Option<vm::Graphics>) -> Vm {
 #[test]
 fn a_start_refuses_nothing_that_set_saved() {
     let env = crate::testenv::Env::new("set-start");
+    // A start of a bridged VM is refused only where the host is not set up for one.
+    crate::testenv::bridging_host(&env);
     env.set("REIMS_CTL_QEMU", env.root.join("none/qemu-system-x86_64"));
     let given = given("set", &env.root);
     let mut bad = std::collections::BTreeSet::new();

@@ -106,6 +106,8 @@ pub struct Spec {
     /// Its network card: on unless said off (an offline installer installs best without one). Off,
     /// an arm64 VM keeps its card, on no backend (`qemu::nic`).
     pub network: bool,
+    /// The card on the host's own network ([`crate::bridge`]), not behind the host.
+    pub bridged: bool,
     /// The host's Wi-Fi and Bluetooth ([`crate::wireless`]): off unless said on.
     pub wireless: bool,
     pub ssh_port: Option<u16>,
@@ -142,6 +144,7 @@ impl Spec {
             logs: false,
             audio: true,
             network: true,
+            bridged: false,
             wireless: false,
             ssh_port: None,
             forwards: Vec::new(),
@@ -889,6 +892,9 @@ fn create_until(
     let asked = asked_for(&spec, profile);
     if spec.macos.is_some() || spec.installer.is_some() {
         crate::vm::check_installer_memory(config.memory_mib)?;
+    }
+    if config.network.is_bridged() {
+        crate::bridge::for_host(host)?;
     }
     if spec.wireless {
         crate::wireless::check(profile, graphics, spec.network, host)?;
@@ -2363,6 +2369,7 @@ fn base_config(spec: &Spec, profile: Profile, disk: PathBuf, disk_format: ImageF
         },
         network: Network {
             enabled: spec.network,
+            bridged: spec.bridged,
             mac: spec.mac.clone().unwrap_or_else(random_mac),
             ssh_port: spec.ssh_port.and_then(ssh_port),
             forwards: spec.forwards.clone(),

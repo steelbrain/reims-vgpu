@@ -17,6 +17,7 @@ mod awake;
 mod bluetooth_address;
 mod bluetooth_advertising;
 mod bluetooth_sharing;
+mod bridge;
 #[cfg(test)]
 mod build_stamp;
 #[cfg_attr(not(test), allow(dead_code))]

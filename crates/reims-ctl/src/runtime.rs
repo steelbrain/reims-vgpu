@@ -1014,6 +1014,7 @@ fn preflight_on(
     // it was given; so are its USB devices that hold one.
     crate::disks::check_start(vm, host)?;
     crate::usb::check_start(vm)?;
+    crate::bridge::preflight(vm, host)?;
     if c.profile == Profile::VmappleArm64
         && let Some(why) = crate::host::arm64_cpu_problem(host)
     {
@@ -1550,6 +1551,7 @@ pub fn problems(vm: &Vm, host: Host) -> Vec<String> {
 pub fn warnings(vm: &Vm, host: Host) -> Vec<String> {
     let mut w = warnings_on(vm, host, crate::host::host_aes());
     w.extend(crate::wireless::left_out(vm, host));
+    w.extend(crate::bridge::notes(vm, host));
     w
 }
 
@@ -2201,6 +2203,7 @@ fn context_of(
         disk_counts_lazily: crate::snapshot::counts_lazily(&vm.disk()),
         bluetooth_address: crate::wireless::address_file(vm, wireless.bluetooth, &qemu),
         webcam: crate::webcam::given(vm, host),
+        bridge: crate::bridge::named(),
         bluetooth_sets: wireless.bluetooth && crate::bluetooth_advertising::told(vm),
         wireless,
         starts: starts.join().unwrap_or_default(),
@@ -3552,6 +3555,7 @@ fn bring_back(
         );
     }
     let saved = crate::suspend::open(vm)?;
+    crate::bridge::goes_back(vm, host, &saved.args())?;
     if !extras.is_none() || (headless && !saved.headless()) {
         bail!(
             "{name} is suspended and comes back as it ran, so --headless, --extra-args and --env \

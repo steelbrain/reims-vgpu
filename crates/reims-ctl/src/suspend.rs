@@ -2038,6 +2038,7 @@ impl Saved {
     /// Once the guest runs on.
     fn back(&self, vm: &Vm, q: &mut Qmp) {
         crate::usb::put_back(vm, q);
+        crate::bridge::back_on_the_network(&self.record.args, q);
         // The guest has every byte of it; what does not go now goes at the next start.
         let _ = steps::remove_dir_all(vm.dir.join(USED));
     }

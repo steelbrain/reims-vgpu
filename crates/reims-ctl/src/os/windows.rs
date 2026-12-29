@@ -283,6 +283,11 @@ pub fn file_id(path: &Path, _m: &std::fs::Metadata) -> Option<(u64, u64)> {
     Some((u64::from(info.dwVolumeSerialNumber), index))
 }
 
+/// Whether this process may run the file `p`: only a Linux host's is asked about.
+pub fn may_run(p: &Path) -> bool {
+    p.is_file()
+}
+
 /// The group that owns the file `m` describes: none on Windows.
 pub fn gid(_m: &std::fs::Metadata) -> Option<u32> {
     None

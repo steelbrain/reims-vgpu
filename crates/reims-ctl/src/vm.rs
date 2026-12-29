@@ -840,6 +840,11 @@ impl<'de> Deserialize<'de> for AudioStream {
 #[serde(default)]
 pub struct Network {
     pub enabled: bool,
+    /// Whether the card is on the host's own network ([`crate::bridge`]) and not on user
+    /// networking, behind the host; saved only when it is. The SSH port and the forwards are kept
+    /// then and not made: the guest is reached at its own address.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bridged: bool,
     pub mac: String,
     /// A host port on 127.0.0.1 forwarded to the guest's SSH port ([`ssh_port`]).
     #[serde(
@@ -869,10 +874,32 @@ fn saved_ssh_port<'de, D: serde::Deserializer<'de>>(
     Ok(Option::<u16>::deserialize(d)?.and_then(ssh_port))
 }
 
+/// What `--network` takes and the forms give: no network, the host's own connection by user
+/// networking, or a place on the host's network ([`crate::bridge`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkSetting {
+    Off,
+    Shared,
+    Bridged,
+}
+
+impl NetworkSetting {
+    /// As `--network` spells it.
+    pub fn parse(s: &str) -> std::result::Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "false" => Ok(NetworkSetting::Off),
+            "true" => Ok(NetworkSetting::Shared),
+            "bridged" => Ok(NetworkSetting::Bridged),
+            _ => Err("it is true, false or bridged".into()),
+        }
+    }
+}
+
 impl Default for Network {
     fn default() -> Network {
         Network {
             enabled: true,
+            bridged: false,
             mac: random_mac(),
             ssh_port: None,
             forwards: Vec::new(),
@@ -881,6 +908,16 @@ impl Default for Network {
 }
 
 impl Network {
+    pub fn set(&mut self, to: NetworkSetting) {
+        self.enabled = to != NetworkSetting::Off;
+        self.bridged = to == NetworkSetting::Bridged;
+    }
+
+    /// Whether the VM has a card and it is on the host's own network.
+    pub fn is_bridged(&self) -> bool {
+        self.enabled && self.bridged
+    }
+
     /// Refuses forwards QEMU could not take: a port of 0, which forwards a port nobody
     /// is told, as with [`ssh_port`]; and one host port (under one protocol) forwarded
     /// twice, the SSH port's included, which the second `hostfwd` could not bind. The
@@ -1512,6 +1549,14 @@ impl VmConfig {
         }
         check_mac(&self.network.mac)?;
         self.network.check().with_context(|| self.name.clone())?;
+        if self.network.is_bridged() && self.wireless {
+            bail!(
+                "{}: a bridged VM can't have wireless too: its Wi-Fi card would put a second \
+                 address of the VM's on your network, which we haven't tried. Take --network true \
+                 with wireless, or --network bridged with --wireless false",
+                self.name
+            );
+        }
         self.check_usb()?;
         self.check_host_disks()
     }
@@ -3221,6 +3266,7 @@ pub(crate) mod tests {
             audio: Audio::default(),
             network: Network {
                 enabled: true,
+                bridged: false,
                 mac: "52:54:00:01:02:03".into(),
                 ssh_port: Some(2222),
                 forwards: Vec::new(),
@@ -4551,6 +4597,28 @@ pub(crate) mod tests {
         let text = toml::to_string_pretty(&c).unwrap();
         assert!(text.contains("\nwireless = true\n"), "{text}");
         assert_eq!(toml::from_str::<VmConfig>(&text).unwrap(), c);
+    }
+
+    /// A bridged VM is saved so, and settings without that, as every VM made before it, are not. It
+    /// can't have wireless too, but one with its network off may keep both.
+    #[test]
+    fn bridged_is_saved_only_when_on_and_not_with_wireless() {
+        let mut c = x86_64_config();
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(!text.contains("bridged"), "{text}");
+        assert_eq!(toml::from_str::<VmConfig>(&text).unwrap(), c);
+        c.network.set(NetworkSetting::Bridged);
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(text.contains("\nbridged = true\n"), "{text}");
+        assert_eq!(toml::from_str::<VmConfig>(&text).unwrap(), c);
+        c.check_settings().unwrap();
+        c.wireless = true;
+        let e = format!("{:#}", c.check_settings().unwrap_err());
+        assert!(e.contains("a bridged VM can't have wireless too"), "{e}");
+        c.network.enabled = false;
+        c.check_settings().unwrap();
+        c.network.set(NetworkSetting::Shared);
+        assert!(!c.network.is_bridged());
     }
 
     #[test]

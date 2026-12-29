@@ -400,6 +400,22 @@ pub fn owned_by_me(m: &std::fs::Metadata) -> bool {
     m.uid() == uid()
 }
 
+/// The group of the user's own.
+pub fn group() -> u32 {
+    // SAFETY: getgid has no preconditions.
+    unsafe { libc::getgid() }
+}
+
+/// Whether this process may run the file `p`.
+pub fn may_run(p: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(f) = std::ffi::CString::new(p.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: f is a NUL-terminated path; access only reads it.
+    unsafe { libc::access(f.as_ptr(), libc::X_OK) == 0 }
+}
+
 /// Whether this process may open the file `p` to read and write it.
 pub fn may_read_write(p: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
