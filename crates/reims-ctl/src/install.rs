@@ -1525,6 +1525,125 @@ pub(crate) mod tests {
         assert_eq!(missing(none), all);
     }
 
+    /// A bare environment, a container's or a service's, does not end an install: with neither USER
+    /// nor HOME the installer takes both from the system, and it reads no variable of the
+    /// environment that may be missing without a word for that.
+    #[test]
+    fn the_installer_needs_no_user_or_home_in_the_environment() {
+        let script = include_str!("../../../scripts/install-ctl.sh");
+        let start = script.find("user=${USER:-").unwrap();
+        let end = start + script[start..].find("export HOME\n").unwrap() + "export HOME\n".len();
+        let out = bash()
+            .arg("-c")
+            .arg(format!(
+                "set -euo pipefail\n{}printf '%s\\n' \"$user\" \"$HOME\"",
+                &script[start..end]
+            ))
+            .env_remove("USER")
+            .env_remove("HOME")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let said = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            said.lines().filter(|l| !l.is_empty()).count() == 2,
+            "{said}"
+        );
+
+        // Each name in capitals after a $ that has no fallback there (${NAME:-...}) is one the
+        // script sets, or one of these: bash sets PATH, PWD and its own BASH..., and Windows the last.
+        let set = ["PATH", "PWD", "USERPROFILE"];
+        for line in script.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            for (at, _) in line.match_indices('$') {
+                let rest = line[at + 1..].trim_start_matches('{');
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit()));
+                let (name, after) = rest.split_at(end.unwrap_or(rest.len()));
+                if !name.starts_with(|c: char| c.is_ascii_uppercase())
+                    || after.starts_with(|c: char| c.is_ascii_lowercase())
+                    || line[..at].ends_with('\\')
+                    || [":-", ":+", "-", "+"]
+                        .iter()
+                        .any(|f| line[at + 1..].starts_with('{') && after.starts_with(f))
+                {
+                    continue;
+                }
+                let sets = |l: &str| {
+                    l.split([' ', ';', '(']).any(|w| {
+                        w.strip_prefix(name)
+                            .is_some_and(|w| w.starts_with('=') || w.starts_with("+="))
+                    })
+                };
+                let known =
+                    set.contains(&name) || name.starts_with("BASH") || script.lines().any(sets);
+                // The two that a [[ -z ${NAME:-} ]] before them on their line looked at.
+                let asked = line.contains(&format!("-z ${{{name}:-}}"));
+                assert!(
+                    known || asked,
+                    "{name} may be missing in the environment: {line}"
+                );
+            }
+        }
+    }
+
+    /// Where the installer can't add the user to /dev/udmabuf's group, it says what won't work and
+    /// goes on: usermod fails, or the group has no name here, as in a container that is given the
+    /// host's device, and usermod is not asked. Its lines, with stand-ins and a device that is not
+    /// there to open. The USB rule that sudo can't write ends no install either.
+    #[test]
+    fn an_install_goes_on_where_it_cannot_set_up_the_host() {
+        let script = include_str!("../../../scripts/install-ctl.sh");
+        let part = |from: &str, to: &str| {
+            let start = script.find(from).unwrap();
+            let end = start + script[start..].find(to).unwrap() + to.len();
+            script[start..end].replace("/dev/udmabuf", "/nonexistent/udmabuf")
+        };
+        let run = |lines: &str, group: &str, sudo: &str| {
+            let out = bash()
+                .arg("-c")
+                .arg(format!(
+                    "set -euo pipefail\nuser=someone why=reason without='no USB' question=q\n\
+                     usb_rule_header=h usb_rule=r usb_hold_rule=o usb_rule_file=/nonexistent/rule\n\
+                     say() {{ echo \"say $*\"; }}\nwarn() {{ echo \"warn $*\"; }}\nask() {{ :; }}\n\
+                     stat() {{ if [[ $2 == %G ]]; then echo {group}; else echo 961; fi; }}\n\
+                     sudo() {{ echo \"sudo $*\" >&2; {sudo}; }}\n{lines}\necho went on"
+                ))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let said = String::from_utf8(out.stdout).unwrap();
+            assert!(said.ends_with("went on\n"), "{said}");
+            (said, String::from_utf8(out.stderr).unwrap())
+        };
+        let udmabuf = part("    group=\"$(stat -c %G /dev/udmabuf)\"\n", "\n    fi\n");
+
+        let (said, sudo) = run(&udmabuf, "kvm", "true");
+        assert_eq!(sudo, "sudo usermod -aG kvm someone\n");
+        assert!(said.contains("say Added you to kvm"), "{said}");
+
+        let (said, sudo) = run(&udmabuf, "kvm", "return 6");
+        assert_eq!(sudo, "sudo usermod -aG kvm someone\n");
+        assert!(
+            said.contains("warn usermod did not add you to the kvm group"),
+            "{said}"
+        );
+        assert!(!said.contains("Added you"), "{said}");
+
+        let (said, sudo) = run(&udmabuf, "UNKNOWN", "return 6");
+        assert_eq!(sudo, "");
+        assert!(
+            said.contains("Its group, number 961, has no name"),
+            "{said}"
+        );
+
+        let rule = part("    if ask \"$question\"; then\n", "\n    fi\n");
+        let (said, _) = run(&rule, "kvm", "return 1");
+        assert!(
+            said.contains("warn /nonexistent/rule was not written: no USB"),
+            "{said}"
+        );
+    }
+
     /// What .github/release.sh and Reims OS's package say of the installers and of reims-ctl is what
     /// those say: a release's build stops, or Reims OS keeps an old line, where one side alone
     /// changes. The one command the install runs with sudo is run here by the installer's own lines
