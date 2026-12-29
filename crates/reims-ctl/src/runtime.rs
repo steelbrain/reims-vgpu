@@ -2008,6 +2008,14 @@ fn default_audio_backend(vm: &Vm, backends: &[String]) -> String {
     }
 }
 
+/// Where a stream is pinned, list the devices of the backend the VM will actually use.
+/// Asking the host for a default again could find a different sound server.
+fn backend_for_pins<'a>(audio: &'a crate::vm::Audio, default: &'a str) -> Option<&'a str> {
+    let pinned = audio.input.pinned().is_some() || audio.output.pinned().is_some();
+    let backend = audio.backend.as_deref().unwrap_or(default);
+    (audio.enabled && pinned && qemu::backend_pins(backend)).then_some(backend)
+}
+
 /// Refuses the audio backend `vm` names where its QEMU, which has `backends`, has none of that name;
 /// no `backends` where that can't be told.
 pub fn refuse_no_backend(vm: &Vm, backends: &[String]) -> Result<()> {
@@ -2158,31 +2166,16 @@ fn context_of(
     };
     let (smbios_error_correction, smbios_memory_slots) = smbios_of_the_model(vm, &qemu);
     let (engine, engine_store, tablet_holds) = engine.join().unwrap_or_default();
+    let audio_backend = default_audio_backend(vm, backends);
     Ctx {
         host,
         host_cpus: crate::create::host_cpus(),
         host_cores: crate::create::host_cores(),
-        audio_backend: default_audio_backend(vm, backends),
         sound: crate::os::sound_devices(),
-        // The host's pinnable devices on the backend this VM's streams will use, so a start sees a
-        // pinned microphone or speaker that the host no longer has. Listed only where a stream is
-        // actually pinned, so a start with audio on but nothing pinned never waits on the host's
-        // sound tools.
-        pinnable: {
-            let pinned = vm.config.audio.input.pinned().is_some()
-                || vm.config.audio.output.pinned().is_some();
-            let backend = vm
-                .config
-                .audio
-                .backend
-                .clone()
-                .unwrap_or_else(|| default_audio_backend(vm, backends));
-            if pinned && vm.config.audio.enabled && crate::qemu::backend_pins(&backend) {
-                crate::os::pinnable_devices(&backend)
-            } else {
-                crate::os::PinnableDevices::default()
-            }
-        },
+        pinnable: backend_for_pins(&vm.config.audio, &audio_backend)
+            .map(crate::os::pinnable_devices)
+            .unwrap_or_default(),
+        audio_backend,
         nested_vmx: crate::host::kvm_nested_vmx(),
         whpx_nested_virt_off: whpx_nested_virt_off(vm, host, &qemu),
         model_without_avx2: crate::host::host_model_without_avx2(),
@@ -9177,6 +9170,25 @@ mod tests {
         let e = format!("{e:#}");
         assert!(!e.contains("config.cpio") && e.contains("is kept"), "{e}");
         assert!(crate::suspend::saved(&vm));
+    }
+
+    /// A pin uses the chosen default or the explicit backend. A VM with nothing to pin
+    /// never lists the host's sound devices.
+    #[test]
+    fn a_pin_uses_the_backend_selected_for_this_start() {
+        use crate::vm::AudioStream::{Default, Device};
+
+        let mut audio = crate::vm::Audio::default();
+        assert_eq!(backend_for_pins(&audio, "pipewire"), None);
+        audio.input = Device("mic".into());
+        assert_eq!(backend_for_pins(&audio, "pipewire"), Some("pipewire"));
+        assert_eq!(backend_for_pins(&audio, "dsound"), None);
+        audio.input = Default;
+        audio.output = Device("speaker".into());
+        audio.backend = Some("alsa".into());
+        assert_eq!(backend_for_pins(&audio, "none"), Some("alsa"));
+        audio.enabled = false;
+        assert_eq!(backend_for_pins(&audio, "none"), None);
     }
 
     /// An audio backend the VM's QEMU was not built with is refused, naming those it has; where
