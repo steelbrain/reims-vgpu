@@ -822,7 +822,8 @@ class Landing:
             if time.time() - told > 900:
                 told = time.time()
                 self.tell_wait(name, next(job for job in copies if states[job] == "queued"), asked)
-            time.sleep(3)
+            # Each look starts a program for each copy, on a machine where a person may be at work.
+            time.sleep(3 if time.time() - asked < 60 else 15)
         else:
             started = []
         job = (started or list(copies))[0]

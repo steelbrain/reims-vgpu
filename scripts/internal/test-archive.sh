@@ -319,7 +319,7 @@ job() {
       state=$(potluck why "${ids[n]}" 2> /dev/null | sed -n "s/^job ${ids[n]} //p" | head -1)
       case $state in "" | *queued*) ;; *) at=$n; break 2 ;; esac
     done
-    sleep 3
+    sleep $((SECONDS - began < 60 ? 3 : 15)) # a job may wait an hour, and each look starts three programs a copy
   done
   for n in "${!ids[@]}"; do
     [ "$n" = "$at" ] || [ -z "${ids[n]}" ] || potluck cancel "${ids[n]}" > /dev/null 2>&1
