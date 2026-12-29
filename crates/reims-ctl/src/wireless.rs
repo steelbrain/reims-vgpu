@@ -148,6 +148,8 @@ pub enum NoBluetooth {
     AnotherUsers,
     /// It is installed, and nothing listens for a VM.
     NotListening,
+    /// The host has no systemd to install it for, and the user does not run it by hand.
+    NoSystemd,
     /// QEMU has no [`BLUETOOTH_DEVICE`].
     OldQemu,
 }
@@ -183,6 +185,11 @@ impl std::fmt::Display for NoBluetooth {
                 f,
                 "this host's Bluetooth sharing service is installed, but {}",
                 bluetooth_sharing::NOT_LISTENING
+            ),
+            NoBluetooth::NoSystemd => write!(
+                f,
+                "this host's Bluetooth sharing service isn't running: {}",
+                bluetooth_sharing::BY_HAND
             ),
             NoBluetooth::OldQemu => f.write_str(&old_qemu()),
         }
@@ -458,6 +465,7 @@ fn halves_with(
             State::NotInstalled => Err(NoBluetooth::NotInstalled),
             State::AnotherUsers => Err(NoBluetooth::AnotherUsers),
             State::NotListening => Err(NoBluetooth::NotListening),
+            State::NoSystemd => Err(NoBluetooth::NoSystemd),
         }
     };
     Ok(Halves {

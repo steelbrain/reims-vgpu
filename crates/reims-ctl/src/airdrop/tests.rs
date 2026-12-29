@@ -341,12 +341,14 @@ fn the_program_says_what_the_card_can() {
 }
 
 /// An install has AirDrop only with every part of it, on Linux: without the service's program
-/// beside QEMU, or QEMU's own part, reims-ctl says nothing of it.
+/// beside QEMU, or QEMU's own part, reims-ctl says nothing of it, nor on a host without systemd, for
+/// which its service is not installed.
 #[cfg(unix)]
 #[test]
 fn an_install_without_a_part_says_nothing_of_it() {
     use crate::host::Arch;
     let env = crate::testenv::Env::new("airdrop-parts");
+    crate::testenv::made_up_host(&env);
     let on = |os| Host {
         os,
         arch: Arch::X86_64,
@@ -364,6 +366,8 @@ fn an_install_without_a_part_says_nothing_of_it() {
     qemu("whole", "awdl");
     assert_eq!(super::card(on(Os::Linux), &bin("whole")), None);
     service("whole");
+    assert_eq!(super::card(on(Os::Linux), &bin("whole")), None);
+    crate::testenv::systemd_host(&env);
     assert_eq!(super::card(on(Os::Linux), &bin("whole")), Some(card(true)));
     for os in [Os::Mac, Os::Windows] {
         assert_eq!(super::card(on(os), &bin("whole")), None);

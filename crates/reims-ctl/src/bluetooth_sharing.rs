@@ -232,6 +232,7 @@ pub struct Files {
     listeners: PathBuf,
     state: PathBuf,
     controllers: PathBuf,
+    systemd: PathBuf,
 }
 
 /// Whether a VM of this user's can use the service.
@@ -244,8 +245,11 @@ pub enum State {
     /// It is installed, and systemd does not listen on its socket: the socket unit was stopped, or
     /// failed as the service did too often ([`Service::service_text`]), after which it stays off.
     NotListening,
-    /// It is installed for this user, and starts as a VM's adapter connects.
+    /// It is installed for this user, and starts as a VM's adapter connects. On a host without
+    /// systemd, the user runs it by hand.
     Ready,
+    /// The host has no systemd, and the user does not run it by hand.
+    NoSystemd,
 }
 
 /// How one of the services is installed ([`Files::installed`]). Of each file, whether it is the one
@@ -289,7 +293,13 @@ impl Files {
             listeners: at(LISTENERS),
             state: at(STATE),
             controllers: at(CONTROLLERS),
+            systemd: at(SYSTEMD),
         }
+    }
+
+    /// Whether systemd runs the host, for which alone the services are installed.
+    pub fn on_systemd(&self) -> bool {
+        self.systemd.is_dir()
     }
 
     /// The host's Bluetooth adapters, by their indexes, the lowest first: each controller hciN of a
@@ -411,6 +421,14 @@ impl Files {
     }
 
     fn state_of(&self, service: &Service) -> State {
+        if !self.on_systemd() {
+            let there = self.listens(&service.socket) && !crate::os::is_anothers(&service.socket);
+            return if there {
+                State::Ready
+            } else {
+                State::NoSystemd
+            };
+        }
         if !service.socket_unit.exists() {
             State::NotInstalled
         } else if !self.listens(&service.socket) {
@@ -450,14 +468,15 @@ impl Files {
     }
 
     /// Which services at hand are older than an install of `program`, with AirDrop's beside it, for
-    /// `user`. None where Bluetooth's is not at hand: what is said of that comes first.
+    /// `user`. None where Bluetooth's is not at hand: what is said of that comes first. One that the
+    /// user runs by hand is no install's.
     fn old(&self, program: &Path, user: u32) -> Option<Old> {
         self.old_where(program, user, State::Ready)
     }
 
     /// [`Files::old`] of the services that stand as `at_hand`.
     fn old_where(&self, program: &Path, user: u32, at_hand: State) -> Option<Old> {
-        if self.state() != at_hand {
+        if self.state() != at_hand || !self.on_systemd() {
             return None;
         }
         let airdrop = self.airdrop_state() == at_hand
@@ -1078,6 +1097,13 @@ pub fn status(host: Host) -> String {
             format!("installed for another user: {INSTALL} makes it yours instead")
         }
         State::NotListening => format!("installed, but {NOT_LISTENING}"),
+        State::NoSystemd => {
+            let program = beside_qemu().map_or_else(|e| e.to_string(), |p| p.display().to_string());
+            format!("not running (its program: {program}): {BY_HAND}")
+        }
+        State::Ready if !files.on_systemd() => {
+            "running: a VM with --wireless on has this host's Bluetooth".into()
+        }
         State::Ready => match old {
             Some(Old::Bluetooth | Old::Both) => {
                 format!("installed, from an earlier version: {INSTALL} renews it")
@@ -1100,6 +1126,10 @@ pub fn status(host: Host) -> String {
 
 /// Why nothing of this is there on another host.
 const ONLY_LINUX: &str = "Bluetooth sharing is for Linux hosts";
+
+/// What to do on a host without systemd.
+pub const BY_HAND: &str = "reims-ctl installs it only where systemd runs, and \"On Linux without \
+                           systemd\" in docs/wireless.md says how to run it by hand";
 
 /// What a socket that is not there is a matter of.
 pub const NOT_LISTENING: &str = "it is stopped (systemctl status reims-vgpu-bt-arbiter says why): \
@@ -1259,8 +1289,8 @@ fn refuse_elsewhere(host: Host) -> Result<()> {
     if host.os != Os::Linux {
         bail!("{ONLY_LINUX}");
     }
-    if !Path::new(SYSTEMD).is_dir() {
-        bail!("the Bluetooth sharing service needs systemd, which this host doesn't run");
+    if !Files::host().on_systemd() {
+        bail!("the Bluetooth sharing service can't be installed on this host: {BY_HAND}");
     }
     Ok(())
 }

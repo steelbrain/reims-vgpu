@@ -258,6 +258,7 @@ fn each_half_is_told_apart_from_the_other() {
         (State::NotInstalled, Err(NoBluetooth::NotInstalled)),
         (State::AnotherUsers, Err(NoBluetooth::AnotherUsers)),
         (State::NotListening, Err(NoBluetooth::NotListening)),
+        (State::NoSystemd, Err(NoBluetooth::NoSystemd)),
     ] {
         assert_eq!(halves(false, true, sharing, true), (off, bluetooth));
     }
@@ -469,6 +470,8 @@ fn a_windows_host_gives_its_wifi_alone() {
     assert_eq!(given.wifi, Ok(()));
     assert_eq!(given.bluetooth, Err(NoBluetooth::Windows));
     assert!(!NoBluetooth::Windows.is_the_services());
+    // Nor is one offered that would refuse.
+    assert!(!NoBluetooth::NoSystemd.is_the_services());
     assert!(bluetooth_sharing::installable(WINDOWS).is_err());
     assert_eq!(refused(given), Ok(()));
     assert!(missing(given).is_empty());

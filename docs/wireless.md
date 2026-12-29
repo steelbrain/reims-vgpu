@@ -148,6 +148,38 @@ reims-ctl bluetooth-sharing install   # install them, renew them after an update
 reims-ctl bluetooth-sharing remove    # take them out again
 ```
 
+### On Linux without systemd
+
+`reims-ctl` installs the service only where systemd runs. On a computer with OpenRC you can run its
+program by hand instead, as the user who runs your VMs. We tried this in a Gentoo VM with OpenRC
+0.64 and a simulated Bluetooth adapter, not yet with a real one.
+
+`reims-ctl bluetooth-sharing` prints where the program is. If you installed with our download script
+it is `~/reims-ctl/qemu/bin/reims-vgpu-bt-arbiter`, and after an update the folder `qemu` has the
+version in its name. If you built it yourself it is
+`~/.local/share/reims-ctl/qemu/current/bin/reims-vgpu-bt-arbiter`. Put your path in the last command:
+
+```sh
+sudo modprobe hci_vhci
+sudo install -d -o "$USER" /run/reims-vgpu-bt-arbiter /var/lib/reims-vgpu-bt-arbiter
+sudo chown "$USER" /dev/vhci
+sudo env STATE_DIRECTORY=/var/lib/reims-vgpu-bt-arbiter start-stop-daemon --start --user "$USER" \
+  --capabilities '^cap_net_admin' --no-new-privs --exec ~/reims-ctl/qemu/bin/reims-vgpu-bt-arbiter
+```
+
+The last command goes on until you press Ctrl-C. Start the VM, with wireless on, while it runs. Then:
+
+- Your computer's own Bluetooth runs through our program until you press Ctrl-C, also while no VM
+  runs. Its devices drop for a few seconds when the program starts and when it ends.
+- You need all the commands again each time you restart the computer.
+- Until then, any program you run can make virtual Bluetooth adapters. Our program is also allowed to
+  change your computer's network settings, though it changes none.
+- Airplane mode may leave the Bluetooth adapter on.
+- A VM has no AirDrop this way.
+
+If `modprobe` doesn't find `hci_vhci`, your kernel was built without `CONFIG_BT_HCIVHCI`. The
+`start-stop-daemon` has to be OpenRC's, 0.45 or later: others don't know `--capabilities`.
+
 ## AirDrop
 
 On a Linux host, an Intel Mac VM with wireless on has AirDrop too, where your computer's Wi-Fi card

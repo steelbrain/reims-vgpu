@@ -832,6 +832,7 @@ fn stands(state: State) -> &'static str {
         State::AnotherUsers => "installed for another user of this computer",
         State::NotListening => "installed, and stopped: nothing waits for a VM",
         State::Ready => "installed, and waits for a VM",
+        State::NoSystemd => "not running, and not installed, as this computer has no systemd",
     }
 }
 
@@ -841,7 +842,7 @@ fn services(host: &Host, installed: &[Installed]) -> String {
     for service in installed {
         let name = service.name;
         says.push(format!("{name}: {}", stands(service.state)));
-        if service.state == State::NotInstalled {
+        if matches!(service.state, State::NotInstalled | State::NoSystemd) {
             continue;
         }
         let same = |same: Option<bool>| match same {

@@ -248,7 +248,7 @@ fn served(sharing: State, older: bool) -> Result<(), No> {
     match sharing {
         State::Ready | State::NotListening if older => Err(No::Older),
         State::Ready => Ok(()),
-        State::NotInstalled => Err(No::NotInstalled),
+        State::NotInstalled | State::NoSystemd => Err(No::NotInstalled),
         State::AnotherUsers => Err(No::AnotherUsers),
         State::NotListening => Err(No::NotListening),
     }
@@ -307,11 +307,13 @@ pub fn lacks_the_service(profile: Profile, host: Host, qemu: &Path, halves: Halv
 }
 
 /// The service's program, which an install of reims-vgpu puts beside `qemu`, where this install has
-/// every part of AirDrop: the first asked for is a file, as an install without it asks no more.
+/// every part of AirDrop and the host the systemd it is installed for: the first asked for is a
+/// file, as an install without it asks no more.
 pub fn program(host: Host, qemu: &Path) -> Option<PathBuf> {
     let program = qemu.with_file_name(NAME);
     let whole = host.os == Os::Linux
         && program.is_file()
+        && Files::host().on_systemd()
         && crate::prebuilt::carries_awdl()
         && crate::install::device_has_property(qemu, WIFI_DEVICE, PROPERTY) == Some(true);
     whole.then_some(program)

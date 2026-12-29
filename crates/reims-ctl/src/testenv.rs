@@ -153,6 +153,13 @@ pub fn made_up_host(env: &Env) {
     SERVICES.set(Some(env.root.join("host")));
 }
 
+/// As [`made_up_host`], a host that systemd runs.
+#[cfg(unix)]
+pub fn systemd_host(env: &Env) {
+    made_up_host(env);
+    std::fs::create_dir_all(env.root.join("host/run/systemd/system")).unwrap();
+}
+
 /// As [`made_up_host`], a host that is set up for Bridge ([`crate::bridge`]).
 pub fn bridging_host(env: &Env) {
     made_up_host(env);
@@ -179,7 +186,7 @@ pub fn bridging_host(env: &Env) {
 #[cfg(unix)]
 pub fn wifi_alone(env: &Env) {
     no_host_tools(env);
-    SERVICES.set(Some(env.root.join("host")));
+    systemd_host(env);
     for tool in ["systemd-run", "loginctl"] {
         program(
             &env.root.join("stand-ins").join(tool),

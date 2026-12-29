@@ -4,7 +4,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 
 /// A host of the test's own under `root`, with folders for its units and its sockets.
 fn files(root: &Path) -> Files {
-    for folder in ["units", "run", "class", "state dir"] {
+    for folder in ["units", "run", "class", "state dir", "systemd"] {
         fs::create_dir_all(root.join(folder)).unwrap();
     }
     let (programs, units) = (root.join("lib exec"), root.join("units"));
@@ -16,6 +16,7 @@ fn files(root: &Path) -> Files {
         listeners: root.join("run/unix"),
         state: root.join("state dir"),
         controllers: root.join("class"),
+        systemd: root.join("systemd"),
     }
 }
 
@@ -198,6 +199,49 @@ fn the_socket_says_whether_a_vm_can_use_it() {
         assert_eq!(states().1, State::NotInstalled);
         fs::remove_file(&service.socket_unit).unwrap();
     }
+}
+
+/// On a host without systemd nothing is installed: a socket that listens is a service the user runs
+/// by hand, which a VM can use, and which no install renews. Without one, or with another user's,
+/// the user is told where it says how to run it, and is offered no install.
+#[test]
+fn without_systemd_the_service_is_run_by_hand() {
+    let env = crate::testenv::Env::new("bluetooth-by-hand");
+    let files = files(&env.root);
+    let program = env.root.join(NAME);
+    fs::write(&program, "b1").unwrap();
+    let socket = &files.bluetooth.socket;
+    fs::write(socket, "").unwrap();
+    let path = socket.display();
+    let list = format!("0: 00000002 00000000 00010000 0001 01 1234 {path}\n");
+    fs::write(&files.listeners, list).unwrap();
+    assert_eq!(files.state(), State::NotInstalled);
+    fs::remove_dir(&files.systemd).unwrap();
+    assert_eq!(files.state(), State::Ready);
+    assert_eq!(files.airdrop_state(), State::NoSystemd);
+    assert_eq!(files.old(&program, 1000), None);
+    if crate::os::uid() != 0 {
+        fs::remove_file(socket).unwrap();
+        symlink("/etc/passwd", socket).unwrap();
+        assert_eq!(files.state(), State::NoSystemd);
+    }
+    fs::write(&files.listeners, "").unwrap();
+    assert_eq!(files.state(), State::NoSystemd);
+
+    crate::testenv::made_up_host(&env);
+    let linux = Host {
+        os: Os::Linux,
+        arch: crate::host::Arch::X86_64,
+    };
+    let asked = |_: &str| -> bool { panic!("asked") };
+    let refusal = install(linux, &asked).unwrap_err().to_string();
+    assert_eq!(remove(linux).unwrap_err().to_string(), refusal);
+    assert!(refusal.ends_with(BY_HAND), "{refusal}");
+    let said = status(linux);
+    assert!(said.contains(BY_HAND) && !said.contains(INSTALL), "{said}");
+    let page = include_str!("../../../../docs/wireless.md");
+    let section = BY_HAND.split('"').nth(1).unwrap();
+    assert!(page.contains(&format!("\n### {section}\n")), "{section}");
 }
 
 /// Runs `script` as an install does, but as the user, with systemctl and restorecon standing in,
@@ -466,6 +510,7 @@ fn an_update_of_either_program_is_told_of_as_that_service() {
 fn an_airdrop_service_from_before_is_asked_nothing_and_given_to_no_vm() {
     use crate::wireless::{Halves, Uses};
     let env = crate::testenv::Env::new("bluetooth-airdrop-older");
+    crate::testenv::systemd_host(&env);
     let files = files(&env.root);
     let bin = env.root.join("bin");
     fs::create_dir_all(&bin).unwrap();
