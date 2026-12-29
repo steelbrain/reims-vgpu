@@ -767,6 +767,10 @@ pub(crate) struct SurfaceView<P: Platform> {
     length: u64,
     /// The view's life, which ends as it goes ([`Self::memory`]).
     life: MemoryLife,
+    /// Private blocks still in the views table with this import known. The
+    /// views lock serialises changes. Neither cached buffers nor a release
+    /// held until the GPU is done count as a live block here.
+    known_blocks: AtomicU64,
 }
 
 /// Where the host has a view's pages ([`SurfaceView`]).
@@ -916,6 +920,7 @@ impl<P: Platform> SurfaceView<P> {
             },
             length,
             life: MemoryLife::new(),
+            known_blocks: AtomicU64::new(0),
         }
     }
 
@@ -930,6 +935,7 @@ impl<P: Platform> SurfaceView<P> {
             },
             length,
             life: MemoryLife::new(),
+            known_blocks: AtomicU64::new(0),
         }
     }
 
@@ -1281,6 +1287,29 @@ pub(crate) struct Private<P: Platform> {
     /// What switches that known import between known and not ([`KnownSwitch`]), forgotten for
     /// now at the block's release where no other block holds the view.
     switch: Option<KnownSwitch>,
+}
+
+impl<P: Platform> Private<P> {
+    /// Attaches the first view of this registration under the views lock.
+    fn attach(&mut self, view: &Arc<SurfaceView<P>>, import: Option<P::Buffer>, known: bool) {
+        debug_assert!(self.view.is_none());
+        if known {
+            view.known_blocks.fetch_add(1, Ordering::Relaxed);
+        }
+        self.view = Some((Arc::clone(view), import));
+        self.known = known;
+    }
+
+    /// Leaves the views table. External references may keep the actual
+    /// buffer alive well past the last block that knows its address.
+    fn leave(&self) {
+        if self.known
+            && let Some((view, _)) = &self.view
+        {
+            let old = view.known_blocks.fetch_sub(1, Ordering::Relaxed);
+            debug_assert_ne!(old, 0);
+        }
+    }
 }
 
 /// The GPU address the host gave a pages block's view (`IMPORT_ADDRESSES`), held in the views'
@@ -1735,7 +1764,7 @@ impl<P: Platform> SurfaceViews<P> {
             return None;
         }
         let old = (
-            v.private.remove(&pages.block_offset),
+            v.remove_private(pages.block_offset),
             v.by_runs.remove(&pages.block_offset),
         );
         let named = v
@@ -1755,7 +1784,7 @@ impl<P: Platform> SurfaceViews<P> {
             if v.resets() != settle.resets {
                 return false;
             }
-            (v.private.remove(&block), v.by_runs.remove(&block))
+            (v.remove_private(block), v.by_runs.remove(&block))
         };
         drop(old);
         true
@@ -1782,7 +1811,7 @@ impl<P: Platform> SurfaceViews<P> {
         }
         let old = (
             v.by_runs.remove(&pages.block_offset),
-            v.private.remove(&pages.block_offset),
+            v.remove_private(pages.block_offset),
         );
         let mut copied = None;
         let checked = match v.checked_runs(platform, pages, runs) {
@@ -2370,8 +2399,7 @@ impl<P: Platform> SurfaceViews<P> {
             return None;
         };
         let imported = import.is_some();
-        p.view = Some((Arc::clone(&view), import));
-        p.known = imported && imports.is_some();
+        p.attach(&view, import, imported && imports.is_some());
         p.switch = switch;
         v.counts.private += 1;
         Some(view)
@@ -2436,8 +2464,7 @@ impl<P: Platform> SurfaceViews<P> {
         let mut context = None;
         match self.private.get_mut(&block) {
             Some(p) => {
-                p.view = Some((Arc::clone(&view), import));
-                p.known = known;
+                p.attach(&view, import, known);
                 p.switch = switch;
                 context = Some(p.context);
             }
@@ -2525,8 +2552,7 @@ impl<P: Platform> SurfaceViews<P> {
             return None;
         };
         let known = imports.is_some();
-        p.view = Some((Arc::clone(&view), Some(import.clone_ref())));
-        p.known = known;
+        p.attach(&view, Some(import.clone_ref()), known);
         p.switch = switch.clone();
         v.counts.private_reused += 1;
         let left = v.imported_again(&view, import, (known, switch));
@@ -2921,13 +2947,21 @@ impl<P: Platform> SurfaceViews<P> {
         (left == 0).then_some(pages)
     }
 
+    /// Takes a private block out, accounting for replacements as well as
+    /// explicit releases. No GPU reference or mapping is released here.
+    fn remove_private(&mut self, offset: u64) -> Option<Private<P>> {
+        let p = self.private.remove(&offset)?;
+        p.leave();
+        Some(p)
+    }
+
     /// The block at `offset` went (its `BLOCK_RELEASE`): its view goes once the buffers over it
     /// and the cache have let it go, a pages block's view of at most [`CACHED_BYTES`] into the
     /// cache where it is not there already (the module doc), its bounds kept as at a view's
     /// making ([`Self::cache_view`]); what the block held of its view, and what left the cache,
     /// is returned, for the caller to let go of with no lock held.
     pub(crate) fn released(&mut self, offset: u64) -> Option<Released<P>> {
-        let mut private = self.private.remove(&offset);
+        let mut private = self.remove_private(offset);
         let by_runs = self.by_runs.remove(&offset);
         let mut evicted = Vec::new();
         let mut read_once = None;
@@ -2999,7 +3033,7 @@ impl<P: Platform> SurfaceViews<P> {
             .map(|(&at, _)| at)
             .collect();
         let gone: Vec<Private<P>> = (blocks.iter())
-            .filter_map(|at| self.private.remove(at))
+            .filter_map(|at| self.remove_private(*at))
             .collect();
         // A view one of them took from the cache stays there: its import forgotten for now, as at
         // a release, and dropped there where it was read once. The block still holds the import,
@@ -3029,8 +3063,22 @@ impl<P: Platform> SurfaceViews<P> {
 
     /// Whether a live pages block that knows its view's import holds `view`.
     fn held_known(&self, view: &Arc<SurfaceView<P>>) -> bool {
-        (self.private.values())
-            .any(|p| p.known && (p.view.as_ref()).is_some_and(|(held, _)| Arc::ptr_eq(held, view)))
+        let blocks = view.known_blocks.load(Ordering::Relaxed);
+        #[cfg(test)]
+        assert_eq!(
+            blocks,
+            self.private
+                .values()
+                .filter(|p| {
+                    p.known
+                        && p.view
+                            .as_ref()
+                            .is_some_and(|(held, _)| Arc::ptr_eq(held, view))
+                })
+                .count()
+                .to_u64()
+        );
+        blocks != 0
     }
 
     /// The import of `view`, taken out of the cache, where it was read once and no live pages
@@ -3082,6 +3130,9 @@ impl<P: Platform> SurfaceViews<P> {
         // makes nothing, whichever thread read the count.
         self.resets.fetch_add(1, Ordering::Release);
         let private = std::mem::take(&mut self.private);
+        for p in private.values() {
+            p.leave();
+        }
         let cache = self.cache.take();
         self.by_runs.clear();
         let all = (private, cache);
@@ -7601,6 +7652,81 @@ pub(super) mod tests {
         );
         assert_eq!(log.lock().1, [made[0], at], "its import forgotten for good");
         assert!(log.lock().2.is_empty(), "none known");
+    }
+
+    /// Two block offsets can take the same cached import. Replacing one
+    /// block's runs must leave the import known until the last alias goes.
+    #[test]
+    fn known_holds_follow_cached_aliases_across_replacement_and_close() {
+        let mut r = rig(16);
+        let page = r.page;
+        let log: Arc<Mutex<KnownLog>> = Arc::default();
+        r.dec.set_view_imports(logged_imports(&log, 0x1000_0000));
+        let flag = RGFX_SURFACE_PAGES_PRIVATE;
+        let alias = BLOCK + 0x4000;
+        assert_eq!(
+            r.pages_flagged(BLOCK, 0, &[(1, 1)], page, flag),
+            RGFX_STATUS_OK
+        );
+        let at = r.dec.pages_address(&r.device, BLOCK);
+        assert_ne!(at, 0);
+        drop(r.dec.views_of_surfaces().released(BLOCK));
+        assert!(!log.lock().2.contains(&at));
+        for block in [BLOCK, alias] {
+            assert_eq!(
+                r.pages_flagged(block, 0, &[(1, 1)], page, flag),
+                RGFX_STATUS_OK
+            );
+            assert_eq!(r.dec.pages_address(&r.device, block), at);
+        }
+        let view = {
+            let v = r.dec.views_of_surfaces();
+            Arc::clone(&v.private[&alias].view.as_ref().expect("known alias").0)
+        };
+        assert_eq!(view.known_blocks.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            r.pages_flagged(BLOCK, 0, &[(2, 1)], page, flag),
+            RGFX_STATUS_OK
+        );
+        assert_eq!(view.known_blocks.load(Ordering::Relaxed), 1);
+        assert!(log.lock().2.contains(&at));
+        let closed = r.dec.views_of_surfaces().context_closed(0);
+        assert_eq!(view.known_blocks.load(Ordering::Relaxed), 0);
+        assert!(!log.lock().2.contains(&at));
+        drop(closed);
+    }
+
+    /// Releasing one alias leaves the other live. Neither an outstanding
+    /// release nor an external reference to the view survives as a registered
+    /// block when the device resets.
+    #[test]
+    fn a_pending_release_does_not_keep_a_known_block_after_reset() {
+        let mut r = rig(16);
+        let page = r.page;
+        let log: Arc<Mutex<KnownLog>> = Arc::default();
+        r.dec.set_view_imports(logged_imports(&log, 0x1000_0000));
+        let alias = BLOCK + 0x4000;
+        for (block, prime) in [(BLOCK, true), (BLOCK, false), (alias, false)] {
+            assert_eq!(
+                r.pages_flagged(block, 0, &[(1, 1)], page, RGFX_SURFACE_PAGES_PRIVATE),
+                RGFX_STATUS_OK
+            );
+            assert_ne!(r.dec.pages_address(&r.device, block), 0);
+            if prime {
+                drop(r.dec.views_of_surfaces().released(BLOCK));
+            }
+        }
+        let mut views = r.dec.views_of_surfaces();
+        let view = Arc::clone(&views.private[&alias].view.as_ref().expect("known alias").0);
+        assert_eq!(view.known_blocks.load(Ordering::Relaxed), 2);
+        let release = views.released(BLOCK);
+        assert!(release.is_some());
+        assert!(views.held_known(&view));
+        assert_eq!(view.known_blocks.load(Ordering::Relaxed), 1);
+        views.reset();
+        assert!(!views.held_known(&view));
+        drop(views);
+        drop(release);
     }
 
     /// With no view no block holds keeping its import ([`KEPT_IMPORTS`] set to 0 here), a
