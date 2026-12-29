@@ -7654,14 +7654,14 @@ mod tests {
     fn a_way_back_runs_qemu_itself_where_its_script_does_not() {
         let env = crate::testenv::Env::new("back-by-script");
         let started = env.root.join("started");
-        let beside = format!("sleep 1000 & echo $! > '{}'\n", started.display());
+        let beside = format!("sleep 1000 & echo $! > {}\n", crate::testenv::sh(&started));
         let exec = "exec \"${0%/*}/qemu\" \"$@\"";
         let other = crate::suspend::tests::sh_as_qemu(&env.root);
         for (at, (script, by_script)) in [
             (exec.to_owned(), true),
             (format!("{beside}exit 1"), false),
             (format!("{beside}{exec} -added"), false),
-            (format!("exec '{}' \"$@\"", other.display()), false),
+            (format!("exec {} \"$@\"", crate::testenv::sh(&other)), false),
         ]
         .into_iter()
         .enumerate()
