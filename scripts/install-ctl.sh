@@ -681,8 +681,8 @@ fi
 # On Windows, VMs run on the Windows Hypervisor Platform, an optional feature of
 # Windows: Win32_OptionalFeature's InstallState is 1 where it is on.
 if [[ $WINDOWS == 1 && $SKIP_HOST_CHECKS == 0 ]]; then
-  whp="$(powershell -NoProfile -Command "(Get-CimInstance Win32_OptionalFeature -Filter \"Name='HypervisorPlatform'\").InstallState" 2>/dev/null | tr -d '\r')"
-  [[ $whp == 1 ]] || warn "the Windows Hypervisor Platform is off, and VMs run on it: turn it on in Windows Features (run optionalfeatures, tick Windows Hypervisor Platform), then restart Windows"
+  whp="$(powershell -NoProfile -Command "(Get-CimInstance Win32_OptionalFeature -Filter \"Name='HypervisorPlatform'\").InstallState" 2>/dev/null | tr -d '\r')" || whp=
+  [[ $whp == 1 ]] || warn "the Windows Hypervisor Platform is off, or Windows did not say, and VMs run on it: turn it on in Windows Features (run optionalfeatures, tick Windows Hypervisor Platform), then restart Windows"
 fi
 # old_kernel_note RELEASE: where the running kernel, RELEASE as uname -r names it, is older than
 # the 7.2 a VM on reims-vgpu's GPU needs (reims-ctl's runtime::MIN_LINUX), what that means, before
@@ -731,17 +731,20 @@ if [[ $OS == Linux && $SKIP_HOST_CHECKS == 0 ]]; then
   if [[ ! -e /dev/udmabuf ]]; then
     warn "there's no /dev/udmabuf: $why. Load it with sudo modprobe udmabuf, and put udmabuf in a file in /etc/modules-load.d to keep it"
   else
-    # UNKNOWN where the group has no name here, as in a container that is given the host's device.
+    # The groups that are for such devices (reims-ctl's runtime::DEVICE_GROUPS), which the user can
+    # join. Any other can open far more, as disk and kmem do, and none is joined for this device: in
+    # a container, the host's group number is another group's or, UNKNOWN, none's.
+    device_groups='^(kvm|render|video)$'
     group="$(stat -c %G /dev/udmabuf)"
     if [[ -r /dev/udmabuf && -w /dev/udmabuf ]]; then
       udmabuf=1
-      if [[ $group != root && $group != UNKNOWN ]] && ! id -nG | tr ' ' '\n' | grep -qx "$group"; then
+      if [[ $group =~ $device_groups ]] && ! id -nG | tr ' ' '\n' | grep -qx "$group"; then
         say "You can open /dev/udmabuf in this session, but you're not in its $group group: over ssh, where a desktop session's access doesn't apply, add yourself to it (sudo usermod -aG $group $user) to start VMs there"
       fi
-    elif [[ $group == root ]]; then
-      warn "only root can open /dev/udmabuf: $why. Give it to the kvm group with a udev rule, a file in /etc/udev/rules.d holding KERNEL==\"udmabuf\", GROUP=\"kvm\", MODE=\"0660\", add yourself to kvm (sudo usermod -aG kvm $user), and restart"
-    elif [[ $group == UNKNOWN ]]; then
-      warn "you can't open /dev/udmabuf: $why. Its group, number $(stat -c %g /dev/udmabuf), has no name on this system, so you can't be added to it"
+    elif [[ ! $group =~ $device_groups ]]; then
+      whose="only root can open /dev/udmabuf"
+      [[ $group == root ]] || whose="you can't open /dev/udmabuf, and its group here, $group (number $(stat -c %g /dev/udmabuf)), is not one to join for it"
+      warn "$whose: $why. Give it to the kvm group with a udev rule, a file in /etc/udev/rules.d holding KERNEL==\"udmabuf\", GROUP=\"kvm\", MODE=\"0660\", add yourself to kvm (sudo usermod -aG kvm $user), and restart"
     else
       say "You can't open /dev/udmabuf: $why. You need its $group group"
       if ask "Add you to the $group group with sudo usermod?"; then

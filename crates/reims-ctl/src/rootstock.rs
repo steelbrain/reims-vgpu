@@ -128,6 +128,8 @@ mod tests {
             assert_eq!(put(&archive, sum), "");
             assert_eq!(names(), ["rootstock", "rootstock.bin"]);
         }
+        let said = script(&[Path::new("monitor"), &pin, &share]).0;
+        assert!(said.starts_with("==> Downloading Rootstock "), "{said}");
         let read = |f: &str| std::fs::read_to_string(share.join(f)).unwrap();
         assert_eq!(read("rootstock.bin"), "the monitor");
         assert_eq!(read("rootstock/spec/LICENSE-ARM"), "Arm's licence");

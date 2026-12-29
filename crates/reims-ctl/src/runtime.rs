@@ -1232,6 +1232,11 @@ pub fn most_mapped(
         .unwrap_or(new)
 }
 
+/// The groups an account can join to open `/dev/udmabuf` or a render node: those that distributions
+/// have for such devices. Another that owns one, as a container's own group of the host's number,
+/// can open far more (disk, kmem), so nothing here says to join it.
+const DEVICE_GROUPS: [&str; 3] = ["kvm", "render", "video"];
+
 /// What keeps the library from opening `/dev/udmabuf`, which every Linux host needs: the guest's
 /// memory reaches the GPU through it, and without it the library's views of that memory take a
 /// kernel mapping per 4 KiB page, past `vm.max_map_count` at 3840 x 2160 even at the guest's
@@ -1284,9 +1289,15 @@ pub fn udmabuf_message(e: &std::io::Error, group: Option<(u32, String)>, over_ss
     if e.kind() != std::io::ErrorKind::PermissionDenied {
         return format!("/dev/udmabuf doesn't open ({e}): {WHY}. {load}");
     }
-    if gid == 0 {
+    if !DEVICE_GROUPS.contains(&name.as_str()) {
+        let whose = match gid {
+            0 => format!("Only root can open /dev/udmabuf ({e})"),
+            _ => format!(
+                "You can't open /dev/udmabuf ({e}), and its group, {name}, is not one to join for it"
+            ),
+        };
         return format!(
-            "Only root can open /dev/udmabuf ({e}): {WHY}. Give it to the kvm group with a udev \
+            "{whose}: {WHY}. Give it to the kvm group with a udev \
              rule, a file in /etc/udev/rules.d holding KERNEL==\"udmabuf\", GROUP=\"kvm\", \
              MODE=\"0660\", add yourself to kvm (sudo usermod -aG kvm $USER), and restart"
         );
@@ -1344,9 +1355,16 @@ pub fn closed_render_node() -> Option<String> {
 /// whether reims-ctl runs over ssh.
 pub fn render_node_message(node: &Path, gid: u32, group: &str, over_ssh: bool) -> String {
     let node = node.display();
-    if gid == 0 {
+    if !DEVICE_GROUPS.contains(&group) {
+        let whose = match gid {
+            0 => format!("only root can open {node}, which your GPU's driver needs"),
+            _ => format!(
+                "you can't open {node}, which your GPU's driver needs, and its group, {group}, is \
+                 not one to join for it"
+            ),
+        };
         return format!(
-            "only root can open {node}, which your GPU's driver needs. Give it to the render group \
+            "{whose}. Give it to the render group \
              with a udev rule, a file in /etc/udev/rules.d holding SUBSYSTEM==\"drm\", \
              KERNEL==\"renderD*\", GROUP=\"render\", MODE=\"0660\", add yourself to render (sudo \
              usermod -aG render $USER), and restart"
@@ -7138,6 +7156,24 @@ mod tests {
             m.contains("Only root") && m.contains("GROUP=\"kvm\""),
             "{m}"
         );
+        // A group that opens more than such devices, or has no name, is not one to join.
+        for name in ["kmem", "disk", "wheel", "961"] {
+            let m = udmabuf_message(&denied, Some((961, name.into())), false);
+            assert!(m.contains(&format!("its group, {name}, is not one")), "{m}");
+            assert!(
+                m.contains("GROUP=\"kvm\"") && !m.contains(&format!("-aG {name}")),
+                "{m}"
+            );
+            let m = render_node_message(Path::new("/dev/dri/renderD128"), 961, name, false);
+            assert!(m.contains(&format!("its group, {name}, is not one")), "{m}");
+            assert!(
+                m.contains("GROUP=\"render\"") && !m.contains(&format!("-aG {name}")),
+                "{m}"
+            );
+        }
+        let script = include_str!("../../../scripts/install-ctl.sh");
+        let groups = format!("device_groups='^({})$'\n", DEVICE_GROUPS.join("|"));
+        assert!(script.contains(&groups), "{groups}");
         let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
         assert!(udmabuf_message(&missing, None, false).contains("modprobe udmabuf"));
         #[cfg(unix)]

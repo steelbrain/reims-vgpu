@@ -24,6 +24,8 @@ none() { echo "arm64 VMs will run on TCG, which is slower: $*" >&2; exit 0; }
 monitor() {
   local pin=$1 share=$2 url sum at
   url=$(pinned "$pin" URL) sum=$(pinned "$pin" SHA256)
+  at=${url#*/releases/download/v}
+  echo "==> Downloading Rootstock ${at%%/*}, which runs arm64 VMs"
   # Beside where it goes, so that the last step is a rename: a file that a
   # suspended VM keeps by a link is never written to.
   dir=$(mktemp -d "$share/rootstock.XXXXXX")

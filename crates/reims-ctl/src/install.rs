@@ -1587,9 +1587,10 @@ pub(crate) mod tests {
     }
 
     /// Where the installer can't add the user to /dev/udmabuf's group, it says what won't work and
-    /// goes on: usermod fails, or the group has no name here, as in a container that is given the
-    /// host's device, and usermod is not asked. Its lines, with stand-ins and a device that is not
-    /// there to open. The USB rule that sudo can't write ends no install either.
+    /// goes on: usermod fails, or the group is none for such devices or has no name here, as in a
+    /// container that is given the host's device, and usermod is not asked. Its lines, with stand-ins
+    /// and a device that is not there to open. The USB rule that sudo can't write ends no install
+    /// either, nor does a PowerShell that can't say whether Windows' hypervisor is on.
     #[test]
     fn an_install_goes_on_where_it_cannot_set_up_the_host() {
         let script = include_str!("../../../scripts/install-ctl.sh");
@@ -1615,7 +1616,7 @@ pub(crate) mod tests {
             assert!(said.ends_with("went on\n"), "{said}");
             (said, String::from_utf8(out.stderr).unwrap())
         };
-        let udmabuf = part("    group=\"$(stat -c %G /dev/udmabuf)\"\n", "\n    fi\n");
+        let udmabuf = part("    device_groups=", "\n    fi\n");
 
         let (said, sudo) = run(&udmabuf, "kvm", "true");
         assert_eq!(sudo, "sudo usermod -aG kvm someone\n");
@@ -1629,10 +1630,19 @@ pub(crate) mod tests {
         );
         assert!(!said.contains("Added you"), "{said}");
 
-        let (said, sudo) = run(&udmabuf, "UNKNOWN", "return 6");
-        assert_eq!(sudo, "");
+        for group in ["UNKNOWN", "kmem", "disk", "wheel", "root"] {
+            let (said, sudo) = run(&udmabuf, group, "true");
+            assert_eq!(sudo, "", "{group}");
+            assert!(said.contains("GROUP=\"kvm\""), "{said}");
+            let named = format!("its group here, {group} (number 961), is not one to join");
+            assert_eq!(said.contains(&named), group != "root", "{said}");
+        }
+
+        let whp = part("  whp=\"$(powershell", "then restart Windows\"\n");
+        let whp = format!("powershell() {{ return 1; }}\n{whp}");
+        let (said, _) = run(&whp, "kvm", "true");
         assert!(
-            said.contains("Its group, number 961, has no name"),
+            said.contains("warn the Windows Hypervisor Platform is off, or"),
             "{said}"
         );
 
