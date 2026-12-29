@@ -1029,7 +1029,8 @@ supportsViewportAndScissorArray implemented
 supportsVirtualSubstreams base %base-spi
 supportsWritableArrayOfTextures base %spi-unverified
 supportsYCBCRFormats base %base-spi
-supportsYCBCRFormats12 base %base-spi
+@x86_64 supportsYCBCRFormats12 base %base-spi
+@arm64 supportsYCBCRFormats12 metal YES to SkyLight, as Apple's GPUs answer (unmeasured), and NO to the rest: told no, WindowServer ends at the first frame of a screen recording in most two-plane formats (measured: macOS 26.6.2)
 supportsYCBCRFormatsPQ base %base-spi
 supportsYCBCRFormatsXR base %base-spi
 supportsYCBCRPackedFormats12 base %base-spi

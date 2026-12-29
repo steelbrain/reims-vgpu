@@ -20,7 +20,8 @@
 // Intel UHD 630), and the arm64 device's set of its own; the refusals Metal answers at a URL before it reads it
 // (checkUrlRefusals); the device's `name` from the host's GPU name, on either guest
 // (checkName), the other name MPS's code gets (checkMpsName) and the other class name the OpenGL
-// renderer's gets (checkGLClassName); its default sample positions (checkSamplePositions); and that each call Metal's device ends the process at for its argument
+// renderer's gets (checkGLClassName); what an arm64 guest's WindowServer is told before it records
+// a screen (checkRecordingFormats); its default sample positions (checkSamplePositions); and that each call Metal's device ends the process at for its argument
 // ends it, in a process of its own (`inherited_tests --dies CASE BUNDLE`), with SIGABRT and
 // Metal's words on stderr.
 #import <Foundation/Foundation.h>
@@ -516,6 +517,43 @@ void checkGLClassName(const char *bundle)
 	}
 }
 
+#if defined(__arm64__)
+// Whether the device tells SkyLight's code, which draws screen recordings, that it draws into the
+// two-plane Y'CbCr formats, and tells no other code so (supportsYCBCRFormats12,
+// src/RgfxMetalDevice.mm): told no, WindowServer ends at the first frame of a recording in one.
+void checkRecordingFormats(Class device, const char *bundle)
+{
+	using RecordsFor = bool (*)(const void *caller);
+	void *image = dlopen(bundle, RTLD_NOW | RTLD_NOLOAD);
+	const auto recordsFor =
+	    image ? reinterpret_cast<RecordsFor>(dlsym(image, "_Z21rgfxRecordsInYCbCrForPKv")) : nullptr;
+	if (recordsFor == nullptr) {
+		fail(@"the bundle exports no rgfxRecordsInYCbCrFor");
+		return;
+	}
+	const struct {
+		const char *image, *symbol;
+		bool told;
+	} callers[] = {
+	    {"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", "SLSMainConnectionID", true},
+	    {"/System/Library/Frameworks/QuartzCore.framework/QuartzCore", "CACurrentMediaTime", false},
+	    {"/System/Library/Frameworks/CoreVideo.framework/CoreVideo", "CVMetalTextureCacheCreate", false},
+	    {"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", "CGPathCreateMutable", false},
+	};
+	for (const auto &c : callers) {
+		void *of = dlopen(c.image, RTLD_NOW);
+		const void *code = of != nullptr ? dlsym(of, c.symbol) : nullptr;
+		if (code == nullptr)
+			fail([NSString stringWithFormat:@"%s has no %s", c.image, c.symbol]);
+		else if (recordsFor(code) != c.told)
+			fail([NSString stringWithFormat:@"supportsYCBCRFormats12 for %s's code answers %d", c.image, !c.told]);
+	}
+	id d = ((id(*)(id, SEL))objc_msgSend)((id)device, sel_registerName("alloc"));
+	if (((BOOL(*)(id, SEL))objc_msgSend)(d, sel_registerName("supportsYCBCRFormats12")))
+		fail(@"supportsYCBCRFormats12 answers a program YES");
+}
+#endif
+
 // The device's refusals at a URL that Metal answers before it reads the URL: newArchiveWithURL:error:
 // a device without Metal 4's, and newBinaryLibraryWithOptions:url:error: of no option, "At least one
 // option must be set.", each at every URL, nil among them (measured: macOS 26.7.1, the AMD Radeon
@@ -657,6 +695,9 @@ int main(int argc, char **argv)
 		checkName(device, argv[1]);
 		checkMpsName(argv[1]);
 		checkGLClassName(argv[1]);
+#if defined(__arm64__)
+		checkRecordingFormats(device, argv[1]);
+#endif
 		checkSamplePositions(device, argv[1]);
 		for (const Death &d : kDeaths)
 			checkDies(d, argv[1]);

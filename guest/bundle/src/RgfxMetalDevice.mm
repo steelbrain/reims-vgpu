@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "RgfxAllocationCount.hpp"
+#include "RgfxCallerImage.hpp"
 #include "RgfxCommitOrder.hpp"
 #include "RgfxTextureUploads.hpp"
 #include "RgfxCompletionThread.hpp"
@@ -1649,6 +1650,21 @@ NSString *rgfxDeviceNameFor(const RgfxCaps &caps, const void *caller, int darwin
 RGFX_ANSWERS(NSString *, name,
              rgfxDeviceNameFor(_caps, __builtin_return_address(0), rgfx::video::darwinRelease()))
 
+#if defined(__arm64__)
+static bool rgfxIsSkyLightImage(const char *path)
+{
+	static const char kFramework[] = "/System/Library/PrivateFrameworks/SkyLight.framework/";
+	return path != nullptr && strncmp(path, kFramework, sizeof(kFramework) - 1) == 0;
+}
+
+// Whether the code at `caller`, its return address, is told the device draws into the two-plane
+// Y'CbCr formats (`supportsYCBCRFormats12`, below).
+bool rgfxRecordsInYCbCrFor(const void *caller)
+{
+	return rgfxCalledByImage<rgfxIsSkyLightImage>(caller);
+}
+#endif
+
 // The device's class name for the code at `caller`, its return address, where it is `own`
 // (`className`, below).
 NSString *rgfxDeviceClassNameFor(const RgfxCaps &caps, const void *caller, NSString *own)
@@ -2023,6 +2039,17 @@ RGFX_ANSWERS(BOOL, supportsPlacementSparse,
 // In an arm64 guest, Metal's rules are an Apple GPU's (RgfxAppleRulesDevice): textures, over a
 // surface too, views, Shared heaps and linear alignments (rgfxAppleGPU; dgpu-oracle.md, Q34).
 RGFX_ANSWERS(BOOL, rgfxAppleRules, YES)
+
+// An odd behaviour: YES to SkyLight's code alone, and NO to the rest. WindowServer asks it before
+// it makes the textures of a screen recording's surfaces. At a NO it makes none for a two-plane
+// surface other than '420v', '420f', '444v' and '444f', and its assertion ends it at the
+// recording's first frame, and so the user's session, whatever app asked for the recording ('x420',
+// '422v' and 'xf44' measured: macOS 26.6.2). At a YES it draws each two-plane recording into one
+// texture over both planes, as on an Apple GPU, which an arm64 guest's Metal rules are. A pass into
+// a format the host draws into none of is skipped there, and that recording's frames stay empty
+// (docs/accuracy-ledger.md, rt-unbuilt-iosurface-texture). Held by checkRecordingFormats
+// (tests/inherited_tests.mm).
+RGFX_ANSWERS(BOOL, supportsYCBCRFormats12, rgfxRecordsInYCbCrFor(__builtin_return_address(0)))
 #endif
 
 - (BOOL)supportsFeatureSet:(MTLFeatureSet)featureSet
