@@ -14,6 +14,9 @@
 //!   counters and a read of its clock, which takes no lock of rt's; one query of the driver, of its
 //!   heaps' budgets (`super::heaps`); a lock of the gauges' highest; and the degradation counts'
 //!   lock for each gauge that rose past its highest.
+//! - **Never beside the exit.** A look asks the driver, so each is a step of the exit gate
+//!   ([`crate::exit_gate`]): the process's exit waits for a look in progress, and none starts after
+//!   it began ([`each_period`]).
 //! - **Lines asked for by name.** A look writes its lines only where `REIMS_VGPU_LOG` names the
 //!   target itself at debug (`info,reims_vgpu::rt_gauges=debug`: `crate::core::logging::names`),
 //!   as reims-vgpu's work lines (`reims_vgpu::work`) are, and the log writes them ([`logs`]). A
@@ -83,6 +86,8 @@ use std::sync::Once;
 use std::time::Duration;
 
 use metal2vulkan_runtime as rt;
+
+use crate::exit_gate::{self, Step};
 
 /// The log target of the lines, at debug, which [`start`] asks the log for.
 pub(crate) const TARGET: &str = "reims_vgpu::rt_gauges";
@@ -252,13 +257,13 @@ impl Looks {
     /// A look (the module docs): the latest device's gauges, where one was made, to the counts
     /// line's highest, whatever the log, and its heaps' budgets (`super::heaps`); then, where
     /// `logs`, the completed handlers' line, the gauges' line, the idle frees' line and the Private
-    /// peak's line, each where it changed.
-    fn look(&mut self, logs: bool) {
+    /// peak's line, each where it changed. It asks the driver, in `step`.
+    fn look(&mut self, step: &Step, logs: bool) {
         let gauges = super::device::gauges();
         if let Some(gauges) = &gauges {
             super::device::note_gauges(gauges);
         }
-        super::heaps::look();
+        super::heaps::look(step);
         if !logs {
             return;
         }
@@ -293,17 +298,28 @@ impl Looks {
 pub(super) fn start() {
     static STARTED: Once = Once::new();
     STARTED.call_once(|| {
-        let spawned = crate::core::work::spawn_driver("reims-vgpu-gauges", || {
-            let mut looks = Looks::default();
-            loop {
-                std::thread::sleep(PERIOD);
-                looks.look(logs());
-            }
-        });
-        if let Err(error) = spawned {
+        let mut looks = Looks::default();
+        if let Err(error) = each_period(move |step| looks.look(step, logs())) {
             log::debug!(target: TARGET, "the gauges' thread was not made: {error}");
         }
     });
+}
+
+/// Starts the thread, which runs `look` every [`PERIOD`], for good, each time as a step of the exit
+/// gate's. Once the process's exit closed the gate, the thread parks. The gate's hook is registered
+/// here, after the driver was loaded, so that the exit waits for the first look too.
+fn each_period(mut look: impl FnMut(&Step) + Send + 'static) -> std::io::Result<()> {
+    exit_gate::arm();
+    let thread = crate::core::work::spawn_driver("reims-vgpu-gauges", move || {
+        loop {
+            std::thread::sleep(PERIOD);
+            let Some(step) = exit_gate::step() else {
+                exit_gate::stay()
+            };
+            look(&step);
+        }
+    });
+    thread.map(|_: std::thread::JoinHandle<()>| ())
 }
 
 #[cfg(test)]
@@ -354,6 +370,50 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         drop(state);
+    }
+
+    /// The process's exit waits for the look in progress, and none starts beside what the exit runs
+    /// after it, a driver's destructors among them: a child exits while a look is held as in the
+    /// driver, and an exit handler registered before the looks waits for three periods.
+    #[test]
+    fn an_exit_waits_for_the_look_in_progress_and_no_look_follows() {
+        use crate::exit_gate::tests::{atexit, child, exit, is_child, say};
+
+        const TEST: &str = "rt_platform::gauge_log::tests::\
+                            an_exit_waits_for_the_look_in_progress_and_no_look_follows";
+        extern "C" fn a_destructor() {
+            say("the destructors begin");
+            std::thread::sleep(PERIOD * 3);
+            say("the destructors end");
+        }
+        if is_child(TEST) {
+            // SAFETY: a function that returns, called once, at the exit.
+            assert_eq!(unsafe { atexit(a_destructor) }, 0);
+            let (began, at_begin) = std::sync::mpsc::channel();
+            let looks = each_period(move |_| {
+                say("a look begins");
+                let _ = began.send(());
+                std::thread::sleep(PERIOD * 2);
+                say("a look ends");
+            });
+            looks.unwrap();
+            at_begin.recv().unwrap();
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let out = child(TEST);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        let said: Vec<&str> = (said.lines())
+            .filter(|l| l.starts_with("a look") || l.starts_with("the destructors"))
+            .collect();
+        let whole = [
+            "a look begins",
+            "a look ends",
+            "the destructors begin",
+            "the destructors end",
+        ];
+        assert_eq!(said, whole);
     }
 
     #[test]

@@ -580,6 +580,12 @@ pub(super) fn completed(device: &RtObj<RtDevice>) {
     if merges.due(&mover, now()) == Due::Prepare {
         let (merges, device) = (merges.clone(), device.clone_ref());
         let prepare = Box::new(move || {
+            // The dma-buf's import, and the drop of what may be the device's last handle, call the
+            // driver.
+            let Some(_step) = crate::exit_gate::step() else {
+                crate::exit_gate::stay()
+            };
+            let (merges, device) = (merges, device);
             let mover = RtMover {
                 device: device.rt(),
                 granule,

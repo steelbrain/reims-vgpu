@@ -358,6 +358,11 @@ fn show_all(
                 if line.leaves_out(newer) {
                     return Ok(None);
                 }
+                // No frame is shown beside the process's exit. This thread goes on, as the window's
+                // end waits for it.
+                let Some(_step) = crate::exit_gate::step() else {
+                    return Ok(None);
+                };
                 screen.show(&frame.shared, drawing).map(Some)
             })
         };

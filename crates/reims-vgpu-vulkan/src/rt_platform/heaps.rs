@@ -16,12 +16,15 @@
 //! guest does follows from it.
 //!
 //! The looks are of the process's latest device, until its [`Watch`] drops, which waits for a look
-//! in progress: no query runs beside the instance's end.
+//! in progress: no query runs beside the instance's end. Each look of the gauges' thread is a step
+//! of the exit gate's ([`look`]), so none runs beside the exit's destructors either, where the
+//! process exits with the device live.
 
 use ash::vk;
 use metal2vulkan_runtime as rt;
 
 use crate::core::sync::Mutex;
+use crate::exit_gate::Step;
 
 /// The log target of the line.
 const TARGET: &str = "reims_vgpu_vulkan::rt_platform";
@@ -169,7 +172,7 @@ pub(super) unsafe fn watch(instance: &rt::Instance, physical: vk::PhysicalDevice
         (watch, looked.1.replace(device))
     };
     drop(before);
-    look();
+    look_now();
     Some(Watch(watch))
 }
 
@@ -195,8 +198,14 @@ unsafe fn heaps_of(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Ve
         .collect()
 }
 
-/// A look at the latest device's heaps, where one is watched. Called where a driver may run.
-pub(super) fn look() {
+/// A look at the latest device's heaps, where one is watched: a call of the driver on a thread of the
+/// library's own, in a step of the exit gate's.
+pub(super) fn look(_: &Step) {
+    look_now();
+}
+
+/// [`look`], on a thread that makes a device or in a step. Called where a driver may run.
+fn look_now() {
     let past = {
         let mut looked = LOOKED.lock();
         let Some(device) = looked.1.as_mut() else {

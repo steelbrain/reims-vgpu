@@ -501,14 +501,14 @@ fn others_in_progress() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Write as _;
     use std::process::Command;
 
     use super::*;
 
     /// The test binary run again for `test` alone, with `RVG_EXIT_CHILD` naming it: its output.
-    fn child(test: &str) -> std::process::Output {
+    pub(crate) fn child(test: &str) -> std::process::Output {
         Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test, "--nocapture", "--test-threads=1"])
             .env("RVG_EXIT_CHILD", test)
@@ -542,7 +542,7 @@ mod tests {
     }
 
     /// Whether this process is the child of `test`.
-    fn is_child(test: &str) -> bool {
+    pub(crate) fn is_child(test: &str) -> bool {
         std::env::var("RVG_EXIT_CHILD").as_deref() == Ok(test)
     }
 
@@ -550,13 +550,13 @@ mod tests {
         /// The C library's `exit`, which runs the exit handlers, as a host's exit does: what
         /// `std::process::exit` calls on Unix, where on Windows it calls `ExitProcess`, which runs
         /// none (the module docs).
-        fn exit(status: i32) -> !;
+        pub(crate) fn exit(status: i32) -> !;
         /// The C library's `atexit`.
-        fn atexit(f: extern "C" fn()) -> i32;
+        pub(crate) fn atexit(f: extern "C" fn()) -> i32;
     }
 
     /// Writes `line` to standard error at once.
-    fn say(line: &str) {
+    pub(crate) fn say(line: &str) {
         let _ = writeln!(std::io::stderr(), "{line}");
     }
 
