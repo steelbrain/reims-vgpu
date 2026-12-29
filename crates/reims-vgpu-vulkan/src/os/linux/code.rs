@@ -711,14 +711,33 @@ mod tests {
     static CONSTANT: [usize; 512] = [0x5247_4658; 512];
 
     /// Whether the kernel lets the process write its own protected pages, as keeping a library where
-    /// it lies takes (the module docs, "Costs"); says so on stderr where it does not.
+    /// it lies takes (the module docs, "Costs"); says so on stderr where it does not. None of the
+    /// machines we test on refuses, GitHub's runners among them, so there every test that asks runs.
+    ///
+    /// It asks with a write of its own, not the product's, so that a fault of
+    /// [`write_back_page`] or [`own_memory`] fails the tests. A kernel that refuses answers `EIO`,
+    /// as it does for any address it can't write (`mem_rw` in its `fs/proc/base.c`), so a page the
+    /// process may write is written first.
+    ///
+    /// # Panics
+    ///
+    /// Where a write fails for any other reason.
     fn can_write_back() -> bool {
-        let constant = (&raw const CONSTANT).expose_provenance();
-        let written = own_memory().and_then(|memory| write_back_page(constant, &memory));
-        if let Err(error) = &written {
-            eprintln!("skipped: no process writes its own protected pages here: {error}");
+        let mut options = File::options();
+        let memory = options.write(true).open("/proc/self/mem").unwrap();
+        let unprotected = AtomicUsize::new(1);
+        let at = (&raw const unprotected).expose_provenance() as u64;
+        memory.write_all_at(&2_usize.to_ne_bytes(), at).unwrap();
+        assert_eq!(unprotected.load(Ordering::Relaxed), 2);
+        let protected = (&raw const CONSTANT).expose_provenance() as u64;
+        match memory.write_all_at(&CONSTANT[0].to_ne_bytes(), protected) {
+            Ok(()) => true,
+            Err(error) if error.raw_os_error() == Some(libc::EIO) => {
+                eprintln!("skipped: no process writes its own protected pages here: {error}");
+                false
+            }
+            Err(error) => panic!("a write of the process's own protected page: {error}"),
         }
-        written.is_ok()
     }
 
     #[inline(never)]
