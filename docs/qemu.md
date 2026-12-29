@@ -3104,7 +3104,9 @@ as given.
 - **An x86-64 host that lists efficiency cores beside others**, a hybrid
   Intel CPU: its performance cores plus half its efficiency cores, at least 2
   and at most 16. Linux and Windows both list them; the count was measured on
-  Linux alone.
+  Linux alone. An arm64 VM, which TCG emulates there, has one for each
+  performance core, but 6 where those are fewer, and never more than an
+  x86-64 VM: 6 on 6 and 8 cores, 8 on 8 and 16, and 6 on 4 and 8.
 - **Every other host**: half its logical CPUs, at least 2 and at most 8.
   That is a Mac, an arm64 Linux host, and one whose cores do not read.
 
@@ -3201,6 +3203,26 @@ efficiency cores, no SMT), macOS 26.7.2, two cold boots at each of 8, 12 and
 workers piping to `md5` ran 8,080, 6,340 and 4,740 MiB/s at 16, 12 and 8.
 Unigine Heaven's present intervals were no worse at 16. What ran slower at
 16, and which counts are extrapolated, is in `default_layout`'s comment.
+
+The arm64 VM's count was measured on one laptop CPU of the 13th generation,
+of 6 performance and 8 efficiency cores, with its Iris Xe: an emulated arm64
+macOS 27.3, one or two starts at each count. A late frame is a gap over 25 ms:
+
+| | 6 vCPUs | 10 vCPUs | 14 vCPUs |
+|---|---|---|---|
+| a window dragged for 12 s, late frames, median | 7.5 | 31 | 27.5 |
+| a page scrolled while another loads, late frames | 37 | 75 | |
+| its longest gap, ms | 41 | 55 | |
+| five pages, until drawn, s | 17.8 | 18.4 | |
+| four programs, each opened twice, s | 43.1 | 48.6 | |
+| 280 short programs side by side, s | 3.15 | 2.44 | |
+| the same on a host with every CPU busy, s | 13.9 | 9.2 | |
+
+In the drags the performance cores ran at 3.40 GHz with 6 vCPUs and at 3.13
+with 10. So 10 did work spread over all its vCPUs in 0.66 to 0.77 of the time,
+and 6 kept the windows smoother. Under QEMU's TCG itself it was not measured,
+and the count is extrapolated there, as every other shape's is. The 6 below
+which it does not go is a choice, not measured.
 
 ### x86-64 macOS guests: About This Mac
 

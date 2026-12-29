@@ -351,7 +351,9 @@ pub fn host_memory_mib() -> u64 {
 ///   at least 2; an arm64 VM, which TCG emulates there, and any VM on a Windows host get one for
 ///   each core;
 /// - on an x86-64 host that lists efficiency cores beside others (a hybrid Intel CPU), its
-///   performance cores and half its efficiency cores, at least 2 and at most 16;
+///   performance cores and half its efficiency cores, at least 2 and at most 16; an arm64 VM, which
+///   TCG emulates there, one for each performance core, but 6 where there are fewer of those, and
+///   never more than an x86-64 VM ([`emulated_cores_for`]);
 /// - on any other host, half its logical CPUs, at least 2 and at most 8: a Mac, an arm64 Linux
 ///   host, and one whose cores cannot be read.
 ///
@@ -388,7 +390,7 @@ pub fn default_layout(profile: Profile) -> CpuLayout {
     match profile {
         Profile::Q35X86_64 => cpus_for(logical, cores, on_windows()),
         Profile::VmappleArm64 => CpuLayout {
-            cores: cores_for(logical, cores),
+            cores: emulated_cores_for(logical, cores),
             threads: 1,
         },
     }
@@ -432,6 +434,26 @@ fn cores_for(logical: u32, cores: Option<HostCores>) -> u32 {
             n.min(logical).clamp(2, 16)
         }
         None => (logical / 2).clamp(2, 8),
+    }
+}
+
+/// The cores of a new arm64 VM. On a host with two kinds of cores, which only an x86-64 one is known
+/// to have ([`host_cores`]), so that the VM is emulated, they are as many as its performance cores,
+/// but 6 where those are fewer, and never more than [`cores_for`]'s; on any other host, that count.
+///
+/// Fewer vCPUs than an x86-64 VM gets keep the windows smoother, and cost work that is spread over
+/// all of them. Measured with an emulated arm64 macOS 27.3 on one laptop CPU of 6 performance and 8
+/// efficiency cores, one or two starts at each count (docs/qemu.md, "x86-64 macOS guests: the
+/// default vCPU count"): a window dragged for 12 s showed 7.5 gaps over 25 ms between its frames
+/// with 6 vCPUs, 31 with 10 and 27.5 with 14 (medians), and 280 short programs side by side took
+/// 3.15 s with 6 and 2.44 with 10. Under QEMU's TCG itself it was not measured, and the count is
+/// extrapolated there, as every other shape's is. The 6 below which it does not go is a choice, not
+/// measured.
+fn emulated_cores_for(logical: u32, cores: Option<HostCores>) -> u32 {
+    let most = cores_for(logical, cores);
+    match cores {
+        Some(c) if c.performance > 0 && c.efficiency > 0 => c.performance.max(6).min(most),
+        _ => most,
     }
 }
 
@@ -3296,6 +3318,44 @@ pub(crate) mod tests {
         assert_eq!(cpus_of(X86, None, None), (8, None));
         assert_eq!(cpus_of(X86, None, Some(2)), (16, Some(2)));
         assert_eq!(asked_of(X86, laid(8, 1)).unwrap(), (8, None));
+    }
+
+    /// On a host with two kinds of cores a new arm64 VM, which is emulated there, gets as many vCPUs
+    /// as there are performance cores, but 6 where those are fewer, and never more than an x86-64 VM,
+    /// whose count stays the performance cores and half the others; nor more than this process may
+    /// run on. A count someone names is kept. With cores of one kind, or unknown, it has a vCPU for
+    /// each core of an x86-64 VM's.
+    #[test]
+    fn a_new_emulated_vm_gets_the_performance_cores() {
+        use Profile::{Q35X86_64 as X86, VmappleArm64 as Arm};
+        // Performance and efficiency cores, the CPUs to run on, an x86-64 VM's vCPUs, an arm64's.
+        for (performance, efficiency, logical, x86, arm) in [
+            (6, 8, 20, 10, 6),
+            (8, 16, 24, 16, 8),
+            (2, 8, 12, 6, 6),
+            (4, 8, 16, 8, 6),
+            (6, 10, 16, 11, 6),
+            (2, 4, 8, 4, 4),
+            (1, 4, 5, 3, 3),
+            (18, 8, 26, 16, 16),
+            (8, 16, 4, 4, 4),
+            (0, 8, 8, 8, 8),
+            (6, 0, 6, 6, 6),
+        ] {
+            let cores = HostCores {
+                performance,
+                efficiency,
+            };
+            on_a_host_of(cores, logical, 65536);
+            let got = (cpus_of(X86, None, None), cpus_of(Arm, None, None));
+            assert_eq!(got, ((x86, None), (arm, None)), "{cores:?} on {logical}");
+            assert_eq!(cpus_of(Arm, Some(10), None), (10, None));
+            let said = cores_help(Arm);
+            assert!(said.ends_with(&format!("we recommend {arm}.")), "{said}");
+        }
+        assert_eq!(emulated_cores_for(16, Some(one_kind_of(8))), 8);
+        assert_eq!(emulated_cores_for(16, None), 8);
+        assert_eq!(emulated_cores_for(8, None), 4);
     }
 
     /// A form's layout changes a VM's settings only where it is another than the one they give it:
