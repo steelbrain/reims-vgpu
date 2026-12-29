@@ -158,6 +158,23 @@ class Dispatch(unittest.TestCase):
             self.git("config", "--replace-all", "land.atmost", value)
             self.assertIn("land.atmost gives plain no number", self.refused("--on", "node=plain", "--", "true"))
 
+    def test_a_job_has_some_of_the_cpus_of_a_machine_that_overheats(self):
+        """A build that asked for 16 of 24 CPUs had all of them, as potluck's --cpu is a weight."""
+        self.git("config", "--add", "land.cpus", "Plain 8")
+        self.git("config", "--add", "land.cpus", "both 4")
+        command = ["--", "make", "-j"]
+        self.assertEqual(self.sent("--on", "node=plain", "--ram", "8", *command)[-6:],
+                         ["--", "taskset", "-c", "8-15", "make", "-j"])
+        self.assertEqual(self.sent("--on", "node=plain", "--gpu", "any", *command)[-6:],
+                         ["--", "taskset", "-c", "0-7", "make", "-j"])
+        # Beside the cover of a card that no job may touch.
+        self.assertEqual(self.sent("--on", "node=both", "--gpu", "big", *command)[-5:],
+                         ["taskset", "-c", "0-3", "make", "-j"])
+        self.assertNotIn("taskset", self.sent("--on", "node=pair", "--gpu", "2080", *command))
+        self.assertIn("give its command after --", self.refused("--on", "node=plain"))
+        self.git("config", "--add", "land.cpus", "plain all")
+        self.assertIn("land.cpus gives plain no number", self.refused("--on", "node=plain", *command))
+
     def test_a_machine_nobody_named_takes_any_number(self):
         self.has()
         self.sent("--on", "node=desk", "--ram", "8", "--", "true")

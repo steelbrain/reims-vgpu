@@ -490,7 +490,8 @@ concurrent work.
   no job of ours from git's configuration (`land.never`), sends none there,
   and sends none that names no machine. A machine that takes only so many of
   our jobs without a GPU at a time is `land.atmost` there: a refused one goes
-  to another machine.
+  to another machine. One that overheats gives each of our jobs so many CPUs
+  alone, `land.cpus`.
 - **Stop only the processes you started**, by their pids.
 
 ## Conventions

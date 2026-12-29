@@ -56,6 +56,14 @@
 #
 # What land.onejob counts and lets through holds here too, but for the jobs with a card: they are neither
 # counted nor refused.
+#
+# Potluck's --cpu is a weight: a job takes every CPU that is idle. On a Linux machine that a full load
+# overheats, a job of ours runs on some of its CPUs alone, and whatever it starts sees no others. One value
+# each, the machine and the number:
+#
+#   git config --add land.cpus "NAME N"
+#
+# A job with a card has the first N, and one without the N after them.
 set -uo pipefail
 
 refuse() { echo "dispatch: refused: $*" >&2; exit 64; }
@@ -190,6 +198,18 @@ sys.exit(1)'; then
     *) refuse "$node takes $said. Send yours to another machine, or again once one of them ended" ;;
   esac
 done
+
+number=$(git config --get-all land.cpus | while read -r name number; do
+  [ "$(tr '[:upper:]' '[:lower:]' <<< "$name")" != "$(tr '[:upper:]' '[:lower:]' <<< "${nodes[0]}")" ] || echo "${number:-none}"
+done | tail -1)
+[[ $number =~ ^([1-9][0-9]*)?$ ]] || refuse "land.cpus gives ${nodes[0]} no number of CPUs: $number"
+if [ -n "$number" ]; then
+  [ "${1:-}" = -- ] && [ $# -gt 1 ] || refuse "a job of ${nodes[0]} runs on $number CPUs: give its command after --"
+  shift
+  first=$number
+  [ -z "${gpus[*]-}$exclusive" ] || first=0
+  set -- -- taskset -c "$first-$((first + number - 1))" "$@"
+fi
 
 # The vendors of the cards that no job may touch there.
 barred=$(git config --get-all land.never-gpu | while read -r name vendor; do

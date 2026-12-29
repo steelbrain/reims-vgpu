@@ -85,7 +85,7 @@ h264-check.sh and hevc-check.sh; and mac. linux and lints need a machine named. 
 Linux GPUs' tests leave that kind out and say so, and the Mac's legs go to any. Every job goes through
 dispatch.sh, which sends none to a machine of land.never: that names those that take no job of ours, or `none`.
 A leg waits where dispatch.sh refuses it, as the machine takes one job of ours at a time (land.onejob), or a
-number of those without a card (land.atmost).
+number of those without a card (land.atmost). land.cpus names the CPUs that a job may have on a machine.
 land.macdriver "DIRECTORY@COMMIT" is a repository to carry to the Mac with KosmicKrisp in it
 (scripts/internal/mac-tests.sh), where Homebrew's mesa is not installed. land.streams is a directory every
 Linux machine has, where the conformance suite keeps its streams between runs
