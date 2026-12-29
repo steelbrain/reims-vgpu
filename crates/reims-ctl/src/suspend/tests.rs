@@ -434,6 +434,11 @@ fn a_suspend_that_fails_lets_the_guest_run_on() {
             "pre-save for rootstock failed: the monitor's own vCPU has not come to a stop",
             LATE,
         ),
+        (
+            "pre-save for rootstock failed: the VM has only just been started, and can't be saved yet",
+            "t was not suspended, and runs on: it has only just been started. Suspend t again in a \
+             moment",
+        ),
     ];
     for (why, said) in answers {
         let env = Env::new("suspend-fails");
