@@ -1,12 +1,16 @@
 /*
- * RgfxMemoryShadow: the counts of the process's shadows' syncs, and their report
+ * RgfxMemoryShadow: the app's pages mapped again for the shadows, the counts of the process's
+ * shadows' syncs, and their report
  * (RgfxMemoryShadow.hpp).
  */
 
 #include "RgfxMemoryShadow.hpp"
 
 #include <dispatch/dispatch.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <os/log.h>
+#include <sys/mman.h>
 
 #include "RgfxLog.hpp"
 
@@ -46,6 +50,49 @@ void report(void *)
 }
 
 } // namespace
+
+RgfxHeldPages::RgfxHeldPages(const void *memory, size_t length, bool writable)
+    : m_bytes(static_cast<uint8_t *>(const_cast<void *>(memory)))
+{
+	if (length == 0)
+		return;
+	const mach_vm_address_t page = vm_page_size;
+	const mach_vm_address_t at = reinterpret_cast<uintptr_t>(memory);
+	const mach_vm_address_t first = at & ~(page - 1);
+	const mach_vm_size_t size = ((at + length + page - 1) & ~(page - 1)) - first;
+	mach_vm_address_t base = 0;
+	vm_prot_t current = VM_PROT_NONE, most = VM_PROT_NONE;
+	kern_return_t kr = mach_vm_remap(mach_task_self(), &base, size, 0, VM_FLAGS_ANYWHERE,
+	                                 mach_task_self(), first, /* copy = */ FALSE, &current, &most,
+	                                 VM_INHERIT_NONE);
+	// It has the protections of the app's mapping, `current` those that every region of it has.
+	const vm_prot_t needed = writable ? VM_PROT_READ | VM_PROT_WRITE : VM_PROT_READ;
+	if (kr == KERN_SUCCESS && (current & needed) != needed) {
+		munmap(reinterpret_cast<void *>(static_cast<uintptr_t>(base)), size);
+		kr = KERN_PROTECTION_FAILURE;
+	}
+	if (kr != KERN_SUCCESS) {
+		static std::atomic<bool> logged{false};
+		if (!logged.exchange(true))
+			os_log(rgfxLog(),
+			       "RGFX: %zu bytes under a no-copy buffer are not mapped again (error %d): the "
+			       "buffer reads them at the program's address (the process's first)",
+			       length, kr);
+		return;
+	}
+	// The first sync goes through every page: their entries at once, not by a fault each. Where the
+	// kernel makes none, the faults do.
+	(void)madvise(reinterpret_cast<void *>(static_cast<uintptr_t>(base)), size, MADV_WILLNEED);
+	m_base = base;
+	m_mapped = size;
+	m_bytes = reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(base + (at - first)));
+}
+
+RgfxHeldPages::~RgfxHeldPages()
+{
+	if (m_mapped != 0)
+		munmap(reinterpret_cast<void *>(static_cast<uintptr_t>(m_base)), m_mapped);
+}
 
 void rgfxShadowsNote(const RgfxShadowCounts &delta)
 {

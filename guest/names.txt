@@ -1423,6 +1423,8 @@ sym _mach_vm_page_info
 sym _mach_vm_page_range_query
 sym _mach_vm_region
 sym _mach_vm_region_recurse
+sym _mach_vm_remap
+sym _madvise
 sym _malloc
 sym _memchr
 sym _memcmp

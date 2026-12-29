@@ -6011,6 +6011,11 @@ buffer's where the device makes no Managed buffer over a Shared one; or memory
 the kext or host makes no pages block of) the buffer lies
 over a range of a slab of its own options, as a device buffer of them does
 ("Shared and Managed buffers lie in slabs"). `contents` stays the app's pointer.
+The bundle maps the memory's pages a second time as it makes the buffer, and
+syncs through that mapping, so an app that unmaps or protects its memory, or maps
+other memory at its address, leaves the buffer the pages of its make, as Metal's
+kernel side holds them; the buffer's end unmaps it. Where the kernel makes no
+second mapping (`MAP_JIT` memory), the syncs read the app's address.
 The range syncs with the memory as the IOSurface copies do
 (Decided 14): from the memory before the commit of each command buffer that uses
 the buffer, and back to it as one that may write it completes, before its

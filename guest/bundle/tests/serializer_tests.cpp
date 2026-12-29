@@ -7083,6 +7083,94 @@ void test_memory_shadow()
 	CHECK(a2[2] == 22 && !a->writeBackInFlight());
 }
 
+// The app's memory under a no-copy buffer goes, or changes, after the make: unmapped, protected
+// from reading, or other memory mapped at its address, while the shadow syncs both ways. Each sync
+// goes on with the pages of the make, as Metal's kernel side holds them; a sync at the app's
+// address would end the process here, or take the other memory's bytes. Before that, a CPU write
+// after the make is seen in each kind of memory, in memory made writable since the make too.
+void test_memory_shadow_holds_the_app_s_pages()
+{
+	const size_t page = vm_page_size, n = 3 * page;
+	const size_t at = 0x40, length = n - 2 * at; // neither end on a page's
+	enum Kind { kAnonymous, kUntouched, kPrivateFile, kSharedFile };
+	enum After { kUnmapped, kProtected, kReplaced };
+	FILE *const temporary = std::tmpfile();
+	CHECK(temporary != nullptr);
+	const int fd = fileno(temporary);
+	const std::vector<uint8_t> file(n, 3);
+	for (Kind kind : {kAnonymous, kUntouched, kPrivateFile, kSharedFile}) {
+		for (After after : {kUnmapped, kProtected, kReplaced}) {
+			for (bool writable : {true, false}) {
+				CHECK(pwrite(fd, file.data(), n, 0) == static_cast<ssize_t>(n));
+				const bool mapsFile = kind == kPrivateFile || kind == kSharedFile;
+				void *mapped = mmap(nullptr, n, PROT_READ | PROT_WRITE,
+				                    (kind == kSharedFile ? MAP_SHARED : MAP_PRIVATE) |
+				                        (mapsFile ? 0 : MAP_ANON),
+				                    mapsFile ? fd : -1, 0);
+				CHECK(mapped != MAP_FAILED);
+				uint8_t *app = static_cast<uint8_t *>(mapped);
+				if (kind == kAnonymous)
+					std::memset(app, 3, n);
+				const uint8_t was = kind == kUntouched ? 0 : 3;
+				if (!writable)
+					CHECK(mprotect(app, n, PROT_READ) == 0);
+				std::vector<uint8_t> block(length, 0xee);
+				RgfxMemoryShadow s(app + at, block.data(), length, writable);
+				CHECK(s.ok() && s.holdsPages());
+				CHECK(block == std::vector<uint8_t>(length, was));
+
+				if (!writable)
+					CHECK(mprotect(app, n, PROT_READ | PROT_WRITE) == 0);
+				app[at] = 11;
+				app[at + length - 1] = 12;
+				s.syncIn(true);
+				CHECK(block[0] == 11 && block[1] == was && block[length - 1] == 12);
+				block[1] = 13; // the GPU's
+				s.writeBack();
+				CHECK(app[at + 1] == (writable ? 13 : was) && app[at - 1] == was);
+
+				if (after == kUnmapped)
+					CHECK(munmap(app, n) == 0);
+				else if (after == kProtected)
+					CHECK(mprotect(app, n, PROT_NONE) == 0);
+				else
+					CHECK(mmap(app, n, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON,
+					           -1, 0) == app);
+				block[page] = 14; // the GPU's
+				CHECK(s.writeBackInFlight() == writable);
+				s.syncIn(true);
+				CHECK(block[0] == 11 && block[length - 1] == 12);
+				CHECK(block[page] == (writable ? 14 : was));
+				block[page + 1] = 15;
+				s.writeBack();
+				if (after == kProtected) {
+					CHECK(mprotect(app, n, PROT_READ) == 0);
+					CHECK(app[at + page] == (writable ? 14 : was));
+					CHECK(app[at + page + 1] == (writable ? 15 : was));
+				} else if (after == kReplaced) {
+					CHECK(app[at] == 0 && app[at + page] == 0 && app[at + page + 1] == 0);
+				}
+				if (after != kUnmapped)
+					CHECK(munmap(app, n) == 0);
+				s.landed();
+				s.landed();
+			}
+		}
+	}
+	std::fclose(temporary);
+
+	// Memory the kernel may map no second time, MAP_JIT's, syncs all the same.
+	void *jit = mmap(nullptr, page, PROT_READ | PROT_WRITE | PROT_EXEC,
+	                 MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+	if (jit != MAP_FAILED) {
+		std::vector<uint8_t> block(page, 0xee);
+		RgfxMemoryShadow s(jit, block.data(), page, false);
+		s.syncIn();
+		CHECK(s.ok() && block == std::vector<uint8_t>(page, 0));
+		CHECK(munmap(jit, page) == 0);
+	}
+}
+
 // What a fake device answers an argument layout query, and what it was asked.
 struct LayoutAsker {
 	std::vector<uint8_t> asked;
@@ -8540,6 +8628,7 @@ int main(int argc, char **argv)
 	test_rate_map_messages();
 	test_function_pointer_messages();
 	test_memory_shadow();
+	test_memory_shadow_holds_the_app_s_pages();
 	test_argument_layout_queries();
 	test_argument_layout_parse();
 	rgfxSlabTests();

@@ -7,6 +7,12 @@
  * (RgfxSlabs.hpp, RgfxBuffer.h), the block here, and `contents` stays the app's pointer, as
  * Metal's does.
  *
+ * The syncs reach the app's memory through a second mapping of its pages, made with the buffer and
+ * unmapped with the shadow (RgfxHeldPages). Metal's kernel side holds the pages of a no-copy
+ * buffer from its make, so an app may unmap or protect the memory, or map other memory at its
+ * address, while command buffers use the buffer: they go on with the pages of the make, and the
+ * process reads nothing at the app's address.
+ *
  * The block and the app's memory sync at two points, as the IOSurface copies do
  * (RgfxIOSurface.h):
  *   - before a commit of a command buffer that uses the buffer, from the memory: syncIn();
@@ -83,21 +89,54 @@ void rgfxShadowsNote(const RgfxShadowCounts &delta);
 /// The process's counts so far.
 RgfxShadowCounts rgfxShadowCounts();
 
+/// A second mapping of the pages of [memory, memory + length), the same pages and no copy of them:
+/// each mapping sees the other's writes, and this one keeps the pages, whatever the app does with
+/// its own. Readable, and writable where `writable`. Not inherited by a fork's child.
+///
+/// Where the kernel makes none, bytes() is the app's own pointer, whose memory the app then has to
+/// keep: a sync ends the process where the app has unmapped it. The process's first is logged. The
+/// kernel refuses memory mapped with MAP_JIT (measured on macOS 27), the one kind known.
+///
+/// Measured on macOS 27, arm64 and x86-64: a CPU write by the app after the make is seen in
+/// anonymous memory, touched or not, malloc's, a stack, a private file mapping, written before or
+/// not, a shared one, a copy-on-write copy, after a fork and before one, and in memory that was
+/// read-only at the make and made writable since. It takes 3 to 20 us, and its pages' entries
+/// 0.9 ms for 8 MiB of 4 KiB pages: they are asked for together, as a fault for each page at the
+/// first sync took 2 ms. The kernel counts its pages in the process's footprint beside the app's
+/// own mapping of them.
+class RgfxHeldPages {
+public:
+	RgfxHeldPages(const void *memory, size_t length, bool writable);
+	~RgfxHeldPages();
+	RgfxHeldPages(const RgfxHeldPages &) = delete;
+	RgfxHeldPages &operator=(const RgfxHeldPages &) = delete;
+
+	/// The memory's first byte.
+	uint8_t *bytes() const { return m_bytes; }
+	/// Whether it is a mapping of its own.
+	bool held() const { return m_mapped != 0; }
+
+private:
+	uint8_t *m_bytes;
+	uint64_t m_base = 0;   // the mapping's address
+	uint64_t m_mapped = 0; // its bytes, whole pages; 0 for none
+};
+
 class RgfxMemoryShadow {
 public:
 	/// The block `block` (`length` bytes) as the GPU's copy of the app's `memory`, seeded from
 	/// it. `writable`: the GPU's writes go back to the memory (false for memory the process
 	/// maps read-only, which keeps no agreed copy). ok() is false where the agreed copy could not
-	/// be allocated.
+	/// be allocated. The app's own mapping is read here alone.
 	RgfxMemoryShadow(const void *memory, void *block, size_t length, bool writable)
-	    : m_memory(static_cast<uint8_t *>(const_cast<void *>(memory))),
+	    : m_pages(memory, length, writable), m_memory(m_pages.bytes()),
 	      m_block(static_cast<uint8_t *>(block)), m_length(length), m_writable(writable),
 	      m_agreed(writable ? new (std::nothrow) uint8_t[length == 0 ? 1 : length] : nullptr)
 	{
 		if (m_agreed != nullptr)
-			std::memcpy(m_agreed.get(), m_memory, m_length);
+			std::memcpy(m_agreed.get(), memory, m_length);
 		if (ok())
-			std::memcpy(m_block, m_writable ? m_agreed.get() : m_memory, m_length);
+			std::memcpy(m_block, m_writable ? m_agreed.get() : memory, m_length);
 		live().fetch_add(1, std::memory_order_relaxed);
 	}
 	~RgfxMemoryShadow() { live().fetch_sub(1, std::memory_order_relaxed); }
@@ -108,6 +147,8 @@ public:
 	bool ok() const { return !m_writable || m_agreed != nullptr; }
 	size_t length() const { return m_length; }
 	bool writable() const { return m_writable; }
+	/// Whether it holds the app's pages itself (RgfxHeldPages).
+	bool holdsPages() const { return m_pages.held(); }
 
 	/// Memory -> block: the bytes the CPU wrote since the last sync; the whole of read-only
 	/// memory, which puts back the GPU's writes to the block. `written`: for a command buffer
@@ -238,7 +279,8 @@ private:
 	}
 
 	std::mutex m_lock;
-	uint8_t *m_memory;
+	RgfxHeldPages m_pages;
+	uint8_t *m_memory; // m_pages' bytes, never the app's address where they are held
 	uint8_t *m_block;
 	size_t m_length;
 	bool m_writable;

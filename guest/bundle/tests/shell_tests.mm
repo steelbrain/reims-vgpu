@@ -20228,6 +20228,12 @@ void test_no_copy_buffers_in_place()
 		auto told =
 		    expectMessage<RgfxBufferDidModifyRange>(f.control, RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
 		CHECK(told.obj_id == twoCopies.rgfxObjId && told.length == 0x10);
+		// Its memory given back by the program: its didModifyRange: and the commit below sync in
+		// the pages of the make.
+		CHECK(vm_protect(mach_task_self(), reinterpret_cast<vm_address_t>(roManaged), 0x4000,
+		                 false, VM_PROT_NONE) == KERN_SUCCESS);
+		[twoCopies didModifyRange:NSMakeRange(0, 0x10)];
+		(void)expectMessage<RgfxBufferDidModifyRange>(f.control, RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
 		id<MTLCommandBuffer> cb = [f.queue commandBuffer];
 		id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
 		[blit synchronizeResource:managed];
