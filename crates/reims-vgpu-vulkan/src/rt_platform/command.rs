@@ -1013,6 +1013,8 @@ struct Held {
     submission: Vec<Handler>,
     /// Core's scheduled handlers.
     scheduled: Vec<Handler>,
+    /// Core's taken handlers.
+    taken: Vec<Handler>,
     /// Core's completion-seen handlers.
     seen: Vec<Handler>,
     /// Core's completed handlers.
@@ -1593,7 +1595,16 @@ impl RtObj<RtCommandBuffer> {
             }
             // Before the handlers are taken: the recorder's hook joins them (`rec_on_seen`).
             crate::recorder::before_commit(&recorded_call, self);
-            let (mut submission, scheduled, mut seen, completed, owes, recorder, signals) = {
+            let (
+                mut submission,
+                scheduled,
+                handed_over,
+                mut seen,
+                completed,
+                owes,
+                recorder,
+                signals,
+            ) = {
                 let mut held = self.held.lock();
                 if held.committed {
                     drop(held);
@@ -1605,6 +1616,7 @@ impl RtObj<RtCommandBuffer> {
                 (
                     take(&mut held.submission),
                     take(&mut held.scheduled),
+                    take(&mut held.taken),
                     take(&mut held.seen),
                     take(&mut held.completed),
                     std::mem::take(&mut held.owes),
@@ -1746,6 +1758,9 @@ impl RtObj<RtCommandBuffer> {
                         handlers(made);
                     };
                     self.rt.add_scheduled_handler(asking)?;
+                }
+                if !handed_over.is_empty() {
+                    self.rt.add_submitted_handler(run(handed_over))?;
                 }
                 let handed = Arc::clone(&self.handed);
                 let card = crate::core::trip::card();
@@ -1907,6 +1922,15 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     fn add_submission_handler(&self, block: ScheduledHandler) {
         let handler = scheduled(block);
         self.hold("addSubmissionHandler", |h| &mut h.submission, handler);
+    }
+
+    /// rt's submitted handler: run on its submit thread, once the command buffer's last segment
+    /// has passed `vkQueueSubmit2`. rt submits every queue's work to the device's one `VkQueue`,
+    /// each segment ending with a barrier for all that comes after it, so what is committed from
+    /// there on runs behind it.
+    fn add_taken_handler(&self, block: ScheduledHandler) {
+        let handler = scheduled(block);
+        self.hold("addTakenHandler", |h| &mut h.taken, handler);
     }
 
     /// Listed at the commit among the merges the device's command buffers owe
@@ -3617,8 +3641,9 @@ mod tests {
     }
 
     /// Command buffers on the GPU the test holds: handlers in core's order whatever the order
-    /// added, each completed handler told the status, the GPU times and when the buffer went to
-    /// the GPU, between its commit and its GPU start; a handler added after the
+    /// added, a taken handler ahead of the end and not while the buffer waits, each completed
+    /// handler told the status, the GPU times and when the buffer went to the GPU, between its
+    /// commit and its GPU start; a handler added after the
     /// commit, and a second commit, refused and counted, and no part once committed; signals
     /// and waits on an event and a shared event across queues; nil events refused and counted; a
     /// render encoder Metal refuses nil and counted; a wait in a scheduled handler refused,
@@ -3651,6 +3676,7 @@ mod tests {
         first.add_scheduled_handler(note("scheduled"));
         first.add_completion_seen_handler(see("seen"));
         first.add_submission_handler(note("submission"));
+        first.add_taken_handler(note("taken"));
         let before = counted(metal);
         let committed = rt::host_time();
         assert_eq!(first.commit(), Ok(()));
@@ -3661,7 +3687,12 @@ mod tests {
         assert_eq!(first.status(), CommandBufferStatus::COMPLETED);
         assert_eq!(first.error(), None);
         assert!(first.commit_part().is_err());
-        let order = ran.lock();
+        let mut order = ran.lock();
+        // The taken handler runs beside the scheduled ones, on another thread, ahead of the end.
+        let taken = order.iter().position(|(name, _)| *name == "taken");
+        let taken = taken.expect("the taken handler ran");
+        assert!(order.iter().position(|(name, _)| *name == "seen") > Some(taken));
+        order.remove(taken);
         let names: Vec<&str> = order.iter().map(|(name, _)| *name).collect();
         assert_eq!(names, ["submission", "scheduled", "seen", "completed"]);
         for (_, info) in order.iter().skip(2) {
@@ -3687,6 +3718,9 @@ mod tests {
             waits.encode_wait(Some(EventRef::Shared(&shared)), 7),
             Ok(())
         );
+        let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let goes = Arc::clone(&gone);
+        waits.add_taken_handler(Box::new(move || goes.store(true, Ordering::SeqCst)));
         assert_eq!(waits.commit(), Ok(()));
         let signals = made(&queue);
 
@@ -3698,8 +3732,10 @@ mod tests {
         assert_eq!(signals.status(), CommandBufferStatus::COMPLETED);
         assert_eq!(shared.signaled_value(), 5);
         assert_ne!(waits.status(), CommandBufferStatus::COMPLETED);
+        assert!(!gone.load(Ordering::SeqCst), "taken while it waits");
         shared.set_signaled_value(7);
         waits.wait_until_completed();
+        assert!(gone.load(Ordering::SeqCst));
         assert_eq!(waits.status(), CommandBufferStatus::COMPLETED);
 
         // Nil events.

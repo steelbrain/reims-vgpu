@@ -129,6 +129,16 @@ impl CommandBuffer<FakePlatform> for Fk<kind::CommandBuffer> {
         }
     }
 
+    /// Run at commit, after its scheduled handlers, as the fake hands a buffer's work over as it
+    /// takes it, or where submissions are held as they are released
+    /// ([`World::hold_submissions`](super::super::objects::World::hold_submissions)).
+    fn add_taken_handler(&self, block: ScheduledHandler) {
+        self.set_logged("addTakenHandler", vec![Arg::Block(true)]);
+        if let Model::CommandBuffer(m) = &mut self.state().model {
+            m.taken.push(block);
+        }
+    }
+
     /// Run where the buffer completes, before its completed handlers, the read and `block` in
     /// the refusal scope it was added in, as a completed handler's are
     /// ([`complete_obj`](super::super::objects::complete_obj)).

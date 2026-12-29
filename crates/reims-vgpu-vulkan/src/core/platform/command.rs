@@ -317,6 +317,14 @@ pub trait CommandBuffer<P: Platform>: Handle {
     /// fails before then may run none. It must be short, and wait for no GPU work. Metal tells of
     /// no point before scheduling, so its scheduled handler stands for it there.
     fn add_submission_handler(&self, block: ScheduledHandler);
+    /// The platform's hand-over to the GPU, no Metal call: the handler runs once the last of the
+    /// buffer's work has gone to the GPU's queue, so that whatever is committed after it, on any
+    /// command queue, runs behind that work. A buffer may be scheduled well before, while it is
+    /// held for room. It runs on the thread that hands every queue's work over, which hands
+    /// nothing more over until it returns: it only marks, or wakes a thread. A buffer that ends
+    /// before then runs none, and its completed handlers tell of its end. Metal tells of no such
+    /// point: a completed handler stands for it there.
+    fn add_taken_handler(&self, block: ScheduledHandler);
     /// The platform's completion as seen, no Metal call: the handler runs once the buffer
     /// completed or failed, with what a completed handler is given, on the platform's thread
     /// that saw it, before the buffer's completed handlers, in its queue's commit order; a buffer
