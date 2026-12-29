@@ -13,7 +13,8 @@
 //!
 //! The files are opened at the counts' thread's look, once a minute, and kept open
 //! ([`open_vcpu_clocks`]). A read ([`each_vcpu_clock`]) opens none and makes no allocation: two
-//! `pread`s for each vCPU.
+//! `pread`s for each vCPU. With 8 vCPUs a read takes 0.14 ms in the middle and opening the files
+//! 1.3 ms, on a Ryzen 7 7840HS with other programs running (`tests::a_read_s_cost`, 2026-12-29).
 
 use std::fs::File;
 use std::os::unix::fs::FileExt as _;
@@ -75,8 +76,8 @@ impl Clocks {
         let mut by_number = Vec::new();
         for entry in entries(cpus) {
             let name = entry.file_name();
-            let number = (name.to_str())
-                .and_then(|name| name.strip_prefix("cpu")?.parse::<usize>().ok());
+            let number =
+                (name.to_str()).and_then(|name| name.strip_prefix("cpu")?.parse::<usize>().ok());
             let Some(number) = number else {
                 continue;
             };
@@ -130,6 +131,7 @@ fn read<T>(file: &File, of: impl FnOnce(&str) -> Option<T>) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::platform::os::Clock as _;
 
     /// The clock is that of the CPU each vCPU thread last ran on, whatever its name holds, in
     /// percent of that CPU's own highest; and there is none where the kernel has no such file
@@ -198,15 +200,16 @@ mod tests {
             })
             .collect();
         std::thread::sleep(std::time::Duration::from_millis(100));
-        let began = std::time::Instant::now();
+        let now = || super::super::LinuxClock::new().now_mono();
+        let began = now();
         open_vcpu_clocks();
-        let opened = began.elapsed();
+        let opened = now().saturating_duration_since(began);
         let (mut took, mut read) = (Vec::new(), 0);
         for _ in 0..500 {
             std::thread::sleep(std::time::Duration::from_millis(2));
-            let began = std::time::Instant::now();
+            let began = now();
             each_vcpu_clock(|_| read += 1);
-            took.push(began.elapsed());
+            took.push(now().saturating_duration_since(began));
         }
         took.sort_unstable();
         eprintln!(
