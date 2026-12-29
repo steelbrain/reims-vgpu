@@ -2430,6 +2430,16 @@ yet (`/xhci/pci/mfindex-wrap/vcpu`, a real vCPU that reads it without pause).
 "USBFrameTimeCorrelater preemption limit exceeded", which it logs where such a
 read takes it more than 80 µs, came no less often with this than without.
 
+macOS can ring an endpoint's doorbell after its Stop Endpoint has ended, but
+before it has read that. It then reads the endpoint's state, and where the
+endpoint runs again it logs "endpoint did not stop" and powers the whole
+controller off, a keyboard and a mouse on it included. So `qemu-xhci` keeps the
+endpoint stopped and owes it that doorbell. A command for the endpoint drops it,
+else it is carried out 100 ms after the guest has passed the stop's event, or
+1 s after it was rung (`/xhci/pci/stopped-ep-doorbell`). **Measured** in 26.7.2
+guests that played to a made-up USB audio interface on busy hosts: one such
+doorbell in 1,446 stops, 1.8 ms after its stop.
+
 **A USB camera.** macOS queues an isochronous TD that crosses a page as an
 Isoch TRB with ISP and Chain, then a Normal TRB with ISP and IOC, and waits for
 the Normal TRB's event after a short packet. `qemu-xhci` posts both
