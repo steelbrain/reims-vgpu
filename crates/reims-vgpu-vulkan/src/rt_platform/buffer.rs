@@ -6534,6 +6534,7 @@ mod tests {
                 },
                 ..AttachmentDesc::color(&texture)
             });
+            let bound = [Some(&color)];
             let cmds = vec![
                 RenderCmd::SetRenderPipelineState {
                     pipeline_state: Some(&state),
@@ -6548,7 +6549,7 @@ mod tests {
                 },
                 RenderCmd::SetBuffers {
                     stage: RenderStage::Fragment,
-                    buffers: &[Some(&color)],
+                    buffers: &bound,
                     offsets: &[0],
                     range: NsRange::new(0, 1),
                 },
