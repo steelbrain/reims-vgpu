@@ -427,6 +427,9 @@ pub(crate) struct Sinks {
     pub(crate) wanted: Option<WantedSink>,
     pub(crate) submitted: Option<SubmittedSink>,
     pub(crate) reflection: Option<ReflectionSink>,
+    /// How far the GPU's queue has the ring's queue's work, for the presents drawn behind it
+    /// (`present`'s module doc, "Drawn behind its writers").
+    pub(crate) taken: Option<Arc<super::present::QueueTaken>>,
     /// Where a command buffer's completion may be posted at its decode ([`AheadSinks`]).
     pub(crate) ahead: Option<AheadSinks>,
 }

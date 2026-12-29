@@ -3423,7 +3423,10 @@ the kext's offset of the two clocks holds between its readings, whatever the
 host's NTP does. It
 answers a `PRESENT_SURFACE` in the refresh that shows its surface, right after
 that refresh's `VBLANK`: the first refresh after the command buffers that write
-the surface have finished, whether or not the host's window has drawn it yet.
+the surface have finished, whether or not the host's window has drawn it yet. The
+window may draw it earlier, its draw queued on the GPU behind those buffers
+(`present.rs`, "Drawn behind its writers"); the answer waits for their end all
+the same.
 An answer frees the surfaces of the presents before it, never its own, so the
 host holds it while the window's draw of one of those may still be passed by
 the guest's next write of it. Where every write of the surface is work on the

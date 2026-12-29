@@ -1,5 +1,6 @@
 //! [`PresentQueue`]: the display pipe's presents (`PRESENT_SURFACE`), each shown once the command
-//! buffers that write its surface's copy have finished, in the order the guest made them.
+//! buffers that write its surface's copy have finished, or, in a window that draws through the GPU's
+//! queue, once that queue has them, in the order the guest made them.
 //!
 //! **What a present waits for.** A compositor commits the command buffer that draws its frame
 //! into an IOSurface, then submits the display pipe's transaction for that surface, without
@@ -35,6 +36,34 @@
 //! it is shown once that fill has finished, which tells the queue ([`PresentQueue::filled`]), so
 //! the display's presents' lane that carries the present out (`reims-vgpu-graphics`' device) waits
 //! for nothing on the GPU.
+//!
+//! **Drawn behind its writers.** A window that draws through its swapchain shows a present before
+//! its writers have finished, once the GPU's queue has their work. The runtime hands every queue's
+//! work to the GPU's one queue in the order of its commits, each command buffer's behind all before
+//! it, so a draw committed after the writers reads the picture they leave, and starts as they end:
+//! it waits neither for word of their end to reach the window's thread, nor for what the guest
+//! commits after them meanwhile, which a draw committed at their end would run behind.
+//! Measured before and after with a guest's browser at 120 Hz, a present's draw ended sooner on
+//! each of four GPUs: by 0.1 to 0.3 ms in the mean on a page that draws little, where nearly every
+//! picture came within a refresh either way, and by 0.3 to 3.2 ms on pages with a 3D scene.
+//!
+//! Each command buffer marks its queue as its work goes ([`QueueTaken`]), and asks a window for a
+//! frame where a present of its display waited for no more than that ([`Awaited`]). The window's
+//! render thread shows what may be drawn once it has an image to draw into, so it draws the newest
+//! ([`PresentQueue::show_behind`]), and a present it shows asks for no frame after. The guest's
+//! answer still waits for the writers' end ([`PresentAnswers::shown_unfinished`]): the guest sees
+//! what it would with its presents shown then, and is held back by its two unanswered as before.
+//!
+//! These are shown at their writers' end, as in a display with no window:
+//! - a surface that a write may reach around the GPU's queue, the guest's CPU's or the host's video's
+//!   ([`DisplayHold`]'s `queued`), the scanout, and a present that keeps what the display shows;
+//! - one whose writer is a buffer of the host's video or comes behind one unfinished on its queue,
+//!   and one whose surface's fill has not finished;
+//! - one whose writer the GPU's queue never has: it failed first, or its queue went. A writer held
+//!   back, for an event or for room, is waited for until it goes;
+//! - every present after one of these, until that one is shown;
+//! - in a window that Direct3D presents, whose thread waits for each draw's end, and in one whose
+//!   plane takes its frames (`direct`), which the window system would show without the wait.
 //!
 //! **A present that waits long.** The display's picture stands still while its first present waits.
 //! Once that one has waited [`STANDS`] of the display's refreshes ([`PresentQueue::refreshed`]), the
@@ -99,7 +128,8 @@
 //! answered it ([`PresentAnswers::answered_at_show`]); the host's summary counts those answers
 //! too.
 //!
-//! A present shown late is logged once more, at its show, on the same target: one whose show came
+//! A present shown late is logged once more, at its show, on the same target, unless it was drawn
+//! behind its writers: one whose show came
 //! [`LATE_TIMES`] times the median of the last [`LATE_WINDOW`] presents' or more after its take
 //! (while fewer than [`LATE_LEAST`] were shown, one a writer held past its take), or after a
 //! refresh of its display that came after its take, which its answer then waits a refresh more
@@ -123,7 +153,8 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use reims_vgpu_graphics::open_wait::OpenWait;
@@ -131,6 +162,7 @@ use reims_vgpu_graphics::wire::{RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_STATUS_OK, RgfxS
 use reims_vgpu_graphics::{CompletionPoster, PresentAnswer};
 use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
 use reims_vgpu_vulkan::core::platform::Platform;
+use reims_vgpu_vulkan::core::platform::command::ScheduledHandler;
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 use reims_vgpu_vulkan::core::sync::Mutex;
 
@@ -190,19 +222,168 @@ struct State<P: Platform> {
     /// By queue id: the poster onto its completion ring, through which what its submission ring
     /// has published is read.
     queues: HashMap<u64, CompletionPoster>,
+    /// By queue id: how far the GPU's queue has its work.
+    taken: HashMap<u64, Arc<QueueTaken>>,
     /// What the late-show lines keep, only where they are on.
     late: Late,
+}
+
+/// How far a queue's command buffers have gone to the GPU's queue, for the presents drawn behind
+/// their writers (the module doc, "Drawn behind its writers"). Its buffers go in their order.
+pub(crate) struct QueueTaken {
+    /// Whether a present ever waited for a buffer of the queue: until then its buffers mark
+    /// nothing.
+    named: AtomicBool,
+    /// The highest seqno whose work the GPU's queue has.
+    through: AtomicU64,
+    /// The highest seqno of a video buffer, 0 with none.
+    video: AtomicU64,
+    /// The seqnos past `through` that presents which may be drawn behind them wait for, one entry
+    /// for each present.
+    wanted: Mutex<Vec<(u64, Arc<Awaited>)>>,
+}
+
+/// What asks a display's window for a frame, as the GPU's queue takes the last of the work a
+/// present may be drawn behind: once for the present, and not once it was shown, so the window
+/// draws no picture twice.
+pub(crate) struct Awaited {
+    /// How many of the present's writers the GPU's queue has not yet; 0 once none asks any more.
+    /// Held through the ask, so [`Awaited::shown`] comes before it or after.
+    left: Mutex<usize>,
+    /// The display whose window is asked.
+    window: Weak<dyn AskBehind>,
+}
+
+/// A display whose window is asked for a frame ([`Presented::ask_behind`]).
+pub(crate) trait AskBehind: Send + Sync {
+    /// Asks, on the thread that hands every queue's work to the GPU. Waits for nothing.
+    fn ask_behind(&self);
+}
+
+impl<P: Platform> AskBehind for Presented<P> {
+    fn ask_behind(&self) {
+        Presented::ask_behind(self);
+    }
+}
+
+impl Awaited {
+    /// A present on `window`'s display, whose writers are still being listed: none asks until
+    /// [`Self::listed`].
+    pub(crate) fn new(window: Weak<dyn AskBehind>) -> Arc<Self> {
+        Arc::new(Awaited {
+            left: Mutex::new(1),
+            window,
+        })
+    }
+
+    /// Every writer is listed ([`QueueTaken::want`]). Where the GPU's queue has them all already,
+    /// the lister asks.
+    pub(crate) fn listed(&self) {
+        let mut left = self.left.lock();
+        *left = left.saturating_sub(1);
+    }
+
+    /// The GPU's queue took the work of one of the writers.
+    fn went(&self) {
+        let mut left = self.left.lock();
+        if *left == 0 {
+            return;
+        }
+        *left -= 1;
+        if *left == 0
+            && let Some(window) = self.window.upgrade()
+        {
+            window.ask_behind();
+        }
+    }
+
+    /// The present is shown: it asks for no frame from now on.
+    fn shown(&self) {
+        *self.left.lock() = 0;
+    }
+}
+
+impl QueueTaken {
+    /// Nothing gone yet.
+    pub(crate) fn new() -> Self {
+        QueueTaken {
+            named: AtomicBool::new(false),
+            through: AtomicU64::new(0),
+            video: AtomicU64::new(0),
+            wanted: Mutex::default(),
+        }
+    }
+
+    /// The taken handler of the queue's buffer at `seqno`, about to be committed, which holds a
+    /// `video` encoder or none; `None` where no present ever waited for the queue. A video buffer's
+    /// pictures are written by work of the host's video, which goes to no queue of the platform's:
+    /// neither it nor a buffer behind it counts as gone until it has finished.
+    pub(crate) fn handler(self: &Arc<Self>, seqno: u64, video: bool) -> Option<ScheduledHandler> {
+        if video {
+            self.video.fetch_max(seqno, Ordering::SeqCst);
+        }
+        if !self.named.load(Ordering::Relaxed) {
+            return None;
+        }
+        let taken = Arc::clone(self);
+        Some(Box::new(move || taken.gone(seqno)))
+    }
+
+    /// The work of the buffer at `seqno` went to the GPU's queue: the window of each present that
+    /// waited for no more than that is asked for a frame. A present lists what it waits for before
+    /// it reads how far the queue is ([`Self::want`]), and this marks that before it looks through
+    /// the list, so one of the two finds the other.
+    fn gone(&self, seqno: u64) {
+        self.through.fetch_max(seqno, Ordering::SeqCst);
+        let went: Vec<_> = {
+            let mut wanted = self.wanted.lock();
+            wanted.extract_if(.., |(w, _)| *w <= seqno).collect()
+        };
+        for (_, present) in went {
+            present.went();
+        }
+    }
+
+    /// A present waits for a buffer of the queue: its buffers mark how far it is from now on.
+    pub(crate) fn name(&self) {
+        self.named.store(true, Ordering::Relaxed);
+    }
+
+    /// `present`, which may be drawn behind the buffer at `seqno`, waits for it, where the GPU's
+    /// queue has not its work yet.
+    pub(crate) fn want(&self, seqno: u64, present: &Arc<Awaited>) {
+        let mut wanted = self.wanted.lock();
+        if self.through.load(Ordering::SeqCst) < seqno {
+            *present.left.lock() += 1;
+            wanted.push((seqno, Arc::clone(present)));
+        }
+    }
+
+    /// Whether the GPU's queue has the work of the buffer at `seqno`, `finished` the highest seqno
+    /// that finished in the queue's order.
+    pub(crate) fn has(&self, seqno: u64, finished: u64) -> bool {
+        self.through.load(Ordering::SeqCst) >= seqno
+            && self.video.load(Ordering::SeqCst) <= finished
+    }
+}
+
+/// A present drawn behind its writers, not yet finished.
+struct Behind {
+    /// Its number among the presents shown ([`PresentAnswers`]).
+    number: u64,
+    /// The hold of its surface's block, marked unfinished until its writers have finished.
+    hold: Arc<DisplayHold>,
 }
 
 /// One present not yet shown.
 struct Waiting<P: Platform> {
     /// What it shows: the IOSurface's texture, its block held, by its id (0 and `None` for the
-    /// scanout), or what the display shows already.
-    shows: Shows<P>,
-    /// The colour stages it sets, as the display shows it (`color`).
-    color: Option<ColorChange>,
-    /// The present's answer, owed once it is shown.
-    answer: PresentAnswer,
+    /// scanout), or what the display shows already; `None` once it is drawn behind its writers.
+    due: Option<Due<P>>,
+    /// Where it is drawn behind its writers, until they have finished.
+    behind: Option<Behind>,
+    /// What asks its window for a frame as it may be drawn behind them, until it is shown.
+    awaited: Option<Arc<Awaited>>,
     /// The command buffers it waits for.
     writers: Vec<RgfxSurfaceWriter>,
     /// The fill of its surface's device cache it waits for, where it asked one.
@@ -220,6 +401,26 @@ struct Waiting<P: Platform> {
     open: OpenWait,
 }
 
+/// What a present's show takes.
+struct Due<P: Platform> {
+    shows: Shows<P>,
+    /// The colour stages it sets, as the display shows it (`color`).
+    color: Option<ColorChange>,
+    /// The present's answer, owed once it is shown.
+    answer: PresentAnswer,
+}
+
+impl<P: Platform> Waiting<P> {
+    /// Whether it may be drawn behind its writers (the module doc, "Drawn behind its writers"):
+    /// every write of its surface is the platform's work, on its queue.
+    fn may_go_behind(&self) -> bool {
+        matches!(
+            self.due.as_ref().map(|due| &due.shows),
+            Some(Shows::Surface(_, Some(texture))) if texture.queued()
+        )
+    }
+}
+
 impl<P: Platform> PresentQueue<P> {
     /// The presents of the displays `presented` shows, display `i` by `presented[i]`.
     pub(crate) fn new(presented: Vec<Arc<Presented<P>>>) -> Self {
@@ -233,9 +434,24 @@ impl<P: Platform> PresentQueue<P> {
                 apart: HashMap::new(),
                 waiting,
                 queues: HashMap::new(),
+                taken: HashMap::new(),
                 late: Late::default(),
             }),
         }
+    }
+
+    /// Has each display's window show the presents whose writers' work the GPU's queue has, as it
+    /// draws ([`Self::show_behind`]).
+    pub(crate) fn drawn_by_the_windows(self: &Arc<Self>) {
+        for (display, presented) in self.presented.iter().enumerate() {
+            presented.waits_in(Arc::downgrade(self), display);
+        }
+    }
+
+    /// How far the GPU's queue has queue `queue`'s work, for its command buffers' marks, while the
+    /// host holds the queue.
+    pub(crate) fn queue_taken(&self, queue: u64) -> Option<Arc<QueueTaken>> {
+        self.state.lock().taken.get(&queue).cloned()
     }
 
     /// The platform's monotonic clock now, as the displays' answers read it.
@@ -307,7 +523,9 @@ impl<P: Platform> PresentQueue<P> {
     /// Queue `queue` was made, its completion ring posted onto through `poster`: what its
     /// submission ring has published bounds what a present waits for of it.
     pub(crate) fn queue_made(&self, queue: u64, poster: CompletionPoster) {
-        self.state.lock().queues.insert(queue, poster);
+        let mut state = self.state.lock();
+        state.taken.insert(queue, Arc::new(QueueTaken::new()));
+        state.queues.insert(queue, poster);
     }
 
     /// Advances the finished watermark for a restored queue so pre-suspend surface writers never stall.
@@ -348,9 +566,13 @@ impl<P: Platform> PresentQueue<P> {
         self.push(
             display,
             Waiting {
-                shows: Shows::Surface(id, texture),
-                color,
-                answer,
+                due: Some(Due {
+                    shows: Shows::Surface(id, texture),
+                    color,
+                    answer,
+                }),
+                behind: None,
+                awaited: None,
                 writers,
                 fill,
                 taken,
@@ -379,9 +601,13 @@ impl<P: Platform> PresentQueue<P> {
         self.push(
             display,
             Waiting {
-                shows: Shows::Kept,
-                color,
-                answer,
+                due: Some(Due {
+                    shows: Shows::Kept,
+                    color,
+                    answer,
+                }),
+                behind: None,
+                awaited: None,
                 writers: Vec::new(),
                 fill: None,
                 taken,
@@ -418,6 +644,20 @@ impl<P: Platform> PresentQueue<P> {
                 waiting.writers.push(*writer);
             }
         }
+        if waiting.may_go_behind()
+            && let Some(presented) = self.presented.get(display)
+        {
+            let window: Weak<Presented<P>> = Arc::downgrade(presented);
+            let awaited = Awaited::new(window);
+            for writer in &waiting.writers {
+                if let Some(taken) = state.taken.get(&writer.queue_obj_id) {
+                    taken.name();
+                    taken.want(writer.seqno, &awaited);
+                }
+            }
+            awaited.listed();
+            waiting.awaited = Some(awaited);
+        }
         let Some(presents) = state.waiting.get_mut(display) else {
             return;
         };
@@ -425,6 +665,49 @@ impl<P: Platform> PresentQueue<P> {
         let gone = self.show_ready(&mut state);
         drop(state);
         drop(gone);
+    }
+
+    /// Display `display`'s window is about to draw, on its render thread, a frame that goes to the
+    /// platform's queue: its presents whose writers' work the GPU's queue has are shown now, oldest
+    /// first, up to the first whose work it has not, their answers still owed to their writers'
+    /// ends (the module doc, "Drawn behind its writers"). How many frames the window was asked for
+    /// by then ([`Presented::frames_asked`]): none of these presents asks for one later, so the
+    /// draw answers all that was asked for them.
+    pub(crate) fn show_behind(&self, display: usize) -> Option<u64> {
+        let presented = self.presented.get(display)?;
+        let mut gone = Vec::new();
+        let mut state = self.state.lock();
+        while let Some(at) = state.first_behind(display) {
+            let Some(present) = (state.waiting.get_mut(display)).and_then(|w| w.get_mut(at)) else {
+                break;
+            };
+            let Some(due) = present.due.take() else {
+                break;
+            };
+            match presented.show_unfinished(due.shows, due.color, due.answer, present.taken) {
+                Ok((number, hold, replaced)) => {
+                    present.behind = Some(Behind { number, hold });
+                    if let Some(awaited) = present.awaited.take() {
+                        awaited.shown();
+                    }
+                    reims_vgpu_vulkan::pacing::presented(display);
+                    gone.extend(replaced);
+                }
+                Err(not_shown) => {
+                    let (shows, color, answer) = *not_shown;
+                    present.due = Some(Due {
+                        shows,
+                        color,
+                        answer,
+                    });
+                    break;
+                }
+            }
+        }
+        let asked = presented.frames_asked();
+        drop(state);
+        drop(gone);
+        asked
     }
 
     /// A refresh of display `display`, its period `period`, on its refresh thread, which goes on while
@@ -643,7 +926,11 @@ impl<P: Platform> PresentQueue<P> {
     /// Queue `queue` is gone: no present waits for it from now on. A buffer of it begun before may
     /// still finish, and counts for nothing ([`Self::finished`]).
     pub(crate) fn queue_gone(&self, queue: u64) {
-        self.state.lock().queues.remove(&queue);
+        {
+            let mut state = self.state.lock();
+            state.queues.remove(&queue);
+            state.taken.remove(&queue);
+        }
         self.forget(|q| q == queue);
     }
 
@@ -651,7 +938,11 @@ impl<P: Platform> PresentQueue<P> {
     /// for nothing as they finish ([`Self::finished`]).
     pub(crate) fn context_gone(&self, context: u32) {
         let gone = |q: u64| q >> RGFX_CONTEXT_OBJ_ID_SHIFT == u64::from(context);
-        self.state.lock().queues.retain(|&q, _| !gone(q));
+        {
+            let mut state = self.state.lock();
+            state.queues.retain(|&q, _| !gone(q));
+            state.taken.retain(|&q, _| !gone(q));
+        }
         self.forget(gone);
     }
 
@@ -664,13 +955,17 @@ impl<P: Platform> PresentQueue<P> {
             state.finished.clear();
             state.apart.clear();
             state.queues.clear();
+            state.taken.clear();
             state.late = Late::default();
-            for presented in &self.presented {
+            let waiting: Vec<_> = state.waiting.iter_mut().map(std::mem::take).collect();
+            for (presented, waiting) in self.presented.iter().zip(&waiting) {
                 presented.await_frame(false);
+                // One drawn already is shown, and its answer goes as those shown do.
+                for behind in waiting.iter().filter_map(|w| w.behind.as_ref()) {
+                    presented.finished(behind.number, &behind.hold);
+                }
             }
-            (state.waiting.iter_mut())
-                .map(std::mem::take)
-                .collect::<Vec<_>>()
+            waiting
         };
         if let Err(refusal) =
             reims_vgpu_vulkan::core::raise::refusals::refusing(move || drop(waiting))
@@ -730,6 +1025,16 @@ impl<P: Platform> PresentQueue<P> {
                 let Some(shown) = presents.pop_front() else {
                     break;
                 };
+                if let Some(awaited) = shown.awaited {
+                    awaited.shown();
+                }
+                if let Some(behind) = shown.behind {
+                    presented.finished(behind.number, &behind.hold);
+                    continue;
+                }
+                let Some(due) = shown.due else {
+                    continue;
+                };
                 if let Some(now) = now {
                     let past = presented
                         .answers
@@ -737,7 +1042,7 @@ impl<P: Platform> PresentQueue<P> {
                         .saturating_sub(shown.taken.refreshes);
                     let fill = shown.fill.as_ref().map(|_| FillSeen {
                         done: shown.fill_done,
-                        block: match &shown.shows {
+                        block: match &due.shows {
                             Shows::Surface(_, Some(texture)) => texture.block_len(),
                             _ => None,
                         },
@@ -746,10 +1051,17 @@ impl<P: Platform> PresentQueue<P> {
                 }
                 // A surface's show is a frame for the report's pacing line; a kept present shows
                 // none.
-                if matches!(shown.shows, Shows::Surface(..)) {
+                if matches!(due.shows, Shows::Surface(..)) {
                     reims_vgpu_vulkan::pacing::presented(display);
                 }
-                gone.extend(presented.show(shown.shows, shown.color, shown.answer, shown.taken));
+                gone.extend(presented.show(due.shows, due.color, due.answer, shown.taken));
+            }
+        }
+        // The first not shown may have waited for no more than what goes behind its writers: for
+        // the present before it, its fill, or a video buffer.
+        for (display, presented) in self.presented.iter().enumerate() {
+            if state.first_behind(display).is_some() {
+                presented.ask_behind();
             }
         }
         gone
@@ -779,6 +1091,27 @@ impl<P: Platform> State<P> {
     /// Whether a present of any display waits.
     fn waits(&self) -> bool {
         self.waiting.iter().any(|presents| !presents.is_empty())
+    }
+
+    /// The place among display `display`'s presents of the first not yet drawn, where it may be
+    /// drawn behind its writers now: every write of its surface is the platform's work, its fill,
+    /// where it asked one, is done, and the GPU's queue has the work of each of its writers, or it
+    /// finished. Those before it are drawn, so it overtakes none.
+    fn first_behind(&self, display: usize) -> Option<usize> {
+        let presents = self.waiting.get(display)?;
+        let at = presents.iter().position(|w| w.behind.is_none())?;
+        let present = presents.get(at)?;
+        let gone = |w: &RgfxSurfaceWriter| {
+            let queue = &w.queue_obj_id;
+            let done = self.finished.get(queue).copied().unwrap_or(0);
+            done >= w.seqno
+                || (self.apart.get(queue)).is_some_and(|a| a.contains(&w.seqno))
+                || (self.taken.get(queue)).is_some_and(|t| t.has(w.seqno, done))
+        };
+        (present.may_go_behind()
+            && present.fill.as_ref().is_none_or(FillWait::done)
+            && present.writers.iter().all(gone))
+        .then_some(at)
     }
 
     /// The command buffers of queue `queue` whose seqnos `newly` names finished at `now`: each
@@ -879,6 +1212,8 @@ pub(crate) struct Fresh {
 /// A present shown and not yet answered.
 struct Owed<A> {
     answer: A,
+    /// Whether its writers have finished: not yet, of one drawn behind them.
+    finished: bool,
     /// Whether a window draw has taken it ([`PresentAnswers::drawn`]), for its timing line.
     taken_by_draw: bool,
     /// When it was taken, shown, and the first draw that took it let go of what it held, and how.
@@ -1434,21 +1769,45 @@ impl<A: Answer> PresentAnswers<A> {
     /// where `anew`, else what the display showed ([`Shows::Kept`]). When it is shown, as its
     /// timing line reads it.
     pub(crate) fn shown_as(&self, answer: A, taken: Taken, anew: bool) -> MonoTime {
+        self.owe(answer, taken, anew, true).0
+    }
+
+    /// [`Self::shown_as`] of a present drawn behind its writers, with its number: it is answered,
+    /// and those after it, once they have finished ([`Self::finished`]).
+    pub(crate) fn shown_unfinished(&self, answer: A, taken: Taken) -> (MonoTime, u64) {
+        self.owe(answer, taken, true, false)
+    }
+
+    /// The writers of present `number` have finished ([`Self::shown_unfinished`]).
+    pub(crate) fn finished(&self, number: u64) {
+        let mut state = self.state.lock();
+        let front = state.next - state.owed.len().to_u64();
+        if let Some(owed) =
+            (number.checked_sub(front)).and_then(|i| state.owed.get_mut(i.to_usize()))
+        {
+            owed.finished = true;
+        }
+    }
+
+    /// A present is shown now, and owed its answer: when, and its number.
+    fn owe(&self, answer: A, taken: Taken, anew: bool, finished: bool) -> (MonoTime, u64) {
         let shown = (self.now)();
         let mut state = self.state.lock();
         let at = (state.next % CAME.to_u64()).to_usize();
         if let Some(came) = state.came.get_mut(at) {
             *came = anew.then_some((taken.at, shown));
         }
+        let number = state.next;
         state.next += 1;
         state.owed.push_back(Owed {
             answer,
+            finished,
             taken_by_draw: false,
             taken,
             shown,
             drawn: None,
         });
-        shown
+        (shown, number)
     }
 
     /// A present `taken` then is shown on a display with no window to draw it (a headless
@@ -1610,7 +1969,9 @@ impl<A: Answer> PresentAnswers<A> {
             let held_after = state.reading.iter().copied().min();
             let mut number = state.next - state.owed.len().to_u64();
             let mut answers = Vec::new();
-            while !state.owed.is_empty() && held_after.is_none_or(|r| number <= r) {
+            while state.owed.front().is_some_and(|owed| owed.finished)
+                && held_after.is_none_or(|r| number <= r)
+            {
                 if let Some(owed) = state.owed.pop_front() {
                     if summed {
                         summary.push((owed.taken.at, owed.shown));
@@ -1630,10 +1991,11 @@ impl<A: Answer> PresentAnswers<A> {
                 }
                 number += 1;
             }
-            if !answers.is_empty() || state.owed.is_empty() {
+            let unheld = state.owed.front().is_none_or(|owed| !owed.finished);
+            if !answers.is_empty() || unheld {
                 state.held = None;
             }
-            if !state.owed.is_empty() {
+            if !unheld {
                 let held = (state.held).get_or_insert_with(|| OpenWait::new("present-draw"));
                 if held.due() {
                     held.say("a present's answer waits for the window's draw before it".to_owned());
@@ -1656,7 +2018,7 @@ impl<A: Answer> PresentAnswers<A> {
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
-    use std::sync::Arc;
+    use std::sync::{Arc, Weak};
 
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
@@ -1667,8 +2029,8 @@ mod tests {
     use reims_vgpu_graphics::wire::{RGFX_CONTEXT_OBJ_ID_SHIFT, RgfxSurfaceWriter};
 
     use super::{
-        Answer, Cut, Drawing, FillSeen, Handled, LATE_LEAST, LastWriter, Late, LetGo,
-        PresentAnswers, Ran, TIMING, Taken, handled, with_handled,
+        Answer, AskBehind, Awaited, Cut, Drawing, FillSeen, Handled, LATE_LEAST, LastWriter, Late,
+        LetGo, PresentAnswers, QueueTaken, Ran, TIMING, Taken, handled, with_handled,
     };
 
     /// The device's grid's period, a refresh's length.
@@ -2026,6 +2388,122 @@ mod tests {
         *refresh.lock() = 4;
         answers.refreshed(PERIOD);
         assert_eq!(*log.lock(), [(0, 1), (1, 4), (2, 4)]);
+    }
+
+    /// A present shown before its writers finished is answered at the first refresh after they
+    /// have, and those after it no earlier, however many refreshes come before: the kext's queue
+    /// of two so holds a guest back as it does where a present is shown at its writers' end.
+    #[test]
+    fn a_present_drawn_behind_its_writers_is_answered_once_they_have_finished() {
+        let answers = PresentAnswers::<Recorded>::default();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let refresh = Arc::new(Mutex::new(0u64));
+        let rec = |frame| Recorded {
+            frame,
+            log: Arc::clone(&log),
+            refresh: Arc::clone(&refresh),
+        };
+        let refreshed = |r| {
+            *refresh.lock() = r;
+            answers.refreshed(PERIOD);
+        };
+        answers.shown(rec(0), answers.taken());
+        let (_, first) = answers.shown_unfinished(rec(1), answers.taken());
+        let (_, second) = answers.shown_unfinished(rec(2), answers.taken());
+        answers.let_go(answers.drawn(), LetGo::Scheduled);
+        refreshed(1);
+        refreshed(2);
+        assert_eq!(*log.lock(), [(0, 1)], "answered ahead of its writers");
+        answers.finished(second);
+        refreshed(3);
+        assert_eq!(*log.lock(), [(0, 1)], "answered ahead of the one before it");
+        answers.finished(first);
+        assert_eq!(*log.lock(), [(0, 1)], "answered between two refreshes");
+        refreshed(4);
+        assert_eq!(*log.lock(), [(0, 1), (1, 4), (2, 4)]);
+        // One answered already: nothing.
+        answers.finished(first);
+    }
+
+    /// The GPU's queue has a buffer's work once its handler ran, and what comes before it on its
+    /// queue. A buffer of the host's video, and those behind it, it has only once the video's has
+    /// finished; a queue no present ever waited for marks nothing; and a present that waits for
+    /// a buffer has its window asked as the buffer goes, once.
+    #[test]
+    fn a_queue_s_marks_say_what_the_gpu_s_queue_has() {
+        let window = Arc::new(Asked::default());
+        let woken = &window.0;
+        let marks = Arc::new(QueueTaken::new());
+        let want = |seqno| {
+            let window: Weak<Asked> = Arc::downgrade(&window);
+            let present = Awaited::new(window);
+            marks.want(seqno, &present);
+            present.listed();
+        };
+        assert!(marks.handler(1, false).is_none(), "no present waited yet");
+        marks.name();
+        let goes = |seqno, video| marks.handler(seqno, video).expect("a handler");
+        let (second, third, fourth) = (goes(2, false), goes(3, true), goes(4, false));
+        want(2);
+        want(4);
+        assert!(!marks.has(2, 0));
+        drop(third);
+        second();
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+        fourth();
+        assert_eq!(woken.load(Ordering::SeqCst), 2);
+        want(4);
+        goes(5, false)();
+        assert_eq!(woken.load(Ordering::SeqCst), 2, "asked for what it had");
+        assert!(!marks.has(4, 2), "ahead of the video before it");
+        assert!(marks.has(4, 3));
+        assert!(!marks.has(6, 5));
+    }
+
+    /// A window that counts the frames it is asked for.
+    #[derive(Default)]
+    struct Asked(AtomicU64);
+
+    impl AskBehind for Asked {
+        fn ask_behind(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A present behind two queues' buffers has its window asked once, as the last of them goes,
+    /// not as the first does, which leaves nothing new to draw; and one shown before its buffer's
+    /// mark is looked through the list for has it asked for nothing.
+    #[test]
+    fn a_present_asks_for_one_frame_as_its_last_writer_goes_and_none_once_shown() {
+        let window = Arc::new(Asked::default());
+        let asked = || window.0.load(Ordering::SeqCst);
+        let present = || {
+            let window: Weak<Asked> = Arc::downgrade(&window);
+            Awaited::new(window)
+        };
+        let queues = [(); 2].map(|()| Arc::new(QueueTaken::new()));
+        queues.iter().for_each(|queue| queue.name());
+        let goes = |queue: usize, seqno| (queues[queue].handler(seqno, false)).expect("a handler");
+
+        let both = present();
+        queues[0].want(1, &both);
+        // One that goes while the others are still being listed.
+        goes(0, 1)();
+        queues[0].want(2, &both);
+        queues[1].want(1, &both);
+        both.listed();
+        assert_eq!(asked(), 0);
+        goes(1, 1)();
+        assert_eq!(asked(), 0, "asked with a writer still to go");
+        goes(0, 2)();
+        assert_eq!(asked(), 1);
+
+        let shown = present();
+        queues[0].want(3, &shown);
+        shown.listed();
+        shown.shown();
+        goes(0, 3)();
+        assert_eq!(asked(), 1, "asked for a present already shown");
     }
 
     /// A frame encoded ahead of its draw's take of the presents holds no answer: a refresh

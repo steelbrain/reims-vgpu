@@ -551,6 +551,11 @@ impl RtPresenter {
     ) -> Drawn {
         entry::run(|| {
             self.draw.drawn(drawable, scale);
+            // Whether the plane took this frame, or would take the next one were it finished.
+            #[cfg(target_os = "linux")]
+            let mut plane = false;
+            #[cfg(not(target_os = "linux"))]
+            let plane = false;
             #[cfg(target_os = "linux")]
             if let Some(route) = self.direct.as_mut() {
                 let device = &self.draw.device;
@@ -565,7 +570,11 @@ impl RtPresenter {
                     here: &here,
                     showed: std::cell::Cell::default(),
                 };
-                if self.draw.on_plane(route, &frame) == super::direct::Took::Plane {
+                use super::direct::{Reason, Took};
+                let took = self.draw.on_plane(route, &frame);
+                plane = matches!(took, Took::Plane | Took::Today(Some(Reason::Unfinished)));
+                if took == Took::Plane {
+                    self.draw.draw_behind(false);
                     if let Some(latest) = frame.showed.get() {
                         let now = trace::now();
                         let points = Points {
@@ -597,6 +606,7 @@ impl RtPresenter {
                     return Drawn::Ended;
                 }
             }
+            (self.draw).draw_behind(!plane && self.frames.through_swapchain());
             self.frames.set_refresh(self.draw.refresh());
             let early = match self.frames.acquire_deferred(drawable) {
                 Acquired::Image(early) => early,
@@ -626,6 +636,8 @@ impl RtPresenter {
                 Acquired::Lost => return Drawn::Lost,
             };
             let ready = trace::now();
+            // The newest the GPU's queue has, as the frame goes behind it.
+            let asked_frames = self.draw.show_behind();
             // A frame encoded ahead and not drawn is dropped once the drawn one is presented: the
             // drop takes time.
             let mut unshown = None;
@@ -688,6 +700,7 @@ impl RtPresenter {
             drop(unshown);
             match presented {
                 Present::Taken => {
+                    self.draw.frames_drawn(asked_frames);
                     self.showed = showed;
                     if is_surface_redraw(self.last_present, latest) {
                         window_times::redraw();
@@ -803,6 +816,87 @@ mod tests {
             let drawn = presenter.draw((4, 4), 1.0, place, None, None);
             assert_eq!(drawn, Drawn::Lost);
             assert_eq!(window.0.load(Ordering::SeqCst), 1, "asked for none after");
+        });
+    }
+
+    /// A window that makes a headless surface (`VK_EXT_headless_surface`), which the instance has.
+    struct Headless;
+
+    impl VulkanTarget for Headless {
+        fn create_surface(
+            &self,
+            get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
+            instance: vk::Instance,
+        ) -> Option<vk::SurfaceKHR> {
+            let loader = ash::StaticFn {
+                get_instance_proc_addr,
+            };
+            // SAFETY: the loader's own lookup and its live instance, as the trait says; both
+            // outlive the call.
+            let (entry, instance) = unsafe {
+                (
+                    ash::Entry::from_static_fn(loader.clone()),
+                    ash::Instance::load(&loader, instance),
+                )
+            };
+            let headless = ash::ext::headless_surface::Instance::new(&entry, &instance);
+            let info = vk::HeadlessSurfaceCreateInfoEXT::default();
+            // SAFETY: a valid create info on the live instance, which enabled the extension.
+            unsafe { headless.create_headless_surface(&info, None) }.ok()
+        }
+    }
+
+    /// On the host's GPU, a window's draw answers every frame its window was asked for by the time
+    /// it reads what the display shows, one asked for once the draw was under way among them, so
+    /// the render thread takes no second draw of one picture; and one asked for after it is still
+    /// to be drawn. Where the loader offers no `VK_EXT_headless_surface`, or the device presents to
+    /// none, there is no window to test, and it says so.
+    #[test]
+    fn on_vulkan_a_draw_answers_the_frames_asked_for_by_then() {
+        let platform = crate::rt_test_end::platform();
+        entry::run(|| {
+            let region = Arc::new(Region::new(reims_vgpu_graphics::REGION_SIZE as usize).unwrap());
+            let shown = Arc::new(Shown {
+                black_undriven: true,
+                ..Shown::default()
+            });
+            let presented = Arc::new(Presented::<RtPlatform>::default());
+            let window = Window::new(
+                WindowConfig::default(),
+                0,
+                reims_vgpu_window::handle::title(0),
+            );
+            *presented.window.lock() = Some(Arc::clone(&window));
+            let draw = ScanoutDraw::new(platform, &region, &shown, &presented);
+            let sink = RtScanoutSink {
+                draw: Arc::new(draw.expect("the scanout's draw on rt's device")),
+                routed: AtomicBool::new(false),
+                #[cfg(windows)]
+                screen: Arc::default(),
+            };
+            let headless = ash::ext::headless_surface::NAME;
+            if !(sink.draw.device.instance().extensions().iter()).any(|e| e.as_c_str() == headless)
+            {
+                eprintln!("skipped: the loader offers no VK_EXT_headless_surface");
+                return;
+            }
+            let Some(mut presenter) = sink.presenter(&Headless) else {
+                eprintln!("skipped: the device presents to no headless surface");
+                return;
+            };
+            let place = ImagePlace {
+                region: reims_vgpu_window::PixelRect::default(),
+                cut: (0, 0),
+            };
+            for _ in 0..3 {
+                window.new_frame();
+                assert_eq!(window.frames_due(), 1);
+                let drawn = (0..100)
+                    .map(|_| presenter.draw((64, 64), 1.0, place, None, None))
+                    .find(|drawn| *drawn != Drawn::Retry);
+                assert_eq!(drawn, Some(Drawn::Presented));
+                assert_eq!(window.frames_due(), 0, "the picture is drawn again");
+            }
         });
     }
 

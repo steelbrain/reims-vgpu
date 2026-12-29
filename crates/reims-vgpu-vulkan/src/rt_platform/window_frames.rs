@@ -23,6 +23,16 @@ pub enum WindowFrames {
 }
 
 impl WindowFrames {
+    /// Whether the window's frames go through its swapchain, whose draws and presents are the
+    /// platform's queue's: Direct3D's have the render thread wait for each draw's end.
+    pub fn through_swapchain(&self) -> bool {
+        match self {
+            WindowFrames::Swapchain(_) => true,
+            #[cfg(windows)]
+            WindowFrames::Direct(_) => false,
+        }
+    }
+
     /// Whether the window's frames go another way by now than this one: the presenter ends, and
     /// the next is made over that one. `direct` says whether they go through Direct3D
     /// (`super::screen_rate::ScreenRate::through_direct3d`): they do once the driver was asked and

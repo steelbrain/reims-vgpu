@@ -22,7 +22,10 @@
 //!   path, which shows only as that count, counted each frame and logged once;
 //! - where the compositor lists no global the plane needs, composites on another GPU than the
 //!   runtime's, lists the surface's format and modifier in no tranche, or lists it in a tranche
-//!   it may scan out of (the release timing of a scanout is not measured), or refuses the import.
+//!   it may scan out of (the release timing of a scanout is not measured), or refuses the import;
+//! - last, where the frame was shown before its writers finished on the GPU (`present`'s module
+//!   doc, "Drawn behind its writers"): the plane would have taken it, so the window's presents wait
+//!   for their writers' ends from the next one on, and the plane takes that one.
 //!
 //! **Answers.** The route holds no present's answer: a frame shown on the plane lets go of the
 //! answers its draw holds at once, as a draw the platform has scheduled does
@@ -171,6 +174,9 @@ pub(crate) enum Reason {
     CpuWritten,
     /// The surface's pixel format is not `BGRA8Unorm`.
     Format,
+    /// The frame was shown before its writers finished on the GPU, which the compositor would not
+    /// wait for ("What decides").
+    Unfinished,
 }
 
 impl Reason {
@@ -190,6 +196,7 @@ impl Reason {
             Reason::Overlay => "window-direct-path-overlay",
             Reason::CpuWritten => "window-direct-path-cpu-written",
             Reason::Format => "window-direct-path-format",
+            Reason::Unfinished => "window-direct-path-unfinished",
         }
     }
 }
@@ -542,6 +549,9 @@ impl DirectRoute {
             return Took::Today(None);
         };
         let shown = (self.decide(&candidate, frame.blocked, frame.here)).and_then(|id| {
+            if candidate.hold.unfinished() {
+                return Err(Reason::Unfinished);
+            }
             self.plane
                 .show(id, frame.size)
                 .map(|point| (id, point))
@@ -930,6 +940,7 @@ mod tests {
                     queued: true,
                     stamps: Default::default(),
                     handed: Default::default(),
+                    unfinished: Default::default(),
                 });
                 let chose = route.frame(Frame {
                     now,
@@ -1304,6 +1315,7 @@ mod tests {
                         queued: true,
                         stamps: Default::default(),
                         handed: Default::default(),
+                        unfinished: Default::default(),
                     }),
                 }),
                 blocked: None,
@@ -1343,6 +1355,40 @@ mod tests {
         );
     }
 
+    /// A surface shown before its writers finished is not given to the compositor, which would not
+    /// wait for them: the window draws it, and the plane takes the next one, finished.
+    #[test]
+    fn a_surface_whose_writers_still_run_stays_off_the_plane() {
+        let stand_in = StandIn::new(feedback(false));
+        let mut route = DirectRoute::new(stand_in.plane());
+        let here = |node: (u32, u32)| Some(node == GPU);
+        let file = || std::fs::File::open("/dev/null").ok().map(OwnedFd::from);
+        let life = Arc::new(());
+        let mut frame = |now: u64, unfinished: bool| {
+            let hold = a_hold();
+            (hold.unfinished).store(unfinished, std::sync::atomic::Ordering::Release);
+            route.frame(Frame {
+                now,
+                refresh: R,
+                candidate: Some(Candidate {
+                    key: 1,
+                    life: Arc::downgrade(&life),
+                    layout: LAYOUT,
+                    file: &file,
+                    hold,
+                }),
+                blocked: None,
+                here: &here,
+                size: SIZE,
+            })
+        };
+        assert_eq!(frame(R, true), Took::Today(Some(Reason::Unfinished)));
+        let shows = |r: &Request| matches!(r, Request::Show { .. });
+        assert!(!stand_in.requests().iter().any(shows));
+        assert_eq!(frame(2 * R, false), Took::Plane);
+        assert_eq!(frame(3 * R, true), Took::Today(Some(Reason::Unfinished)));
+    }
+
     /// A display hold of a queued present's.
     fn a_hold() -> Arc<DisplayHold> {
         Arc::new(DisplayHold {
@@ -1351,6 +1397,7 @@ mod tests {
             queued: true,
             stamps: Default::default(),
             handed: Default::default(),
+            unfinished: Default::default(),
         })
     }
 

@@ -10,7 +10,9 @@
 //! rt places the GPU's times on, cut it into eight stages ([`Stage`]), each ending where the next
 //! begins, a time that comes before the one it follows moved up to it:
 //! - its present came from the guest;
-//! - the display showed it, the guest's command buffers that write its surface having finished;
+//! - the display showed it, the guest's command buffers that write its surface having finished, or
+//!   gone to the GPU's queue where the window draws behind them (`present`'s module doc, "Drawn
+//!   behind its writers");
 //! - the window's draw began, the first try of it where the window system gave no image in time;
 //! - the image it draws into was there;
 //! - its draw was submitted: through Vulkan's swapchain, `vkQueuePresentKHR` was called, which waits

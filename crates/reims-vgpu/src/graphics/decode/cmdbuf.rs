@@ -3011,6 +3011,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 && events.landings.len() == 1
         });
         let names = order || ahead.is_some();
+        let decodes = !events.landings.is_empty();
         let signalled = self.order_signal(device, queue_obj_id, &marks, seqno, names, &cb)?;
         let signal_committed = signalled.as_ref().map(Signalled::committed);
         let ahead = ahead.filter(|_| signalled.is_some());
@@ -3085,6 +3086,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         let commit = || {
             if let Some(submission) = submission {
                 cb.add_submission_handler(submission);
+            }
+            let video = ordered || decodes;
+            if let Some(taken) = (self.sinks.taken.as_ref()).and_then(|t| t.handler(seqno, video)) {
+                cb.add_taken_handler(taken);
             }
             let in_flight = in_flight.commits_whole(standing);
             cb.add_completion_seen_handler(leaving(handler, in_flight));
@@ -8819,6 +8824,25 @@ pub(super) mod tests {
         assert!(drained.load(Ordering::SeqCst));
         assert_eq!(in_flight(&r), 0);
         assert!(!r.dec.shared.completed_ahead.holds(BLOCK));
+    }
+
+    /// A decode's buffer says to the presents that the GPU's queue has its work only once it has
+    /// finished, its picture being the host's video's; a buffer that reads one is said to be there
+    /// as it goes.
+    #[test]
+    fn a_decode_s_buffer_goes_to_the_gpu_s_queue_for_no_present_before_its_end() {
+        use super::super::super::present::QueueTaken;
+
+        for decodes in [false, true] {
+            let (mut r, _seen, _records, _ends) = video_posting();
+            let marks = Arc::new(QueueTaken::new());
+            marks.name();
+            r.dec.sinks.taken = Some(Arc::clone(&marks));
+            let message = writes_cached_video(100, 1, decodes);
+            assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+            assert_eq!(marks.has(1, 0), !decodes, "decodes: {decodes}");
+            assert!(marks.has(1, 1));
+        }
     }
 
     /// A decode eligible to post early can still lose its turn to the platform end.

@@ -1246,6 +1246,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     ) -> Option<Ahead<P>> {
         let (mut encoded, mut ahead) = (showed, None);
         loop {
+            self.show_behind();
             let showing = self.showing();
             if encoded != Some(showing) {
                 ahead = encode();
@@ -1283,6 +1284,25 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             || self.shown.black_undriven
             || self.presented.shown().is_some()
             || self.shown.scanout.lock().is_some()
+    }
+
+    /// Whether the window draws a present behind its writers from this draw on: its frames go to
+    /// the platform's queue, and its plane takes none (`present`'s module doc, "Drawn behind its
+    /// writers").
+    pub(crate) fn draw_behind(&self, behind: bool) {
+        self.presented.draw_behind(behind);
+    }
+
+    /// Shows the presents whose writers' work the GPU's queue has, for the frame about to be
+    /// encoded, where the window draws them so ([`Self::draw_behind`]), and answers how many
+    /// frames were asked for by then, for [`Self::frames_drawn`] ([`Presented::show_behind`]).
+    pub(crate) fn show_behind(&self) -> Option<u64> {
+        self.presented.show_behind()
+    }
+
+    /// [`Presented::frames_drawn`].
+    pub(crate) fn frames_drawn(&self, frames: Option<u64>) {
+        self.presented.frames_drawn(frames);
     }
 
     /// What the display shows now.
@@ -2305,6 +2325,7 @@ mod tests {
             queued,
             stamps: Default::default(),
             handed: Default::default(),
+            unfinished: AtomicBool::new(false),
         });
         let weak = Arc::downgrade(&hold);
         *presented.texture.lock() = Some(ShownTexture {
@@ -2466,6 +2487,7 @@ mod tests {
                 queued: false,
                 stamps: Default::default(),
                 handed: Default::default(),
+                unfinished: AtomicBool::new(false),
             }),
         });
         let log = platform.call_log();
@@ -3312,6 +3334,7 @@ mod tests {
                 queued: false,
                 stamps: Default::default(),
                 handed: Default::default(),
+                unfinished: AtomicBool::new(false),
             }),
         });
         let post: Table = Arc::from(vec![[0.0, 0.0, 0.0, 0.0], [0.5, 0.25, 1.0, 0.0]]);
@@ -3490,6 +3513,7 @@ mod tests {
                 queued: false,
                 stamps: Default::default(),
                 handed: Default::default(),
+                unfinished: AtomicBool::new(false),
             }),
         });
         let region = PixelRect {
@@ -3838,6 +3862,7 @@ mod tests {
                     queued: false,
                     stamps: Default::default(),
                     handed: Default::default(),
+                    unfinished: AtomicBool::new(false),
                 }),
             });
             view
@@ -3972,6 +3997,7 @@ mod tests {
                 queued: false,
                 stamps: Default::default(),
                 handed: Default::default(),
+                unfinished: AtomicBool::new(false),
             }),
         });
         let mark = log.mark();
@@ -4012,6 +4038,7 @@ mod tests {
                 queued: false,
                 stamps: Default::default(),
                 handed: Default::default(),
+                unfinished: AtomicBool::new(false),
             }),
         });
         let refused = || crate::platform::counted(VIEW_REFUSED_CODE);
@@ -4367,6 +4394,7 @@ mod tests {
                     queued: false,
                     stamps: Default::default(),
                     handed: Default::default(),
+                    unfinished: AtomicBool::new(false),
                 }),
             });
             let mark = log.mark();
@@ -4456,6 +4484,7 @@ mod tests {
                 queued: false,
                 stamps: Default::default(),
                 handed: Default::default(),
+                unfinished: AtomicBool::new(false),
             }),
         });
         let mark = log.mark();
@@ -4510,6 +4539,7 @@ mod tests {
                     queued: false,
                     stamps: Default::default(),
                     handed: Default::default(),
+                    unfinished: AtomicBool::new(false),
                 }),
             });
             for color in [None, Some(Arc::clone(&invert))] {
@@ -4571,6 +4601,7 @@ mod tests {
                 queued: false,
                 stamps: Default::default(),
                 handed: Default::default(),
+                unfinished: AtomicBool::new(false),
             }),
         });
         let mark = log.mark();
@@ -4818,6 +4849,7 @@ mod tests {
                     queued: false,
                     stamps: Default::default(),
                     handed: Default::default(),
+                    unfinished: AtomicBool::new(false),
                 }),
             });
         };
@@ -5033,6 +5065,7 @@ mod tests {
                         queued: false,
                         stamps: Default::default(),
                         handed: Default::default(),
+                        unfinished: AtomicBool::new(false),
                     }),
                 }
             });
@@ -5228,6 +5261,7 @@ mod tests {
                             queued: false,
                             stamps: Default::default(),
                             handed: Default::default(),
+                            unfinished: AtomicBool::new(false),
                         }),
                     });
                     changes += 1;
@@ -5394,6 +5428,7 @@ mod tests {
                     queued: false,
                     stamps: Default::default(),
                     handed: Default::default(),
+                    unfinished: AtomicBool::new(false),
                 }),
             });
             let target = new_texture(format, 0x1 | 0x4, place as u64);
@@ -5551,6 +5586,7 @@ mod tests {
                     queued: false,
                     stamps: Default::default(),
                     handed: Default::default(),
+                    unfinished: AtomicBool::new(false),
                 }),
             });
             let target = new_texture(80, 0x1 | 0x4, drawable);
@@ -5877,6 +5913,7 @@ mod tests {
                     queued: false,
                     stamps: Default::default(),
                     handed: Default::default(),
+                    unfinished: AtomicBool::new(false),
                 }),
             });
             changes += 1;
