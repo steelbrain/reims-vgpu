@@ -1126,9 +1126,9 @@ RGFX_ANSWERS(BOOL, rgfxOverCallerBytes, _noCopy)
 }
 
 // Whether a texture of `descriptor` over the buffer from `offset`, rows `bytesPerRow` apart, lies
-// where the Mac the device stands for makes one: at the device's linear texture alignment for its format
-// (minimumLinearTextureAlignmentForPixelFormat:): Metal's rule for both forms of a 2D texture over
-// a buffer of either storage, the public one and the linear SPI. Off it the AMD 5300M answers nil and the Intel 630 ends the process at
+// where the Mac the device stands for makes one: at the device's linear texture alignment for its
+// format (minimumLinearTextureAlignmentForPixelFormat:): Metal's rule for both forms of a 2D texture
+// over a buffer of either storage, the public one and the linear SPI. Off it the AMD 5300M answers nil and the Intel 630 ends the process at
 // its validation's failed assertion (measured under macOS 26.7.1: `oracle_storage AMD linalign`, a
 // 468 x 36 BGRA8 texture at offsets 0, 0x40 and 0x100 and pitches 1872, 1920 and 2048, made at
 // offsets 0 and 0x100 with the pitch 2048 alone); the bundle answers nil, as the AMD, logged at
