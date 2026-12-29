@@ -84,7 +84,7 @@ fn a_start_takes_the_bridge_that_is_set_up() {
         let e = files.ready().unwrap_err().to_string();
         assert!(e.contains(what), "{e}");
     };
-    says("isn't set up yet");
+    says("Bridge isn't set up on this computer yet");
     for f in [&files.helper, &files.list] {
         fs::create_dir_all(f.parent().unwrap()).unwrap();
     }
@@ -93,7 +93,7 @@ fn a_start_takes_the_bridge_that_is_set_up() {
         "# Written by reims-ctl bridge install\nallow br0\n",
     )
     .unwrap();
-    says("isn't set up yet");
+    says("Bridge isn't set up on this computer yet");
     fs::write(&files.helper, "").unwrap();
     fs::set_permissions(&files.helper, fs::Permissions::from_mode(0o600)).unwrap();
     says("another user");
@@ -132,7 +132,7 @@ fn a_bridged_vm_s_forwards_are_told_of() {
     assert!(
         forwards_note(&network)
             .unwrap()
-            .contains("not used while it is bridged")
+            .contains("not used with Bridge")
     );
     network.bridged = false;
     assert_eq!(forwards_note(&network), None);

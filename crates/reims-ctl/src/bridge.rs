@@ -1,4 +1,4 @@
-//! A VM on the host's own network (`--network bridged`): its network card is on a bridge of Linux's
+//! Bridge (`--network bridged`), a VM on the host's own network: its network card is on a bridge of Linux's
 //! that holds the host's network card, so the VM has an address of its own there, as another
 //! computer has, and finds and is found by the others.
 //!
@@ -46,15 +46,14 @@ const MAKE: &str = include_str!("bridge/make.sh");
 const UNMAKE: &str = include_str!("bridge/unmake.sh");
 
 /// What a Mac says of a bridged VM, and what Windows says.
-const ON_A_MAC: &str = "a VM on a Mac can't be bridged onto your network: macOS allows that only to \
-                        root and to programs Apple has approved for it. --network true gives it the \
-                        Mac's own connection";
-const ON_WINDOWS: &str = "a VM on Windows can't be bridged onto your network: QEMU can do that there \
-                          only with another project's network driver. --network true gives it this \
-                          computer's own connection";
+const ON_A_MAC: &str = "Bridge doesn't work on a Mac: macOS allows it only to root and to programs \
+                        Apple has approved for it. --network true gives a VM the Mac's own connection";
+const ON_WINDOWS: &str = "Bridge doesn't work on Windows: QEMU can do it there only with another \
+                          project's network driver. --network true gives a VM this computer's own \
+                          connection";
 /// What a host on Wi-Fi alone says.
-const WIRED_ONLY: &str = "this computer is on its network by Wi-Fi, and Linux can't bridge a VM onto \
-                          a Wi-Fi network: connect it with a network cable";
+const WIRED_ONLY: &str = "this computer is on its network by Wi-Fi, and Bridge doesn't work over \
+                          Wi-Fi: connect it with a network cable";
 
 /// Refuses a host whose VMs can't be bridged at all.
 pub fn for_host(host: Host) -> Result<()> {
@@ -204,13 +203,10 @@ impl Files {
     /// The bridge a VM's start puts it on, or why there is none.
     fn ready(&self) -> Result<String> {
         let Some(name) = self.listed().filter(|_| self.helper.exists()) else {
-            bail!(
-                "this computer isn't set up yet to bridge VMs onto your network: {INSTALL} does that \
-                 once"
-            );
+            bail!("Bridge isn't set up on this computer yet: {INSTALL} does that once");
         };
         if !crate::os::may_run(&self.helper) {
-            bail!("bridging is set up for another user of this computer: {INSTALL} makes it yours");
+            bail!("Bridge is set up for another user of this computer: {INSTALL} makes it yours");
         }
         if !self.is_bridge(&name) {
             bail!(
@@ -221,7 +217,7 @@ impl Files {
         if !self.is_on_the_network(&name) {
             bail!(
                 "the bridge {name}, which connects VMs to your network, has no network card on it \
-                 now, as when that is unplugged. Bridging takes a wired one"
+                 now, as when that is unplugged. Bridge takes a wired one"
             );
         }
         Ok(name)
@@ -233,8 +229,8 @@ impl Files {
         let ports = self.ports(name);
         if !(ports.iter()).any(|p| self.is_card(p) && self.has_link(p)) {
             notes.push(format!(
-                "the bridge {name} has no connection now: plug the network cable in. Bridged VMs \
-                 can't use Wi-Fi"
+                "the bridge {name} has no connection now: plug the network cable in. Bridge \
+                 doesn't work over Wi-Fi"
             ));
         }
         let filtered = std::fs::read_to_string(&self.filtered);
@@ -250,7 +246,7 @@ impl Files {
 fn filtered_note(name: &str) -> String {
     format!(
         "this computer's firewall filters what crosses its bridges (br_netfilter), and Docker sets it \
-         to drop that. If bridged VMs get no network, let {name} through: sudo iptables -I FORWARD -i \
+         to drop that. If VMs with Bridge get no network, let {name} through: sudo iptables -I FORWARD -i \
          {name} -o {name} -j ACCEPT"
     )
 }
@@ -362,7 +358,7 @@ const CABLE_OUT: std::time::Duration = std::time::Duration::from_secs(1);
 pub fn forwards_note(network: &crate::vm::Network) -> Option<String> {
     let has = network.ssh_port.is_some() || !network.forwards.is_empty();
     (network.is_bridged() && has).then(|| {
-        "its SSH port and other forwarded ports are kept, and not used while it is bridged: reach it \
+        "its SSH port and other forwarded ports are kept, and not used with Bridge: reach it \
          at its own address, or by its name in System Settings, Sharing, such as ssh you@mac.local"
             .into()
     })
@@ -396,7 +392,7 @@ pub fn doctor(host: Host, bridged: bool) -> Option<(bool, String)> {
     })
 }
 
-/// How bridging stands on `host`, for `reims-ctl bridge`.
+/// How Bridge stands on `host`, for `reims-ctl bridge`.
 pub fn status(host: Host) -> String {
     let files = Files::host();
     match ready(host) {
@@ -425,9 +421,9 @@ fn capital(text: &str) -> String {
 /// What an install does, said before it asks.
 fn what(way: &Way) -> String {
     let helper = format!(
-        "To bridge your VMs onto your network, reims-ctl installs QEMU's bridge helper once, with \
-         sudo, in {FOLDER}. It may change this computer's network, only your user group can run it, \
-         and it puts VMs on one bridge."
+        "Bridge gives a VM its own address on your network. For it, reims-ctl installs QEMU's bridge \
+         helper once, with sudo, in {FOLDER}. It may change this computer's network, only your user \
+         group can run it, and it puts VMs on one bridge."
     );
     let bridge = match way {
         Way::There(name) => format!(
@@ -442,7 +438,7 @@ fn what(way: &Way) -> String {
     };
     format!(
         "{helper}\n{bridge}\n\
-         A bridged VM is on your network like another computer: others there can reach what it \
+         With Bridge a VM is on your network like another computer: others there can reach what it \
          shares, and this computer's firewall doesn't stand before it.\n\
          reims-ctl bridge remove takes all of it out again."
     )
@@ -492,8 +488,8 @@ pub fn install(host: Host, asked: Option<&str>, confirm: &dyn Fn(&str) -> bool) 
     }
     let name = files.ready()?;
     let mut said = vec![format!(
-        "Bridging is set up, on {name}: reims-ctl set VM --network bridged puts a VM on your network \
-         from its next start"
+        "Bridge is set up, on {name}: reims-ctl set VM --network bridged gives a VM its own address on \
+         your network, from its next start"
     )];
     said.extend(files.notes(&name).iter().map(|n| capital(n)));
     Ok(said.join("\n"))
@@ -506,7 +502,7 @@ pub fn remove(host: Host) -> Result<String> {
     let files = Files::host();
     let made = asked_nmcli(&["-g", "connection.id", "connection", "show", CONNECTION]).is_some();
     if !made && files.listed().is_none() && !files.helper.exists() {
-        return Ok("Bridging is not set up".into());
+        return Ok("Bridge is not set up".into());
     }
     let name = files.listed().unwrap_or_else(|| OURS.into());
     // A tap device has the file; a VM of another program's may be on the bridge too.
@@ -535,7 +531,7 @@ pub fn remove(host: Host) -> Result<String> {
         false => format!(". The bridge {name} stays: reims-ctl didn't make it"),
     };
     Ok(format!(
-        "Bridging is removed, and VMs with --network bridged no longer start{stays}"
+        "Bridge is removed, and VMs with --network bridged no longer start{stays}"
     ))
 }
 

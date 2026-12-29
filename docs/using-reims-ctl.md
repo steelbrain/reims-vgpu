@@ -264,11 +264,11 @@ grows only as macOS writes to it.
 We tried this with macOS 26.7.2, from 128 to 200 GB. The files on the disk were unchanged, and
 `diskutil verifyVolume` found nothing wrong.
 
-### Put a VM on your network
+### Bridge: give a VM its own address
 
 A VM is normally behind your computer: it reaches the internet and your network, and nothing there
-finds it. On Linux, with a network cable, it can be on your network like another computer, with an
-address of its own. Your other devices then find it and it finds them. Set your computer up for that
+finds it. Bridge gives it its own address on your network, like another computer's, on Linux with a
+network cable. Your other devices then find it and it finds them. Set your computer up for that
 once, then the VM:
 
 ```sh
@@ -276,6 +276,8 @@ reims-ctl bridge install               # once, in a terminal; it asks for sudo
 reims-ctl set mac --network bridged    # from the VM's next start
 reims-ctl set mac --network true       # behind your computer again
 ```
+
+In the apps it is **Bridge** in a VM's settings.
 
 `bridge install` says what it changes before it does anything. It installs a small helper of QEMU's,
 which puts VMs on a bridge. If your computer has a bridge on its network card already, VMs go on that
@@ -285,14 +287,14 @@ don't answer, for example because the change cut off your SSH session, NetworkMa
 itself. If something other than NetworkManager runs your network card, make a bridge in its settings
 first.
 
-Others on your network can reach what a bridged VM shares, and your computer's firewall doesn't stand
-before it, so use one on networks you trust. To reach the VM from your computer, use its name in System
+Others on your network can reach what a VM with Bridge shares, and your computer's firewall doesn't stand
+before it, so use Bridge on networks you trust. To reach the VM from your computer, use its name in System
 Settings > General > Sharing, such as `ssh you@mac.local`. `reims-ctl bridge` says how it stands, and
 `reims-ctl bridge remove` takes the helper and `reimsbr0` out again.
 
 We tried this with macOS 15.8.5: it found the iPhone we made up on that network, and the computer it ran
 on found the VM. It works with a cable only, not over Wi-Fi, and not on a Mac or on Windows
-([why](known-issues.md#a-vm-can-be-on-your-network-only-on-linux-with-a-cable)).
+([why](known-issues.md#bridge-works-only-on-linux-with-a-cable)).
 
 ## The window takes your keyboard shortcuts
 

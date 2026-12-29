@@ -4540,16 +4540,12 @@ fn audio_stream_field(
     Field::choice(key, label, options, &current.to_string(), help).show_if("audio", &["on"])
 }
 
-/// Whether the VM is on the host's own network ([`crate::bridge`]), on a host whose VMs can be, and
-/// where a VM of such a host's came from there, to turn it off.
+/// Bridge, whether the VM is on the host's own network ([`crate::bridge`]): on a host whose VMs can
+/// be, and where a VM of such a host's came from there, to turn it off.
 fn bridged_field(on: bool, os: Os) -> Option<Field> {
-    let help = "The VM is on your network like another computer, with an address of its own: the \
-                others there find it and it finds them. It takes a network cable, not Wi-Fi, and \
-                reims-ctl bridge install, run once in a terminal. Off, it shares this computer's \
-                connection.";
+    let help = "Gives the VM its own address on your network.";
     (on || os == Os::Linux).then(|| {
-        (Field::toggle("bridged", "On your network", on, help).tip(help))
-            .show_if("network", &["yes"])
+        (Field::toggle("bridged", "Bridge", on, help).tip(help)).show_if("network", &["yes"])
     })
 }
 

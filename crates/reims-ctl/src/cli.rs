@@ -534,9 +534,9 @@ pub enum Cmd {
         #[arg(value_enum)]
         action: Option<SharingAction>,
     },
-    /// Show, set up or remove what bridges VMs onto your network (Linux, with a network cable)
+    /// Show, set up or remove Bridge, a VM's own address on your network (Linux, with a cable)
     ///
-    /// Show, set up or remove what the VMs with --network bridged need of this host: QEMU's bridge
+    /// Show, set up or remove Bridge: what the VMs with --network bridged need of this host: QEMU's bridge
     /// helper, and a bridge on this host's wired network card, which NetworkManager makes where
     /// there is none. Both ask for sudo and say first what they change. This host keeps its address,
     /// and NetworkManager undoes the change by itself unless you say that the network still works.
@@ -1640,9 +1640,9 @@ pub struct Settings {
     /// macOS asks whether the VM may use the microphone the first time one of its apps records
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub audio: Option<bool>,
-    /// Its network: true, on this computer's connection (the default, user-mode NAT); bridged, on
-    /// your network like another computer, with an address of its own, on a Linux host with a
-    /// network cable (reims-ctl bridge install sets that up once); or false, none, as an offline
+    /// Its network: true, on this computer's connection (the default, user-mode NAT); bridged,
+    /// Bridge, which gives the VM its own address on your network, on a Linux host with a network
+    /// cable (reims-ctl bridge install sets that up once); or false, none, as an offline
     /// installer's install is best done. An arm64 VM with networking off still has a card,
     /// connected to nothing: macOS needs one to start its display
     #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "true|bridged|false",
@@ -2941,7 +2941,7 @@ fn set_up_wireless(vm: &Vm, host: Host) {
     tell_left_out(vm, host);
 }
 
-/// What follows a VM set to be bridged: on a terminal, where this host isn't set up for that, the
+/// What follows a VM given Bridge: on a terminal, where this host isn't set up for that, the
 /// offer to do it; then what keeps the VM off the network, and that its forwards are not made.
 fn set_up_bridge(vm: &Vm, host: Host) {
     use std::io::IsTerminal;
@@ -3402,7 +3402,7 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
             "off".into()
         } else if c.network.bridged {
             // Its forwards are kept, and unused.
-            format!("bridged onto your network, mac {}", c.network.mac)
+            format!("Bridge, mac {}", c.network.mac)
         } else {
             let mut line = format!("user, mac {}", c.network.mac);
             if let Some(p) = c.network.ssh_port {
@@ -4642,7 +4642,7 @@ fn doctor_on(
     }
     let bridged = vms.iter().any(|vm| vm.config.network.is_bridged());
     if let Some((ok, detail)) = crate::bridge::doctor(host, bridged) {
-        line(ok, "bridged network", detail);
+        line(ok, "Bridge", detail);
     }
     let checked = || gpu::checked(&install::qemu_binary_or_default(profile));
     match host.os {
@@ -7002,16 +7002,10 @@ mod tests {
         let vm = Vm::load(&dir).unwrap();
         let shown = describe(&vm, linux, None);
         let line = &shown.iter().find(|(k, _)| k == "network").unwrap().1;
-        assert!(
-            line.starts_with("bridged onto your network, mac "),
-            "{line}"
-        );
+        assert!(line.starts_with("Bridge, mac "), "{line}");
         assert_eq!(
             crate::bridge::notes(&vm, linux),
-            [
-                "this computer isn't set up yet to bridge VMs onto your network: reims-ctl bridge \
-              install does that once"
-            ]
+            ["Bridge isn't set up on this computer yet: reims-ctl bridge install does that once"]
         );
         set_on("--network", linux).unwrap();
         assert!(network().enabled && !network().bridged);

@@ -1550,7 +1550,7 @@ impl VmConfig {
         self.network.check().with_context(|| self.name.clone())?;
         if self.network.is_bridged() && self.wireless {
             bail!(
-                "{}: a bridged VM can't have wireless too: its Wi-Fi card would put a second \
+                "{}: a VM with Bridge can't have wireless too: its Wi-Fi card would put a second \
                  address of the VM's on your network, which we haven't tried. Take --network true \
                  with wireless, or --network bridged with --wireless false",
                 self.name
@@ -4617,7 +4617,10 @@ pub(crate) mod tests {
         c.check_settings().unwrap();
         c.wireless = true;
         let e = format!("{:#}", c.check_settings().unwrap_err());
-        assert!(e.contains("a bridged VM can't have wireless too"), "{e}");
+        assert!(
+            e.contains("a VM with Bridge can't have wireless too"),
+            "{e}"
+        );
         c.network.enabled = false;
         c.check_settings().unwrap();
         c.network.set(NetworkSetting::Shared);

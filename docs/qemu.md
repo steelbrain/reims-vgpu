@@ -2083,9 +2083,9 @@ The download is one package of 18.39 GB in pieces of about 10 MB, 1,765
 connections, and its server's name lives for 20 s, so it is looked up some
 three times a minute throughout.
 
-### x86-64 macOS guests: a bridged network card
+### x86-64 macOS guests: Bridge
 
-With `--network bridged` the card, on either machine, is on a bridge of the Linux host's:
+With Bridge (`--network bridged`) the card, on either machine, is on a bridge of the Linux host's:
 
 ```sh
 -netdev bridge,id=net0,br=reimsbr0,helper=/usr/local/lib/reims-ctl/libexec/qemu-bridge-helper
@@ -2129,8 +2129,8 @@ Measured on 2026-12-29 with macOS 15.8.5:
   start with its programs still running, on the same network and on another one, there at a new address.
   Where the network changed under a running guest instead, whose link stayed up, it kept its old address
   for the 46 s it was watched.
-
-An arm64 VM's card is on the same netdev, and has not been booted on it.
+- An emulated arm64 VM with macOS 14.6.1, in such a Linux VM: an address of its own, the same finds by
+  mDNS both ways, SSH, and the same loss and return with iptables. It was not suspended there.
 
 ### x86-64 macOS guests: USB input on xHCI
 

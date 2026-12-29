@@ -153,7 +153,7 @@ pub fn made_up_host(env: &Env) {
     SERVICES.set(Some(env.root.join("host")));
 }
 
-/// As [`made_up_host`], a host that is set up to bridge VMs onto its network.
+/// As [`made_up_host`], a host that is set up for Bridge ([`crate::bridge`]).
 pub fn bridging_host(env: &Env) {
     made_up_host(env);
     let host = env.root.join("host");
