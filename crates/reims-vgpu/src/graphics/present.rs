@@ -360,6 +360,7 @@ impl<P: Platform> PresentQueue<P> {
                 open: OpenWait::new("present"),
             },
         );
+        presented.late.came();
     }
 
     /// A present that keeps what display `display` shows, with the colour stages `color` sets

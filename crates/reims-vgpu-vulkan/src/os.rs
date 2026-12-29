@@ -184,6 +184,16 @@ pub use host_os::vcpus_waited_ms;
 pub fn vcpus_waited_ms() -> Option<u64> {
     None
 }
+/// The clock of the host's CPU that each of QEMU's vCPU threads last ran on, in percent of that
+/// CPU's highest, from files the other opens and keeps open (`os/linux/vcpu_clock.rs`).
+#[cfg(target_os = "linux")]
+pub use host_os::{each_vcpu_clock, open_vcpu_clocks};
+/// This OS is not asked.
+#[cfg(not(target_os = "linux"))]
+pub fn open_vcpu_clocks() {}
+/// This OS is not asked.
+#[cfg(not(target_os = "linux"))]
+pub fn each_vcpu_clock(_take: impl FnMut(u32)) {}
 /// The views mapped from their files as more than one dma-buf holds, and the most runs of one, on
 /// Linux (`os/linux/import.rs`).
 #[cfg(target_os = "linux")]

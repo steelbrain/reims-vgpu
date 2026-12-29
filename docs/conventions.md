@@ -308,7 +308,12 @@ where core may use `unsafe` and which lints it denies.
     the guest's CPUs waited for one of the host's in that minute, all of them
     together: `..., the guest's CPUs waited 5300 ms in all for one of the
     host's, late by ...`. Where other programs keep the host's CPUs busy, or
-    the guest has more CPUs than the host can give it, that is high.
+    the guest has more CPUs than the host can give it, that is high. Where the
+    kernel tells the CPUs' clock, it also has `the host's CPUs under them at 46%
+    of their top clock at the guest's late frames and at 62% at those in time`:
+    clearly lower at the late ones is a clock held down, and alike is a guest
+    whose work takes longer than a refresh. A CPU can have its top clock on one
+    core alone, so 62% may be all it gives.
 
     The rate a display refreshes at has a line of its own at info as the
     guest first sets it, and at each change of it or of its screen's, ten
