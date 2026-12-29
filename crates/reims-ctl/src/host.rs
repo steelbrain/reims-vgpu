@@ -8,8 +8,9 @@
 //! - an arm64 Mac, arm64 Linux, and Linux and Windows on x86-64: [`Profile::VmappleArm64`],
 //!   QEMU's `vmapple` booted by Ambrosia (ambrosia.rs), with reims-vgpu's own GPU device, whose
 //!   VMs reims-ctl makes by restoring macOS from an IPSW (restore.rs): on Hypervisor.framework
-//!   (HVF) on a Mac, on KVM on arm64 Linux, and emulated by QEMU's TCG on x86-64, where an arm64
-//!   guest runs several times slower than on an arm64 host. On x86-64 it is the second profile,
+//!   (HVF) on a Mac, on KVM on arm64 Linux, on Rootstock on x86-64 Linux where that can run it
+//!   ([`crate::engine`]), and elsewhere on x86-64 emulated by QEMU's TCG, where an arm64 guest runs
+//!   several times slower than on an arm64 host. On x86-64 it is the second profile,
 //!   an IPSW's, and q35 the default. Of Windows we have only a contributor's report (PR 203):
 //!   macOS 27.2.1 booted to its desktop on Windows 11, on an Intel Core i7-12700H with an RTX
 //!   3060 Laptop GPU; the lab has run none there (docs/qemu.md, "arm64 guests").
@@ -434,8 +435,8 @@ pub fn arm64_cpu_problem(host: Host) -> Option<String> {
         "arm64 macOS needs a CPU with pointer authentication (Armv8.3) and LSE atomics, and Linux \
          doesn't list both for this one. KVM runs macOS on the CPU itself, so an arm64 VM can't \
          start on this computer. It can on an Apple silicon Mac, on an arm64 Linux computer whose \
-         /proc/cpuinfo lists paca, pacg and atomics, and, much slower, on an x86-64 one, where \
-         QEMU emulates the CPU"
+         /proc/cpuinfo lists paca, pacg and atomics, and on an x86-64 one, which translates \
+         macOS's code and is slower"
             .into()
     })
 }

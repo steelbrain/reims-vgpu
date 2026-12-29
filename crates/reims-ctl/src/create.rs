@@ -351,11 +351,11 @@ pub fn host_memory_mib() -> u64 {
 /// [`crate::os::host_cores`]):
 /// - on a CPU whose cores are of one kind, one for each core, of at most 8, and where each core
 ///   runs two threads and this process may run on them all, one for each thread, so 16 of 8 cores;
-///   at least 2; an arm64 VM, which TCG emulates there, and any VM on a Windows host get one for
-///   each core;
+///   at least 2; an arm64 VM, whose code is translated there, and any VM on a Windows host get one
+///   for each core;
 /// - on an x86-64 host that lists efficiency cores beside others (a hybrid Intel CPU), its
-///   performance cores and half its efficiency cores, at least 2 and at most 16; an arm64 VM, which
-///   TCG emulates there, one for each performance core, but 6 where there are fewer of those, and
+///   performance cores and half its efficiency cores, at least 2 and at most 16; an arm64 VM, whose
+///   code is translated there, one for each performance core, but 6 where there are fewer of those, and
 ///   never more than an x86-64 VM ([`emulated_cores_for`]);
 /// - on any other host, half its logical CPUs, at least 2 and at most 8: a Mac, an arm64 Linux
 ///   host, and one whose cores cannot be read.
@@ -451,8 +451,8 @@ fn cores_for(logical: u32, cores: Option<HostCores>) -> u32 {
 /// [Rootstock](https://github.com/steelbrain/rootstock), an ARM translator in beta, under QEMU: a
 /// window dragged for 12 s showed 7.5 gaps over 25 ms between its frames with 6 vCPUs, 31 with 10
 /// and 27.5 with 14 (medians), and 280 short programs side by side took 3.15 s with 6 and 2.44 s
-/// with 10. reims-ctl's own emulated arm64 VMs run on QEMU's TCG, where it was not measured: the
-/// count is extrapolated there, as every other shape's is. The 6 below which it does not go is a
+/// with 10. A VM that runs on QEMU's TCG has the same count, which was not measured there: it is
+/// extrapolated, as every other shape's is. The 6 below which it does not go is a
 /// choice, not measured.
 fn emulated_cores_for(logical: u32, cores: Option<HostCores>) -> u32 {
     let most = cores_for(logical, cores);

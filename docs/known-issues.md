@@ -437,22 +437,22 @@ we haven't tried to record there. `reims-ctl show` says what a VM has.
 ## An Apple silicon VM has no pointer authentication on an x86-64 host
 
 Apple silicon signs the addresses a program keeps in memory and checks them before it uses them, which
-makes some attacks on macOS harder. An x86-64 CPU has nothing like it. Emulated there, an Apple
-silicon VM runs the same macOS, but its CPU signs nothing and every check passes, because working
-out each signature made the VM slower. On an Apple silicon Mac, in macOS or Linux, a VM uses the
+makes some attacks on macOS harder. An x86-64 CPU has nothing like it. There an Apple silicon VM runs
+the same macOS, on Rootstock and emulated, but its CPU signs nothing and every check passes, because
+working out each signature makes a VM slower. On an Apple silicon Mac, in macOS or Linux, a VM uses the
 Mac's own pointer authentication.
 
-## Safari pages can hang in an Apple silicon VM on an x86-64 host
+## Safari pages can hang in an emulated Apple silicon VM
 
 Safari draws and plays media in a separate process, and stops that process when it hasn't answered
-for three seconds. An x86-64 host emulates an Apple silicon VM's CPU, and there the process can take
+for three seconds. Where an x86-64 host emulates an Apple silicon VM's CPU, the process can take
 longer than that to start. Safari then stops it, sometimes twice in a row, and the page stays empty
 or its video never plays.
 
 In one macOS 26 VM this happened on each of the four video pages we opened. On another computer,
 Safari played video to the end in such a VM. The time goes to macOS's own work, setting up sound and
 starting the process: our driver's part was at most a quarter of a second of the three. Safari has no
-setting for the limit. Loading the page again starts the process anew, but Safari can stop it again,
+setting for the limit. All of this was with QEMU's emulation; we haven't tried it on Rootstock. Loading the page again starts the process anew, but Safari can stop it again,
 and we haven't measured how often that helps. Keeping other heavy work off the host's CPU may help
 too.
 
@@ -1048,8 +1048,8 @@ switch to another window and back meanwhile.
 
 ## A very fast mouse can turn a game's camera further in an emulated VM
 
-When a game holds the pointer in a VM whose CPU is emulated, such as an Apple silicon VM on an x86-64
-host, macOS gets a very fast mouse's movement in at most about 250 steps a second. macOS moves the
+When a game holds the pointer in a VM whose CPU QEMU emulates, such as a macOS 15 Apple silicon VM on
+an x86-64 host, macOS gets a very fast mouse's movement in at most about 250 steps a second. macOS moves the
 pointer further for a larger step, so with a mouse that reports 1000 times a second the camera may
 turn up to about twice as far for the same movement. Without this, clicks in a game reached our test VM
 up to 18 seconds late. If the camera turns too far, lower the mouse sensitivity in the game.
@@ -1277,7 +1277,7 @@ disk in the folder it deletes, and that disk would be lost.
 ## Some VMs can't be suspended
 
 `reims-ctl suspend` works on Linux with an AMD or Intel GPU: for Intel Mac guests with KVM, and for
-arm64 guests on an x86-64 computer, which emulates their CPU. Where it can't save a VM it says why,
+arm64 guests on an x86-64 computer. Where it can't save a VM it says why,
 and the VM runs on as it was. These are the usual cases:
 
 - **An NVIDIA GPU.** Its driver can't give a VM its graphics memory back where it was.

@@ -80,10 +80,21 @@ For any other, give an IPSW you have. Apple decides which versions can still be 
 reims-ctl asks it before a download, and tells you if one no longer can. The download is kept
 for your next VM.
 
-The VM's first start makes macOS's Data volume (about two minutes on an Apple silicon Mac, far
-longer on an x86-64 host), then restarts the VM on its own to finish it. Keep
-`reims-ctl start` (or the interface) open until then; if it's closed first, `reims-ctl start`
-finishes the VM the next time.
+The VM's first start makes macOS's Data volume (about two minutes on an Apple silicon Mac, longer
+on an x86-64 host), then restarts the VM on its own to finish it. Keep `reims-ctl start` (or the
+interface) open until then; if it's closed first, `reims-ctl start` finishes the VM the next time.
+
+On an x86-64 Linux host, macOS 26 and 27 run on Rootstock, where it runs on your CPU. macOS 14 and
+15, and every version on Windows, are emulated there, several times slower.
+[install.md](install.md) says more, and `reims-ctl show mac` says what runs a VM.
+
+Rootstock keeps what it translates of macOS in the VM's folder, in a file named `translated-code`,
+for the next starts. The file grows to 64 GiB at most, or to a tenth of what your disk has free as
+the VM starts, if that is less. Once it is full, the oldest part makes room for the new. `ls -l`
+shows that limit as its size, and `du -h` the space it takes: 850 MB after two starts of a macOS
+26.6.2 VM. It is in no snapshot or bug report, needs no clearing after a macOS update, and goes when
+you delete the VM with its files. You can delete it while the VM is shut down, not suspended; the next
+start then translates everything again.
 
 ### From a VM you have in UTM
 
