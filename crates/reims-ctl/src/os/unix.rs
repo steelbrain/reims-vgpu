@@ -691,16 +691,12 @@ pub fn spawn_detached(mut cmd: Command, log: std::fs::File) -> io::Result<Detach
             }
         });
     }
-    let mut child = cmd.spawn()?;
-    let group = child.id() as i32;
-    #[expect(clippy::disallowed_methods, reason = "it forks and ends")]
-    let _ = child.wait();
-    // Its pid is in the pipe once the first child has exited; with this end closed, a pipe it
-    // wrote nothing to reads empty.
+    let first = cmd.spawn()?;
+    // With this end closed, a pipe the first child wrote no pid to reads empty once it has exited.
     drop(tell);
     let mut b = [0; 4];
     let pid = pids.read_exact(&mut b).ok().map(|_| i32::from_ne_bytes(b));
-    Ok(Detached { pid, group })
+    Ok(Detached { pid, first })
 }
 
 /// The descriptors past the first three that whoever started this process gave it, by their numbers
@@ -727,15 +723,25 @@ pub fn note_given() {
 pub struct Detached {
     /// Its pid, where the first fork's child sent it.
     pid: Option<i32>,
-    /// Its process group, which the first fork's child began with its session.
-    group: i32,
+    /// The first fork's child, whose session and process group it runs in. It has exited, or is
+    /// about to, and is not collected before this drops: until then the system gives its pid, the
+    /// group's number, to no other process.
+    first: std::process::Child,
+}
+
+impl Drop for Detached {
+    fn drop(&mut self) {
+        #[expect(clippy::disallowed_methods, reason = "it forks and ends")]
+        let _ = self.first.wait();
+    }
 }
 
 impl Detached {
     /// Kills it and what it started, but for what left its process group.
     pub fn end_all(&self) {
-        // SAFETY: a plain signal, to a group no other process can begin while one is in it.
-        unsafe { libc::kill(-self.group, libc::SIGKILL) };
+        // SAFETY: a plain signal, to a group that is still its own: its first process is not
+        // collected.
+        unsafe { libc::kill(-self.first.id().cast_signed(), libc::SIGKILL) };
     }
 
     /// Whether it has ended: no process has its pid, or, on Linux, the process is a zombie its
@@ -1393,6 +1399,35 @@ mod tests {
         let said = String::from_utf8_lossy(&ran.stdout);
         assert!(ran.status.success(), "{said}");
         assert!(said.contains("1 passed"), "{said}");
+    }
+
+    /// The number of a detached program's process group stays its own after the program and all
+    /// else in the group have ended, for as long as `end_all` can signal it: given to another
+    /// group meanwhile, it would have that one killed.
+    #[test]
+    fn a_detached_program_s_group_is_its_own_until_nothing_can_signal_it() {
+        let env = crate::testenv::Env::new("detached-group");
+        let log = std::fs::File::create(env.root.join("log")).unwrap();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exit 0"]);
+        let detached = spawn_detached(cmd, log).unwrap();
+        let ended = crate::work::until(std::time::Duration::from_secs(10), || detached.ended());
+        assert!(ended);
+        let first = detached.first.id();
+        // The first child, exited and not collected, which this look leaves so.
+        let kept = || {
+            // SAFETY: waitid fills the siginfo, plain data, and WNOWAIT collects nothing.
+            unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let how = libc::WEXITED | libc::WNOWAIT;
+                libc::waitid(libc::P_PID, first, &mut info, how) == 0
+            }
+        };
+        assert!(kept(), "its number is free for another group");
+        detached.end_all();
+        assert!(kept(), "its number is free for another group");
+        drop(detached);
+        assert!(!kept(), "it stays a zombie");
     }
 
     /// The first Ctrl-C under [`super::super::first_interrupt_while`] sets its flag alone; the
