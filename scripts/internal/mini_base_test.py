@@ -100,13 +100,14 @@ class Seed(unittest.TestCase):
         self.assertIn("this build has the base's code", self.said)
         self.assertIn("crates/a/changed.rs", self.said)
 
-    def built_of_b(self, *needs):
-        """What `built` answers of a build of package b, which needs NEEDS and compiled b alone."""
+    def built_of_b(self, *needs, script=HERE / "mini-base.sh"):
+        """What `built` answers of a build of package b, which needs NEEDS and compiled b, and zzz for another."""
         self.change()
         self.assertEqual(self.run_script(self.job, "seed"), 0, self.said)
-        self.unit(self.job, "b", "crates\\b\\n\u00e9w.rs", "b\\n\u00e9w.rs")
+        for name in ("b", "zzz"):
+            self.unit(self.job, name, "crates\\b\\n\u00e9w.rs", "b\\n\u00e9w.rs")
         self.env["NEEDS"] = " ".join(("b", *needs))
-        return self.run_script(self.job, "built", "-p", "b")
+        return self.run_script(self.job, "built", "-p", "b", script=script)
 
     def test_a_package_that_the_build_does_not_need_may_stay_the_bases(self):
         self.assertEqual(self.built_of_b(), 0, self.said)
@@ -114,6 +115,26 @@ class Seed(unittest.TestCase):
     def test_a_package_that_the_build_needs_may_not(self):
         self.assertEqual(self.built_of_b("a"), 1, self.said)
         self.assertIn("crates/a/changed.rs", self.said)
+
+    def test_a_unit_the_build_does_not_need_hides_none_wherever_it_is_listed(self):
+        """find's order is the file system's: here the units of packages that the build does not need come first
+        and last, by a find that sorts what it names."""
+        for name in ("0", "zz"):
+            self.unit(self.base, name, "b\\sam\u00e9.rs")
+        sorts = self.root / "sorts.sh"
+        text = (HERE / "mini-base.sh").read_text()
+        sorts.write_text(text.replace('find() { /usr/bin/find "$@"; }', 'find() { /usr/bin/find "$@" | LC_ALL=C /usr/bin/sort; }'))
+        self.assertNotEqual(sorts.read_text(), text)
+        self.assertEqual(self.built_of_b("a", script=sorts), 1, self.said)
+        self.assertIn("crates/a/changed.rs", self.said)
+
+    def test_a_list_that_cannot_be_written_fails(self):
+        self.change()
+        self.assertEqual(self.run_script(self.job, "seed"), 0, self.said)
+        (self.job / "target/minibase.read.new").mkdir()
+        self.unit(self.job, "a", "crates\\a\\changed.rs", "crates\\a\\same.rs")
+        self.assertEqual(self.run_script(self.job, "built"), 1, self.said)
+        self.assertIn("could not be listed", self.said)
 
     def test_the_tests_of_a_package_that_the_build_needs_may(self):
         self.unit(self.base, "a", "crates\\a\\changed.rs", kind="test-lib")

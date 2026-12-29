@@ -122,9 +122,10 @@ of_the_build() {
 # The files that the units of this build were compiled from whose fingerprint/invoked.timestamp, which
 # cargo writes as it calls the compiler, find's test "$@" takes: rustc's lists (out/*.d), a path a line.
 read_by_units() {
+  # A unit left out, one without a list and none at all are no failure, as `built` is red at one.
   find target -path '*/build/*/fingerprint/invoked.timestamp' "$@" | while IFS= read -r f; do
-    of_the_build "$f" && cat "${f%/fingerprint/*}"/out/*.d 2>/dev/null
-  done | tr '\\' '/' | sed -E 's/:( |$)/ /' | tr ' \r' '\n\n' | grep . | sort -u
+    if of_the_build "$f"; then cat "${f%/fingerprint/*}"/out/*.d 2>/dev/null || true; fi
+  done | tr '\\' '/' | sed -E 's/:( |$)/ /' | tr ' \r' '\n\n' | sed '/^$/d' | sort -u
 }
 
 built() (
@@ -138,8 +139,10 @@ built() (
       { say "RED: cargo does not say what the packages$asked depend on"; return 1; }
   fi
   bc=$(field commit $seeded) list=target/minibase.read
-  differ "$bc" > $list.differ && read_by_units -type f > $list.all &&
-    read_by_units -newer $seeded > $list.new || true # none is compiled where nothing differs
+  if ! { differ "$bc" > $list.differ && read_by_units -type f > $list.all && read_by_units -newer $seeded > $list.new; }; then
+    say "RED: what differs from the base and what the units read could not be listed, so nobody can tell whose code this is"
+    return 1
+  fi
   if ! grep -q '^crates/.*\.rs$' $list.all; then
     say "RED: rustc's lists of what it read are not where they were, so nobody can tell whose code this is"
     return 1
