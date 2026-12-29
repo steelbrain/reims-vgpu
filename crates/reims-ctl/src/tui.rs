@@ -4638,6 +4638,7 @@ fn layout_from(f: &Form) -> Result<create::CpuLayout> {
 /// A new VM's directory, CPUs and memory: the create forms' fields.
 fn place_fields(profile: Profile) -> Vec<Field> {
     let cpus = create::default_layout(profile);
+    let runs = crate::engine::known(profile, Host::current());
     let of_name = paths::tilde(&create::default_dir(create::NAME_PLACEHOLDER));
     let mut fields = vec![
         Field::path(
@@ -4657,7 +4658,7 @@ fn place_fields(profile: Profile) -> Vec<Field> {
         Field::text(
             "memory",
             "Memory",
-            &format_mib(create::default_memory_mib()),
+            &format_mib(create::default_memory_mib(profile, runs.own())),
             &format!(
                 "Such as 8 GB; this host has {}.",
                 format_mib(create::host_memory_mib() / 1024 * 1024)

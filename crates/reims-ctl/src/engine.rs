@@ -41,6 +41,11 @@ const OWN_ON: [(Os, Arch); 1] = [(Os::Linux, Arch::X86_64)];
 /// What QEMU keeps of the code TCG translates for a VM, at most (its default `tb-size`).
 const TRANSLATED_MIB: u64 = 1024;
 
+/// The most memory an accelerator of the QEMU's own takes beside the guest's: Rootstock's, which has
+/// taken half of it by the time the desktop shows and goes on as macOS runs new code (read from
+/// Rootstock's own figures).
+const OWN_MIB: u64 = 4096;
+
 /// What a QEMU has for arm64 VMs beside its emulation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
@@ -134,13 +139,13 @@ pub fn store(vm: &Vm, engine: &str, qemu: &Path) -> Option<PathBuf> {
         .then(|| vm.dir.join(STORE))
 }
 
-/// The memory that what runs a VM of `profile` on `host` takes beside the guest's, at most, in MiB:
-/// what TCG translates.
-pub fn beside_ram_mib(profile: Profile, host: Host) -> u64 {
-    if foreign(profile, host) {
-        TRANSLATED_MIB
-    } else {
-        0
+/// The memory that what runs a VM of `profile` on `host` takes beside the guest's, at most, in MiB,
+/// where that is the accelerator `engine` of QEMU's own or none: what is translated is kept in it.
+pub fn beside_ram_mib(profile: Profile, host: Host, engine: Option<&str>) -> u64 {
+    match engine {
+        _ if !foreign(profile, host) => 0,
+        Some(_) => OWN_MIB,
+        None => TRANSLATED_MIB,
     }
 }
 
@@ -240,6 +245,14 @@ impl Known {
         *self == Known::Hosts && emulated(profile, host, None)
     }
 
+    /// The accelerator of the QEMU's own that is known to run it.
+    pub fn own(&self) -> Option<&str> {
+        match self {
+            Known::Own(name) => Some(name),
+            Known::Unasked | Known::Hosts => None,
+        }
+    }
+
     /// What a VM of `profile` is on `host`, with what runs it where that is known.
     pub fn describe(&self, profile: Profile, host: Host) -> String {
         match self {
@@ -297,10 +310,7 @@ pub fn of(vm: &Vm, host: Host) -> Option<String> {
     }
     let next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
     let next = next.as_ref().and_then(|n| n.get(&vm.dir).cloned());
-    next.unwrap_or_else(|| match known(profile, host) {
-        Known::Own(name) => Some(name),
-        Known::Unasked | Known::Hosts => None,
-    })
+    next.unwrap_or_else(|| known(profile, host).own().map(String::from))
 }
 
 /// Whether a VM of `profile` on `host`, run by the accelerator `engine` of QEMU's own or by none,
@@ -346,6 +356,12 @@ pub fn report(vm: &Vm, host: Host) -> Option<String> {
         said += &format!("its installs name {URL} (sha256 {SHA256}, interface {ABI})\n");
     }
     Some(said)
+}
+
+/// The accelerator of the QEMU's own that its command `args` names, if one is there.
+pub fn of_args(args: &[String]) -> Option<String> {
+    let at = args.iter().position(|a| a == "-accel")?;
+    own(args.get(at + 1)?.split(',').next()?)
 }
 
 /// `name`, where it can be an accelerator that is none of QEMU's own.
@@ -499,7 +515,9 @@ mod tests {
         assert_eq!(on_linux.name.as_deref(), Some("swift"));
         for host in [LINUX, WINDOWS] {
             assert!(foreign(ARM, host) && emulated(ARM, host, None) && suspends(ARM, host));
-            assert_eq!(beside_ram_mib(ARM, host), TRANSLATED_MIB);
+            assert_eq!(beside_ram_mib(ARM, host, None), TRANSLATED_MIB);
+            assert_eq!(beside_ram_mib(ARM, host, Some("swift")), 4096);
+            assert_eq!(beside_ram_mib(Profile::Q35X86_64, host, None), 0);
         }
     }
 
@@ -526,6 +544,8 @@ mod tests {
         );
         // The file its translated code is kept in, whose path can have a comma.
         let own = args(ARM, LINUX, Some("swift"), Some(Path::new("/vms/a,b/x")));
+        assert_eq!(of_args(&own).as_deref(), Some("swift"));
+        assert_eq!(of_args(&args(ARM, LINUX, None, None)), None);
         assert_eq!(own, ["-accel", "swift,store=/vms/a,,b/x"]);
     }
 
