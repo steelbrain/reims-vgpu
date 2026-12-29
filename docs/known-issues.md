@@ -459,6 +459,11 @@ the same macOS, on Rootstock and emulated, but its CPU signs nothing and every c
 working out each signature makes a VM slower. On an Apple silicon Mac, in macOS or Linux, a VM uses the
 Mac's own pointer authentication.
 
+## An iOS simulator's first start can take several minutes on Rootstock
+
+In an Apple silicon (arm64) VM that [Rootstock](https://github.com/steelbrain/rootstock) runs, the
+first start of an iOS simulator can take several minutes.
+
 ## Safari pages can hang in an emulated Apple silicon VM
 
 Safari draws and plays media in a separate process, and stops that process when it hasn't answered
