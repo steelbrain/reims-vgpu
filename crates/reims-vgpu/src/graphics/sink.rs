@@ -4613,8 +4613,8 @@ mod tests {
             ("half across and down", (128, 64), whole, plain),
             ("under half across", (130, 64), whole, average),
             ("under half down", (128, 66), whole, average),
-            ("half down, a row of the frame more", (64, 33), low.into(), average),
-            ("under half across, enlarged down", (130, 16), whole, average),
+            ("a row past half down", (64, 33), low.into(), average),
+            ("across alone", (130, 16), whole, average),
         ] {
             *draw.shown.scanout.lock() = Some(Scanout {
                 width,
@@ -4632,8 +4632,9 @@ mod tests {
                     .map(|c| format!("{:?}", c.args[0]))
                     .collect();
                 assert_eq!(made.len(), 1, "{case}: {made:?}");
+                // The whole label: its closing quote is escaped in the log.
                 assert!(
-                    made[0].contains(&format!("{:?}", drawn.label())),
+                    made[0].contains(&format!("{}\\", drawn.label())),
                     "{case}, {drawn:?}: {made:?}"
                 );
             }
@@ -5670,12 +5671,18 @@ mod tests {
                         down += f64::from(pixel[0]) * ((p / side) as f64 + 0.5);
                     }
                     let far = mean.iter().zip(whole).any(|(m, w)| (m - w).abs() > 1.5);
-                    assert!(!far, "frame {frame} at {side}: {mean:?}, the frame's {whole:?}");
+                    assert!(
+                        !far,
+                        "frame {frame} at {side}: {mean:?}, the frame's {whole:?}"
+                    );
                     if frame == 1 {
                         let sum = mean[0] * (side * side) as f64;
                         let middle = side as f64 / 2.0;
                         let off = [across / sum - middle, down / sum - middle];
-                        assert!(off.iter().all(|o| o.abs() < 0.05), "at {side}: off by {off:?}");
+                        assert!(
+                            off.iter().all(|o| o.abs() < 0.05),
+                            "at {side}: off by {off:?}"
+                        );
                     }
                 }
             }
