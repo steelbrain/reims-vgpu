@@ -9,7 +9,7 @@
 //! Two places look:
 //! - a platform's drop, which lets go of its device within [`BOUND`] (`super::RtPlatform`'s drop)
 //!   and says what still held it;
-//! - an exit handler ([`at_exit`]), which each device made registers after its driver was loaded,
+//! - an exit handler (`at_exit`), which each device made registers after its driver was loaded,
 //!   so that it runs before the driver's: any device this library made that is not torn down, a
 //!   platform's that was never dropped among them. On Linux and macOS alone: Windows ends a
 //!   process's other threads before the driver's DLL runs its own, and a test of reims-vgpu's
