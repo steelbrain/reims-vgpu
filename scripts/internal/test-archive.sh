@@ -36,7 +36,7 @@
 # crash on purpose.
 #
 # Environment: PRIORITY (the jobs' potluck priority, default 3), LANE (their `lane` label, default
-# test-archive), BUILD_RAM and TEST_RAM (GiB each job reserves, default 9 and 6), OUT (where the
+# test-archive), BUILD_RAM and TEST_RAM (GiB each job reserves, default 9 and 5), OUT (where the
 # jobs' logs go, default target/test-archive), CARRY (CHECKOUT@COMMIT, metal2vulkan at the commit that
 # Cargo.toml names, default the checkout beside the main one, where there is one). Every job gets it, the
 # cards' too: a test asks cargo for the packages, and cargo asks GitHub, by its commit, for a metal2vulkan
@@ -353,7 +353,7 @@ for card in "${cards[@]}"; do
     case $card in "${tests%%=*}":*) more+=$(printf ' %q' --ignored "${tests#*=}") ;; esac
   done
   (
-    job "$name" "$card" --timeout 30m --ram "${TEST_RAM:-6}" --cpu 16 --hold 1h ${CARRY:+--carry "$CARRY"} -- \
+    job "$name" "$card" --timeout 30m --ram "${TEST_RAM:-5}" --cpu 16 --hold 1h ${CARRY:+--carry "$CARRY"} -- \
       bash -lc "exec $script --job run '$dir' $number/${#cards[@]}$more$args"
     echo $? > "$out/$name.rc"
   ) &
@@ -376,7 +376,7 @@ for card in "${cards[@]}"; do
     failed=1
     [ -n "$summary" ] || summary="no tests ran: $(grep -a '^test-archive: ' "$out/$name.log" 2> /dev/null | tail -1)"
     echo "FAIL $card (exit $rc): $summary, log $out/$name.log"
-    [ -z "$workspace" ] || echo "     again: potluck dispatch --timeout 30m --ram ${TEST_RAM:-6} --gpu ${card%%/*} --workspace $workspace --without-submodule vendor/qemu -- bash -lc \"exec $script --job run - 1/1 -E 'test(=NAME)'\""
+    [ -z "$workspace" ] || echo "     again: potluck dispatch --timeout 30m --ram ${TEST_RAM:-5} --gpu ${card%%/*} --workspace $workspace --without-submodule vendor/qemu -- bash -lc \"exec $script --job run - 1/1 -E 'test(=NAME)'\""
   fi
   sed -nE 's/^test-archive: ((skipped by|not run here|died by|repeated|kernel:).*)$/     \1/p' "$out/$name.log" 2> /dev/null
   [ -z "$workspace" ] || echo "     done with it: potluck release $workspace"

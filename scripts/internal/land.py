@@ -123,8 +123,8 @@ CTL_TESTS = "\n".join([
 
 
 class Step:
-    """One potluck job of a leg: its shell lines, and what it reserves: about twice the RAM it was seen to
-    take out of kache's store, as what a machine has free decides when it starts."""
+    """One potluck job of a leg: its shell lines, and what it reserves: about 1.25 times the most RAM it
+    was seen to take, and no more, as what a machine has free decides when it starts."""
 
     def __init__(self, body, minutes, ram, cpu=16, gpu=False):
         self.body, self.minutes, self.ram, self.cpu, self.gpu = body, minutes, ram, cpu, gpu
@@ -153,7 +153,7 @@ LEGS = {
     # tests, which hold the docs and the records to the code.
     "lints": Leg("lints", [Step(
         "cargo xtask header --check\ncargo xtask check --lints --since $LAND_BASE\ncargo nextest run -p xtask",
-        25, 7)], cheap=True),
+        25, 6)], cheap=True),
     # Clippy and rustdoc for the Mac, whose files no other system reads. No lint runs on the Mac: it is a
     # person's computer, and three landings' lints there at once brought it to a load of 240.
     "lints-mac": Leg("linux", [Step("scripts/internal/mac-lints.sh library", 25, 6)], cheap=True),
@@ -164,7 +164,7 @@ LEGS = {
         f"{RUSTDOC} --features {DOC_FEATURES} --target {WINDOWS}",
         20, 5)], cheap=True),
     "ctl-lints": Leg("linux", [Step("scripts/internal/mac-lints.sh ctl", 25, 6)], cheap=True),
-    "ctl-tests": Leg("linux", [Step(CTL_TESTS, 30, 10)]),
+    "ctl-tests": Leg("linux", [Step(CTL_TESTS, 30, 8)]),
     # Its peak there was 4.5 GiB, in 4 minutes.
     "ctl-tests-mac": Leg("mac", [Step(CTL_TESTS, 30, 9, cpu=8)]),
     "tests-mac": Leg("mac", [
