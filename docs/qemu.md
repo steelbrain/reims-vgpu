@@ -2440,6 +2440,12 @@ else it is carried out 100 ms after the guest has passed the stop's event, or
 guests that played to a made-up USB audio interface on busy hosts: one such
 doorbell in 1,446 stops, 1.8 ms after its stop.
 
+While the guest has the controller halted, `qemu-xhci` starts no transfer and
+reports no empty ring: the guest may have given the memory of its rings to
+something else. What came for an endpoint by then is done once the controller
+runs again, from microframe 0 on (`/xhci/pci/isoch/halted` and
+`/xhci/pci/halted-keyboard`).
+
 **A USB camera.** macOS queues an isochronous TD that crosses a page as an
 Isoch TRB with ISP and Chain, then a Normal TRB with ISP and IOC, and waits for
 the Normal TRB's event after a short packet. `qemu-xhci` posts both
