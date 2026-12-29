@@ -205,9 +205,10 @@ RgfxRegion::Block RgfxRegion::acquireChunkedPages(uint64_t length)
 	return out;
 }
 
-bool rgfxPagesIdentity(const void *address, uint64_t length, std::vector<uint64_t> *identity)
+bool rgfxPagesIdentity(const void *address, uint64_t length, RgfxPagesIdentity *identity)
 {
-	identity->clear();
+	identity->first = {};
+	identity->rest.clear();
 	mach_vm_address_t at = reinterpret_cast<uintptr_t>(address);
 	const mach_vm_address_t end = at + length;
 	if (length == 0 || end < at)
@@ -231,14 +232,72 @@ bool rgfxPagesIdentity(const void *address, uint64_t length, std::vector<uint64_
 		}
 		if (count < VM_REGION_SUBMAP_INFO_V2_COUNT_64 || info.object_id_full == 0)
 			return false;
-		const mach_vm_address_t stop = base + size < end ? base + size : end;
-		identity->push_back(info.object_id_full);
-		identity->push_back(info.offset + (at - base));
-		identity->push_back(stop - at);
+		if (size <= at - base)
+			return false;
+		const mach_vm_address_t stop = size < end - base ? base + size : end;
+		const RgfxPagesIdentity::Part part = {
+		    info.object_id_full, info.offset + (at - base), stop - at};
+		if (identity->first[0] == 0)
+			identity->first = part;
+		else
+			identity->rest.push_back(part);
 		at = stop;
 		depth = 0;
 	}
 	return true;
+}
+
+// A miss cannot share a block. Leave the VM query on that path until after
+// the wire, when a copy-on-write mapping has taken its final identity.
+RgfxRegion::Block RgfxRegion::tryJoinPages(const PagesRange &range)
+{
+	std::unique_lock<std::mutex> guard(m_pagesLock);
+	auto it = m_joinablePages.find(range);
+	if (it == m_joinablePages.end())
+		return {};
+	const uint64_t serial = m_joinedPages.at(it->second).serial;
+	guard.unlock();
+
+	// No pages lock held across Mach. A concurrent leave and new wire can
+	// replace the candidate even at the same block offset. In that case use
+	// the normal racing-miss path, leaving the replacement joinable.
+	const auto *address = reinterpret_cast<const void *>(range.address);
+	RgfxPagesIdentity now;
+	const bool known = rgfxPagesIdentity(address, range.length, &now);
+	guard.lock();
+	it = m_joinablePages.find(range);
+	if (it == m_joinablePages.end())
+		return {};
+	JoinedPages &joined = m_joinedPages.at(it->second);
+	if (joined.serial != serial)
+		return {};
+	if (known && now == joined.identity) {
+		joined.joinable++;
+		joined.held++;
+		Block out = {};
+		out.offset = it->second;
+		out.size = joined.size;
+		out.ok = true;
+		out.gpuAddress = joined.gpuAddress;
+		return out;
+	}
+	// Other memory at the bytes now: the block is joinable no longer, and stays held
+	// by the objects over it until their releases.
+	static char site;
+	if (rgfxLogFirst(&site))
+		os_log_info(rgfxLog(),
+		            "RGFX: a no-copy buffer over %llu bytes takes a pages block of its own: "
+		            "a live one over the same address and length lies over the memory the "
+		            "process mapped there before",
+		            (unsigned long long)range.length);
+	os_log_debug(rgfxLog(),
+	             "RGFX: no join of the pages block at 0x%llx for %llu bytes at %p: the "
+	             "memory there is other memory now",
+	             (unsigned long long)it->second, (unsigned long long)range.length, address);
+	joined.joinable = 0;
+	m_joinablePages.erase(it);
+	m_rejoinsRefused++;
+	return {};
 }
 
 RgfxRegion::Block RgfxRegion::acquirePages(const void *address, uint64_t length, bool writable,
@@ -249,38 +308,9 @@ RgfxRegion::Block RgfxRegion::acquirePages(const void *address, uint64_t length,
 		return out; // ok == false
 	const PagesRange range = {reinterpret_cast<uintptr_t>(address), length, writable, join};
 	if (join != kPagesOwn) {
-		std::vector<uint64_t> now;
-		const bool known = rgfxPagesIdentity(address, length, &now);
-		std::lock_guard<std::mutex> guard(m_pagesLock);
-		auto it = m_joinablePages.find(range);
-		if (it != m_joinablePages.end()) {
-			JoinedPages &joined = m_joinedPages.at(it->second);
-			if (known && now == joined.identity) {
-				joined.joinable++;
-				joined.held++;
-				out.offset = it->second;
-				out.size = joined.size;
-				out.ok = true;
-				out.gpuAddress = joined.gpuAddress;
-				return out;
-			}
-			// Other memory at the bytes now: the block is joinable no longer, and stays held
-			// by the objects over it until their releases.
-			static char site;
-			if (rgfxLogFirst(&site))
-				os_log_info(rgfxLog(),
-				            "RGFX: a no-copy buffer over %llu bytes takes a pages block of its own: "
-				            "a live one over the same address and length lies over the memory the "
-				            "process mapped there before",
-				            (unsigned long long)length);
-			os_log_debug(rgfxLog(),
-			             "RGFX: no join of the pages block at 0x%llx for %llu bytes at %p: the "
-			             "memory there is other memory now",
-			             (unsigned long long)it->second, (unsigned long long)length, address);
-			joined.joinable = 0;
-			m_joinablePages.erase(it);
-			m_rejoinsRefused++;
-		}
+		out = tryJoinPages(range);
+		if (out.ok)
+			return out;
 	}
 	uint64_t offset = 0, size = 0, gpuAddress = 0;
 	const uint32_t how = writable ? kPagesWritable : 0;
@@ -321,12 +351,13 @@ RgfxRegion::Block RgfxRegion::acquirePages(const void *address, uint64_t length,
 	// Joinable where the memory can be told, as it is now its pages are wired; a block the kext
 	// gave for the same bytes on another thread meanwhile stays the one joined, and this one is
 	// its own.
-	std::vector<uint64_t> identity;
+	RgfxPagesIdentity identity;
 	if (join != kPagesOwn && rgfxPagesIdentity(address, length, &identity)) {
 		std::lock_guard<std::mutex> guard(m_pagesLock);
 		if (m_joinablePages.emplace(range, offset).second)
-			m_joinedPages[offset] =
-			    JoinedPages{range, size, 1, 1, std::move(identity), gpuAddress};
+			m_joinedPages.emplace(
+			    offset, JoinedPages{range, size, 1, 1, std::move(identity), ++m_pagesSerial,
+			                        gpuAddress});
 	}
 	out.offset = offset;
 	out.size = size;

@@ -21184,7 +21184,7 @@ void test_no_copy_buffer_over_remapped_memory_takes_its_own_block()
 		// the overwrite below leaves it alive, and no new object can take its id: with a fake
 		// that holds nothing it has the mapping's alone, in every run, and the overwrite frees
 		// it.
-		std::vector<uint64_t> oldIdentity;
+		RgfxPagesIdentity oldIdentity;
 		CHECK(rgfxPagesIdentity(p, 0x4000, &oldIdentity));
 		CHECK(objectReferences(p) >= 2);
 		CHECK(pages.holding() == 1);
@@ -21194,8 +21194,8 @@ void test_no_copy_buffer_over_remapped_memory_takes_its_own_block()
 		                  VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE) == KERN_SUCCESS);
 		CHECK(again == app);
 		std::memset(p, 0x22, 0x10000);
-		std::vector<uint64_t> newIdentity;
-		CHECK(rgfxPagesIdentity(p, 0x4000, &newIdentity) && newIdentity[0] != oldIdentity[0]);
+		RgfxPagesIdentity newIdentity;
+		CHECK(rgfxPagesIdentity(p, 0x4000, &newIdentity) && newIdentity.first[0] != oldIdentity.first[0]);
 		RgfxBuffer *fresh = noCopy(p, 0x4000);
 		CHECK(fresh != nil && [fresh contents] == p && pages.asked == 2);
 		auto two = expectMessage<RgfxBufferOverPages>(f.control, RGFX_CMD_BUFFER_OVER_PAGES);
@@ -29434,6 +29434,17 @@ int main(int argc, char **argv)
 		return rgfxQueueDiesCase(argv[2]);
 	if (argc == 3 && std::strcmp(argv[1], "--queue-lock") == 0)
 		return rgfxQueueLockCase(argv[2]);
+	// Page identity, address and lifetime checks that use no shader fixtures.
+	if (argc == 2 && std::strcmp(argv[1], "--page-joins") == 0) {
+		@autoreleasepool {
+			test_no_copy_buffers_over_the_same_bytes_share_a_block();
+			test_no_copy_buffers_lie_at_the_host_s_address();
+			test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_first();
+			test_no_copy_buffer_over_remapped_memory_takes_its_own_block();
+		}
+		std::printf("shell_tests --page-joins: OK (%d checks)\n", g_checks.load());
+		return 0;
+	}
 	// Exercise encoder lifetime and render attachments without shader fixtures.
 	if (argc == 2 && std::strcmp(argv[1], "--encoder-holds") == 0) {
 		@autoreleasepool {
