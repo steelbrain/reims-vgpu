@@ -331,9 +331,8 @@ fn aes_in_log(log: &str) -> Option<String> {
 /// How system.txt's guest line starts where no source names the guest's macOS ([`guest_macos`]).
 const UNKNOWN_MACOS: &str = "guest macOS version: unknown";
 
-/// system.txt's guest line: each macOS release `vm`'s disk holds, read from the copy of
-/// SystemVersion.plist an install keeps on the disk's Preboot volume ([`crate::macos::on_disk`]),
-/// with where it comes from and how old it can be: it is as of the disk's last write, whose time
+/// system.txt's guest line: each macOS release `vm`'s disk holds, read from the
+/// SystemVersion.plist an install keeps on the disk ([`crate::macos::on_disk`]), with where it comes from and how old it can be: it is as of the disk's last write, whose time
 /// it names. [`UNKNOWN_MACOS`] where the disk names none, with why.
 fn guest_macos(vm: &Vm) -> String {
     let disk = vm.disk();
@@ -351,8 +350,7 @@ fn guest_macos(vm: &Vm) -> String {
         None => String::new(),
     };
     format!(
-        "guest macOS version: {}, from the copy of SystemVersion.plist on its disk's Preboot \
-         volume{written}",
+        "guest macOS version: {}, from the SystemVersion.plist on its disk{written}",
         releases.join(" and ")
     )
 }
@@ -2112,8 +2110,8 @@ mod tests {
         assert_eq!(aes_in_log(quiet), None);
     }
 
-    /// system.txt's guest line names the macOS release the VM's disk holds, read from the copy
-    /// of SystemVersion.plist on its Preboot volume, and the time of the disk's last write it is
+    /// system.txt's guest line names the macOS release the VM's disk holds, read from its
+    /// SystemVersion.plist, and the time of the disk's last write it is
     /// as of; a disk reims-ctl can't read, or one holding no macOS, gives "guest macOS version:
     /// unknown" and why.
     #[test]
@@ -2130,8 +2128,8 @@ mod tests {
         file.set_modified(at).unwrap();
         assert_eq!(
             guest_macos(&vm),
-            "guest macOS version: 26.7.2 (25G332), from the copy of SystemVersion.plist on its \
-             disk's Preboot volume, as of the disk's last write, 2026-12-06 22:00:21 +0000"
+            "guest macOS version: 26.7.2 (25G332), from the SystemVersion.plist on its \
+             disk, as of the disk's last write, 2026-12-06 22:00:21 +0000"
         );
         std::fs::write(&disk, vec![0u8; 1 << 16]).unwrap();
         let none = "guest macOS version: unknown: reims-ctl finds no macOS on its disk";

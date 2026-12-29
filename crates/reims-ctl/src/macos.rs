@@ -1,4 +1,4 @@
-//! What reims-ctl reads of the macOS on an x86-64 VM's disk: AppleGVA's setting that
+//! What reims-ctl reads of the macOS on a VM's disk: AppleGVA's setting that
 //! reims-vgpu's kexts leave in the guest ([`gva_note`]), and which macOS the disk holds
 //! ([`on_disk`]), for a report and for what only some releases can have ([`holds_only`]).
 //!
@@ -6,7 +6,9 @@
 //! install, in a directory named by its volume group's UUID (before volume groups, by its system
 //! volume's), `System/Library/CoreServices/SystemVersion.plist`, a copy of the system's. Read from
 //! an x86-64 macOS 26.7.2 (25G332) guest's disk: the file is 604 bytes, uncompressed, and its
-//! directory is named by the volume group's UUID.
+//! directory is named by the volume group's UUID. An arm64 macOS keeps no such copy there, but the
+//! name of what it starts, `boot/active`, so its version is read from its System volume, as
+//! reims-restore reads it for an import and an upgrade.
 //!
 //! reims-apfs, with which reims-restore reads an IPSW's images, reads the disk too: its newest whole
 //! checkpoint, each block's checksum checked. No encrypted volume is read.
@@ -88,10 +90,16 @@ pub fn on_disk(path: &Path, format: crate::vm::ImageFormat) -> Result<Vec<Macos>
             .flat_map(|v| [v.sb.uuid, v.sb.volume_group_id])
             .filter(|id| *id != [0; 16])
             .collect();
+        let plist = "System/Library/CoreServices/SystemVersion.plist";
         for v in readable(&volumes, apfs::ROLE_PREBOOT) {
             for id in &ids {
-                let plist = "System/Library/CoreServices/SystemVersion.plist";
                 if let Some(bytes) = file(v, &format!("{}/{plist}", uuid(id)))? {
+                    found.push(parse_version(&bytes)?);
+                } else if file(v, &format!("{}/boot/active", uuid(id)))?.is_some()
+                    && let Some(system) = (volumes.iter())
+                        .find(|v| v.role() == apfs::ROLE_SYSTEM && v.sb.volume_group_id == *id)
+                {
+                    let bytes = system.read_file(plist).context("read its System volume")?;
                     found.push(parse_version(&bytes)?);
                 }
             }
@@ -345,6 +353,33 @@ pub(crate) mod tests {
         let mut pre = preboot();
         pre.files = vec![(GROUP_VERSION, &plist[..])];
         disk(path, &[pre, data(Vec::new())]);
+    }
+
+    /// Writes at `path` a raw disk as an arm64 macOS `version` has it: its Preboot volume names what
+    /// it starts and holds no copy of its SystemVersion.plist, which its System volume has.
+    pub(crate) fn arm64_disk(path: &Path, version: &str) {
+        let plist = system_version(version, "1A1");
+        let mut pre = preboot();
+        pre.files = vec![("D36E3C34-BDAF-44AA-BE65-17C5DD686BC1/boot/active", b"AB12")];
+        let (_, in_system) = GROUP_VERSION.split_once('/').unwrap();
+        let system = Vol {
+            role: apfs::ROLE_SYSTEM,
+            group: GROUP,
+            files: vec![(in_system, &plist[..])],
+        };
+        disk(path, &[system, pre, data(Vec::new())]);
+    }
+
+    /// An arm64 macOS has no copy of its SystemVersion.plist where an x86-64 one keeps it, and tells
+    /// its version all the same.
+    #[test]
+    fn an_arm64_macos_is_told_by_its_system_volume() {
+        let env = crate::testenv::Env::new("macos-arm64");
+        let d = env.root.join("d");
+        arm64_disk(&d, "27.3");
+        let found = on_disk(&d, crate::vm::ImageFormat::Raw).unwrap();
+        let versions: Vec<&str> = found.iter().map(|m| m.version.as_str()).collect();
+        assert_eq!(versions, ["27.3"]);
     }
 
     /// A guest whose Data volume's AppleGVA preferences set gvaForceAMDKE, as RgfxGate leaves
