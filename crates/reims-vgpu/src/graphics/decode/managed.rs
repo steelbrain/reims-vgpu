@@ -2633,7 +2633,7 @@ mod tests {
         let device = platform.metal_device(None).unwrap();
         let unified = (device.identity_caps().flags.has_unified_memory).unwrap_or(false);
         let pins = <RtPlatform as ApiPlatform>::PINS_IN_BLOCKS;
-        let offered = crate::graphics::managed_at_copy(unified, pins, true);
+        let offered = crate::graphics::managed_at_copy(unified, pins, true, None);
         assert_eq!(
             offered == RGFX_FEATURE_MANAGED_AT_COPY,
             unified,
@@ -2838,6 +2838,125 @@ mod tests {
         drop(shared_pool);
     }
 
+    /// On metal2vulkan-runtime's platform with no Shared pool, a `Managed` buffer over a slab's CPU
+    /// copy (a Shared buffer in a heap over a block of the region, which the guest asks the host's
+    /// address of). Where the platform imports the region a block at a time (Windows) and the GPU
+    /// shares the CPU's memory, the device offers `MANAGED_AT_COPY`, and the buffer at its copy's
+    /// address, as the guest posts it, is the copy's bytes there: no pin goes unkept, the GPU reads
+    /// what the CPU wrote and the CPU reads the GPU's write. Offered nowhere else without a pool.
+    #[test]
+    fn on_vulkan_a_managed_buffer_over_a_region_slab_s_copy_lies_at_the_copy() {
+        use reims_vgpu_graphics::wire::{RGFX_CONTEXT_OBJ_ID_SHIFT, RGFX_FEATURE_MANAGED_AT_COPY};
+        use reims_vgpu_vulkan::RtPlatform;
+        use reims_vgpu_vulkan::core::platform::resource::Heap as _;
+
+        use super::super::region_stretch::Unit;
+        use super::super::unkept::Kind;
+        use crate::platform::{ApiPlatform, counted};
+
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
+        // A platform of the test's own, whose device goes before the process exits.
+        let platform = crate::rt_test_end::platform();
+        let device = platform.metal_device(None).unwrap();
+        let unified = (device.identity_caps().flags.has_unified_memory).unwrap_or(false);
+        let pins = <RtPlatform as ApiPlatform>::PINS_IN_BLOCKS;
+        let unit = Unit::of(platform.imports_write_pages());
+        let offered = crate::graphics::managed_at_copy(unified, pins, false, Some(unit));
+        assert_eq!(
+            offered == RGFX_FEATURE_MANAGED_AT_COPY,
+            unified && unit == Unit::Block
+        );
+        if offered == 0 {
+            return;
+        }
+
+        const SLAB: u64 = 0x2_0000;
+        let size = BLOCKS + SLAB + RGFX_CURSOR_SPAN;
+        let region = Arc::new(crate::platform::test_region(&*platform, size as usize));
+        region.grant(1, BLOCKS, SLAB);
+        let mut dec = GraphicsDecoder::<RtPlatform>::new(Arc::clone(&platform), region);
+        dec.set_unified_memory(unified);
+        dec.set_pins_in_blocks();
+        dec.set_managed_at_copy(true);
+        dec.set_region_imports(platform.view_imports().unwrap(), unit);
+        dec.set_context(Some(1));
+        let of_1 = |n: u64| (1 << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
+        let heap = RgfxHeapOverHostMemory {
+            header: header(RGFX_CMD_HEAP_OVER_HOST_MEMORY),
+            obj_id: of_1(20),
+            gpu_address: 0,
+            region_offset: BLOCKS,
+            size_bytes: SLAB,
+            options: 0,
+            // MTLHeapTypePlacement.
+            heap_type: 1,
+        };
+        assert_eq!(dec.decode(&device, heap.as_bytes()).unwrap(), Ok(()));
+        let Some(ObjHandle::Heap(slab)) = dec.named(of_1(20)) else {
+            panic!("no heap");
+        };
+        // What `PAGES_BUFFER_ADDRESS` answers, from which the guest counts its buffers' addresses.
+        let slab_at = slab.gpu_address();
+        let buffer_of = |dec: &GraphicsDecoder<RtPlatform>, obj_id: u64| match dec.named(obj_id) {
+            Some(ObjHandle::Buffer(b)) => b.clone_ref(),
+            _ => panic!("no buffer {obj_id:#x}"),
+        };
+        let unkept = || {
+            (
+                counted(MANAGED_AT_COPY_UNKEPT),
+                counted(Kind::ManagedUnified.codes().unpinned),
+            )
+        };
+        let before = unkept();
+        let queue = device.new_command_queue().unwrap();
+        for (n, offset) in [(0, 0x1000), (1, 0x1_f000)] {
+            let (cpu, over) = (of_1(30 + n), of_1(40 + n));
+            let copy = RgfxBufferAtOffset {
+                header: header(RGFX_CMD_BUFFER_AT_OFFSET),
+                obj_id: cpu,
+                heap_obj_id: of_1(20),
+                offset,
+                length: 0x400,
+                options: 0,
+                reserved_34: 0,
+            };
+            assert_eq!(dec.decode(&device, copy.as_bytes()).unwrap(), Ok(()));
+            let managed = RgfxManagedBufferCreate {
+                gpu_address: slab_at + offset,
+                ..managed_over(over, cpu, 0x400, MANAGED)
+            };
+            assert_eq!(dec.decode(&device, managed.as_bytes()).unwrap(), Ok(()));
+            let (copy, buffer) = (buffer_of(&dec, cpu), buffer_of(&dec, over));
+            assert_eq!(copy.gpu_address(), slab_at + offset, "the copy");
+            assert_eq!(buffer.gpu_address(), slab_at + offset, "at its copy");
+
+            // The GPU copies the buffer's first word, which the CPU wrote, to its second.
+            let words = copy.contents().as_ptr::<u32>();
+            let value = 0x5a5a_0000 | u32::try_from(n).unwrap();
+            // SAFETY: a word of the copy's 0x400 bytes, written while no command runs.
+            unsafe { words.write_volatile(value) };
+            let cb = queue.command_buffer().unwrap();
+            let e = cb.blit_encoder().unwrap();
+            for cmd in [
+                BlitCmd::CopyBufferToBuffer {
+                    source_buffer: Some(&buffer),
+                    source_offset: 0,
+                    destination_buffer: Some(&buffer),
+                    destination_offset: 4,
+                    size: 4,
+                },
+                BlitCmd::EndEncoding,
+            ] {
+                e.encode(cmd).go_on();
+            }
+            cb.commit().unwrap();
+            cb.wait_until_completed();
+            assert!(cb.error().is_none(), "{:?}", cb.error());
+            // SAFETY: a word of the copy's 0x400 bytes, read after the command buffer completed.
+            assert_eq!(unsafe { words.add(1).read_volatile() }, value);
+        }
+        assert_eq!(unkept(), before, "each pin kept");
+    }
     /// A `MANAGED_BUFFER_CREATE` that says its CPU copy reads zero from a byte before its length
     /// ([`RgfxManagedBufferZero`]) tells the platform so (`BufferDesc::zero_from`), on any GPU
     /// and wherever the copy lies; one from its length or past it, and one without it (the

@@ -697,12 +697,12 @@ fn pool_source<P: ApiPlatform>(
 /// one (`given`, [`GraphicsConfig::pool`]) and whose GPU's memory heaps took a range of them
 /// (`ranged`, [`pool_range`]); `None` where it offers one. The device writes it once, at its
 /// start, at warn: without the pool it offers no `POOL`, and so no `SURFACE_CACHE_EVERY`
-/// ([`cache_every`]) and no `MANAGED_AT_COPY` ([`managed_at_copy`]). QEMU gives no addresses on a
-/// machine that is neither a PC machine (an x86 target whose PCI host answers `pci-hole64-end`)
-/// nor vmapple, on a vmapple machine whose room is 0, and on a PC machine where no whole GiB of
-/// addresses lies from the end of the PCI host's 64-bit window to the top quarter of the guest's
-/// physical addresses (under KVM and WHPX, to the host's at most) (`reims_graphics_pool_room` and
-/// `reims_graphics_pool_room_machine` in `hw/display/reims-graphics-pci.c`).
+/// ([`cache_every`]). QEMU gives no addresses on a machine that is neither a PC machine (an x86
+/// target whose PCI host answers `pci-hole64-end`) nor vmapple, on a vmapple machine whose room is
+/// 0, and on a PC machine where no whole GiB of addresses lies from the end of the PCI host's
+/// 64-bit window to the top quarter of the guest's physical addresses (under KVM and WHPX, to the
+/// host's at most) (`reims_graphics_pool_room` and `reims_graphics_pool_room_machine` in
+/// `hw/display/reims-graphics-pci.c`).
 fn no_pool(given: bool, ranged: bool) -> Option<&'static str> {
     match (given, ranged) {
         (_, true) => None,
@@ -1017,8 +1017,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // The one line of a device with no pool, whatever kept it from one.
             if let Some(why) = no_pool(config.pool.is_some(), shared_pool.is_some()) {
                 log::warn!(
-                    "pool: the guest has no Shared pool: {why}; the device offers no POOL, \
-                     SURFACE_CACHE_EVERY or MANAGED_AT_COPY"
+                    "pool: the guest has no Shared pool: {why}; the device offers no POOL \
+                     or SURFACE_CACHE_EVERY"
                 );
             }
             // `Managed` resources are one copy where the platform answers that the GPU shares the
@@ -1068,6 +1068,10 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             // those a host does not always offer.
             let when = |offered: bool, bits: u64| if offered { bits } else { 0 };
             let view_imports = platform.view_imports();
+            // The guest writes a stretch of the region while it is imported, and no block of it that
+            // it was just given (`decode::region_stretch`).
+            let region_unit =
+                (view_imports.as_ref()).map(|_| decode::Unit::of(platform.imports_write_pages()));
             let in_place = u64::from(RGFX_FEATURE_SURFACE_PAGES)
                 | u64::from(RGFX_FEATURE_PAGES_BUFFERS)
                 | RGFX_FEATURE_ICB_SLOTS_IN_PAGES
@@ -1128,7 +1132,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 )
                 | when(meshes, u64::from(RGFX_FEATURE_MESH_PIPELINES))
                 // A `Managed` buffer at its CPU copy's address ([`managed_at_copy`]).
-                | managed_at_copy(unified_memory, P::PINS_IN_BLOCKS, pool_ledger.is_some())
+                | managed_at_copy(
+                    unified_memory,
+                    P::PINS_IN_BLOCKS,
+                    pool_ledger.is_some(),
+                    region_unit,
+                )
                 | when(
                     pool_ledger.is_some(),
                     RGFX_FEATURE_POOL | RGFX_FEATURE_POOL_ADDRESSES,
@@ -1193,10 +1202,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             }
             // One that knows a pages block's view's import as a block answers the view's address
             // with the import's (`decode::surface_pages`, "Addresses the host gives").
-            if let Some(imports) = view_imports {
-                // The guest writes a stretch of the region while it is imported, and no block of
-                // it that it was just given (`decode::region_stretch`).
-                let unit = decode::Unit::of(platform.imports_write_pages());
+            if let (Some(imports), Some(unit)) = (view_imports, region_unit) {
                 decoder.set_region_imports(Arc::clone(&imports), unit);
                 decoder.set_view_imports(imports);
             }
@@ -9161,17 +9167,25 @@ fn cache_every(pool: bool) -> u64 {
 }
 
 /// `MANAGED_AT_COPY` where the GPU shares the CPU's memory (`unified`), the platform keeps a pin
-/// only inside a block it knows (`pins_in_blocks`, [`ApiPlatform::PINS_IN_BLOCKS`]) and the device
-/// offers the Shared pool (`pool`): a `Managed` buffer is then its bytes, at its CPU copy's
+/// only inside a block it knows (`pins_in_blocks`, [`ApiPlatform::PINS_IN_BLOCKS`]) and the slabs
+/// lie in such blocks: the Shared pool's (`pool`), or, with no pool, the region's, where the
+/// platform imports each block of it whole as one it knows (`region`, [`decode::Unit::Block`]: a
+/// Windows host's, VMware's among them). A `Managed` buffer is then its bytes, at its CPU copy's
 /// address, and every CPU copy lies in a block the platform knows, a slab's in a pool block at the
-/// address the host gave it (`POOL_ADDRESSES`), a no-copy one's in a pages block's view at its
+/// address the host gave it (`POOL_ADDRESSES`) or in a heap over a region block at the address the
+/// host answers for it (`PAGES_BUFFER_ADDRESS`), a no-copy one's in a pages block's view at its
 /// import's (`IMPORT_ADDRESSES`), so the platform keeps the pin. A GPU of its own memory keeps a
 /// `Managed` buffer's GPU copy elsewhere; a platform that keeps every pin where the guest picks
-/// (the testkit's) knows no block a CPU copy lies in; and with no pool the slabs' copies lie in
-/// heaps over the region, which no block the platform knows holds: none offers it, and their
-/// guests pick each buffer an address of its own.
-fn managed_at_copy(unified: bool, pins_in_blocks: bool, pool: bool) -> u64 {
-    if unified && pins_in_blocks && pool {
+/// (the testkit's) knows no block a CPU copy lies in; and with no pool, on a platform that imports
+/// the region a stretch at a time, a slab's heap has an import of its own, which the platform does
+/// not know: none offers it, and their guests pick each buffer an address of its own.
+fn managed_at_copy(
+    unified: bool,
+    pins_in_blocks: bool,
+    pool: bool,
+    region: Option<decode::Unit>,
+) -> u64 {
+    if unified && pins_in_blocks && (pool || region == Some(decode::Unit::Block)) {
         RGFX_FEATURE_MANAGED_AT_COPY
     } else {
         0

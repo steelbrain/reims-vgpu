@@ -6277,10 +6277,12 @@ guest keeps it only as the fallback, counted by why.
 that shares the CPU's memory a Managed buffer is its bytes, one copy, so the
 address the guest's pointers hold is the address of those bytes. A host offers
 it where its GPU shares the CPU's memory, its platform keeps a pin only inside
-a block it knows (metal2vulkan-runtime's), and it offers the Shared pool, whose
-blocks the slabs' copies lie in; both kexts take it (it is carried, with no
-kext feature bit of its own), and the bundle reads it from the device's
-features.
+a block it knows (metal2vulkan-runtime's), and the slabs' copies lie in such
+blocks: the Shared pool's, or with no pool the region's, where the platform
+imports each block of the region whole as one it knows
+(`decode/region_stretch.rs`, "Blocks": a Windows host's). Both kexts take it
+(it is carried, with no kext feature bit of its own), and the bundle reads it
+from the device's features.
 - **The bundle.** A `MANAGED_BUFFER_CREATE` (a slab's Managed buffer over its
   Shared copy, and a Managed no-copy buffer over its Shared buffer over the
   pages) carries the CPU copy's address as its `gpu_address`, or 0 where the
@@ -6295,21 +6297,22 @@ features.
   context's range for it, and gives none back at its destroy: the copy's own
   address goes back with the copy, as before.
 - **The host.** The platform makes the buffer at that address, a range of the
-  known Shared block its CPU copy lies in: a pool block's, or a pages block's
-  view's import. Where it does not make the buffer at the guest's address (a
-  copy in no block the platform knows, a pin that is not the copy's bytes),
-  the host keeps the buffer where the platform made it, as the same create
-  makes it from a guest that did not take the bit: Metal makes the buffer,
-  so the create is not refused, and the guest's pointers to it hold the
-  address it posted. Each is counted as `managed-at-copy-unkept`, the first
-  logged. A guest that did not take the bit is answered as before.
+  known Shared block its CPU copy lies in: a pool block's, a region block's
+  import, or a pages block's view's import. Where it does not make the buffer
+  at the guest's address (a copy in no block the platform knows, a pin that is
+  not the copy's bytes), the host keeps the buffer where the platform made it,
+  as the same create makes it from a guest that did not take the bit: Metal
+  makes the buffer, so the create is not refused, and the guest's pointers to
+  it hold the address it posted. Each is counted as `managed-at-copy-unkept`,
+  the first logged. A guest that did not take the bit is answered as before.
 - **Where it is not offered.** On a GPU of its own memory a Managed buffer
   is two copies, and its address its GPU copy's, in a Private block, as
-  before. With no pool the slabs' copies lie in heaps over the region, in no
-  block the platform knows.
+  before. With no pool, where the platform imports the region a stretch at a
+  time (a Linux host's), a slab's heap over the region has an import of its
+  own, which the platform does not know.
 - **What the guest sees.** A Managed buffer's `gpuAddress` equals its CPU
-  copy's: the pool block's address plus the copy's offset, or the pages
-  block's view's import's address plus the pointer's offset in its page,
+  copy's: the pool or region block's address plus the copy's offset, or the
+  pages block's view's import's address plus the pointer's offset in its page,
   where it lay in a Private block before, at an address the platform did not
   keep. An argument buffer or a `set*Bytes` word holding it reaches the
   buffer's bytes.
