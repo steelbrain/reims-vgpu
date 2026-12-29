@@ -1318,7 +1318,8 @@ to do. Where we can, the VM's CPUs stand still for that moment, so that nothing 
 | On Linux with an AMD or NVIDIA graphics card, or AMD's integrated graphics | We have seen no case |
 | On Linux with Intel's integrated graphics | Only while a program makes a texture over memory in more than 1,024 pieces, which is rare, or over any memory if you have no access to `/dev/udmabuf` |
 | An Intel (x86-64) VM on Windows, or any VM on a Mac | No, its CPUs stand still. Only if your computer is so busy that they can't be stopped in time |
-| An Apple silicon VM on Windows | Yes, in rare cases, while a program gives memory to the GPU: its CPUs can't be stopped there |
+| An Apple silicon VM on Windows, on Rootstock | No, its CPUs stand still. Only if your computer is so busy that they can't be stopped in time |
+| An Apple silicon VM on Windows, emulated | Yes, in rare cases, while a program gives memory to the GPU: its CPUs can't be stopped there |
 
 If you want to know whether it could have happened in your VM, look for `guest-not-held` or
 `guest-holds-ran-out` in QEMU's log.
