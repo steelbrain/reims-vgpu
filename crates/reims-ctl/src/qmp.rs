@@ -126,6 +126,21 @@ impl Qmp {
         Ok(q)
     }
 
+    /// Waits up to `timeout` for each of QEMU's answers from here on.
+    pub fn answers_within(&mut self, timeout: Duration) -> Result<()> {
+        let s = self.reader.get_ref();
+        unless_closed(s.set_read_timeout(Some(timeout)))?;
+        unless_closed(s.set_write_timeout(Some(timeout)))?;
+        self.timeout = timeout;
+        Ok(())
+    }
+
+    /// How long it waits for each of QEMU's answers.
+    #[cfg(test)]
+    pub fn waits(&self) -> Duration {
+        self.timeout
+    }
+
     fn read(&mut self) -> Result<Value> {
         match self.next_line() {
             Ok(Some(v)) => Ok(v),
@@ -381,7 +396,9 @@ mod tests {
                 conn.write_all(format!("{answer}\n").as_bytes()).unwrap();
             }
         });
-        let mut q = Qmp::connect(&sock, Duration::from_secs(2)).unwrap();
+        let mut q = Qmp::connect(&sock, Duration::from_secs(600)).unwrap();
+        // The wait it is given later is the one that holds.
+        q.answers_within(Duration::from_secs(2)).unwrap();
         assert!(q.execute("slow", None).unwrap_err().is::<Unanswered>());
         given_up.send(()).unwrap();
         assert_eq!(q.execute("next", None).unwrap()["to"], "next");

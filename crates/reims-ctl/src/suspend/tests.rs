@@ -419,6 +419,33 @@ fn a_failed_save_whose_guest_does_not_run_on_says_the_way_on() {
     }
 }
 
+/// A QEMU that hangs holds a suspend for a minute at a step, not for as long as a save may take: only
+/// the save itself has that time.
+#[test]
+fn a_hung_qemu_has_the_long_wait_in_the_save_alone() {
+    assert!(STANDS_WAIT <= Duration::from_secs(60) && STANDS_WAIT < QMP_WAIT);
+    for (tag, refuses, waits) in [
+        ("sus-hung-stop", "stop", STANDS_WAIT),
+        ("sus-hung-save", "migrate", STANDS_WAIT),
+        ("sus-hung-not", "", QMP_WAIT),
+    ] {
+        let env = Env::new("suspend-hung");
+        let vm = vm(&env);
+        let fake = Fake::new(tag, move |command, _| match command {
+            c if c == refuses => Some(Err("refused".into())),
+            "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+            _ => None,
+        });
+        let mut q = fake.connect();
+        let saved = save(&mut q, &vm, record(&vm), &mut |_| {}, &GO, &|| false);
+        assert_eq!(
+            (saved.is_ok(), q.waits()),
+            (refuses.is_empty(), waits),
+            "{tag}"
+        );
+    }
+}
+
 /// A file an argument names by its whole path is found as the host writes one, its commas doubled, and
 /// one from the directory QEMU runs in is not
 #[test]
