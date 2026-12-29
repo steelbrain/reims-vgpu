@@ -48,7 +48,7 @@ class Dispatch(unittest.TestCase):
                      "VK_ICD_FILENAMES"):
             self.env.pop(name, None)
         # The script goes by the settings of the checkout it lies in.
-        for name in ("dispatch.sh", "without-card.sh", "windows-gpu-job.sh"):
+        for name in ("dispatch.sh", "without-card.sh", "windows-gpu-job.sh", "yield-job.sh"):
             shutil.copy(HERE / name, self.root)
         self.git("init", "-q")
         self.git("config", "--add", "land.never", "theirs")
@@ -246,6 +246,60 @@ class Dispatch(unittest.TestCase):
         self.assertIn("give its command after --", self.refused("--on", "node=plain"))
         self.git("config", "--add", "land.cpus", "plain all")
         self.assertIn("land.cpus gives plain no number", self.refused("--on", "node=plain", *command))
+
+    def on_owners(self, command, vm=None, degrees=50, hot="60"):
+        """What a job of a machine whose owner runs VMs does there. The pids of /proc and the sensors are made up:
+        VM is the cgroup of a VM there, and COMMAND may write either."""
+        proc, sensor = self.root / "proc", self.root / "hwmon/hwmon3"
+        shutil.rmtree(proc, ignore_errors=True)
+        for pid, name, group in ((7, "qemu-system-x86", "0::/app.slice/potluck-a-7.service"), (9, "bash", "0::/session"),
+                                 *([(8, "qemu-system-x86", vm)] if vm else [])):
+            (proc / str(pid)).mkdir(parents=True)
+            (proc / str(pid) / "comm").write_text(f"{name}\n")
+            (proc / str(pid) / "cgroup").write_text(f"{group}\n")
+        sensor.mkdir(parents=True, exist_ok=True)
+        for name, said in ("name", "coretemp"), ("temp1_label", "Package id 0"), ("temp1_input", degrees * 1000):
+            (sensor / name).write_text(f"{said}\n")
+        sent = self.sent("--on", "node=plain", "--ram", "8", "--", "bash", "-c", command, "sh", "two words")
+        ran = subprocess.run(sent[sent.index("--") + 1:], capture_output=True, text=True, timeout=60,
+                             env={**self.env, "YIELD_PROC": str(proc), "YIELD_SENSORS": str(sensor.parent),
+                                  "YIELD_EVERY": "1", "YIELD_HOT": hot, "SENSOR": str(sensor / "temp1_input")})
+        return ran.returncode, ran.stdout
+
+    @unittest.skipIf(sys.platform == "win32", "the machines are Linux ones")
+    def test_a_job_gives_way_to_a_vm_of_the_machines_owner(self):
+        self.git("config", "--add", "land.yield", "Plain 90")
+        vm = "0::/user.slice/app.slice/app-kitty-1.scope"
+        code, said = self.on_owners("echo begun", vm=vm)
+        self.assertEqual((code, said), (75, "yield-job: NOT RUN: a VM of its owner's runs on this machine (pid 8)\n"))
+        # One that starts later ends the job, and what the job started: the sleep would hold the output open.
+        starts = f'mkdir "$YIELD_PROC/8"; echo "{vm}" > "$YIELD_PROC/8/cgroup"; echo qemu-system-x86 > "$YIELD_PROC/8/comm"'
+        code, said = self.on_owners(f"echo begun; {starts}; sleep 100 & sleep 100; echo went on")
+        self.assertEqual((code, said), (
+            75, "begun\nyield-job: NOT RUN: a VM of its owner's started on this machine (pid 8)\n"))
+        # A VM of a potluck job is none of the owner's, and a job that nothing disturbs ends as its command does.
+        self.assertEqual(self.on_owners('echo "of=$1"; sleep 2; exit 3'), (3, "of=two words\n"))
+        self.assertIn("give its command after --", self.refused("--on", "node=plain"))
+        self.assertNotIn("yield-job.sh", self.sent("--on", "node=both", "--", "true"))
+        self.git("config", "--add", "land.yield", "plain hot")
+        self.assertIn("no number of degrees", self.refused("--on", "node=plain", "--", "true"))
+
+    @unittest.skipIf(sys.platform == "win32", "the machines are Linux ones")
+    def test_a_job_ends_where_it_keeps_the_machine_hot(self):
+        self.git("config", "--add", "land.yield", "plain 90")
+        code, said = self.on_owners("sleep 100", degrees=95, hot="3")
+        self.assertEqual(code, 75, said)
+        self.assertRegex(said, r"NOT RUN: the CPU was hotter than 90 C for \d s, now 95 C")
+        # A peak is no reason, nor is the limit itself.
+        self.assertEqual(self.on_owners('sleep 2; echo 90000 > "$SENSOR"; sleep 3', degrees=95, hot="4"), (0, ""))
+        # Without a sensor to go by, nothing runs.
+        shutil.rmtree(self.root / "hwmon")
+        (self.root / "hwmon").mkdir()
+        sent = self.sent("--on", "node=plain", "--", "echo", "begun")
+        ran = subprocess.run(sent[sent.index("--") + 1:], capture_output=True, text=True,
+                             env={**self.env, "YIELD_SENSORS": str(self.root / "hwmon"), "YIELD_PROC": str(self.root)})
+        self.assertEqual(ran.returncode, 75)
+        self.assertIn("NOT RUN: the temperature", ran.stdout)
 
     def test_a_machine_nobody_named_takes_any_number(self):
         self.has()

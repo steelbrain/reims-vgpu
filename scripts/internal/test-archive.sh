@@ -298,7 +298,8 @@ print(own or len(places), ",".join(places))' "$1"
 # and returns its exit code, its log in $out/NAME.log and the place in $out/NAME.place. It is sent to
 # the first place, after 10 s to the others on machines that no job waits to have to itself, and after
 # a minute to every one: a job there keeps the one that waits from starting, but the machines left to
-# this one were full for that minute.
+# this one were full for that minute. Where the job gave way to the machine's owner (yield-job.sh), the
+# places left have it.
 job() {
   local name=$1 places at=0 n id state ids=() began=$SECONDS own to
   read -r own places <<< "$(unclaimed "$2")"
@@ -327,7 +328,18 @@ job() {
   echo "${places[at]}" > "$out/$name.place"
   [ ${#ids[@]} = 1 ] || say "$name: ${places[at]} has room"
   potluck wait "${ids[at]}" > "$out/$name.log" 2>&1
+  state=$?
+  if [ $state = 75 ] && [ -n "$(gave_way "$name")" ] && [ ${#places[@]} -gt 1 ]; then
+    say "$name: ${places[at]}: $(gave_way "$name"), so it goes elsewhere"
+    unset "places[at]"
+    job "$name" "$(IFS=,; echo "${places[*]}")" "$@"
+    return
+  fi
+  return $state
 }
+
+# gave_way NAME: why the job NAME was not run to its end where it gave way to the machine's owner.
+gave_way() { sed -n 's/^yield-job: \(NOT RUN: .*\)$/\1/p' "$out/$1.log" 2> /dev/null | tail -1; }
 
 start=$(date +%s)
 job build "$build_on" --timeout 30m --ram "${BUILD_RAM:-9}" --cpu 16 ${CARRY:+--carry "$CARRY"} -- \
@@ -372,6 +384,9 @@ for card in "${cards[@]}"; do
   [ -z "$skipped" ] || summary="$summary, of them $skipped skipped themselves"
   if [ "$rc" = 0 ]; then
     echo "PASS $card: $summary"
+  elif [ "$rc" = 75 ] && [ -n "$(gave_way "$name")" ]; then
+    failed=1
+    echo "NO ANSWER $card: $(gave_way "$name")"
   else
     failed=1
     [ -n "$summary" ] || summary="no tests ran: $(grep -a '^test-archive: ' "$out/$name.log" 2> /dev/null | tail -1)"

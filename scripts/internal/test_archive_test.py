@@ -79,6 +79,28 @@ class Carried(unittest.TestCase):
         for where in (self.main, worktree):
             self.assertEqual(self.carried(where)[:2], (0, [[f"{self.runtime}@{self.rev}"]] * 3))
 
+    def test_a_card_whose_machine_is_its_owners_now_is_tested_on_another(self):
+        """A machine whose owner starts a VM there ends the job, which is no answer of the tests'."""
+        self.put(self.main / "scripts/internal/dispatch.sh", DISPATCH.replace("echo '", """case " $* " in *node=owners*)
+  echo "$$" >> "$SAID/owners" ;; esac
+echo '"""))
+        self.put(self.root / "bin/potluck", POTLUCK.replace("[ \"$1\" = wait ]", """
+[ "$1" = wait ] && grep -qxF "${2#j-}" "$SAID/owners" 2> /dev/null && {
+  echo "yield-job: NOT RUN: a VM of its owner's runs on this machine (pid 8)"; exit 75; }
+[ "$1" = wait ]"""))
+        said = self.root / "said"
+        for cards, code, lines in (
+                (["10de:2c19/owners,10de:1e87/c"], 0, ["PASS 10de:1e87/c: Summary"]),
+                (["10de:2c19/owners", "1002:15bf/b"], 1, ["NO ANSWER 10de:2c19/owners: NOT RUN: a VM", "PASS 1002:15bf/b"])):
+            shutil.rmtree(said, ignore_errors=True)
+            said.mkdir()
+            ran = subprocess.run([self.main / "scripts/internal/test-archive.sh", "--build-on", "a", *cards],
+                                 env=self.env, capture_output=True, text=True, cwd=self.main)
+            self.assertEqual(ran.returncode, code, ran.stdout + ran.stderr)
+            for line in lines:
+                self.assertIn(line, ran.stdout)
+            self.assertNotIn("FAIL", ran.stdout)
+
     def test_a_checkout_that_is_named_is_taken(self):
         self.assertEqual(self.carried(self.main, CARRY="/other@0123")[:2], (0, [["/other@0123"]] * 3))
 

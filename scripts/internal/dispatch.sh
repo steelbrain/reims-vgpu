@@ -70,6 +70,14 @@
 #   git config --add land.cpus "NAME N"
 #
 # A job with a card has the first N, and one without the N after them.
+#
+# A machine whose owner runs VMs there, which our jobs are not to slow or heat, is one value each, the machine
+# and the Celsius that its CPU's package may have:
+#
+#   git config --add land.yield "NAME DEGREES"
+#
+# The command of a job of ours there is run by yield-job.sh beside this, whose text goes along: it runs
+# nothing while such a VM runs, and ends the job once one starts or the CPU stays hotter, with 75, not run.
 set -uo pipefail
 
 refuse() { echo "dispatch: refused: $*" >&2; exit 64; }
@@ -228,6 +236,18 @@ if [ -n "$number" ]; then
   first=$number
   [ -z "${gpus[*]-}$exclusive" ] || first=0
   set -- -- taskset -c "$first-$((first + number - 1))" "$@"
+fi
+
+degrees=$(settings land.yield | while read -r name number; do
+  [ "$(tr '[:upper:]' '[:lower:]' <<< "$name")" != "$(tr '[:upper:]' '[:lower:]' <<< "${nodes[0]}")" ] || echo "${number:-none}"
+done | tail -1)
+[[ $degrees =~ ^([1-9][0-9]*)?$ ]] || refuse "land.yield gives ${nodes[0]} no number of degrees: $degrees"
+if [ -n "$degrees" ]; then
+  [ "${1:-}" = -- ] && [ $# -gt 1 ] ||
+    refuse "a job of ${nodes[0]} ends once its owner runs a VM there: give its command after --"
+  shift
+  yields=$(< "$here/yield-job.sh") || refuse "yield-job.sh cannot be read"
+  set -- -- bash -c "$yields" yield-job.sh "$degrees" "$@"
 fi
 
 # The vendors of the cards that no job may touch there.
