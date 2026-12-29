@@ -2465,8 +2465,9 @@ pub(crate) mod tests {
                 assert_eq!(drive(Path::new(p)), is, "{p}");
             }
             let link = env.root.join("drive");
-            std::os::unix::fs::symlink(env.root.join("not-attached"), &link).unwrap();
-            assert!(gone(&link.join("vms/x")) && away(&link.join("vms/x")));
+            if crate::testenv::links(env.root.join("not-attached"), &link) {
+                assert!(gone(&link.join("vms/x")) && away(&link.join("vms/x")));
+            }
         }
     }
 

@@ -224,6 +224,19 @@ pub fn keeps_modes(dir: &Path) -> bool {
     kept
 }
 
+/// Makes `at` a link to `to`, and whether its file system takes one, as FAT and exFAT do not, which
+/// CI runs the tests of a VM's own files on too (`.github/fat-disk.sh`): a test goes on there without
+/// what the link is for.
+#[cfg(unix)]
+#[must_use]
+pub fn links(to: impl AsRef<Path>, at: &Path) -> bool {
+    match std::os::unix::fs::symlink(to, at) {
+        Ok(()) => true,
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) => false,
+        Err(e) => panic!("link {}: {e}", at.display()),
+    }
+}
+
 /// A new, empty directory for a test's Unix sockets, `reims-qmp-<tag>-<pid>`, where a socket's
 /// path fits in `sun_path`: in `/tmp` on Linux and macOS, whose `$TMPDIR` can be too long for one,
 /// as a CI job's can, and in the temporary directory on Windows, as `paths::short_runtime_dir`
@@ -739,6 +752,40 @@ mod tests {
             }
         }
         assert!(alone.is_empty(), "{alone:#?}");
+    }
+
+    /// The tests that CI runs on a FAT disk make their links through [`super::links`], which says
+    /// where the disk takes none: one made by hand passes on every other disk.
+    #[test]
+    fn the_tests_run_on_a_fat_disk_make_no_link_by_hand() {
+        let ci = super::repo_file(".github/workflows/ci.yml");
+        let run = "test(/^(snapshot|suspend|vm)::/)";
+        assert!(ci.contains(run), "ci.yml's FAT disk runs other tests");
+        fn tests(at: &Path, found: &mut Vec<(PathBuf, String)>) {
+            if at.is_dir() {
+                for e in std::fs::read_dir(at).unwrap() {
+                    tests(&e.unwrap().path(), found);
+                }
+            } else if let Ok(text) = std::fs::read_to_string(at) {
+                let own = match at.ends_with("tests.rs") {
+                    true => Some(text.as_str()),
+                    false => text.split_once("mod tests {\n").map(|(_, t)| t),
+                };
+                found.extend(own.map(|t| (at.to_owned(), t.to_owned())));
+            }
+        }
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        for module in ["snapshot", "suspend", "vm"] {
+            let before = found.len();
+            tests(&src.join(module), &mut found);
+            tests(&src.join(module).with_extension("rs"), &mut found);
+            assert!(found.len() > before, "{module}'s tests");
+        }
+        for (file, text) in found {
+            let by_hand = text.lines().find(|l| l.contains("symlink("));
+            assert_eq!(by_hand, None, "{}: use testenv::links", file.display());
+        }
     }
 
     /// A stand-in program's script with a path by hand in it is refused on every host, not only

@@ -1477,8 +1477,12 @@ fn the_qemu_a_vm_ran_on_is_kept() {
     std::fs::create_dir_all(build.join("share")).unwrap();
     std::fs::write(build.join("bin/qemu"), "qemu").unwrap();
     std::fs::write(build.join("share/code.fd"), "code").unwrap();
-    std::os::unix::fs::symlink("code.fd", build.join("share/link.fd")).unwrap();
-    std::os::unix::fs::symlink(&build, root.join("qemu/current")).unwrap();
+    // It is about the build's links, soft and hard: CI's FAT disk leaves it out.
+    assert!(crate::testenv::links(
+        "code.fd",
+        &build.join("share/link.fd")
+    ));
+    assert!(crate::testenv::links(&build, &root.join("qemu/current")));
     let rom = root.join("ReimsGraphics-1.rom");
     std::fs::write(&rom, "rom").unwrap();
     let args = vec![
@@ -1782,11 +1786,16 @@ fn a_vm_a_script_started_comes_back_by_the_script() {
     let kept = std::fs::canonicalize(&vm.dir).unwrap().join(QEMU);
     let bin = std::fs::canonicalize(&env.root).unwrap().join("1/bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::os::unix::fs::symlink("1", env.root.join("current")).unwrap();
+    // By a link to its build, as the installer's `current` is, where the disk takes one.
+    let current = env.root.join("current");
+    let through = match crate::testenv::links("1", &current) {
+        true => current,
+        false => env.root.join("1"),
+    };
     let mut exe = sh_as_qemu(&bin);
     let script = "#!/bin/sh\nexec \"${0%/*}/qemu\" \"$@\"\n";
     crate::testenv::program(&bin.join("start"), script);
-    let mut program = env.root.join("current/bin/start");
+    let mut program = through.join("bin/start");
     let elsewhere = env.root.join("start");
     std::fs::write(&elsewhere, script).unwrap();
     let pidfile = vm.pidfile().to_str().unwrap().to_owned();
