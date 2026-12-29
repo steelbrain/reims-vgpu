@@ -789,7 +789,8 @@ We're testing a fix.
 On a Linux host with an Intel GPU, an app that uses the GPU to compute, and not only to draw, can
 show garbage or hang in a VM. The cause is in some versions of Mesa, the host's graphics driver:
 26.2.0 to 26.2.7, and 26.3.0. They leave out some of the comparisons such a program makes, so it
-goes on with wrong numbers.
+goes on with wrong numbers. We found this with small test programs, and nobody has reported it from
+a real app yet.
 
 `vulkaninfo --summary` shows your version, in the line `driverInfo`. Update Mesa to 26.2.8, or to
 26.3.1 or newer, from your Linux distribution. Then shut the VM down and start it again.
