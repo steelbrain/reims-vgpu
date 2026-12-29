@@ -4,6 +4,7 @@ use crate::sequence::{Sequence, Slots};
 
 const ME: Address = Address([2, 0, 0, 0, 0, 1]);
 const PEER: Address = Address([2, 0, 0, 0, 0, 2]);
+const GROUP: Address = Address([0x33, 0x33, 0, 0, 0, 0xfb]);
 const ALL: Served = Served {
     channel: 6,
     slots: Slots::ALL,
@@ -11,6 +12,10 @@ const ALL: Served = Served {
 
 /// A frame of the peer's, whose window 0 started at `zero`, there in `slots` of channel 6.
 fn peer_says(slots: Slots, zero: u64, now: u64) -> Vec<u8> {
+    node_says(PEER, slots, zero, now)
+}
+
+fn node_says(node: Address, slots: Slots, zero: u64, now: u64) -> Vec<u8> {
     let served = Served { channel: 6, slots };
     let mut elements = Vec::new();
     element::add(
@@ -21,8 +26,8 @@ fn peer_says(slots: Slots, zero: u64, now: u64) -> Vec<u8> {
     let t = Template::whole(PERIODIC, &elements, served).unwrap();
     frame::write_action(
         Address::ALL,
-        PEER,
-        &t.at(now, &Clock::new(zero), &Standing::alone(PEER)),
+        node,
+        &t.at(now, &Clock::new(zero), &Standing::alone(node)),
     )
 }
 
@@ -66,6 +71,48 @@ fn a_packet_waits_until_its_node_is_here() {
         "{at}"
     );
     assert_eq!(sent[0].1.one, Some(PEER));
+}
+
+#[test]
+fn a_silent_node_cannot_hold_up_multicast() {
+    let mut end = End::new(ME, ALL, 0);
+    end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);
+    let start = crate::peers::SILENT;
+    end.packet(PEER, &[0x60; 100], start).unwrap();
+    end.packet(GROUP, &[0x60; 100], start).unwrap();
+    let mut now = start;
+    let sent = sends(&mut end, &mut now, start + DATA_WAITS + 100);
+    assert_eq!((sent.len(), end.counts().late), (1, 1));
+    assert_eq!((sent[0].0, sent[0].1.one), (start, None));
+}
+
+#[test]
+fn a_group_waits_for_an_absent_node_until_it_falls_silent() {
+    let mut end = End::new(ME, ALL, 0);
+    let other = Address([2, 0, 0, 0, 0, 3]);
+    end.heard(&node_says(other, Slots::ALL, 0, 0), 0, true, None);
+    end.heard(&peer_says(Slots(1 << 8), 0, SLOT), SLOT, true, None);
+    // Only PEER is still known. Its next visit would be after it falls silent.
+    let now = SLOT + crate::peers::SILENT - 1;
+    let _ = events(&mut end, now);
+    end.packet(GROUP, &[0x60; 100], now).unwrap();
+    assert!(end.next_frame(now).is_none());
+    assert_eq!(end.wakes_at(now), now + 1);
+    assert_eq!(end.next_frame(now + 1).unwrap().one, None);
+}
+
+#[test]
+fn a_group_can_reach_one_node_while_another_is_changing_channel() {
+    let mut end = End::new(ME, ALL, 0);
+    let other = Address([2, 0, 0, 0, 0, 3]);
+    end.heard(&peer_says(Slots(0b11), 0, 0), 0, true, None);
+    end.heard(&node_says(other, Slots(0b1110), 0, 0), 0, true, None);
+    // The first node stays through slot one. The second stays longer but is just arriving.
+    end.packet(other, &[0x60; 100], SLOT).unwrap();
+    end.packet(GROUP, &[0x60; 100], SLOT).unwrap();
+    assert_eq!(end.next_frame(SLOT).unwrap().one, None);
+    assert!(end.next_frame(SLOT).is_none());
+    assert_eq!(end.next_frame(SLOT + GUARD).unwrap().one, Some(other));
 }
 
 #[test]
@@ -250,8 +297,7 @@ fn a_full_queue_takes_no_packet_until_there_is_room() {
         end.packet(PEER, &[0x60; 100], 0).unwrap();
     }
     assert_eq!(end.packet(PEER, &[0x60; 100], 0), Err(Full));
-    let group = Address([0x33, 0x33, 0, 0, 0, 0xfb]);
-    assert_eq!(end.packet(group, &[0x60; 100], 0), Err(Full));
+    assert_eq!(end.packet(GROUP, &[0x60; 100], 0), Err(Full));
     // One that would not go out anyway needs no room.
     assert_eq!(end.packet(PEER, &[], 0), Ok(()));
     let mut ask = |id| end.action(id, PEER, FULL, &[], When::WithPeer, 0, 0);
@@ -264,7 +310,7 @@ fn a_full_queue_takes_no_packet_until_there_is_room() {
     assert_eq!(end.next_frame(DATA_WAITS), None);
     assert_eq!(end.counts().late, MOST_WAITING as u64);
     assert_eq!(events(&mut end, DATA_WAITS).len(), FOR_ACTIONS);
-    assert_eq!(end.packet(group, &[0x60; 100], DATA_WAITS), Ok(()));
+    assert_eq!(end.packet(GROUP, &[0x60; 100], DATA_WAITS), Ok(()));
 }
 
 #[test]
@@ -974,7 +1020,6 @@ fn a_thousand_connections_neither_grow_the_queue_nor_hold_up_another() {
 fn what_is_for_all_and_the_links_own_frames_keep_their_place() {
     let mut end = End::new(ME, ALL, 0);
     end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);
-    let group = Address([0x33, 0x33, 0, 0, 0, 0xfb]);
     let now = GUARD;
     let both = |end: &mut End, n| {
         for port in [1, 1, 1, 1, 1, 1, 2] {
@@ -983,7 +1028,7 @@ fn what_is_for_all_and_the_links_own_frames_keep_their_place() {
         }
     };
     both(&mut end, 0);
-    end.packet(group, &packet_of(UDP, 3, 200, 0), now).unwrap();
+    end.packet(GROUP, &packet_of(UDP, 3, 200, 0), now).unwrap();
     both(&mut end, 1);
     end.action(7, PEER, FULL, &[], When::Now, 0, now)
         .unwrap()

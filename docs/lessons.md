@@ -311,6 +311,12 @@ The other 10 were upkeep of the build and the releases.
   list succeeded. With the service running and the network missing from the list, the link
   paused on 6, then resumed on 149 and the host received all 510 ping replies. Check the
   frequency as well as the channel number. Both 5 GHz and 6 GHz have a channel 149.
+- Test discovery after the last peer falls silent. A direct link that had never
+  heard a peer sent multicast at once. One that had heard a peer five seconds
+  earlier let the same packet expire because the table kept the old entry until
+  another peer joined. Advance the clock across that timeout without adding a
+  peer. Where several peers are present, check that the one that stays longest
+  has finished changing channels before choosing it over one already listening.
 - Compare receive rates from the first discovery frame. On channel 6 a MacBook
   kept sending two-stream data to an AX200 with the retry bit set for about a
   minute after the receiver began advertising one stream. A later change took

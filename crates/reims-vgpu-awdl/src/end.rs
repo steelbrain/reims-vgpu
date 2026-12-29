@@ -932,9 +932,7 @@ impl End {
             Due::From(time) => time <= now,
             Due::WithPeer => {
                 let here = if w.to.is_group() {
-                    // With no node known, a group's frame has no better time than now.
-                    let any = self.peers.any_here(now);
-                    any.or(self.peers.is_empty().then_some(own))
+                    self.peers.longest_stay(now, GUARD, Some(own))
                 } else {
                     self.peers.here(w.to, now)
                 };

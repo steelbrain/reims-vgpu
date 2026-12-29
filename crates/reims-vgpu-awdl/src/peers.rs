@@ -36,6 +36,13 @@ struct Peer {
     gave: Last,
 }
 
+impl Peer {
+    /// How much longer the node is known without another frame from it.
+    fn until_silent(&self, now: u64) -> u64 {
+        SILENT.saturating_sub(now.saturating_sub(self.heard))
+    }
+}
+
 /// The number of the last frame of a kind heard from a node, and what came under it. A node may join
 /// several packets in one frame. A card then hands each on as a frame of its own, all under the one
 /// number, and all as sent again where the whole was: which part each is, no listener is told
@@ -115,8 +122,7 @@ impl Peers {
         now: u64,
     ) -> bool {
         if !self.peers.contains_key(&from) {
-            self.peers
-                .retain(|_, p| now.saturating_sub(p.heard) < SILENT);
+            self.peers.retain(|_, p| p.until_silent(now) > 0);
             if self.peers.len() >= MOST {
                 return false;
             }
@@ -144,7 +150,7 @@ impl Peers {
     /// Takes a node's data frame. False where the node isn't known.
     pub fn data(&mut self, from: Address, now: u64) -> bool {
         match self.peers.get_mut(&from) {
-            Some(peer) if now.saturating_sub(peer.heard) < SILENT => {
+            Some(peer) if peer.until_silent(now) > 0 => {
                 peer.heard = now;
                 true
             }
@@ -170,33 +176,49 @@ impl Peers {
     /// where it isn't there now.
     pub fn here(&self, to: Address, now: u64) -> Option<Stay> {
         let peer = self.peers.get(&to)?;
-        let known = now.saturating_sub(peer.heard) < SILENT;
-        known.then(|| peer.clock.at(now).stay(peer.here)).flatten()
+        (peer.until_silent(now) > 0)
+            .then(|| peer.clock.at(now).stay(peer.here))
+            .flatten()
     }
 
     /// How long it is until a slot of `to`'s own time is `into` microseconds old, where that is
-    /// known. Of any node's, the first, where `to` is a group.
+    /// known. For a group, wake at the first such slot or when a node falls silent, whichever
+    /// comes first. Once the last node falls silent, the group no longer waits.
     pub fn until(&self, to: Address, into: u64, now: u64) -> Option<u64> {
-        let known = |p: &&Peer| now.saturating_sub(p.heard) < SILENT;
+        let known = |p: &&Peer| p.until_silent(now) > 0;
         let of = |p: &Peer| p.clock.at(now).until(into);
         if to.is_group() {
-            return self.peers.values().filter(known).map(of).min();
+            let nodes = self.peers.values().filter(known);
+            return nodes.map(|p| of(p).min(p.until_silent(now))).min();
         }
         self.peers.get(&to).filter(known).map(of)
     }
 
     /// As [`Peers::here`], of the node that is here longest from now on.
     pub fn any_here(&self, now: u64) -> Option<Stay> {
-        let here = self.peers.keys().filter_map(|to| self.here(*to, now));
-        here.max_by_key(|stay| stay.left)
+        self.longest_stay(now, 0, None)
     }
 
-    /// How many are known.
+    /// The longest stay left among nodes past the opening guard. With no known node, use
+    /// `alone`. A node away on another channel stays known until [`SILENT`] elapses.
+    pub(crate) fn longest_stay(&self, now: u64, guard: u64, alone: Option<Stay>) -> Option<Stay> {
+        let nodes = self.peers.values().filter(|p| p.until_silent(now) > 0);
+        let mut known = nodes.peekable();
+        if known.peek().is_none() {
+            return alone;
+        }
+        known
+            .filter_map(|p| p.clock.at(now).stay(p.here))
+            .filter(|stay| stay.since >= guard)
+            .max_by_key(|stay| stay.left)
+    }
+
+    /// How many entries the table holds, including silent nodes until the next insertion.
     pub fn len(&self) -> usize {
         self.peers.len()
     }
 
-    /// Whether none is.
+    /// Whether the table holds no entries.
     pub fn is_empty(&self) -> bool {
         self.peers.is_empty()
     }
