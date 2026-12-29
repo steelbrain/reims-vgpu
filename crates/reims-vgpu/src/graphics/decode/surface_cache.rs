@@ -1225,6 +1225,16 @@ impl<P: Platform> SurfaceCache<P> {
             && (self.written_spans()).is_some_and(|written| clip(&written, &texels).is_empty())
     }
 
+    /// Whether the cache's next copy would wait for nothing: every command buffer that used the
+    /// cache since its last copy has ended, by `ends`, the queues' end events, and that copy has
+    /// landed.
+    fn users_ended(&self, ends: &HashMap<u64, (P::SharedEvent, u64)>) -> bool {
+        (self.out.as_ref()).is_none_or(|out| out.landing.landed())
+            && (self.users.iter()).all(|(queue, &value)| {
+                (ends.get(queue)).is_none_or(|(end, _)| end.signaled_value() >= value)
+            })
+    }
+
     /// Whether the pages hold all the cache holds, whatever marks it written: a copy out would
     /// move none of its bytes ([`Self::moves_none_out`]), or its buffer holds no memory, so no
     /// work wrote it (the module doc, "Deferred memory": a command that names a buffer whose
@@ -8451,10 +8461,22 @@ impl<P: Platform> SurfaceCaches<P> {
             answers.done();
             return Ok(());
         }
+        let moves_none = cache.moves_none_out();
+        // Such a copy only waits for the command buffers that used the cache: where they have
+        // ended the pages hold their writes, and its answer waits for no other work of the GPU's.
+        if moves_none && signal.is_none() && cache.users_ended(&self.ends) {
+            cache.out_bytes(&mut self.counts);
+            cache.users.clear();
+            cache.written = false;
+            cache.shapes.in_place_took_pages();
+            self.counts.downloads += 1;
+            self.counts.downloaded_bytes += cache.moved(Way::Out);
+            answers.done();
+            return Ok(());
+        }
         // The buffer's memory first, as for every copy through it ("Deferred memory"); none for
         // a copy that moves none of its bytes, which reads nothing of the buffer, nor for one
         // that goes straight from the dirty shapes into the pages ("Straight downloads").
-        let moves_none = cache.moves_none_out();
         let straight = self.straight && !moves_none && cache.straight_out().is_some();
         let Some(cb) = transfer.queue.command_buffer() else {
             self.not_copied_out(block, answers, "no command buffer");

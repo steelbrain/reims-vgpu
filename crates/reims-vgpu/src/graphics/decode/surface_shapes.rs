@@ -8381,6 +8381,31 @@ mod tests {
         );
     }
 
+    /// A download of a surface whose one shape lies in place, asked while a command buffer that
+    /// wrote it runs, is answered as that one ends; asked after it, at once, with no command
+    /// buffer of its own, which would wait behind the GPU's other work
+    #[test]
+    fn a_download_of_a_shape_in_place_waits_for_its_writers_alone() {
+        let mut r = shaped_staged();
+        in_place(&r, |_| None);
+        writable_at(&mut r, 25, 0);
+        shader_writes(&mut r, 0x100, 25);
+        let done = download(&r, BLOCK);
+        assert!(!done.load(Ordering::SeqCst), "its writer has not ended");
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst), "answered as it ended");
+
+        shader_writes(&mut r, 0x101, 25);
+        complete_staged(&r);
+        let done = download(&r, BLOCK);
+        assert!(done.load(Ordering::SeqCst), "answered at once");
+        assert!(r.p.world().committed().is_empty(), "no command buffer");
+        let done = download(&r, BLOCK);
+        assert!(done.load(Ordering::SeqCst), "nothing written since");
+        let counts = r.dec.caches().counts();
+        assert_eq!((counts.downloads, counts.clean), (2, 1));
+    }
+
     /// A fill of the cache from its pages, at a use of a newer CPU generation, passes a shape in
     /// place over them by: its image holds them already (`shapes`, "In place")
     #[test]
