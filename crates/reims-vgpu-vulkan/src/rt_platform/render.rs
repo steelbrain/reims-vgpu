@@ -8732,4 +8732,142 @@ mod tests {
             }
         }
     }
+
+    /// A buffer declared as a reference to an array of structs reads as a pointer to it does, of a
+    /// length or of none, in a kernel, a vertex and a fragment function: Blender 5.1 and later
+    /// declare every storage buffer so.
+    #[test]
+    fn arrays_by_reference_read_as_pointers_on_vulkan() {
+        const LIBRARY: &[u8] =
+            include_bytes!("../../../../tests/shaders/array_references.metallib");
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let four = words(&[1, 10, 2, 20, 3, 30, 4, 40]);
+        let cells = shared(&device, &four);
+        let mut wrong = Vec::new();
+        for name in [
+            "cell_pointer",
+            "cell_unsized",
+            "cell_sized",
+            "cell_unsized_device",
+            "cell_unsized_written",
+            "cell_each_unsized",
+        ] {
+            let kernel = function(&device, LIBRARY, name);
+            let state = match device.new_compute_pipeline_state_for_function(Some(&kernel)) {
+                Ok(Some(state)) => state,
+                Ok(None) => {
+                    wrong.push(format!("{name}: no state"));
+                    continue;
+                }
+                Err(e) => {
+                    wrong.push(format!("{name}: {e:?}"));
+                    continue;
+                }
+            };
+            let argument = if name == "cell_each_unsized" {
+                let each = (0..4u64).flat_map(|i| (cells.gpu_address() + 8 * i).to_le_bytes());
+                shared(&device, &each.collect::<Vec<u8>>())
+            } else {
+                shared(&device, &four)
+            };
+            let out = shared(&device, &words(&[0; 4]));
+            let commands = queue.command_buffer().expect("a command buffer");
+            let encoder = commands.compute_encoder().expect("a compute encoder");
+            for cmd in [
+                ComputeCmd::SetComputePipelineState {
+                    state: Some(&state),
+                },
+                ComputeCmd::UseResources {
+                    resources: &[Some(ResourceRef::Buffer(&cells))],
+                    usage: 1,
+                },
+                ComputeCmd::SetBuffers {
+                    buffers: &[Some(&argument), Some(&out)],
+                    offsets: &[0, 0],
+                    range: NsRange {
+                        location: 0,
+                        length: 2,
+                    },
+                },
+                ComputeCmd::DispatchThreads {
+                    threads_per_grid: MtlSize::new(4, 1, 1),
+                    threads_per_threadgroup: MtlSize::new(4, 1, 1),
+                },
+                ComputeCmd::EndEncoding,
+            ] {
+                encoder.encode(cmd).go_on();
+            }
+            assert_eq!(commands.commit(), Ok(()));
+            commands.wait_until_completed();
+            // SAFETY: the Shared buffer's contents are mapped, 16 bytes long.
+            let got = unsafe { out.contents().as_ptr::<[u32; 4]>().read_unaligned() };
+            if got != [10, 20, 30, 40] {
+                wrong.push(format!("{name}: {got:?}"));
+            }
+        }
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a texture");
+        for (vertex, fragment) in [
+            ("spot_pointer", "red_given"),
+            ("spot_unsized", "red_given"),
+            ("spot_sized", "red_given"),
+            ("spot_pointer", "red_unsized"),
+            ("spot_pointer", "red_sized"),
+        ] {
+            let (v, f) = (
+                function(&device, LIBRARY, vertex),
+                function(&device, LIBRARY, fragment),
+            );
+            let mut desc = FullRenderPipelineDesc::new(&v, Some(&f));
+            desc.fields.colors = vec![(
+                0,
+                ColorAttachmentDesc {
+                    pixel_format: 70,
+                    ..ColorAttachmentDesc::default()
+                },
+            )];
+            let state = match device.new_render_pipeline_state_full(&desc) {
+                Ok(Some(state)) => state,
+                Ok(None) => {
+                    wrong.push(format!("{vertex}, {fragment}: no state"));
+                    continue;
+                }
+                Err(e) => {
+                    wrong.push(format!("{vertex}, {fragment}: {e:?}"));
+                    continue;
+                }
+            };
+            let commands = queue.command_buffer().expect("a command buffer");
+            let cmds = vec![
+                RenderCmd::SetRenderPipelineState {
+                    pipeline_state: Some(&state),
+                },
+                RenderCmd::SetVertexBuffer {
+                    buffer: Some(&cells),
+                    offset: 0,
+                    index: 0,
+                },
+                RenderCmd::SetFragmentBuffer {
+                    buffer: Some(&cells),
+                    offset: 0,
+                    index: 0,
+                },
+                RenderCmd::primitives(0, 0, 4),
+            ];
+            run(&commands, &pass(&target, 2), cmds);
+            let mut texels = [0u8; 16];
+            target.read_pixels(&mut texels, 16);
+            let got: Vec<u8> = texels.iter().step_by(4).copied().collect();
+            if got != [10, 20, 30, 40] {
+                wrong.push(format!("{vertex}, {fragment}: {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }
