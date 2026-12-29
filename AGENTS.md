@@ -181,7 +181,7 @@ The table's notes:
    the target says so and fails. `scripts/internal/mac-lints.sh ctl` runs the
    target on Linux for x86-64 and arm64 Linux, Windows and the Mac, with a
    compiler that makes empty objects in the other targets' place, as clippy
-   links nothing, and leaves rustdoc to GitHub's CI. The tests are nextest's
+   and rustdoc link nothing. The tests are nextest's
    with a filter: `cargo nextest run --manifest-path
    crates/reims-ctl/Cargo.toml -E 'test(/^usb::/)'` for `src/usb.rs`. Every
    test runs after the push, on GitHub's CI, and a red there is mended forward.
