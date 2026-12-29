@@ -328,13 +328,20 @@ blocks of 0.085 s. That driver tells macOS a delay of about 2 ms, whatever the h
 macOS the real one needs a driver of ours in the guest, which we don't have yet. We don't know of a
 workaround.
 
-## No sound in an Apple silicon VM on an M3 with Linux
+## An Apple silicon VM is slow and has no sound on an M3 with Linux
 
 On an M3 Mac that runs Linux, no app in an Apple silicon VM can play sound, on any sound device
-([issue 426](https://github.com/steelbrain/reims-vgpu/issues/426)). `reims-ctl start` says so. The
-processor counts time at 1 GHz there, and macOS's sound works only at the 24 MHz of a Mac. The rest
-of macOS keeps the right time. Any other computer whose counter runs at 1 GHz should have the same
-problem. An M1 with Linux counts at 24 MHz and has sound. We don't know of a workaround.
+([issue 426](https://github.com/steelbrain/reims-vgpu/issues/426)). The processor counts time at
+1 GHz there, and macOS's sound works only at the 24 MHz of a Mac.
+
+macOS can also be slow there. On one user's M3, two of macOS's background programs, `imagent` and
+`rapportd`, kept all of the VM's processors busy, so that copying even small apps took very long.
+Restarting macOS doesn't end it. It looks as if these programs wait for a set time and each wait ends
+at once, but we haven't found the cause.
+
+`reims-ctl start` says both. macOS's clock itself is right. Any other computer whose counter runs at
+1 GHz should have the same problems. An M1 with Linux counts at 24 MHz and has sound. We don't know
+of a workaround.
 
 ## A USB audio interface may not play in a VM on a Windows host
 

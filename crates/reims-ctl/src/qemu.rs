@@ -1483,15 +1483,15 @@ pub fn lacks_sound(profile: Profile, host: Host, engine: Option<&str>) -> Option
 }
 
 /// What a start says of a VM whose CPU runs on `accel`, on a host whose counter runs at `counter_hz`
-/// ([`crate::host::counter_hz`]), where macOS plays no sound there. KVM gives an arm64 guest the
-/// host's counter, which runs at 1 GHz on some Apple silicon. macOS's sound server counts on a
-/// Mac's 24 MHz, and the kernel refuses its threads at another rate (docs/qemu.md, "arm64 guests:
-/// the clock").
+/// ([`crate::host::counter_hz`]), where macOS plays no sound there and can be slow. KVM gives an
+/// arm64 guest the host's counter, which runs at 1 GHz on some Apple silicon. macOS's sound server
+/// counts on a Mac's 24 MHz, and the kernel refuses its threads at another rate; background programs
+/// of macOS were seen to keep every CPU busy there (docs/qemu.md, "arm64 guests: the clock").
 pub fn counter_note(accel: &str, counter_hz: Option<u64>) -> Option<String> {
     let hz = counter_hz.filter(|hz| accel == "kvm" && *hz != crate::host::MACS_COUNTER_HZ)?;
     Some(format!(
-        "apps in this VM can't play sound on this computer: its processor counts time at {} MHz, \
-         and macOS's sound works only at the 24 MHz of a Mac",
+        "macOS can be slow in this VM, and its apps can't play sound: this computer's processor \
+         counts time at {} MHz, and macOS is made for the 24 MHz of a Mac",
         hz / 1_000_000
     ))
 }
@@ -4495,12 +4495,13 @@ pub(crate) mod tests {
         assert!(!a.iter().any(|x| x.contains("name=")), "{a:?}");
     }
 
-    /// Issue 426: under KVM on a host whose counter runs at 1 GHz, macOS plays no sound, and a
-    /// start says so. Not at a Mac's 24 MHz, nor where the guest gets another counter.
+    /// Issue 426: under KVM on a host whose counter runs at 1 GHz, macOS plays no sound and can be
+    /// slow, and a start says so. Not at a Mac's 24 MHz, nor where the guest gets another counter.
     #[test]
-    fn a_start_says_that_no_sound_plays_at_another_counter_rate() {
+    fn a_start_says_what_fails_at_another_counter_rate() {
         let note = counter_note("kvm", Some(1_000_000_000)).unwrap();
         assert!(note.contains("can't play sound"), "{note}");
+        assert!(note.contains("can be slow"), "{note}");
         assert!(note.contains("at 1000 MHz"), "{note}");
         for (accel, hz) in [
             ("kvm", Some(crate::host::MACS_COUNTER_HZ)),

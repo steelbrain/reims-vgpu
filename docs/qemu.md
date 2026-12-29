@@ -4287,13 +4287,17 @@ clock 1.6 % fast. The timers are set in nanoseconds, for the first one at which
 the counter has reached a timer's value.
 
 On some hosts Linux runs that counter at 1 GHz, on an M3 for one (**reported**,
-issue 426). Under KVM macOS keeps the right time there and plays no sound. Its
+issue 426). Under KVM macOS's clock is right there, but some of its programs
+never rest: with macOS 27.3.1 on an M3, imagent took about 245 % of a CPU and
+rapportd about 130 %, imagent's threads in Swift's
+`Task._sleep(until:tolerance:clock:)`, which seems to return at once
+(**reported**, issue 426; the cause is not known). It also plays no sound. Its
 sound server asks for realtime threads with a period, a computation and a
 constraint of 1,200 ticks, which are 50 microseconds at 24 MHz and 1.2 at 1 GHz.
 The kernel takes no computation under 50 microseconds (read from the kernels of
 24 releases, 14.0 to 27.3.1) and refuses the threads, and each player ends with
-`AudioQueueStart failed (35)`. A start on such a host says so
-(`qemu::counter_note`).
+`AudioQueueStart failed (35)`. A start on such a host says
+both (`qemu::counter_note`).
 **Measured** 2026-12-29 with macOS 26.6.2 on Rootstock, the guest's counter at
 24 MHz or at 1 GHz:
 - at 1 GHz every play fails with that error, and at 24 MHz none does;
