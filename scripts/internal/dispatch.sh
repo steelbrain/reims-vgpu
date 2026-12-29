@@ -48,6 +48,14 @@
 # of this repository runs or waits there. Not refused: a call that joins the job of its own --key, and a
 # job in the workspace of the one there, behind which it waits. Another project's jobs do not count.
 # Two calls at once look and send one after the other: the second is refused as if the first's job were there.
+#
+# A machine that runs hot under several builds takes a number of our jobs without a card at a time, and those
+# with one (--gpu, --exclusive) as they come. One value each, the machine and the number:
+#
+#   git config --add land.atmost "NAME N"
+#
+# What land.onejob counts and lets through holds here too, but for the jobs with a card: they are neither
+# counted nor refused.
 set -uo pipefail
 
 refuse() { echo "dispatch: refused: $*" >&2; exit 64; }
@@ -110,17 +118,19 @@ for node in "${nodes[@]}"; do
   fi
 done
 
-# there NODE: "small" where this job is, what NODE has where that keeps this job from it, or nothing.
+# there NODE ONE MOST: "small" where this job is, why NODE does not take it now, or nothing. ONE says that
+# land.onejob names NODE, MOST is its number in land.atmost, and either may be empty.
 there() {
   potluck status --json | python3 -I -c '
 import json, re, sys
-node, source, ram, key, workspace = sys.argv[1:]
+node, one, most, source, ram, key, workspace, card = sys.argv[1:]
 said = json.load(sys.stdin)
 asked = re.fullmatch(r"([0-9.]+) *(?:(g)|(m))?(?:i?b)?", ram.lower())
 if asked and float(asked[1]) / (1024 if asked[3] else 1) < 1:
     print("small")
     sys.exit()
 systems = {n["facts"]["os"] for n in said["nodes"] if n["facts"]["node"].lower() == node.lower()}
+ours, cardless = [], []
 for state, does in ("running", "runs"), ("queued", "waits"):
     for job in said[state]:
         spec = job["spec"]
@@ -132,18 +142,27 @@ for state, does in ("running", "runs"), ("queued", "waits"):
         if key and spec.get("key") == key or workspace and workspace in (spec.get("workspace"), job.get("workspace")):
             continue
         labels = " ".join(f"{k}={v}" for k, v in spec["labels"].items())
-        print(job["id"], f"({labels}) {does}")
-        sys.exit()' "$1" "$common" "$ram" "$key" "$workspace"
+        ours.append(job["id"] + f" ({labels}) {does}")
+        if not (spec["request"].get("gpus") or spec["request"].get("exclusive")):
+            cardless.append(ours[-1])
+if one and ours:
+    print(f"one job of ours at a time (land.onejob), and {ours[0]} there")
+elif most and not card and len(cardless) >= int(most):
+    print(f"{most} of our jobs without a card at a time (land.atmost), and", ", ".join(cardless), "there")
+' "$1" "$2" "$3" "$common" "$ram" "$key" "$workspace" "${gpus[*]-}$exclusive"
 }
 
-# The machines that take one job of ours at a time.
-one=$(git config --get-all land.onejob)
+# The machines that take one job of ours at a time, or a number of those without a card.
 common=$(git rev-parse --path-format=absolute --git-common-dir)
 for node in "${nodes[@]}"; do
-  if [ -z "$one" ] || ! grep -qixF -- "$node" <<< "$one"; then
-    continue
-  fi
-  said=$(there "$node") || refuse "potluck did not say which jobs $node has"
+  one=$(git config --get-all land.onejob | grep -ixF -- "$node")
+  most=$(git config --get-all land.atmost | while read -r name number; do
+    [ "$(tr '[:upper:]' '[:lower:]' <<< "$name")" != "$(tr '[:upper:]' '[:lower:]' <<< "$node")" ] || echo "${number:-none}"
+  done | tail -1)
+  [[ $most =~ ^([1-9][0-9]*)?$ ]] || refuse "land.atmost gives $node no number of jobs: $most"
+  [ -z "${gpus[*]-}$exclusive" ] || most=
+  [ -n "$one$most" ] || continue
+  said=$(there "$node" "$one" "$most") || refuse "potluck did not say which jobs $node has"
   if [ -z "$said" ]; then
     # Held until potluck has the job: exec hands the open file on, and its lock ends with the last to have it.
     exec 9> "$common/onejob-$(tr '[:upper:]' '[:lower:]' <<< "$node").lock"
@@ -155,17 +174,20 @@ for _ in range(100):
     except BlockingIOError:
         time.sleep(0.1)
 sys.exit(1)'; then
-      said=$(there "$node") || refuse "potluck did not say which jobs $node has"
+      said=$(there "$node" "$one" "$most") || refuse "potluck did not say which jobs $node has"
+    elif [ -n "$one" ]; then
+      said="one job of ours at a time (land.onejob), and another call is sending one there"
     else
-      said="another call is sending one"
+      said="$most of our jobs without a card at a time (land.atmost), and another call is sending one there"
     fi
   fi
   case $said in
     "" | small) ;;
-    *)
-      refuse "$node takes one job of ours at a time (land.onejob), and $said there. Send yours again once that" \
-        "ended (potluck wait, with its id), or send it to a Linux machine: mac-lints.sh lints for a Mac there"
+    *land.onejob*)
+      refuse "$node takes $said. Send yours again once that ended (potluck wait, with its id), or send it to a" \
+        "Linux machine: mac-lints.sh lints for a Mac there"
       ;;
+    *) refuse "$node takes $said. Send yours to another machine, or again once one of them ended" ;;
   esac
 done
 

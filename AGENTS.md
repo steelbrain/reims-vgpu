@@ -488,7 +488,9 @@ concurrent work.
   machine that has it, and some are another person's or project's to use. The
   script is `potluck dispatch` with a refusal: it reads the machines that take
   no job of ours from git's configuration (`land.never`), sends none there,
-  and sends none that names no machine.
+  and sends none that names no machine. A machine that takes only so many of
+  our jobs without a GPU at a time is `land.atmost` there: a refused one goes
+  to another machine.
 - **Stop only the processes you started**, by their pids.
 
 ## Conventions

@@ -79,7 +79,8 @@ The kinds are linux; lints (a Linux machine with cbindgen); amd, nvidia, intel; 
 h264-check.sh and hevc-check.sh; and mac. linux and lints need a machine named. Without one of the others, the
 Linux GPUs' tests leave that kind out and say so, and the Mac's legs go to any. Every job goes through
 dispatch.sh, which sends none to a machine of land.never: that names those that take no job of ours, or `none`.
-A leg waits where dispatch.sh refuses it, as the machine takes one job of ours at a time (land.onejob).
+A leg waits where dispatch.sh refuses it, as the machine takes one job of ours at a time (land.onejob), or a
+number of those without a card (land.atmost).
 land.macdriver "DIRECTORY@COMMIT" is a repository to carry to the Mac with KosmicKrisp in it
 (scripts/internal/mac-tests.sh), where Homebrew's mesa is not installed. land.streams is a directory every
 Linux machine has, where the conformance suite keeps its streams between runs
@@ -688,9 +689,9 @@ KACHE = re.compile(r"^kache: the existing OUT_DIR for \S+ links to a sealed buil
                    r"|^\s*error: daemon compilation did not complete; the compiler will not be run again locally", re.M)
 
 
-# What dispatch.sh says of a machine that takes one job of ours at a time (land.onejob) and has one, and the
-# seconds until the leg asks again.
-ONE_JOB, ASKS_AGAIN = re.compile(r"^dispatch: refused: .*\(land\.onejob\), and (.*? there)\.", re.M), 15
+# What dispatch.sh says of a machine that has as many jobs of ours as it takes at a time (land.onejob, land.atmost),
+# and the seconds until the leg asks again.
+FULL, ASKS_AGAIN = re.compile(r"^dispatch: refused: .*\(land\.(?:onejob|atmost)\), and (.*? there)\.", re.M), 15
 
 
 GREEN = "green"  # the directory beside the landings' with what Landing.record() names
@@ -739,7 +740,7 @@ class Landing:
         while not job:
             said = log.with_suffix(".dispatch").read_text()
             log.write_text(said)
-            ahead = ONE_JOB.search(said)
+            ahead = FULL.search(said)
             if not ahead:
                 return 2, log, None
             # A leg's first step may go to another machine of its kind, which has no such turn to wait for.

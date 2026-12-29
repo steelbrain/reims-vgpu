@@ -80,12 +80,17 @@ class Dispatch(unittest.TestCase):
         self.assertIn("land.never", self.refused("--on", "node=theirs", "--", "true"))
         self.assertIn("land.never", self.refused("--workspace", "theirs-w3", "--gpu", "any", "--", "true"))
 
-    def has(self, state="running", ram=2048, source=None, key=None, workspace=None, on=None, node="desk"):
-        """The machine of a person has this one job."""
+    def has(self, state="running", ram=2048, source=None, key=None, workspace=None, on=None, node="desk", more=()):
+        """The machine of a person has this one job, and one that runs with each of MORE in its request."""
         job = {"id": "a-7", "node": node if state == "running" else None, "workspace": workspace, "spec": {
             "on": on or {"node": node}, "workspace": None, "key": key, "labels": {"lane": "x"}, "request": {"ram_mib": ram},
             "repo": {"source": source or str(self.root / ".git")}}}
-        (self.root / "status").write_text(json.dumps({"nodes": NODES, "running": [], "queued": [], state: [job]}))
+        jobs = {"running": [], "queued": []}
+        for number, asks in enumerate(more, 8):
+            request = {**job["spec"]["request"], **asks}
+            jobs["running"].append({**job, "id": f"a-{number}", "node": node, "spec": {**job["spec"], "request": request}})
+        jobs[state].append(job)
+        (self.root / "status").write_text(json.dumps({"nodes": NODES, **jobs}))
 
     def test_a_persons_machine_takes_one_job_of_ours_at_a_time(self):
         self.git("config", "--add", "land.onejob", "Desk")
@@ -127,6 +132,31 @@ class Dispatch(unittest.TestCase):
         said = [call.communicate()[1] for call in calls]
         self.assertEqual(sorted(call.returncode for call in calls), [0, 64, 64], said)
         self.assertEqual((self.root / "count").read_text(), "sent\n")
+
+    def test_a_machine_takes_a_number_of_our_jobs_without_a_card(self):
+        """Six builds at once ran on a laptop that then went down (12-29)."""
+        self.git("config", "--add", "land.atmost", "Plain 2")
+        build = ["--on", "node=plain", "--ram", "8", "--", "true"]
+        for state, does in (("running", "runs"), ("queued", "waits")):
+            self.has(state, node="plain", more=[{}])
+            said = self.refused(*build)
+            for words in ("plain takes 2 of our jobs without a card at a time (land.atmost)", "a-8 (lane=x) runs",
+                          f"a-7 (lane=x) {does}", " there. Send yours to another machine"):
+                self.assertIn(words, said)
+            self.assertEqual(said.count("\n"), 1)
+            self.refused("--workspace", "plain-w3", "--", "true")
+            # A job with a card, a small one, and one for another machine.
+            for words in (["--on", "node=plain", "--gpu", "any"], ["--on", "node=plain", "--exclusive"],
+                          ["--on", "node=plain", "--ram", "512M"], ["--on", "node=desk", "--ram", "8"]):
+                self.sent(*words, "--", "true")
+        # Beside one build, whatever holds a card or is small there.
+        self.has(node="plain", more=[{"gpus": ["10de:1e87"]}, {"exclusive": True}, {"ram_mib": 180}])
+        self.sent(*build)
+
+    def test_a_number_of_jobs_is_a_number(self):
+        for value in ("plain", "plain 0", "plain two"):
+            self.git("config", "--replace-all", "land.atmost", value)
+            self.assertIn("land.atmost gives plain no number", self.refused("--on", "node=plain", "--", "true"))
 
     def test_a_machine_nobody_named_takes_any_number(self):
         self.has()

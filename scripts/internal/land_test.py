@@ -932,6 +932,11 @@ class Here(unittest.TestCase):
                                 "videotoolbox: job a-1 (macos)"])
         self.assertEqual(left, [])
 
+    def test_a_machine_with_its_number_of_our_jobs_is_full(self):
+        said = ("dispatch: refused: n0 takes 2 of our jobs without a card at a time (land.atmost), and a-1 (lane=x) runs, "
+                "a-2 (lane=y) waits there. Send yours to another machine, or again once one of them ended\n")
+        self.assertEqual(land.FULL.search(said)[1], "a-1 (lane=x) runs, a-2 (lane=y) waits there")
+
     def test_another_refusal_is_red_and_a_stop_ends_the_wait(self):
         for answer, stops, code in (("", False, 2), ("a runs", True, 130)):
             landing, run, _, _ = self.one_job(answer)
