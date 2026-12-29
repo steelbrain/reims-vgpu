@@ -7,6 +7,10 @@
 //! guest's kext drives it. What was said stands across the device's resets: a guest that starts
 //! again at the same rate has no second line.
 //!
+//! A change is said once two refreshes in a row found it. As a window moves to another screen, the
+//! first refresh to find it there still has the modes of the screen before, which the guest was
+//! told, and tells it the new ones: the rate it finds stands for that refresh alone.
+//!
 //! **Its cost.** The display's refresh thread compares the two rates with those last said at each
 //! refresh. Only where they differ does it read the clock and take a lock.
 //!
@@ -86,11 +90,21 @@ pub(crate) struct RateLog {
     /// The display's rate last said and its screen's mode's, as [`Self::pair`] has them; 0 before
     /// the first line.
     said: AtomicU64,
-    /// When, on the monotonic clock; `None` before the first line.
-    at_ns: Mutex<Option<u64>>,
+    /// What the next line waits for.
+    next: Mutex<Next>,
     /// The lines.
     #[cfg(test)]
     pub(crate) lines: Mutex<Vec<String>>,
+}
+
+/// What a display's next line waits for.
+#[derive(Debug, Default)]
+struct Next {
+    /// When the last went, on the monotonic clock; `None` before the first.
+    at_ns: Option<u64>,
+    /// The rates the last refresh to find others than those said found, as [`RateLog::pair`] has
+    /// them.
+    found: u64,
 }
 
 impl RateLog {
@@ -106,17 +120,19 @@ impl RateLog {
     }
 
     /// Says, `now` on the monotonic clock, that display `id` refreshes at `rate`, its screen's mode
-    /// at `screen`, but not within [`SAID_EVERY`] of its line before.
+    /// at `screen`, where the refresh that found other rates before found these too, but not within
+    /// [`SAID_EVERY`] of its line before.
     pub(crate) fn say(&self, id: usize, screen: u32, rate: &Rate, now: u64) {
         let every = u64::try_from(SAID_EVERY.as_nanos()).unwrap_or(u64::MAX);
-        let mut at_ns = self.at_ns.lock();
-        if at_ns.is_some_and(|at| now.saturating_sub(at) < every) {
+        let pair = Self::pair(rate.display, screen);
+        let mut next = self.next.lock();
+        let stands = std::mem::replace(&mut next.found, pair) == pair;
+        if !stands || next.at_ns.is_some_and(|at| now.saturating_sub(at) < every) {
             return;
         }
-        *at_ns = Some(now);
-        self.said
-            .store(Self::pair(rate.display, screen), Ordering::Relaxed);
-        drop(at_ns);
+        next.at_ns = Some(now);
+        self.said.store(pair, Ordering::Relaxed);
+        drop(next);
         log::info!("display {id} {rate}");
         #[cfg(test)]
         self.lines.lock().push(format!("display {id} {rate}"));
@@ -125,7 +141,7 @@ impl RateLog {
     /// Lets the next line go at once, as [`SAID_EVERY`] after the last.
     #[cfg(test)]
     pub(crate) fn let_go(&self) {
-        *self.at_ns.lock() = None;
+        self.next.lock().at_ns = None;
     }
 }
 
@@ -139,15 +155,17 @@ mod tests {
     fn a_display_has_one_line_in_ten_seconds_at_most() {
         let log = RateLog::default();
         let every = u64::try_from(SAID_EVERY.as_nanos()).unwrap();
-        // A refresh at `now` that finds the display and its screen at `mhz`.
+        // Two refreshes at `now` that find the display and its screen at `mhz`.
         let refresh = |mhz: u32, now: u64| {
             let rate = Rate {
                 display: mhz,
                 screen: Some(mhz),
                 chosen: Chosen::Guest,
             };
-            if log.differs(mhz, mhz) {
-                log.say(1, mhz, &rate, now);
+            for _ in 0..2 {
+                if log.differs(mhz, mhz) {
+                    log.say(1, mhz, &rate, now);
+                }
             }
             log.lines.lock().len()
         };
@@ -159,6 +177,25 @@ mod tests {
         assert_eq!(refresh(60_000, 6 + every), 2);
         assert_eq!(refresh(120_000, 5 + 2 * every), 2, "held back");
         assert_eq!(refresh(120_000, 6 + 2 * every), 3, "said as it stands");
+    }
+
+    /// Rates that one refresh alone found are not said, and don't hold back the line of those the
+    /// next ones find
+    #[test]
+    fn rates_found_once_are_not_said() {
+        let log = RateLog::default();
+        for (display, lines) in [(60_000, 0), (144_000, 0), (144_000, 1), (144_000, 1)] {
+            let rate = Rate {
+                display,
+                screen: Some(144_000),
+                chosen: Chosen::Guest,
+            };
+            if log.differs(display, 144_000) {
+                log.say(0, 144_000, &rate, 5);
+            }
+            assert_eq!(log.lines.lock().len(), lines);
+        }
+        assert!(log.lines.lock()[0].starts_with("display 0 refreshes at 144.00 Hz, "));
     }
 
     /// A line has the display's rate, who chose it, and its screen's where there is a window

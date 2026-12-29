@@ -1858,7 +1858,8 @@ fn the_log_has_the_rate_a_display_refreshes_at_and_each_change() {
     let at_60 = "display 0 refreshes at 60.00 Hz, which the guest chose (its screen's is 120.00 \
                  Hz)";
     assert_eq!(said(&rig), [at_60]);
-    // The window moves to a screen that lists the rate not.
+    // The window moves to a screen that lists the rate not. The refresh that finds it there still
+    // has the modes of the screen before: its rates are not said.
     rig.rates.lock().clear();
     rig.mode.lock().refresh_mhz = 144_000;
     rig.refresh();
