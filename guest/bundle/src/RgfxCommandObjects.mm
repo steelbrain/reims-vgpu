@@ -212,11 +212,34 @@ void rgfxNoteShadowUse(RgfxEncoder *enc, __unsafe_unretained id obj, bool writes
 struct RgfxKept {
 	os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 	std::vector<id> objects;
-	// The resources among `objects`, in the order kept, as their naming found them (rgfxKeep):
-	// begin and land count them with no class lookup. `objects` holds them.
-	std::vector<__unsafe_unretained RgfxResource *> resources;
-	// The resources counted in flight at begin, the first of `resources`; whether begin and land
-	// ran.
+	// A command buffer generally holds only RgfxResource objects. Keep one
+	// owning array, and record the indexes of the exceptions only. No second
+	// resource array to grow or to populate on every first naming.
+	std::vector<size_t> otherIndexes;
+
+	// The caller holds lock, so the owning array cannot move or be cleared.
+	// The prefix is in objects, including any non-resource objects in it.
+	template <typename Visit> void visitResources(size_t prefix, Visit visit)
+	{
+		if (__builtin_expect(otherIndexes.empty(), 1)) {
+			for (size_t i = 0; i < prefix; ++i)
+				visit((RgfxResource *)objects[i]);
+			return;
+		}
+		size_t from = 0;
+		for (size_t skip : otherIndexes) {
+			if (skip >= prefix)
+				break;
+			for (; from < skip; ++from)
+				visit((RgfxResource *)objects[from]);
+			from = skip + 1;
+		}
+		for (; from < prefix; ++from)
+			visit((RgfxResource *)objects[from]);
+	}
+
+	// The exact prefix present at begin. Later additions are held too but
+	// are not counted out of flight at land.
 	size_t inFlight = 0;
 	bool begun = false;
 	bool landed = false;
@@ -227,9 +250,10 @@ struct RgfxKept {
 	{
 		os_unfair_lock_lock(&lock);
 		if (!begun && !landed) {
-			for (__unsafe_unretained RgfxResource *r : resources)
+			inFlight = objects.size();
+			visitResources(inFlight, [](__unsafe_unretained RgfxResource *r) {
 				RgfxInFlightBegin(r);
-			inFlight = resources.size();
+			});
 			begun = true;
 		}
 		os_unfair_lock_unlock(&lock);
@@ -241,8 +265,9 @@ struct RgfxKept {
 	{
 		os_unfair_lock_lock(&lock);
 		if (begun && !landed) {
-			for (size_t i = 0; i < inFlight; i++)
-				RgfxInFlightEnd(resources[i]);
+			visitResources(inFlight, [](__unsafe_unretained RgfxResource *r) {
+				RgfxInFlightEnd(r);
+			});
 		}
 		landed = true;
 		os_unfair_lock_unlock(&lock);
@@ -253,7 +278,7 @@ struct RgfxKept {
 	{
 		os_unfair_lock_lock(&other.lock);
 		objects = other.objects;
-		resources = other.resources;
+		otherIndexes = other.otherIndexes;
 		os_unfair_lock_unlock(&other.lock);
 	}
 
@@ -264,7 +289,7 @@ struct RgfxKept {
 		std::vector<id> gone;
 		os_unfair_lock_lock(&lock);
 		gone.swap(objects);
-		resources.clear();
+		otherIndexes.clear();
 		os_unfair_lock_unlock(&lock);
 	}
 };
@@ -275,9 +300,12 @@ void rgfxKeep(void *context, const void *object, bool resource)
 {
 	RgfxKept *kept = static_cast<RgfxKept *>(context);
 	os_unfair_lock_lock(&kept->lock);
+	// Delay the first allocation until an object is actually named.
+	if (__builtin_expect(kept->objects.empty(), 0))
+		kept->objects.reserve(32);
+	if (__builtin_expect(!resource, 0))
+		kept->otherIndexes.push_back(kept->objects.size());
 	kept->objects.push_back((__bridge id)object);
-	if (resource)
-		kept->resources.push_back((__bridge RgfxResource *)object);
 	os_unfair_lock_unlock(&kept->lock);
 }
 
@@ -298,17 +326,17 @@ enum RgfxNaming { kRgfxNamed, kRgfxReads, kRgfxWrites, kRgfxBinds };
 
 /// Records on `enc` the use of the copy of app memory our `obj` reaches (rgfxNoteShadowUse), as
 /// the naming `how` uses it: a bound texture writes it where its usage has ShaderWrite.
-void rgfxNoteShadowAs(RgfxEncoder *enc, __unsafe_unretained id obj, RgfxNaming how)
+bool rgfxNoteShadowAs(RgfxEncoder *enc, __unsafe_unretained id obj, RgfxNaming how)
 {
-	if (how != kRgfxBinds) {
-		rgfxNoteShadowUse(enc, obj, how == kRgfxWrites);
-		return;
-	}
 	if (std::shared_ptr<RgfxMemoryShadow> shadow = rgfxShadowOf(obj)) {
-		const bool writes = ![obj isKindOfClass:[RgfxTexture class]] ||
-		                    ([(RgfxTexture *)obj usage] & MTLTextureUsageShaderWrite) != 0;
+		bool writes = how == kRgfxWrites;
+		if (how == kRgfxBinds)
+			writes = ![obj isKindOfClass:[RgfxTexture class]] ||
+			         ([(RgfxTexture *)obj usage] & MTLTextureUsageShaderWrite) != 0;
 		enc->noteShadowUse(shadow, writes);
+		return true;
 	}
+	return false;
 }
 
 /// rgfxId of `obj`, named by an encoder of `enc`'s command buffer as `how` says, which the buffer
@@ -332,15 +360,15 @@ __attribute__((always_inline)) inline uint64_t rgfxNote(RgfxEncoder *enc, __unsa
 	}
 	__unsafe_unretained RgfxResource *r = (RgfxResource *)obj;
 	const bool surface = r->_rgfxSurfaceRoot != nil;
-	const bool shadows = RgfxMemoryShadow::anyLive();
+	bool mayHaveShadow = RgfxMemoryShadow::anyLive();
 	const bool copies = __atomic_load_n(&r->_rgfxDrawCopies, __ATOMIC_RELAXED) != 0;
 	if (copies && (how == kRgfxWrites || how == kRgfxBinds))
 		RgfxEndDrawCopiesOf(r);
 	if (how != kRgfxNamed) {
 		if (overSurface != nullptr)
 			*overSurface = surface;
-		if (enc != nullptr && shadows)
-			rgfxNoteShadowAs(enc, obj, how);
+		if (enc != nullptr && mayHaveShadow)
+			mayHaveShadow = rgfxNoteShadowAs(enc, obj, how);
 		if (surface)
 			rgfxIOSurfaceNoteUse(enc, obj);
 	}
@@ -351,9 +379,11 @@ __attribute__((always_inline)) inline uint64_t rgfxNote(RgfxEncoder *enc, __unsa
 			__atomic_store_n(&r->_rgfxKeptBy, stamp, __ATOMIC_RELAXED);
 			enc->keep((__bridge const void *)obj, true);
 		}
-		// With no copy of app memory alive, this one has none, and never will: a resource's
-		// copy is made with it.
-		if (!surface && !shadows && !copies)
+		// A buffer's shadow, its texture's backing buffer and a view's
+		// parent are fixed at creation. A lookup that found no shadow on
+		// this object is conclusive even if another object has one.
+		// A name alone performs no lookup and stays conservative.
+		if (!surface && !mayHaveShadow && !copies)
 			enc->namedNote((__bridge const void *)obj, id);
 	}
 	return id;
@@ -392,6 +422,8 @@ uint64_t rgfxBinds(RgfxEncoder *enc, __unsafe_unretained id obj, bool *overSurfa
 uint64_t rgfxUses(RgfxEncoder *enc, __unsafe_unretained id obj, MTLResourceUsage usage)
 {
 	const bool writes = (usage & MTLResourceUsageWrite) != 0;
+	if (!writes && !RgfxMemoryShadow::anyLive())
+		return rgfxReads(enc, obj);
 	if (writes) {
 		rgfxIOSurfaceNoteWrite(enc, obj);
 		RgfxEndDrawCopies(obj);
@@ -410,6 +442,29 @@ __attribute__((always_inline)) inline void rgfxNoteIndices(RgfxEncoder *enc,
 	if (__builtin_expect(RgfxMayDrawCopy(buffer), 0))
 		RgfxNoteDrawn(*enc, (RgfxBuffer *)buffer, enc->streamBytes() + RGFX_OP_BODY_OFFSET + field);
 }
+
+// A single encoding call fills the wire records it passes to the
+// encoder, which copies them before returning. Short arrays stay on
+// the stack and unused slots need no initialisation.
+template <typename Binding>
+class RgfxBindingScratch {
+public:
+	Binding *forCount(NSUInteger count)
+	{
+		if (count <= kLocal)
+			return m_local;
+		m_large.resize(count);
+		return m_large.data();
+	}
+
+private:
+	// Preserve 32 slots for ordinary binds and cap wide wire types
+	// (a viewport uses 48 bytes) at the same stack footprint.
+	static constexpr NSUInteger kLocal =
+	    sizeof(Binding) > sizeof(RgfxBufferStrideBinding) ? 16 : 32;
+	Binding m_local[kLocal];
+	std::vector<Binding> m_large;
+};
 
 // A stage's bindings, for `op`, the stage's array op of the kind (RgfxEncoder::setBindings), each
 // noted and named as the encoder binds it. A texture is recorded in `surfaces`, the stage's
@@ -518,13 +573,18 @@ void rgfxSetClampedSamplers(RgfxEncoder *enc, uint16_t op, const id<MTLSamplerSt
 	enc->setBindings(op, range.location, s.data(), static_cast<uint32_t>(range.length));
 }
 
-/// `resource`, used with `usage`, resident in `bindings` where the usage has no Write: a
-/// function may still write it through an argument buffer (RgfxSurfaceBindings::resident).
-void rgfxNoteResident(RgfxSurfaceBindings &bindings, __unsafe_unretained id resource,
-                      MTLResourceUsage usage)
+// A cache hit after rgfxUses means this object has no surface or app
+// memory copy. The original write and shadow notes precede this check.
+// Each stage still holds and examines its own residents at the next draw.
+inline RgfxSurfaceBindings::Residency rgfxResidency(RgfxEncoder *enc,
+                                                  __unsafe_unretained id resource,
+                                                  MTLResourceUsage usage)
 {
-	if ((usage & MTLResourceUsageWrite) == 0)
-		bindings.resident(resource);
+	uint64_t ignored = 0;
+	if ((usage & MTLResourceUsageWrite) != 0 ||
+	    (enc && enc->namedBefore((__bridge const void *)resource, &ignored)))
+		return RgfxSurfaceBindings::Residency::None;
+	return RgfxSurfaceBindings::classify(resource);
 }
 
 /// Logs a command buffer's flush of ICB records (RgfxSerializer::flushIcbWrites): the process's
@@ -5413,7 +5473,8 @@ RGFX_ANSWERS(RgfxEncoder *, rgfxSegment, _segment.get())
 }
 - (void)setViewports:(const MTLViewport *)viewports count:(NSUInteger)count
 {
-	std::vector<RgfxOpViewport> elems(count);
+	RgfxBindingScratch<RgfxOpViewport> scratch;
+	auto *elems = scratch.forCount(count);
 	for (NSUInteger i = 0; i < count; i++) {
 		elems[i].origin_x_bits = f64bits(viewports[i].originX);
 		elems[i].origin_y_bits = f64bits(viewports[i].originY);
@@ -5422,7 +5483,7 @@ RGFX_ANSWERS(RgfxEncoder *, rgfxSegment, _segment.get())
 		elems[i].znear_bits = f64bits(viewports[i].znear);
 		elems[i].zfar_bits = f64bits(viewports[i].zfar);
 	}
-	_enc->renderSetViewports(elems.empty() ? nullptr : elems.data(), static_cast<uint32_t>(count));
+	_enc->renderSetViewports(elems, static_cast<uint32_t>(count));
 }
 - (void)setScissorRect:(MTLScissorRect)rect
 {
@@ -5432,14 +5493,15 @@ RGFX_ANSWERS(RgfxEncoder *, rgfxSegment, _segment.get())
 }
 - (void)setScissorRects:(const MTLScissorRect *)scissorRects count:(NSUInteger)count
 {
-	std::vector<RgfxOpScissorRect> elems(count);
+	RgfxBindingScratch<RgfxOpScissorRect> scratch;
+	auto *elems = scratch.forCount(count);
 	for (NSUInteger i = 0; i < count; i++) {
 		elems[i].x = scissorRects[i].x;
 		elems[i].y = scissorRects[i].y;
 		elems[i].width = scissorRects[i].width;
 		elems[i].height = scissorRects[i].height;
 	}
-	_enc->renderSetScissorRects(elems.empty() ? nullptr : elems.data(),
+	_enc->renderSetScissorRects(elems,
 	                            static_cast<uint32_t>(count));
 }
 - (void)setCullMode:(MTLCullMode)cullMode
@@ -5499,12 +5561,13 @@ RGFX_ANSWERS(RgfxEncoder *, rgfxSegment, _segment.get())
                        viewMappings:(const MTLVertexAmplificationViewMapping *)viewMappings
 {
 	uint32_t n = viewMappings != nullptr ? static_cast<uint32_t>(count) : 0;
-	std::vector<RgfxViewMapping> elems(n);
+	RgfxBindingScratch<RgfxViewMapping> scratch;
+	auto *elems = scratch.forCount(n);
 	for (uint32_t i = 0; i < n; i++) {
 		elems[i].viewport_array_index_offset = viewMappings[i].viewportArrayIndexOffset;
 		elems[i].render_target_array_index_offset = viewMappings[i].renderTargetArrayIndexOffset;
 	}
-	_enc->renderSetVertexAmplificationCount(elems.empty() ? nullptr : elems.data(), n);
+	_enc->renderSetVertexAmplificationCount(elems, n);
 }
 
 // --- store actions -----------------------------------------------------------
@@ -5831,26 +5894,34 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 	RgfxResourceBinding e = {};
 	e.obj_id = rgfxUses(_enc, resource, usage);
 	e.kind = rgfxResourceKind(resource);
-	rgfxNoteResident(_vertexSurfaces, resource, usage);
-	rgfxNoteResident(_fragmentSurfaces, resource, usage);
-	rgfxNoteResident(_objectSurfaces, resource, usage);
-	rgfxNoteResident(_meshSurfaces, resource, usage);
+	if (auto kind = rgfxResidency(_enc, resource, usage);
+	    kind != RgfxSurfaceBindings::Residency::None) {
+		_vertexSurfaces.resident(resource, kind);
+		_fragmentSurfaces.resident(resource, kind);
+		_objectSurfaces.resident(resource, kind);
+		_meshSurfaces.resident(resource, kind);
+	}
 	_enc->renderUseResources(&e, 1, static_cast<uint64_t>(usage));
 }
 - (void)useResources:(const id<MTLResource> __nonnull[__nonnull])resources
                count:(NSUInteger)count
                usage:(MTLResourceUsage)usage
 {
-	std::vector<RgfxResourceBinding> r(count);
+	RgfxBindingScratch<RgfxResourceBinding> scratch;
+	auto *r = scratch.forCount(count);
 	for (NSUInteger i = 0; i < count; i++) {
+		r[i] = {};
 		r[i].obj_id = rgfxUses(_enc, resources[i], usage);
 		r[i].kind = rgfxResourceKind(resources[i]);
-		rgfxNoteResident(_vertexSurfaces, resources[i], usage);
-		rgfxNoteResident(_fragmentSurfaces, resources[i], usage);
-		rgfxNoteResident(_objectSurfaces, resources[i], usage);
-		rgfxNoteResident(_meshSurfaces, resources[i], usage);
+		if (auto kind = rgfxResidency(_enc, resources[i], usage);
+		    kind != RgfxSurfaceBindings::Residency::None) {
+			_vertexSurfaces.resident(resources[i], kind);
+			_fragmentSurfaces.resident(resources[i], kind);
+			_objectSurfaces.resident(resources[i], kind);
+			_meshSurfaces.resident(resources[i], kind);
+		}
 	}
-	_enc->renderUseResources(r.empty() ? nullptr : r.data(), static_cast<uint32_t>(count),
+	_enc->renderUseResources(r, static_cast<uint32_t>(count),
 	                         static_cast<uint64_t>(usage));
 }
 - (void)useResource:(id<MTLResource>)resource
@@ -5860,14 +5931,17 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 	RgfxResourceBinding e = {};
 	e.obj_id = rgfxUses(_enc, resource, usage);
 	e.kind = rgfxResourceKind(resource);
-	if (stages & MTLRenderStageVertex)
-		rgfxNoteResident(_vertexSurfaces, resource, usage);
-	if (stages & MTLRenderStageFragment)
-		rgfxNoteResident(_fragmentSurfaces, resource, usage);
-	if (stages & MTLRenderStageObject)
-		rgfxNoteResident(_objectSurfaces, resource, usage);
-	if (stages & MTLRenderStageMesh)
-		rgfxNoteResident(_meshSurfaces, resource, usage);
+	if (auto kind = rgfxResidency(_enc, resource, usage);
+	    kind != RgfxSurfaceBindings::Residency::None) {
+		if (stages & MTLRenderStageVertex)
+			_vertexSurfaces.resident(resource, kind);
+		if (stages & MTLRenderStageFragment)
+			_fragmentSurfaces.resident(resource, kind);
+		if (stages & MTLRenderStageObject)
+			_objectSurfaces.resident(resource, kind);
+		if (stages & MTLRenderStageMesh)
+			_meshSurfaces.resident(resource, kind);
+	}
 	_enc->renderUseResourcesStages(&e, 1, static_cast<uint64_t>(usage),
 	                               static_cast<uint64_t>(stages));
 }
@@ -5876,20 +5950,25 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
                usage:(MTLResourceUsage)usage
               stages:(MTLRenderStages)stages
 {
-	std::vector<RgfxResourceBinding> r(count);
+	RgfxBindingScratch<RgfxResourceBinding> scratch;
+	auto *r = scratch.forCount(count);
 	for (NSUInteger i = 0; i < count; i++) {
+		r[i] = {};
 		r[i].obj_id = rgfxUses(_enc, resources[i], usage);
 		r[i].kind = rgfxResourceKind(resources[i]);
-		if (stages & MTLRenderStageVertex)
-			rgfxNoteResident(_vertexSurfaces, resources[i], usage);
-		if (stages & MTLRenderStageFragment)
-			rgfxNoteResident(_fragmentSurfaces, resources[i], usage);
-		if (stages & MTLRenderStageObject)
-			rgfxNoteResident(_objectSurfaces, resources[i], usage);
-		if (stages & MTLRenderStageMesh)
-			rgfxNoteResident(_meshSurfaces, resources[i], usage);
+		if (auto kind = rgfxResidency(_enc, resources[i], usage);
+		    kind != RgfxSurfaceBindings::Residency::None) {
+			if (stages & MTLRenderStageVertex)
+				_vertexSurfaces.resident(resources[i], kind);
+			if (stages & MTLRenderStageFragment)
+				_fragmentSurfaces.resident(resources[i], kind);
+			if (stages & MTLRenderStageObject)
+				_objectSurfaces.resident(resources[i], kind);
+			if (stages & MTLRenderStageMesh)
+				_meshSurfaces.resident(resources[i], kind);
+		}
 	}
-	_enc->renderUseResourcesStages(r.empty() ? nullptr : r.data(), static_cast<uint32_t>(count),
+	_enc->renderUseResourcesStages(r, static_cast<uint32_t>(count),
 	                               static_cast<uint64_t>(usage), static_cast<uint64_t>(stages));
 }
 - (void)useHeap:(id<MTLHeap>)heap
@@ -5900,11 +5979,12 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
 }
 - (void)useHeaps:(const id<MTLHeap> __nonnull[__nonnull])heaps count:(NSUInteger)count
 {
-	std::vector<RgfxHeapBinding> h(count);
+	RgfxBindingScratch<RgfxHeapBinding> scratch;
+	auto *h = scratch.forCount(count);
 	for (NSUInteger i = 0; i < count; i++) {
 		h[i].heap_obj_id = rgfxNamed(_enc, heaps[i]);
 	}
-	_enc->renderUseHeaps(h.empty() ? nullptr : h.data(), static_cast<uint32_t>(count));
+	_enc->renderUseHeaps(h, static_cast<uint32_t>(count));
 }
 - (void)useHeap:(id<MTLHeap>)heap stages:(MTLRenderStages)stages
 {
@@ -5916,11 +5996,12 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
            count:(NSUInteger)count
           stages:(MTLRenderStages)stages
 {
-	std::vector<RgfxHeapBinding> h(count);
+	RgfxBindingScratch<RgfxHeapBinding> scratch;
+	auto *h = scratch.forCount(count);
 	for (NSUInteger i = 0; i < count; i++) {
 		h[i].heap_obj_id = rgfxNamed(_enc, heaps[i]);
 	}
-	_enc->renderUseHeapsStages(h.empty() ? nullptr : h.data(), static_cast<uint32_t>(count),
+	_enc->renderUseHeapsStages(h, static_cast<uint32_t>(count),
 	                           static_cast<uint64_t>(stages));
 }
 // The range within the buffer's commands (RgfxIcbClamp): past its size a Mac draws part of it,
@@ -6012,13 +6093,15 @@ RGFX_STAGE_BINDINGS(Tile, TILE, nullptr)
                       beforeStages:(MTLRenderStages)before
 {
 	if (_enc->barrierResources()) {
-		std::vector<RgfxResourceBinding> r(count);
+		RgfxBindingScratch<RgfxResourceBinding> scratch;
+		auto *r = scratch.forCount(count);
 		for (NSUInteger i = 0; i < count; i++) {
+			r[i] = {};
 			r[i].obj_id = rgfxNamed(_enc, resources[i]);
 			r[i].kind = rgfxResourceKind(resources[i]);
 		}
 		if (count != 0)
-			_enc->renderMemoryBarrierResources(r.data(), static_cast<uint32_t>(count),
+			_enc->renderMemoryBarrierResources(r, static_cast<uint32_t>(count),
 			                                   static_cast<uint64_t>(after),
 			                                   static_cast<uint64_t>(before));
 		return;
@@ -6789,20 +6872,28 @@ RGFX_ANSWERS(MTLDispatchType, dispatchType, _dispatchType)
 	RgfxComputeResourceRef e = {};
 	e.obj_id = rgfxUses(_enc, resource, usage);
 	e.kind = rgfxResourceKind(resource);
-	rgfxNoteResident(_surfaces, resource, usage);
+	if (auto kind = rgfxResidency(_enc, resource, usage);
+	    kind != RgfxSurfaceBindings::Residency::None) {
+		_surfaces.resident(resource, kind);
+	}
 	_enc->computeUseResources(&e, 1, static_cast<uint64_t>(usage));
 }
 - (void)useResources:(const id<MTLResource> __nonnull[__nonnull])resources
                count:(NSUInteger)count
                usage:(MTLResourceUsage)usage
 {
-	std::vector<RgfxComputeResourceRef> r(count);
+	RgfxBindingScratch<RgfxComputeResourceRef> scratch;
+	auto *r = scratch.forCount(count);
 	for (NSUInteger i = 0; i < count; i++) {
+		r[i] = {};
 		r[i].obj_id = rgfxUses(_enc, resources[i], usage);
 		r[i].kind = rgfxResourceKind(resources[i]);
-		rgfxNoteResident(_surfaces, resources[i], usage);
+		if (auto kind = rgfxResidency(_enc, resources[i], usage);
+		    kind != RgfxSurfaceBindings::Residency::None) {
+			_surfaces.resident(resources[i], kind);
+		}
 	}
-	_enc->computeUseResources(r.empty() ? nullptr : r.data(), static_cast<uint32_t>(count),
+	_enc->computeUseResources(r, static_cast<uint32_t>(count),
 	                          static_cast<uint64_t>(usage));
 }
 - (void)useHeap:(id<MTLHeap>)heap
@@ -6813,11 +6904,12 @@ RGFX_ANSWERS(MTLDispatchType, dispatchType, _dispatchType)
 }
 - (void)useHeaps:(const id<MTLHeap> __nonnull[__nonnull])heaps count:(NSUInteger)count
 {
-	std::vector<RgfxHeapBinding> h(count);
+	RgfxBindingScratch<RgfxHeapBinding> scratch;
+	auto *h = scratch.forCount(count);
 	for (NSUInteger i = 0; i < count; i++) {
 		h[i].heap_obj_id = rgfxNamed(_enc, heaps[i]);
 	}
-	_enc->computeUseHeaps(h.empty() ? nullptr : h.data(), static_cast<uint32_t>(count));
+	_enc->computeUseHeaps(h, static_cast<uint32_t>(count));
 }
 - (void)memoryBarrierWithScope:(MTLBarrierScope)scope
 {
@@ -6827,12 +6919,14 @@ RGFX_ANSWERS(MTLDispatchType, dispatchType, _dispatchType)
 - (void)memoryBarrierWithResources:(const id<MTLResource> __nonnull[__nonnull])resources
                              count:(NSUInteger)count
 {
-	std::vector<RgfxComputeResourceRef> r(count);
+	RgfxBindingScratch<RgfxComputeResourceRef> scratch;
+	auto *r = scratch.forCount(count);
 	for (NSUInteger i = 0; i < count; i++) {
+		r[i] = {};
 		r[i].obj_id = rgfxNamed(_enc, resources[i]);
 		r[i].kind = rgfxResourceKind(resources[i]);
 	}
-	_enc->computeMemoryBarrierResources(r.empty() ? nullptr : r.data(),
+	_enc->computeMemoryBarrierResources(r,
 	                                    static_cast<uint32_t>(count));
 }
 // As the render encoder's.
@@ -6922,10 +7016,11 @@ RGFX_ANSWERS(MTLDispatchType, dispatchType, _dispatchType)
 {
 	if (range.length == 0)
 		return;
-	std::vector<RgfxComputeVisibleFunctionTableBinding> t(range.length);
+	RgfxBindingScratch<RgfxComputeVisibleFunctionTableBinding> scratch;
+	auto *t = scratch.forCount(range.length);
 	for (NSUInteger i = 0; i < range.length; i++)
 		t[i].table_obj_id = rgfxNamed(_enc, visibleFunctionTables[i]);
-	_enc->setBindings(RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES, range.location, t.data(),
+	_enc->setBindings(RGFX_OP_COMPUTE_SET_VISIBLE_FUNCTION_TABLES, range.location, t,
 	                  static_cast<uint32_t>(range.length));
 }
 - (void)sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)sampleBuffer

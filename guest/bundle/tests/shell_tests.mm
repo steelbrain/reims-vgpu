@@ -15170,6 +15170,173 @@ void test_parallel_sub_encoders_on_threads()
 	}
 }
 
+static void finishSubmittedBuffer(QueueFixture &f, id<MTLCommandBuffer> cb, uint64_t seqno)
+{
+	auto done = cbComplete(seqno, ((RgfxResource *)cb).rgfxObjId);
+	CHECK(f.completion.postFromHost(&done, sizeof(done)));
+	[cb waitUntilCompleted];
+	CHECK(cb.status == MTLCommandBufferStatusCompleted);
+}
+
+// A wait covers the handlers and visibility of the writes. Objects can be
+// released after that wait, but before the next record on the same queue.
+static void drainKeptObjects(QueueFixture &f)
+{
+	@autoreleasepool {
+		id<MTLCommandBuffer> next = [f.queue commandBuffer];
+		[[next blitCommandEncoder] endEncoding];
+		[next commit];
+		finishSubmittedBuffer(f, next, f.nextSeqno());
+	}
+}
+
+// A foreign object stays alive too, but carries no RgfxResource fields.
+// Mix foreign objects at the first, middle and last positions with
+// enough different resources to grow the owning list more than once.
+void test_mixed_kept_prefix()
+{
+	QueueFixture f(0x40000);
+	for (bool retained : {true, false}) {
+		@autoreleasepool {
+			id<MTLCommandBuffer> cb = retained ? [f.queue commandBuffer] :
+			                                    [f.queue commandBufferWithUnretainedReferences];
+			TestHandle *handles[97] = {};
+			for (NSUInteger i = 0; i < 97; ++i)
+				handles[i] = handle(0x8000 + i);
+			__weak NSObject *weakA = nil;
+			__weak NSObject *weakB = nil;
+			@autoreleasepool {
+				NSObject *a = [NSObject new];
+				NSObject *b = [NSObject new];
+				weakA = a;
+				weakB = b;
+				id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+				[e setBuffer:(id<MTLBuffer>)a offset:0 atIndex:0];
+				for (NSUInteger i = 0; i < 97; ++i) {
+					[e setBuffer:handles[i] offset:0 atIndex:1];
+					if (i == 31 || i == 64)
+						[e setBuffer:(id<MTLBuffer>)b offset:0 atIndex:2];
+				}
+				[e setBuffer:(id<MTLBuffer>)a offset:0 atIndex:0];
+				[e endEncoding];
+				a = nil;
+				b = nil;
+				[cb commit];
+			}
+			const uint64_t seqno = f.nextSeqno();
+			auto scheduled = cbScheduled(seqno, ((RgfxResource *)cb).rgfxObjId);
+			CHECK(f.completion.postFromHost(&scheduled, sizeof(scheduled)));
+			[cb waitUntilScheduled];
+			@autoreleasepool {
+				CHECK(weakA != nil && weakB != nil);
+				for (TestHandle *item : handles)
+					CHECK(!RgfxResourceIsComplete(item));
+			}
+			finishSubmittedBuffer(f, cb, seqno);
+			for (TestHandle *item : handles)
+				CHECK(RgfxResourceIsComplete(item));
+			drainKeptObjects(f);
+			CHECK(weakA == nil && weakB == nil);
+		}
+	}
+}
+
+void test_resource_array_wire_boundaries()
+{
+	QueueFixture f(0x40000);
+	f.queue.barrierResources = YES;
+	id<MTLResource> resources[65] = {};
+	for (NSUInteger i = 0; i < 65; ++i)
+		resources[i] = handle(0x8000 + i);
+	for (NSUInteger count : {0u, 1u, 15u, 16u, 17u, 31u, 32u, 33u, 65u}) {
+		@autoreleasepool {
+			id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+			MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+			pass.colorAttachments[0].texture = handle(42);
+			id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:pass];
+			[r useResources:resources count:count usage:MTLResourceUsageRead];
+			[r useResources:resources count:count usage:MTLResourceUsageWrite
+			          stages:MTLRenderStageVertex | MTLRenderStageFragment];
+			[r memoryBarrierWithResources:resources count:count
+			                   afterStages:MTLRenderStageFragment beforeStages:MTLRenderStageVertex];
+			[r endEncoding];
+			id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+			[c useResources:resources count:count usage:MTLResourceUsageRead];
+			[c memoryBarrierWithResources:resources count:count];
+			[c endEncoding];
+			[cb commit];
+			RgfxMsgHeader header = {};
+			std::vector<uint8_t> message;
+			do {
+				CHECK(f.submit.next(&header, &message));
+			} while (header.type == RGFX_CMD_SCHEDULED_ASK);
+			CHECK(header.type == RGFX_CMD_COMMAND_BUFFER && header.size == message.size());
+			CHECK(message.size() >= RGFX_COMMAND_BUFFER_OPS_OFFSET);
+			const uint64_t seqno = header.seqno;
+			OpWalk walk(message.data() + RGFX_COMMAND_BUFFER_OPS_OFFSET,
+			            message.size() - RGFX_COMMAND_BUFFER_OPS_OFFSET);
+			uint32_t seen = 0;
+			while (!walk.done()) {
+				uint16_t tag = 0;
+				uint32_t len = 0;
+				const uint8_t *body = nullptr;
+				size_t n = 0, head = 0;
+				CHECK(walk.next(&tag, &len, &body, &n));
+				bool compute = false;
+				switch (tag) {
+				case RGFX_OP_RENDER_USE_RESOURCES:
+					head = sizeof(RgfxOpUseResources);
+					seen |= 1;
+					break;
+				case RGFX_OP_RENDER_USE_RESOURCES_STAGES:
+					head = sizeof(RgfxOpUseResourcesStages);
+					seen |= 2;
+					break;
+				case RGFX_OP_RENDER_MEMORY_BARRIER_WITH_RESOURCES:
+					head = sizeof(RgfxOpMemoryBarrierWithResources);
+					seen |= 4;
+					break;
+				case RGFX_OP_COMPUTE_USE_RESOURCES:
+					head = sizeof(RgfxComputeOpUseResources);
+					compute = true;
+					seen |= 8;
+					break;
+				case RGFX_OP_COMPUTE_MEMORY_BARRIER_RESOURCES:
+					head = sizeof(RgfxComputeOpMemoryBarrierResources);
+					compute = true;
+					seen |= 16;
+					break;
+				default:
+					continue;
+				}
+				uint64_t actual = 0;
+				CHECK(n >= head);
+				std::memcpy(&actual, body, sizeof(actual));
+				CHECK(actual == count);
+				const size_t stride = compute ? sizeof(RgfxComputeResourceRef) :
+				                                sizeof(RgfxResourceBinding);
+				CHECK(n == head + count * stride);
+				for (NSUInteger i = 0; i < count; ++i) {
+					const uint8_t *item = body + head + i * stride;
+					if (compute) {
+						RgfxComputeResourceRef ref = {};
+						std::memcpy(&ref, item, sizeof(ref));
+						CHECK(ref.kind == RGFX_RESOURCE_KIND_BUFFER && ref.reserved_04 == 0);
+						CHECK(ref.obj_id == 0x8000 + i);
+					} else {
+						RgfxResourceBinding ref = {};
+						std::memcpy(&ref, item, sizeof(ref));
+						CHECK(ref.kind == RGFX_RESOURCE_KIND_BUFFER && ref.reserved_0c == 0);
+						CHECK(ref.obj_id == 0x8000 + i);
+					}
+				}
+			}
+			CHECK(seen == (count ? 31u : 27u));
+			finishSubmittedBuffer(f, cb, seqno);
+		}
+	}
+}
+
 // A command buffer keeps each object its encoders name once, however often they name it and in
 // whichever of its encoders, a parallel pass's sub-encoders among them: binds alternating between
 // objects keep each one once, from the first (its retain count rises by one), until it completes.
@@ -15208,6 +15375,7 @@ void test_command_buffer_keeps_once()
 	RgfxCbComplete done = cbComplete(seqno, ((RgfxResource *)cb).rgfxObjId);
 	CHECK(f.completion.postFromHost(&done, sizeof(done)));
 	[cb waitUntilCompleted];
+	drainKeptObjects(f);
 	CHECK(CFGetRetainCount((__bridge CFTypeRef)a) == a0);
 	CHECK(CFGetRetainCount((__bridge CFTypeRef)b) == b0);
 }
@@ -21579,6 +21747,23 @@ void test_binds_note_shadow_writes()
 			[ce setTexture:reads atIndex:0];
 			[ce setTexture:writes atIndex:1];
 		}, 0x2010));
+		// A live app-memory copy must still see a later write after
+		// repeatedly binding ordinary resources, and an earlier read of a
+		// different view over the same copy must stay read-only.
+		CHECK(!writtenBack([&](id<MTLComputeCommandEncoder> ce) {
+			for (NSUInteger i = 0; i < 32; ++i) {
+				[ce setBuffer:plain offset:0 atIndex:0];
+				[ce setTexture:reads atIndex:1];
+			}
+		}, 0x1030));
+		CHECK(writtenBack([&](id<MTLComputeCommandEncoder> ce) {
+			for (NSUInteger i = 0; i < 32; ++i) {
+				[ce setBuffer:plain offset:0 atIndex:0];
+				[ce setTexture:reads atIndex:1];
+			}
+			[ce setTexture:writes atIndex:1];
+			[ce setBuffer:plain offset:0 atIndex:0];
+		}, 0x2030));
 		id<MTLTexture> both[2] = {reads, nil};
 		CHECK(!writtenBack([&](id<MTLComputeCommandEncoder> ce) {
 			[ce setTextures:both withRange:NSMakeRange(0, 2)];
@@ -26795,6 +26980,20 @@ void test_iosurface_writes_by_function()
 			CHECK(named(cb) == want);
 		}
 
+		// Vertex has already recorded this resource. Fragment must still
+		// classify and record it on a later multi-stage use, including
+		// repeated entries, before the fragment function writes it.
+		cb = [queue commandBuffer];
+		re = [cb renderCommandEncoderWithDescriptor:rp];
+		[re setRenderPipelineState:fragmentArgs];
+		[re useResource:t usage:MTLResourceUsageRead stages:MTLRenderStageVertex];
+		id<MTLResource> bothStages[2] = {t, t};
+		[re useResources:bothStages count:2 usage:MTLResourceUsageRead
+		          stages:MTLRenderStageVertex | MTLRenderStageFragment];
+		[re drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+		[re endEncoding];
+		CHECK(named(cb) == 1);
+
 		// An indirect command buffer's functions, which the encoder does not know, reach a
 		// texture through an argument buffer alone. One used to read whose usage has ShaderWrite
 		// is named at an execute, one whose usage has not is not, and neither is one only bound,
@@ -29442,6 +29641,13 @@ int main(int argc, char **argv)
 			test_render_pass_record_and_its_reads();
 			test_parallel_sub_encoders_start_from_defaults();
 			test_parallel_sub_encoders_on_threads();
+			test_command_buffer_keeps_once();
+			test_mixed_kept_prefix();
+			test_resource_array_wire_boundaries();
+			test_binds_note_shadow_writes();
+			test_iosurface_writes_named();
+			test_iosurface_slots_free_at_completion();
+			test_iosurface_writers();
 		}
 		std::printf("shell_tests --encoder-holds: OK (%d checks)\n", g_checks.load());
 		return 0;
@@ -29614,6 +29820,8 @@ int main(int argc, char **argv)
 		test_mesh_commands_follow_the_host();
 		test_parallel_sub_encoders_on_threads();
 		test_command_buffer_keeps_once();
+		test_mixed_kept_prefix();
+		test_resource_array_wire_boundaries();
 		test_resource_ids();
 		test_reply_reader_arm();
 		test_reply_reader_arms_once();

@@ -34,7 +34,7 @@ Arch = "arm64e"
 MinKernel = "23.0.0"
 MaxKernel = ""
 Comment = "Installs the reims-graphics Metal bundle and admits it"
-sha256 = "fb6dbb812114b6ebbc567dc4c004050266abf32aacdbad52c1eac98a6b86f280"
+sha256 = "25f4a214ffe959cd758161471f87b90bffc61c9035fcf12b105a7e3c118457c5"
 
 [[kext]]
 BundlePath = "ReimsWlanAwdl.kext"
