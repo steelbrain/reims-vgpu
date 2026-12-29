@@ -19053,6 +19053,83 @@ void test_buffer_texture_linear_alignment()
 	}
 }
 
+// An Apple GPU's device over a host whose GPU lays linear rows 256 bytes apart, as RADV does: an
+// arm64 guest's on such a host.
+@interface RgfxAppleWideRowsDevice : RgfxAppleHeapDevice
+- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format;
+@end
+@implementation RgfxAppleWideRowsDevice
+- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format
+{
+	(void)format;
+	return 256;
+}
+@end
+
+// Under an Apple GPU's rules a 2D texture over a buffer, by the public form and the linear SPI, is
+// made at every offset and pitch that is a multiple of the 16 bytes an Apple silicon Mac answers,
+// whatever alignment the device answers of its host's GPU, its create carrying both; off 16 bytes
+// it is nil and posts nothing.
+void test_apple_textures_over_a_buffer_take_rows_at_16_bytes()
+{
+	Fixture fx;
+	std::vector<uint8_t> memory(0x4000, 0);
+	id apple = [RgfxAppleWideRowsDevice new]; // held: a buffer keeps its device weakly
+	const NSUInteger offsets[] = {0, 4, 8, 16, 48, 256};
+	const NSUInteger pitches[] = {148, 152, 160, 176, 192, 256};
+	for (const MTLResourceOptions storage :
+	     {MTLResourceStorageModeShared, MTLResourceStorageModeManaged}) {
+		@autoreleasepool {
+			RgfxBuffer *buf = [RgfxBuffer bufferOverHostMemoryWithContents:memory.data()
+			                                                  regionOffset:0x10000
+			                                                        length:memory.size()
+			                                                       options:storage
+			                                                   deallocator:nil
+			                                                        device:(id<MTLDevice>)apple
+			                                                    serializer:&fx.ser];
+			CHECK(buf != nil);
+			drainRing(fx.ring);
+			// 37 texels of 4 bytes a row: 148 bytes.
+			MTLTextureDescriptor *desc =
+			    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+			                                                       width:37
+			                                                      height:9
+			                                                   mipmapped:NO];
+			desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+			desc.storageMode = buf.storageMode;
+			id<RgfxMetalBufferInternals> spi = (id<RgfxMetalBufferInternals>)buf;
+			for (const NSUInteger offset : offsets) {
+				for (const NSUInteger pitch : pitches) {
+					drainRing(fx.ring); // the last place's textures' destroys
+					const bool made = offset % 16 == 0 && pitch % 16 == 0;
+					id<MTLTexture> plain = [buf newTextureWithDescriptor:desc
+					                                             offset:offset
+					                                        bytesPerRow:pitch];
+					CHECK((plain != nil) == made);
+					if (made) {
+						CHECK(plain.bufferOffset == offset && plain.bufferBytesPerRow == pitch);
+						auto m = expectMessage<RgfxTextureFromBuffer>(fx.ring,
+						                                              RGFX_CMD_TEXTURE_FROM_BUFFER);
+						CHECK(m.offset == offset && m.bytes_per_row == pitch);
+					}
+					id<MTLTexture> linear = [spi newLinearTextureWithDescriptor:desc
+					                                                     offset:offset
+					                                                bytesPerRow:pitch
+					                                              bytesPerImage:pitch * 9];
+					CHECK((linear != nil) == made);
+					if (made) {
+						auto m = expectMessage<RgfxLinearTextureFromBuffer>(
+						    fx.ring, RGFX_CMD_LINEAR_TEXTURE_FROM_BUFFER);
+						CHECK(m.offset == offset && m.bytes_per_row == pitch);
+					}
+					CHECK(ringEmpty(fx.ring));
+				}
+			}
+		}
+		drainRing(fx.ring);
+	}
+}
+
 // didModifyData of a texture over a Managed buffer, the plain form's, the linear form's and a view's,
 // tells the host the whole buffer (BUFFER_DID_MODIFY_RANGE of all of it), as Metal's uploads it to
 // the GPU's copy (the AMD 5300M's two copies, `oracle_storage AMD didmodify length` and `nocopy`);
@@ -30031,6 +30108,7 @@ int main(int argc, char **argv)
 		test_buffer_texture_slices();
 		test_buffer_texture_did_modify_data_tells_the_host();
 		test_buffer_texture_linear_alignment();
+		test_apple_textures_over_a_buffer_take_rows_at_16_bytes();
 		test_managed_texture_cpu_copy();
 		test_managed_texture_reads_on_unified_memory();
 		test_managed_texture_asks_the_host_its_place();

@@ -379,8 +379,9 @@ fn cap_apple_families(identity: &mut IdentityCaps, wired: &[Piece]) {
 /// for 16 (read on 2026-11-12). With the largest for every format, a texture of smaller texels at
 /// its own alignment was nil: Geekbench's `MPSImageGaussianBlur` source on the RX 550, `RGBA8Unorm`
 /// rows of 7680 bytes over a buffer, against 1024. The guest's frameworks lay the rows of a texture
-/// over a buffer out at a multiple of the answer, and its device answers nil to one off it, as the
-/// 5300M's does (`RgfxBuffer.mm`): over a cold boot and a 15 s Safari scroll of a macOS 11.7.11
+/// over a buffer out at a multiple of the answer, and an x86-64 guest's device answers nil to one off
+/// it, as the 5300M's does, an arm64 guest's to one off an Apple silicon Mac's 16 bytes alone, as
+/// an app made for one may lay rows at that without asking (`RgfxBuffer.mm`): over a cold boot and a 15 s Safari scroll of a macOS 11.7.11
 /// guest on a Radeon 780M, 1399 textures were shadows for their pitch with the device answering 16
 /// (A8 rows of 64 and 128 bytes, a BGRA8 surface 463 pixels wide at 1856), and 11 with it answering
 /// 512. A layout at the GPU's own pitch is one the runtime takes in place: on NVIDIA's driver only
