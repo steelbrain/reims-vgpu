@@ -93,6 +93,9 @@ const TGMEM: &[u8] = include_bytes!("../../../../../tests/shaders/compute_tgmem.
 /// input plus five, and times three.
 const STATES: &[u8] = include_bytes!("../../../../../tests/shaders/icb_states.metallib");
 
+/// `icb_set_draw_states`, which gives the first two of three draws one state and the third another.
+const DRAW_STATES: &[u8] = include_bytes!("../../../../../tests/shaders/icb_draw_states.metallib");
+
 /// What the indirect commands read of the Private buffer: a line through the second of a target's
 /// four rows of texels, one through its third, a triangle over all of it, and the colours green and
 /// blue; and, at [`INDICES`], the 16-bit indices 0 and 1.
@@ -448,9 +451,26 @@ impl Vm {
         self.write(PRIVATE, HELD, held.as_bytes());
     }
 
-    /// Runs `icb_set_states`, which gives each command of [`ICB`] a pipeline by the number at
-    /// [`HELD`], the words at [`INDICES`] and four words of the output at [`GIVEN`].
-    fn gives_states(&self) {
+    /// Makes the library [`KERNELS`] of [`DRAW_STATES`] and its pipeline, and writes what it reads
+    /// at [`HELD`] of the Private buffer: the indirect command buffer, and [`EVERY`] and [`BLUES`]
+    /// by their numbers.
+    fn draw_states_by_number(&mut self) {
+        let create = keyed_library_create(KERNELS, DRAW_STATES, None);
+        let status = answered(&self.device, &mut self.guest, create);
+        assert_eq!(status, RGFX_STATUS_OK);
+        self.send(compute_pipeline(ENCODE, KERNELS, "icb_set_draw_states", 0));
+        expect_reflection(&mut self.guest, ENCODE, RGFX_PIPELINE_OK);
+        let decoder = self.device.control.decoder();
+        let icb = decoder.live_icb(ICB).unwrap().gpu_resource_id();
+        let [every, blues] = [EVERY, BLUES].map(|id| decoder.numbers_of(id)[1]);
+        drop(decoder);
+        self.write(PRIVATE, HELD, [icb, every, blues].as_bytes());
+    }
+
+    /// Runs the kernel of [`ENCODE`] once for each of the `commands` commands of [`ICB`], which
+    /// gives it a pipeline by the number at [`HELD`]; `icb_set_states` also the words at
+    /// [`INDICES`] and four words of the output at [`GIVEN`].
+    fn gives_states(&self, commands: u64) {
         let gpu = self.platform.metal_device(None).unwrap();
         let (icb, encode) = {
             let decoder = self.device.control.decoder();
@@ -475,8 +495,8 @@ impl Vm {
                 usage: 2,
             },
             ComputeCmd::DispatchThreads {
-                threads_per_grid: MtlSize::new(4, 1, 1),
-                threads_per_threadgroup: MtlSize::new(4, 1, 1),
+                threads_per_grid: MtlSize::new(commands, 1, 1),
+                threads_per_threadgroup: MtlSize::new(commands, 1, 1),
             },
             ComputeCmd::EndEncoding,
         ] {
@@ -1184,7 +1204,7 @@ fn on_vulkan_a_resumed_guest_s_kernel_gives_dispatches_the_same_pipelines() {
         return;
     }
     vm.states_by_number();
-    vm.gives_states();
+    vm.gives_states(4);
     let (sum, product) = ([12, 13, 14, 15], [21, 24, 27, 30]);
     let ran = [sum, product, sum, product];
     assert_eq!(vm.dispatched(GIVEN), ran);
@@ -1194,7 +1214,7 @@ fn on_vulkan_a_resumed_guest_s_kernel_gives_dispatches_the_same_pipelines() {
         vm = vm.resumed(&ram);
         assert_eq!(numbers(&vm), before);
         assert_eq!(vm.dispatched(GIVEN), ran, "as they were given");
-        vm.gives_states();
+        vm.gives_states(4);
         assert_eq!(vm.dispatched(GIVEN), ran, "given again");
     }
 
@@ -1203,7 +1223,7 @@ fn on_vulkan_a_resumed_guest_s_kernel_gives_dispatches_the_same_pipelines() {
     let own = vm.numbered(ANOTHER);
     assert!(before.iter().all(|&[_, id]| id != own), "{before:?}, {own}");
     vm.write(PRIVATE, HELD + 8, own.as_bytes());
-    vm.gives_states();
+    vm.gives_states(4);
     assert_eq!(
         vm.dispatched(GIVEN),
         ran,
@@ -1215,4 +1235,37 @@ fn on_vulkan_a_resumed_guest_s_kernel_gives_dispatches_the_same_pipelines() {
     assert_eq!(vm.dispatched(GIVEN), [none, product, none, product]);
     let refused = saved(&vm.device).unwrap_err();
     assert!(refused.why().contains("let go of"), "{}", refused.why());
+}
+
+/// On the Vulkan platform, an app's kernel gives indirect draws their pipelines by the numbers the
+/// app wrote into an argument buffer, over the ones the CPU gave them: a resumed VM's commands draw
+/// with those the kernel chose, and so do the ones it gives their pipelines again from the same
+/// bytes. Nothing is checked on a device that gives no address again, or that makes no such
+/// buffer.
+#[test]
+fn on_vulkan_a_resumed_guest_s_kernel_gives_draws_the_same_pipelines() {
+    let ram = unused_ram();
+    let Some((mut vm, ..)) = Vm::begun(&ram) else {
+        return;
+    };
+    if !vm.draws_indirectly(0) {
+        return;
+    }
+    let (triangle, strip) = (plain_draw(3, 3), plain_draw(2, 2));
+    let triangle = (RGFX_ICB_OP_DRAW, triangle.as_bytes());
+    vm.encodes(0, (EVERY, 4, GREEN), triangle, false);
+    let strip = (RGFX_ICB_OP_DRAW, strip.as_bytes());
+    vm.encodes(2, (EVERY, 0, BLUE), strip, true);
+    let rows = |second| [[0, 255, 0, 255], second, [0, 255, 0, 255], [0, 255, 0, 255]];
+    assert_eq!(vm.executed(0), rows([0, 0, 255, 255]), "the CPU's");
+    vm.draw_states_by_number();
+    vm.gives_states(3);
+    let given = rows([0, 255, 255, 255]);
+    assert_eq!(vm.executed(0), given);
+    for _ in 0..2 {
+        vm = vm.resumed(&ram);
+        assert_eq!(vm.executed(0), given, "as they were given");
+        vm.gives_states(3);
+        assert_eq!(vm.executed(0), given, "given again");
+    }
 }
