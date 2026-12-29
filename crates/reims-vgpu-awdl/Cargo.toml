@@ -10,7 +10,7 @@ license.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
+[target.'cfg(unix)'.dependencies]
 # The made-up air's one lock, with its feature.
 parking_lot = { workspace = true, optional = true }
 
@@ -19,7 +19,7 @@ parking_lot = { workspace = true, optional = true }
 # Never a default: no host's build has it.
 testkit = ["dep:parking_lot"]
 
-[dev-dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 parking_lot.workspace = true
 
 [[bin]]
