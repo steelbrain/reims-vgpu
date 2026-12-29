@@ -1320,6 +1320,39 @@ mod tests {
         }
     }
 
+    /// That a macOS is emulated here stands beside "Next" while it is picked, also where that is
+    /// known only once the form is open; it moves nothing, in the smallest window too.
+    #[test]
+    fn an_emulated_macos_says_so_beside_next() {
+        let said = "macOS 15 is emulated: several times slower.";
+        let mut now = samples::create("vmapple-arm64");
+        let Some(Dialog::Form { form, .. }) = &mut now.dialog else {
+            panic!("no form");
+        };
+        form.set_says("source", vec![("path".into(), said.into())]);
+        let shows = |app: &App| texts(app).shown.into_iter().find(|t| t.1 == said);
+        for width in [780.0, 1120.0] {
+            let of = |later: Option<&Board>| {
+                let mut app = app(samples::create("vmapple-arm64"), Mode::Dark);
+                app.size.width = width;
+                if let Some(board) = later {
+                    app.told(board.clone());
+                }
+                app
+            };
+            let (mut was, mut is) = (of(None), of(Some(&now)));
+            assert!(shows(&is).is_none(), "it is not the one that is picked");
+            for app in [&mut was, &mut is] {
+                let _ = app.update(Message::Choose("source", "path".into()));
+                let _ = app.update(Message::Text("ipsw", "/files/macos.ipsw".into()));
+            }
+            assert!(shows(&was).is_none());
+            let place = shows(&is).expect("nothing says that it is emulated").0;
+            assert!(place.height < 25.0, "it takes two lines: {place:?}");
+            stays("emulated", &mut was, &mut is, &["Cancel", "Next"]);
+        }
+    }
+
     /// An offline installer installs with the network off, and back on where it is not offline.
     #[test]
     fn an_offline_installer_takes_the_network_along() {

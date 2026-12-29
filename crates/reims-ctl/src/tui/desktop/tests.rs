@@ -324,7 +324,7 @@ fn the_macos_that_is_picked_is_called_emulated_where_it_is() {
     assert_eq!(said.len(), 2, "{said:?}");
     for ((label, note), major) in said.iter().zip(["15", "14"]) {
         assert!(label.starts_with(&format!("macOS {major}.")), "{label}");
-        let is = format!("macOS {major} is emulated here, and several times slower.");
+        let is = format!("macOS {major} is emulated: several times slower.");
         assert_eq!(*note, is);
     }
 }

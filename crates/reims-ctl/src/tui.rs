@@ -2971,7 +2971,7 @@ impl App {
             let version = o.version?;
             let runs = crate::engine::known_with(p, host, &version);
             let major = version.split('.').next()?;
-            let said = format!("macOS {major} is emulated here, and several times slower.");
+            let said = format!("macOS {major} is emulated: several times slower.");
             runs.emulates(p, host).then_some((o.id, said))
         };
         let says = ipsw_offers(self.ipsw_catalog.as_ref()).into_iter();

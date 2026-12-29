@@ -743,8 +743,8 @@ impl Form {
     }
 
     /// Takes the choices of `new`, this form as it is by now elsewhere, keeping what is picked and
-    /// filled in here, and the helps with them, which can say that a list is still being read, and
-    /// the names that are taken.
+    /// filled in here, and the helps with them, which can say that a list is still being read, what
+    /// there is to say of the choices, and the names that are taken.
     pub fn renew_choices(&mut self, new: &Form) {
         for f in &new.fields {
             if let Value::Choice { options, .. } = &f.value {
@@ -753,6 +753,7 @@ impl Form {
             if let Some(own) = self.fields.iter_mut().find(|o| o.key == f.key) {
                 own.help.clone_from(&f.help);
                 own.tip.clone_from(&f.tip);
+                own.says.clone_from(&f.says);
                 own.names.clone_from(&f.names);
                 own.refused.clone_from(&f.refused);
                 own.fixed.clone_from(&f.fixed);

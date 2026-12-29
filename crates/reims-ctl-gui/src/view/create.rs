@@ -97,6 +97,12 @@ pub fn page<'a>(
         Step::Check => (fields::all(f).collect(), "Create", Message::Submit),
     };
     let missing = fields::missing(f, keys.iter().copied());
+    // Beside the button too, where it moves nothing: that the macOS that is picked is emulated.
+    let heed = || {
+        let picked = fields::shown(f, versions(kind)).filter(|_| f.step == Step::Macos)?;
+        Some(super::why_not(&f.form.note_of(picked)?).into())
+    };
+    let said = missing.or_else(heed);
     let next = fields::go(f, keys.into_iter(), label, does);
     // What the list of the first step is of is behind the step's own name.
     let about = match f.step {
@@ -111,7 +117,7 @@ pub fn page<'a>(
         shown,
         Some(
             row![back, space().width(Fill)]
-                .push(missing)
+                .push(said)
                 .push(next)
                 .spacing(14)
                 .align_y(Center)
@@ -161,7 +167,7 @@ fn macos<'a>(app: &'a App, board: &'a Board, f: &'a Filling, kind: &'static str)
         all = all.push(fields::radios(key, options, *index, &field.refused));
     }
     all = all.push(fields::group(app, f, FILE));
-    let mut rows: Vec<E> = kinds(app, f, &board.kinds, kind).into_iter().collect();
+    let mut rows: Vec<E> = kinds(app, &board.kinds, kind).into_iter().collect();
     rows.extend(fields::lines(app, f, WAYS));
     if !rows.is_empty() {
         let does = Message::Every(!app.every);
@@ -180,7 +186,7 @@ fn macos<'a>(app: &'a App, board: &'a Board, f: &'a Filling, kind: &'static str)
 }
 
 /// The kinds of VM this computer runs, to make another kind than its own; None where there is one.
-fn kinds<'a>(app: &App, f: &Filling, all: &[Kind], now: &str) -> Option<E<'a>> {
+fn kinds<'a>(app: &App, all: &[Kind], now: &str) -> Option<E<'a>> {
     let can: Vec<&Kind> = all.iter().filter(|k| k.why_not.is_none()).collect();
     let index = can.iter().position(|k| k.id == now)?;
     let picks = can.iter().map(|k| {
@@ -190,11 +196,9 @@ fn kinds<'a>(app: &App, f: &Filling, all: &[Kind], now: &str) -> Option<E<'a>> {
         };
         (k.label.to_string(), does)
     });
-    // What there is to say of the macOS that is picked above: that it is emulated.
-    let note = fields::shown(f, versions(now)).and_then(|x| f.form.note_of(x));
     let slow = can.iter().find_map(|k| k.slow.clone()).unwrap_or_default();
     let list = fields::dropdown(fields::control_width(app), picks.collect(), index);
-    (can.len() > 1).then(|| fields::setting(app, "Kind of Mac", &slow, note, false, list))
+    (can.len() > 1).then(|| fields::setting(app, "Kind of Mac", &slow, None, false, list))
 }
 
 fn size<'a>(app: &'a App, f: &'a Filling) -> E<'a> {
