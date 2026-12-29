@@ -959,15 +959,16 @@ line between them.
 
 What gets logged:
 - Where udmabuf is not the process's, a warning when the guest's RAM is
-  leased, if the RAM at a mapping per 4 KiB page would not fit.
+  leased, if the RAM at a mapping per page (4 KiB, on an arm64 host 16 KiB, or the
+  host's where that is larger) would not fit.
 - Each answer given for want of mappings, counted, at the first and at each
   power of two (after the first at debug), and in the degradation counts as
   `out-of-host-memory`.
 - On a device that needs pages mapped from their files, an information line
-  if imports of all of the guest's RAM, a mapping per 4 KiB page, would come
+  if imports of all of the guest's RAM, a mapping per such page, would come
   within the headroom of the budget, with the `sysctl -w
   vm.max_map_count=...` value that covers them (2^23, 8,388,608, for a 16 GiB
-  guest): past that, buffers and heaps not bound in a chunk are copied.
+  guest on x86-64): past that, buffers and heaps not bound in a chunk are copied.
 - Each buffer or heap copied for want of mappings is counted with
   its bytes, logged at the first and at each power of two (after the first
   at debug), and written to

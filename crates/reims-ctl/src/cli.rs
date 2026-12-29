@@ -4651,12 +4651,25 @@ fn doctor_on(
         line(ok, "Bridge", detail);
     }
     let checked = || gpu::checked(&install::qemu_binary_or_default(profile));
+    // A speed-up only, on NVIDIA where udmabuf opens (runtime::max_map_count): for the VM that
+    // needs the most, or a new one.
+    let map_count = |udmabuf: bool| {
+        let n = runtime::host_max_map_count()?;
+        let guests = (vms.iter()).map(|vm| (vm.config.memory_mib, vm.config.profile));
+        let new = (create::default_memory_mib(profile, None), profile);
+        let copies = udmabuf && runtime::host_has_nvidia();
+        let page = crate::os::page_size();
+        Some(runtime::map_count_line(n, guests, new, page, copies))
+    };
     match host.os {
         crate::host::Os::Linux if profile.accel(host) == "kvm" && profile != Profile::Q35X86_64 => {
             let (ok, detail) = kvm_check(host, &vms);
             line(ok, "/dev/kvm", detail);
-            let (ok, detail) = udmabuf_check();
-            line(ok, "/dev/udmabuf", detail);
+            let (udmabuf, detail) = udmabuf_check();
+            line(udmabuf, "/dev/udmabuf", detail);
+            if let Some(detail) = map_count(udmabuf) {
+                line(true, "vm.max_map_count", detail);
+            }
             let (ok, detail) = vulkan_line(&gpus(), checked(), &no_linux_gpu(), gpu::why_none);
             line(ok, "vulkan", detail);
             let (ok, detail) = usb_check(profile);
@@ -4667,23 +4680,8 @@ fn doctor_on(
             line(ok, "/dev/kvm", detail);
             let (udmabuf, detail) = udmabuf_check();
             line(udmabuf, "/dev/udmabuf", detail);
-            if let Some(n) = runtime::host_max_map_count() {
-                // A speed-up only, on NVIDIA where udmabuf opens (runtime::max_map_count): for
-                // the VM that needs the most, or a new one.
-                let guests = (vms.iter()).map(|vm| (vm.config.memory_mib, vm.config.profile));
-                let new = (create::default_memory_mib(profile, None), profile);
-                let (memory_mib, guest) = runtime::most_mapped(guests, new);
-                let note = (udmabuf && runtime::host_has_nvidia())
-                    .then(|| runtime::map_count_note(n, memory_mib, guest))
-                    .flatten();
-                line(
-                    true,
-                    "vm.max_map_count",
-                    match note {
-                        Some(note) => format!("{n}: {note}"),
-                        None => n.to_string(),
-                    },
-                );
+            if let Some(detail) = map_count(udmabuf) {
+                line(true, "vm.max_map_count", detail);
             }
             // Never a failure, as the guest's drivers make up for a TSC the host doesn't trust.
             if let Some(source) = runtime::host_clock_source() {

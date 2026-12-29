@@ -1759,6 +1759,58 @@ pub(crate) mod tests {
         }
     }
 
+    /// The installer's rule for vm.max_map_count is reims-ctl's, for a new VM of each kind of host:
+    /// an x86-64 one, and arm64 ones of 4, 16 (Asahi's) and 64 KiB pages. Both ask for the same
+    /// value, and neither asks where the limit has room.
+    #[test]
+    fn the_installers_max_map_count_is_reims_ctls_on_every_page_size() {
+        use crate::runtime::{map_count_note, max_map_count};
+        let script = include_str!("../../../scripts/install-ctl.sh");
+        let function = script_function(script, "map_count_note");
+        let note = |maps: u64, memory_mib: u64, arch: &str, page: u64| {
+            let [maps, kib, page] = [maps, memory_mib * 1024, page].map(|n| n.to_string());
+            let out = bash()
+                .arg("-c")
+                .arg(format!(
+                    "set -euo pipefail\n{function}map_count_note \"$@\""
+                ))
+                .args(["note", &maps, &kib, arch, &page])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let (x86, arm64) = (Profile::Q35X86_64, Profile::VmappleArm64);
+        for (arch, guest, page) in [
+            ("x86_64", x86, 4096),
+            ("aarch64", arm64, 4096),
+            ("aarch64", arm64, 16_384),
+            ("aarch64", arm64, 65_536),
+        ] {
+            // A host of 8, 16 and 64 GiB, whose new VM gets 4, 8 and 16.
+            for (host_mib, vm_mib) in [(8192, 4096), (16_384, 8192), (65_536, 16_384)] {
+                let on = format!("{arch}, {page}-byte pages, {vm_mib} MiB");
+                let (want, raise) = max_map_count(vm_mib, guest, page);
+                assert_eq!(note(want, host_mib, arch, page), "", "{on}");
+                assert!(map_count_note(want, vm_mib, guest, page).is_none());
+                for maps in [65_530, want - 1] {
+                    let said = note(maps, host_mib, arch, page);
+                    let ours = map_count_note(maps, vm_mib, guest, page);
+                    assert_eq!(said.is_empty(), ours.is_none(), "{on}: {said}");
+                    let Some(ours) = ours else { continue };
+                    let raised = format!("sudo sysctl -w vm.max_map_count={raise},");
+                    let past = |note: &str| {
+                        let (_, rest) = note.split_once("past about ").unwrap();
+                        rest.split(' ').next().unwrap().to_owned()
+                    };
+                    assert!(said.contains(&raised), "{on}: {said}");
+                    assert!(ours.contains(&raised), "{on}: {ours}");
+                    assert_eq!(past(&said), past(&ours), "{on}");
+                }
+            }
+        }
+    }
+
     /// On Windows the installer has Python write UTF-8 before it builds QEMU, whose configure
     /// prints the build's path: in Windows' code page it stops at a letter the page lacks, as a
     /// user's folder can have.

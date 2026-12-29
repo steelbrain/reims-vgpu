@@ -706,6 +706,25 @@ newer_kernel() {
     ubuntu:?*) echo "Ubuntu has one from 26.10 on: upgrade to that release (sudo do-release-upgrade; on an LTS, first set Prompt=normal in /etc/update-manager/release-upgrades)" ;;
   esac
 }
+# map_count_note MAPS MEMTOTAL ARCH PAGE: where a vm.max_map_count of MAPS is too low for an NVIDIA
+# GPU to take all the memory of a new VM without copies, on a host of MEMTOTAL KiB, of ARCH as uname
+# -m names it, whose pages have PAGE bytes: what that costs, and the value that mends it. A view of a
+# guest's memory takes a mapping for each page there, the guest's (4 KiB, or 16 for the arm64 one that
+# an arm64 host runs) or the host's where that is larger, and past the library's budget (the limit less
+# 16,384 and 8,192) its buffers are copied, which works and is slower (reims-ctl's
+# runtime::max_map_count). A new VM gets half the host's memory, 4 to 16 GiB.
+map_count_note() {
+  local maps=$1 page=4096 vm_mib a_mib want raise=1048576 uncopied
+  [[ $3 != aarch64 ]] || page=16384
+  a_mib=$((1048576 / (page < $4 ? $4 : page)))
+  vm_mib=$(($2 / 2 / 1048576 * 1024))
+  vm_mib=$((vm_mib < 4096 ? 4096 : vm_mib > 16384 ? 16384 : vm_mib))
+  want=$((vm_mib * a_mib + 24576))
+  ((maps < want)) || return 0
+  while ((raise < want)); do raise=$((raise * 2)); done
+  uncopied=$((maps > 24576 ? (maps - 24576) / a_mib : 0))
+  echo "vm.max_map_count is $maps: on an NVIDIA GPU, past about $uncopied MiB of a new VM's $((vm_mib / 1024)) GiB the GPU gets copies of its memory, which is slower; sudo sysctl -w vm.max_map_count=$raise, and a file in /etc/sysctl.d to keep it, avoids them"
+}
 # Linux's checks are for the VMs it runs: the kernel, KVM, the library's GPU access to the
 # guest's memory, and USB passthrough. KVM runs x86-64 VMs on x86-64 and arm64
 # VMs on arm64; arm64 VMs on x86-64 are emulated by TCG.
@@ -723,7 +742,7 @@ if [[ $OS == Linux && $SKIP_HOST_CHECKS == 0 ]]; then
     warn "/dev/kvm is not usable by you: enable virtualization in the firmware and add yourself to the kvm group (sudo usermod -aG kvm $user; log in again), or $vms"
   fi
   # The guest's memory reaches the GPU through /dev/udmabuf, on every GPU: without
-  # it the library's views of that memory take a kernel mapping per 4 KiB page,
+  # it the library's views of that memory take a kernel mapping per page of it,
   # past vm.max_map_count at 4K even at the guest's desktop (reims-ctl's
   # runtime::udmabuf_problem, docs/qemu.md "Linux hosts: vm.max_map_count").
   why="the guest's memory reaches the GPU through it, and without it the guest can crash at higher resolutions, at 4K even at its desktop"
@@ -758,20 +777,12 @@ if [[ $OS == Linux && $SKIP_HOST_CHECKS == 0 ]]; then
       fi
     fi
   fi
-  # With udmabuf, vm.max_map_count is only a speed-up, on NVIDIA: a view of an
-  # x86-64 guest's memory takes a mapping per 4 KiB page there, and past the
-  # library's budget (the limit less 16,384 and 8,192) its buffers are copied,
-  # which works and is slower (reims-ctl's runtime::max_map_count). A new VM
-  # gets half the host's memory, 4 to 16 GiB.
-  maps="$(cat /proc/sys/vm/max_map_count 2>/dev/null || echo 0)"
-  vm_mib=$(($(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 2 / 1048576 * 1024))
-  vm_mib=$((vm_mib < 4096 ? 4096 : vm_mib > 16384 ? 16384 : vm_mib))
-  want=$((vm_mib * 256 + 24576))
-  if ((udmabuf && maps < want)) && grep -qsx 0x10de /sys/class/drm/*/device/vendor; then
-    raise=1048576
-    while ((raise < want)); do raise=$((raise * 2)); done
-    uncopied=$((maps > 24576 ? (maps - 24576) / 256 : 0))
-    say "vm.max_map_count is $maps: on an NVIDIA GPU, past about $uncopied MiB of a new VM's $((vm_mib / 1024)) GiB the GPU gets copies of its memory, which is slower; sudo sysctl -w vm.max_map_count=$raise, and a file in /etc/sysctl.d to keep it, avoids them"
+  # With udmabuf, vm.max_map_count is only a speed-up, on NVIDIA.
+  if ((udmabuf)) && grep -qsx 0x10de /sys/class/drm/*/device/vendor; then
+    maps="$(cat /proc/sys/vm/max_map_count 2>/dev/null || echo 0)"
+    memory="$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)"
+    map_note="$(map_count_note "$maps" "$memory" "$ARCH" "$(getconf PAGESIZE || echo 4096)")"
+    [[ -z $map_note ]] || say "$map_note"
   fi
   # MGLRU's thrashing guard (reims-ctl's runtime::MIN_TTL_FILE): above 0, the
   # kernel kills a process where it can't keep the pages used in the last that

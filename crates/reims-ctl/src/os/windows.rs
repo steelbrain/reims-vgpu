@@ -200,6 +200,12 @@ pub fn no_network() -> bool {
     reims_restore::net::no_route()
 }
 
+/// The host's page size: x86-64's 4 KiB. Windows on arm64, which reims-ctl does not run on, has it
+/// too.
+pub fn page_size() -> u64 {
+    4096
+}
+
 /// The memory a new process can commit now, in MiB, where the host says: what is left of
 /// Windows' commit limit, the host's RAM and page file together (`ullAvailPageFile`).
 pub fn memory_room_mib() -> Option<u64> {

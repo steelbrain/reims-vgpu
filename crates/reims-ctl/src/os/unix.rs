@@ -248,6 +248,13 @@ pub fn no_network() -> bool {
     reims_restore::net::no_route()
 }
 
+/// The host's page size: 4 KiB on x86-64, 16 KiB on an Apple silicon Mac, and 4, 16 or 64 KiB on
+/// an arm64 Linux, as its kernel is built.
+pub fn page_size() -> u64 {
+    // SAFETY: a sysconf query, which cannot fail for this name.
+    u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096)
+}
+
 /// The memory a new process can take now, in MiB, where the host says: `MemAvailable` in Linux's
 /// `/proc/meminfo`. A Mac says nothing.
 pub fn memory_room_mib() -> Option<u64> {

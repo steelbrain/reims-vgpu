@@ -59,7 +59,7 @@
 //! memory, laid out as the guest's kernel hands its pages out.
 //!
 //! The limit is read when the first view is weighed, and again when one would pass it, as it may
-//! have been raised since. A guest whose RAM, mapped from its files a mapping a 4 KiB page, would
+//! have been raised since. A guest whose RAM, mapped from its files a mapping a page, would
 //! pass the budget is logged where the budget bites, with the setting that raises it: as its
 //! memory is leased where udmabuf is not the process's, as views past the budget are refused
 //! there ([`warn_if_short`]), and as a device that needs imported pages mapped from their files is
@@ -98,12 +98,18 @@ pub(super) const RESERVE: u64 = 16_384;
 /// ([`claim`]), so the headroom need cover none of them.
 pub(super) const HEADROOM: u64 = 8_192;
 
-/// The piece guest memory comes in for the warnings' estimate: 4 KiB. An x86-64 macOS guest
-/// hands out its pages in 16 KiB clumps laid backwards, so a view of them mapped from their files
-/// takes a mapping a 4 KiB page (`super::vm`'s module docs, "Views through dma-bufs"): every view
-/// where udmabuf is not the process's, and where a device needs imported pages mapped from their
-/// files ("Imports of views").
-const GUEST_PIECE: u64 = 0x1000;
+/// The piece guest memory comes in for the warnings' estimate, on a host of pages of `host_page`
+/// bytes, `arm64` or x86-64: a page, the guest's or the host's where that is larger. An x86-64
+/// macOS guest hands out its 4 KiB pages in 16 KiB clumps laid backwards, so a view of them mapped
+/// from their files takes a mapping a page (`super::vm`'s module docs, "Views through dma-bufs"):
+/// every view where udmabuf is not the process's, and where a device needs imported pages mapped
+/// from their files ("Imports of views"). An arm64 host runs arm64 guests alone, whose pages are
+/// 16 KiB. An x86-64 one can run them too, emulated, which nothing here tells apart: there the
+/// estimate is four times what such a guest takes at most.
+const fn guest_piece(host_page: u64, arm64: bool) -> u64 {
+    let guest = if arm64 { 0x4000 } else { 0x1000 };
+    if host_page > guest { host_page } else { guest }
+}
 
 /// `vm.max_map_count` as last read; 0 before the first read.
 static LIMIT: AtomicU64 = AtomicU64::new(0);
@@ -273,7 +279,7 @@ fn exhausted(what: &str, adding: u64, held: u64, limit: u64, kept: u64, mappings
 static GUEST_RAM: AtomicU64 = AtomicU64::new(0);
 
 /// Warns once, as a guest's RAM of `guest_ram` bytes is leased, where udmabuf is not the
-/// process's and views of all of it mapped from its files, in 4 KiB pieces, would pass the
+/// process's and views of all of it mapped from its files, in pieces of [`guest_piece`], would pass the
 /// budget: past that much of it, a view is refused ([`admit`]). Where udmabuf is, a view
 /// past the budget is mapped through dma-bufs instead, and [`warn_if_imports_short`] warns of
 /// what that costs, here where its device was made before the lease.
@@ -287,7 +293,7 @@ pub(super) fn warn_if_short(guest_ram: u64) {
 }
 
 /// Tells once, where a device of the process needs imported pages mapped from their files
-/// (`super::import`'s `views_need_files`) and imports of all of the guest's RAM, in 4 KiB pieces,
+/// (`super::import`'s `views_need_files`) and imports of all of the guest's RAM, in pieces of [`guest_piece`],
 /// would come within the headroom of the budget: past that much of it, buffers and heaps over
 /// guest memory are copied rather than imported, which works and costs the copies, so it is
 /// information, not a warning: the setting is a speed-up. Nothing before the guest's RAM is leased
@@ -301,32 +307,37 @@ pub(super) fn warn_if_imports_short() {
 }
 
 /// The line of [`warn_if_short`] and [`warn_if_imports_short`], once for the process at
-/// `level`, where the guest's RAM in 4 KiB pieces would pass the budget less `kept`: past it,
-/// `what`.
+/// `level`, where there is one ([`shortage`]).
 fn short(what: &str, kept: u64, level: log::Level) {
     let guest_ram = GUEST_RAM.load(Ordering::Relaxed);
-    let limit = reread();
-    let line = budget(limit).saturating_sub(kept);
-    let needed = guest_ram / GUEST_PIECE;
-    if needed <= line {
+    let piece = guest_piece(super::vm::page_size(), cfg!(target_arch = "aarch64"));
+    let Some(said) = shortage(what, kept, reread(), guest_ram, piece) else {
         return;
-    }
+    };
     static WARNED: Once = Once::new();
-    WARNED.call_once(|| {
-        let mib = line.saturating_mul(GUEST_PIECE) >> 20;
-        log::log!(
-            level,
+    WARNED.call_once(|| log::log!(level, "{said}"));
+}
+
+/// What a `limit` too low for `guest_ram` bytes in pieces of `piece` bytes means, none where they
+/// fit the budget less `kept`: past it, `what`.
+fn shortage(what: &str, kept: u64, limit: u64, guest_ram: u64, piece: u64) -> Option<String> {
+    let line = budget(limit).saturating_sub(kept);
+    let needed = guest_ram / piece;
+    (needed > line).then(|| {
+        let mib = line.saturating_mul(piece) >> 20;
+        format!(
             "{SETTING} is {limit}: {what} past {line} mappings, about {mib} MiB of the guest's {} \
-             MiB mapped from their files in 4 KiB pieces; `sysctl -w {SETTING}={}` or more lets \
+             MiB mapped from their files in {} KiB pieces; `sysctl -w {SETTING}={}` or more lets \
              them cover it",
             guest_ram >> 20,
+            piece >> 10,
             needed
                 .saturating_add(RESERVE)
                 .saturating_add(kept)
                 .next_power_of_two()
                 .max(1 << 20),
-        );
-    });
+        )
+    })
 }
 
 #[cfg(test)]
@@ -453,6 +464,31 @@ mod tests {
             "(which holds 52000 in all) and the 8192 kept for what has no other way;",
         ] {
             assert!(line.contains(part), "{part}: {line}");
+        }
+    }
+
+    /// The shortage is counted in the pages that are mapped, the guest's or the host's where that
+    /// is larger: a 16 GiB guest needs a limit of 8,388,608 on x86-64, of 2,097,152 on an arm64
+    /// host of 4 or 16 KiB pages, and the lowest that is told on one of 64 KiB
+    #[test]
+    fn a_shortage_is_counted_in_the_pages_that_are_mapped() {
+        let ram = 16 << 30;
+        for (host_page, arm64, kib, mib, raise) in [
+            (0x1000, false, 4, 159, 8_388_608),
+            (0x1000, true, 16, 639, 2_097_152),
+            (0x4000, true, 16, 639, 2_097_152),
+            (0x1_0000, true, 64, 2559, 1_048_576),
+        ] {
+            let piece = guest_piece(host_page, arm64);
+            let line = shortage("buffers are copied", HEADROOM, 65_530, ram, piece).unwrap();
+            for part in [
+                format!("vm.max_map_count is 65530: buffers are copied past 40954 mappings, about {mib} MiB"),
+                format!("of the guest's 16384 MiB mapped from their files in {kib} KiB pieces"),
+                format!("`sysctl -w vm.max_map_count={raise}`"),
+            ] {
+                assert!(line.contains(&part), "{part}: {line}");
+            }
+            assert_eq!(shortage("", HEADROOM, raise, ram, piece), None);
         }
     }
 

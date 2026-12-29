@@ -547,7 +547,7 @@ fn what_doctor_finds_is_said_in_a_persons_words() {
     let missing = udmabuf(std::io::ErrorKind::NotFound, None);
     let speed = format!(
         "ok   vm.max_map_count: 65530: {}",
-        runtime::map_count_note(65530, 16384, Profile::Q35X86_64).unwrap()
+        runtime::map_count_note(65530, 16384, Profile::Q35X86_64, 4096).unwrap()
     );
     let memory = format!(
         "ok   lru_gen min_ttl_ms: {}",
