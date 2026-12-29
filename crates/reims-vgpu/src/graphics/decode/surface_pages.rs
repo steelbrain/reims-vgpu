@@ -535,11 +535,11 @@ const VIEWS_TARGET: &str = "reims_vgpu::graphics::surface_pages";
 const LATE_LATELY: usize = 512;
 
 /// The code of a host's view of a surface's memory for a video device that pins its pages
-/// (`ViewMemory`'s `host_view`, for a CUDA registration) whose pages lie in a view mapped through
-/// dma-bufs and whose map from their files the views' budget had no room for, after a fold of the
-/// views no import holds (`reims_vgpu_vulkan::os::map_for_pointer`): the device's registration of
-/// it is refused, and its pictures copied by the CPU. No view's room is made for it (the module
-/// doc, "Room"). Counted per view asked, its KiB as [`UNFOLD_SHORT_KIB`].
+/// (`ViewMemory`'s `pinnable_view`, for a CUDA registration) whose pages lie in a view mapped
+/// through dma-bufs and whose map from their files the views' budget had no room for, after a fold
+/// of the views no import holds (`reims_vgpu_vulkan::os::map_for_pointer`): the device's
+/// registration of it is refused, and its pictures copied by the CPU. No view's room is made for
+/// it (the module doc, "Room"). Counted per view asked, its KiB as [`UNFOLD_SHORT_KIB`].
 #[cfg(target_os = "linux")]
 pub(crate) const UNFOLD_SHORT: &str = "views-host-view-unfold-short";
 
@@ -852,40 +852,40 @@ impl<P: Platform> DeviceMemory for ViewMemory<P> {
     }
 
     /// The whole mapping, the surface's first byte its first, held mapped by the view's mapping
-    /// hold, which outlives the view while the caller keeps it. On Linux its pages are mapped from
-    /// their files first, for the device that registers it, which pins a pointer's pages
-    /// (`reims_vgpu_vulkan::os::map_for_pointer`): a view one dma-buf holds is mapped through it
-    /// on a GPU whose imports need files. They are held so while the caller keeps the answer
-    /// (`reims_vgpu_vulkan::os::hold_mappings`), from before they are mapped so: no fold of the
-    /// views maps them through a dma-buf again, between the mapping and the registration, which a
-    /// `VM_PFNMAP` mapping fails, or under a live registration, which is undone by its pointer.
+    /// hold, which outlives the view while the caller keeps it. Its pages stay mapped as they are,
+    /// through a dma-buf too, as the CPU reaches them either way.
     fn host_view(&self) -> Result<HostView, SurfaceError> {
         let first = NonNull::new(self.base.as_ptr::<u8>())
             .ok_or_else(|| SurfaceError::Unreachable("a view at no address".to_owned()))?;
-        #[cfg(target_os = "linux")]
-        let held = reims_vgpu_vulkan::os::hold_mappings(first, self.length.to_u64());
-        // Past the views' budget the pages stay where they are, and the registration is refused
-        // as it is there, counted ([`UNFOLD_SHORT`]).
-        #[cfg(target_os = "linux")]
-        {
-            let length = self.length.to_u64();
-            if !reims_vgpu_vulkan::os::map_for_pointer(first, length) {
-                reims_vgpu_vulkan::answer::count_kind(UNFOLD_SHORT);
-                reims_vgpu_vulkan::answer::count_measure_by(
-                    UNFOLD_SHORT_KIB,
-                    length.div_ceil(1024),
-                );
-            }
-        }
-        #[cfg(target_os = "linux")]
-        let hold: Box<dyn Send + Sync> = Box::new((Arc::clone(&self.held), held));
-        #[cfg(not(target_os = "linux"))]
-        let hold: Box<dyn Send + Sync> = Box::new(Arc::clone(&self.held));
         Ok(HostView {
             first,
             size: self.length,
             offset: 0,
-            hold,
+            hold: Box::new(Arc::clone(&self.held)),
+        })
+    }
+
+    /// The host view, its pages mapped from their files first, for the device that registers it,
+    /// which pins a pointer's pages (`reims_vgpu_vulkan::os::map_for_pointer`): a view one dma-buf
+    /// holds is mapped through it on a GPU whose imports need files. They are held so while the
+    /// caller keeps the answer (`reims_vgpu_vulkan::os::hold_mappings`), from before they are
+    /// mapped so: no fold of the views maps them through a dma-buf again, between the mapping and
+    /// the registration, which a `VM_PFNMAP` mapping fails, or under a live registration, which is
+    /// undone by its pointer.
+    #[cfg(target_os = "linux")]
+    fn pinnable_view(&self) -> Result<HostView, SurfaceError> {
+        let view = self.host_view()?;
+        let length = self.length.to_u64();
+        let held = reims_vgpu_vulkan::os::hold_mappings(view.first, length);
+        // Past the views' budget the pages stay where they are, and the registration is refused
+        // as it is there, counted ([`UNFOLD_SHORT`]).
+        if !reims_vgpu_vulkan::os::map_for_pointer(view.first, length) {
+            reims_vgpu_vulkan::answer::count_kind(UNFOLD_SHORT);
+            reims_vgpu_vulkan::answer::count_measure_by(UNFOLD_SHORT_KIB, length.div_ceil(1024));
+        }
+        Ok(HostView {
+            hold: Box::new((view.hold, held)),
+            ..view
         })
     }
 }
@@ -5349,28 +5349,31 @@ pub(super) mod tests {
         );
     }
 
-    /// A view's host view, which a device that pins a pointer's pages registers (CUDA's
+    /// A view's pinnable view, which a device that pins a pointer's pages registers (CUDA's
     /// registration of a guest buffer), holds the view's pages as they are mapped while it lives
     /// (`reims_vgpu_vulkan::os::hold_mappings`), so no fold of the views maps them through a
-    /// dma-buf under the registration, and lets go of them as it goes
+    /// dma-buf under the registration, and lets go of them as it goes. Its host view, for the
+    /// CPU, shows the same pages and leaves them as they are mapped
     #[test]
     #[cfg(target_os = "linux")]
-    fn a_view_s_host_view_holds_its_pages_as_mapped_while_it_lives() {
+    fn a_view_s_pinnable_view_holds_its_pages_as_mapped_while_it_lives() {
         let mut r = rig(64);
         let page = r.page;
         assert_eq!(r.app_pages(BLOCK, &[(1, 1)], page), RGFX_STATUS_OK);
         let view = r.private_view(BLOCK);
         let memory = view.memory().expect("a view's memory");
-        let host = memory.host_view().expect("the view's host view");
-        let (first, size) = (host.first, host.size.to_u64());
+        let pinnable = memory.pinnable_view().expect("the view's pinnable view");
+        let (first, size) = (pinnable.first, pinnable.size.to_u64());
         assert!(
             reims_vgpu_vulkan::os::mappings_held(first, size),
-            "the host view holds its pages"
+            "the pinnable view holds its pages"
         );
-        drop(host);
+        drop(pinnable);
+        let host = memory.host_view().expect("the view's host view");
+        assert_eq!((host.first, host.size.to_u64()), (first, size));
         assert!(
             !reims_vgpu_vulkan::os::mappings_held(first, size),
-            "let go of with the host view"
+            "let go of with the pinnable view, and not held by the host view"
         );
     }
 

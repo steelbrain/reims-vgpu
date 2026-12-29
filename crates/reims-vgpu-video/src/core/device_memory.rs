@@ -185,6 +185,13 @@ pub trait DeviceMemory: Send + Sync {
             "this host lends no view of a surface's pages".to_owned(),
         ))
     }
+
+    /// [`Self::host_view`] for a device that pins its pages by its pointer,
+    /// as CUDA does where it registers host memory: mapped so that they can
+    /// be pinned, and kept so while the hold lives.
+    fn pinnable_view(&self) -> Result<HostView, SurfaceError> {
+        self.host_view()
+    }
 }
 
 /// A dma-buf of ranges of a surface's bytes ([`DeviceMemory::dma_buf_of`]).
