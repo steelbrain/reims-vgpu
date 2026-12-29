@@ -2479,19 +2479,26 @@ void RgfxSurfaceBindings::rebind(NSUInteger index, __unsafe_unretained id textur
 	}
 }
 
-void RgfxSurfaceBindings::resident(__unsafe_unretained id resource)
+RgfxSurfaceBindings::Residency RgfxSurfaceBindings::classify(__unsafe_unretained id resource)
 {
 	if (resource == nil)
-		return;
+		return Residency::None;
 	if (rgfxSurfaceView(resource) == nullptr &&
 	    !(RgfxMemoryShadow::anyLive() && rgfxShadowOf(resource) != nullptr))
-		return;
+		return Residency::None;
+	return Residency::CheckTexture;
+}
+
+void RgfxSurfaceBindings::resident(__unsafe_unretained id resource, Residency &kind)
+{
 	for (const Resident &r : m_resident) {
 		if (r.resource == resource)
 			return;
 	}
-	const bool texture = [resource conformsToProtocol:@protocol(MTLTexture)];
-	m_resident.push_back({resource, texture, false});
+	if (kind == Residency::CheckTexture)
+		kind = [resource conformsToProtocol:@protocol(MTLTexture)] ? Residency::Texture
+		                                                            : Residency::Buffer;
+	m_resident.push_back({resource, kind == Residency::Texture, false});
 	m_changed = true;
 }
 

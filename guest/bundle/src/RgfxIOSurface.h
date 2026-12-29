@@ -398,7 +398,11 @@ public:
 	/// `resource` made resident (useResource:usage:) with no Write in its usage: a texture over an
 	/// IOSurface or a resource over app memory, which a function may yet write through an
 	/// argument buffer (noteWrites).
-	void resident(__unsafe_unretained id _Nullable resource);
+	// The classification belongs to this call only, never the next bind
+	// or command buffer. A resident can be named in up to four stages.
+	enum class Residency : unsigned char { None, CheckTexture, Texture, Buffer };
+	static Residency classify(__unsafe_unretained id _Nullable resource);
+	void resident(__unsafe_unretained id _Nonnull resource, Residency &kind);
 	/// At a draw or dispatch of the function whose arguments are `fn`, records on `enc` as
 	/// written, once each while it stays bound or resident:
 	/// - each bound texture over an IOSurface the function writes (rgfxAirWritesTexture), and,
