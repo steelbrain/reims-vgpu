@@ -327,17 +327,11 @@
 //! device caches told at the commit, in the chunks' order) is done once. A `cbpar` trace event
 //! gives each buffer's chunks and their walks, and a `cbdeal` event each chunk's.
 //!
-//! **Short streams with many passes.** On Windows, for 32 to 80 KiB of ops
-//! and at least 32 render and blit passes, a walk may use three or four
-//! threads. At 64 short encoders the seven ordinary chunks can cost more
-//! to record and submit than their early start saves. Here the lane keeps
-//! the first chunk, and the first helper can lend the last one or two to
-//! other helpers in the same pool. Use one chunk per thread even behind
-//! work. Queue room and the usual encoder cuts can still leave fewer.
-//! Only the lane commits, as above. The first helper joins its siblings
-//! before it signals the end of the walk. The helpers' walk times in
-//! `cbpar` are summed and can overlap. Each `cbdeal` gives a chunk's start
-//! and duration relative to the hand-over.
+//! More threads than two are not worth it. A short stream of many passes (40 to 68 KiB of ops, 64
+//! passes) walked on up to four, only behind work the GPU ran in less than two threads walked it,
+//! gave 24 and 27% more frames of 256x256 on an integrated Intel GPU where other work held half
+//! the processors, but took 5 to 10% longer between two frames where they were idle, and changed
+//! nothing at 1920x1200, where the GPU never waits for the walk (measured).
 //!
 //! **The chunks after the first.** The first chunk is short, for the GPU to start soon. Each part
 //! costs its submission, though, and between two parts the GPU waits for the next one's: a
