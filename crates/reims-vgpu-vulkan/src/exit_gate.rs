@@ -713,7 +713,14 @@ pub(crate) mod tests {
             const DLL_PROCESS_DETACH: u32 = 0;
             if reason == DLL_PROCESS_DETACH && RUNS_THE_HOOK.load(Ordering::SeqCst) {
                 assert!(crate::os::threads_ended());
+                let clock = crate::os::OsClock::new();
+                let began = clock.now_mono();
                 at_exit();
+                // Timed here, as a busy machine can take seconds to start a process and to end it;
+                // with no line of why, whose lock an ended thread holds.
+                if clock.now_mono().saturating_duration_since(began) >= BOUND {
+                    std::process::abort();
+                }
             }
         }
         #[used]
@@ -743,12 +750,8 @@ pub(crate) mod tests {
             RUNS_THE_HOOK.store(true, Ordering::SeqCst);
             std::process::exit(0);
         }
-        let clock = crate::os::OsClock::new();
-        let began = clock.now_mono();
         let (log, status) = child_that_ends(TEST);
-        let took = clock.now_mono().saturating_duration_since(began);
-        assert_eq!(status, Some(0), "{log}");
-        assert!(took < BOUND, "it waited, {took:?}: {log}");
+        assert_eq!(status, Some(0), "it waited, or ended otherwise: {log}");
         let lines: Vec<&str> = log.lines().map(crate::core::logging::untimed).collect();
         assert_eq!(
             lines.get(..2),
