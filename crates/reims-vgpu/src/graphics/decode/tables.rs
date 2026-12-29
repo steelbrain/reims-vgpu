@@ -61,8 +61,9 @@ use parking_lot::RwLock;
 use reims_vgpu_graphics::DOORBELL_BUFFERS;
 use reims_vgpu_vulkan::core::collections::KeyBuild;
 use reims_vgpu_vulkan::core::host::HostPtr;
-use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::EscapedCopies;
+use reims_vgpu_vulkan::core::platform::icb::LiveCommands;
+use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 use reims_vgpu_vulkan::core::sync::Mutex;
 
 use super::lane::Lane;
@@ -791,6 +792,18 @@ pub(super) fn name_for_loss<P: Platform>(id: u64, entry: &Entry<P>) {
     super::super::fault_walk::name(id, object);
     if let Some(cpu) = (entry.managed.as_ref()).and_then(|copy| copy.cpu.as_ref()) {
         super::super::fault_walk::name(id, TableObject::<P>::ManagedCopy(cpu));
+    }
+}
+
+impl<P: Platform> LiveCommands<P> for Context<P> {
+    fn live_commands(&self) -> Vec<P::Icb> {
+        let mut held = Vec::new();
+        self.for_each_live(|_, entry| {
+            if let ObjHandle::Icb(icb) = &entry.handle {
+                held.push(icb.clone_ref());
+            }
+        });
+        held
     }
 }
 

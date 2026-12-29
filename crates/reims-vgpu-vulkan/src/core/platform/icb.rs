@@ -58,6 +58,15 @@ pub struct KeptDispatch {
     pub threadgroup: [u32; 3],
 }
 
+/// No Metal counterpart: the indirect command buffers a guest process holds, which its command
+/// queues are told of ([`CommandQueue::runs_for`](super::command::CommandQueue::runs_for)). A
+/// residency set makes one resident with nothing an encoder is sent of it, so the platform asks
+/// here which its functions may encode commands into.
+pub trait LiveCommands<P: Platform>: Send + Sync {
+    /// Each one the process holds now, a reference of its own.
+    fn live_commands(&self) -> Vec<P::Icb>;
+}
+
 /// The guest's live pipeline states by their ids, which a save finds a command's state among and a
 /// load gives it again from.
 pub struct LiveStates<'a, P: Platform> {

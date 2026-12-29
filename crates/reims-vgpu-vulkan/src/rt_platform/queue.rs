@@ -1,14 +1,18 @@
 //! The rt platform's command queue ([`RtQueue`]): rt's queue, whose `commandBuffer` makes rt's
 //! command buffers ([`super::command`]).
 
+use std::sync::Weak;
+
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::command::CommandQueue;
+use crate::core::platform::icb::LiveCommands;
 use crate::core::platform::{Handle, Platform};
 use crate::recorder::recorded;
 
 use super::command::RtCommandBuffer;
 use super::device::RtDevice;
+use super::icb::ProcessCommands;
 use super::unbuilt::rt_refused;
 use super::{RtObj, RtPlatform};
 
@@ -18,12 +22,18 @@ pub struct RtQueue {
     rt: rt::CommandQueue,
     /// The device, which its command buffers answer.
     device: RtObj<RtDevice>,
+    /// The indirect command buffers of the guest process it runs for, its command buffers' too.
+    process: ProcessCommands,
 }
 
 impl RtQueue {
     /// The queue over rt's `queue` of `device`.
     pub fn new(queue: rt::CommandQueue, device: RtObj<RtDevice>) -> RtQueue {
-        RtQueue { rt: queue, device }
+        RtQueue {
+            rt: queue,
+            device,
+            process: ProcessCommands::default(),
+        }
     }
 
     /// rt's queue.
@@ -45,6 +55,7 @@ impl CommandQueue<RtPlatform> for RtObj<RtQueue> {
                         made,
                         self.rt.clone(),
                         self.device.clone_ref(),
+                        self.process.clone(),
                     ))),
                     Err(error) => {
                         rt_refused("commandBuffer", &error);
@@ -53,6 +64,11 @@ impl CommandQueue<RtPlatform> for RtObj<RtQueue> {
                 }
             }
         )
+    }
+
+    /// Kept for its command buffers' encoders (`super::icb`'s docs, "A buffer nothing declares").
+    fn runs_for(&self, commands: Weak<dyn LiveCommands<RtPlatform>>) {
+        self.process.set(commands);
     }
 
     /// Nothing: a label is a diagnostic, and nothing reads it back.

@@ -225,6 +225,7 @@ use super::blit::{RtBlitEncoder, Stop};
 use super::compute::RtComputeEncoder;
 use super::device::RtDevice;
 use super::diag::{Use, Uses};
+use super::icb::ProcessCommands;
 use super::owed_merges::OwedMerges;
 use super::render::RtRenderEncoder;
 use super::texture::{RtTexture, refused_metal};
@@ -1029,11 +1030,13 @@ impl crate::recorder::RecCommandBuffer for RtObj<RtCommandBuffer> {
 }
 
 impl RtCommandBuffer {
-    /// The command buffer over rt's `made`, of `queue` and `device`.
+    /// The command buffer over rt's `made`, of `queue` and `device`, for the guest process that
+    /// holds the indirect command buffers `process` names.
     pub fn new(
         made: rt::CommandBuffer,
         queue: rt::CommandQueue,
         device: RtObj<RtDevice>,
+        process: ProcessCommands,
     ) -> RtCommandBuffer {
         let rt_device = queue.device().clone();
         let resets = device.loss().flights().resets();
@@ -1053,7 +1056,7 @@ impl RtCommandBuffer {
             device,
             held: Mutex::new(Held::default()),
             open: Arc::default(),
-            kept: Kept::default(),
+            kept: Kept::of(process),
             failure,
             escapes: OnceLock::new(),
             handed: Arc::default(),
@@ -1149,8 +1152,9 @@ impl RtCommandBuffer {
     fn next_part(&self) -> Option<RtObj<RtCommandBuffer>> {
         match self.queue.command_buffer() {
             Ok(made) => {
-                let mut part =
-                    RtCommandBuffer::new(made, self.queue.clone(), self.device.clone_ref());
+                let (queue, device) = (self.queue.clone(), self.device.clone_ref());
+                let process = self.kept.process().clone();
+                let mut part = RtCommandBuffer::new(made, queue, device, process);
                 part.resets = self.resets;
                 part.parts = Arc::clone(&self.parts);
                 if let Some(escapes) = self.escapes.get() {
@@ -1178,8 +1182,9 @@ impl RtCommandBuffer {
 /// (`super::diag`), which its commit counts, the tiled textures it used whose bytes its commit
 /// takes (`super::tiled`), whether its caller failed it for a deferred buffer's memory
 /// ([`Failed`]), the copies of host pages it used, which its commit and completion sync
-/// (`super::copied`), and its encoders' names, which its commit takes for its device's
-/// list of command buffers in flight (`super::fault`'s `Encoded`).
+/// (`super::copied`), its encoders' names, which its commit takes for its device's
+/// list of command buffers in flight (`super::fault`'s `Encoded`), and the indirect command
+/// buffers of its guest process (`super::icb`).
 #[derive(Clone, Default)]
 pub struct Kept(
     Arc<Mutex<KeptObjects>>,
@@ -1188,6 +1193,7 @@ pub struct Kept(
     Failed,
     super::copied::Used,
     super::fault::Encoded,
+    ProcessCommands,
 );
 
 /// The objects a command buffer keeps ([`Kept`]), by their identity, on the fixed hasher.
@@ -1235,6 +1241,24 @@ impl Failed {
 }
 
 impl Kept {
+    /// Of a command buffer that kept nothing yet, for the guest process of `process`.
+    fn of(process: ProcessCommands) -> Kept {
+        Kept(
+            Arc::default(),
+            Uses::default(),
+            Takes::default(),
+            Failed::default(),
+            super::copied::Used::default(),
+            super::fault::Encoded::default(),
+            process,
+        )
+    }
+
+    /// The indirect command buffers of its guest process (`super::icb`).
+    pub(super) fn process(&self) -> &ProcessCommands {
+        &self.6
+    }
+
     /// Its uses of textures over an imported block (`super::diag`).
     pub fn uses(&self) -> &Uses {
         &self.1

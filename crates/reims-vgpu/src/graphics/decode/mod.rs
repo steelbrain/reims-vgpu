@@ -5524,6 +5524,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let held = host_queue_count(count);
                 match device.new_command_queue_with_max_command_buffer_count(held) {
                     Some(queue) => {
+                        // Its encoders may ask which indirect command buffers its process holds,
+                        // as those a residency set alone names reach the host in no other way.
+                        let process = self.context_made(context_of(m.obj_id));
+                        let process = Arc::downgrade(&process);
+                        queue.runs_for(process);
                         // Its surface timeline and its device caches' end event (and the caches'
                         // transfer queue, made with the first queue) are made here, on the queue's
                         // own thread before its first buffer, with no lock held, rather than at

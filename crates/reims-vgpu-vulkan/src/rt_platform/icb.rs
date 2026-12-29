@@ -102,12 +102,19 @@
 //!   them to every buffer the function's encoder declares written (`useResource:usage:`), and runs
 //!   the commands once under each it was given, where Metal runs one execution. A function that
 //!   encodes dispatches, or draws of another type than triangles, runs in no encoder that declares
-//!   no such buffer (`IndirectCommandBuffers-UndeclaredCommands`), so not where a residency set
-//!   alone holds the buffer, as the guest tells the host of no member of a set but a surface's
-//!   texture. It is refused too where it brings a type or a size the buffer was never given while an
+//!   no such buffer (`IndirectCommandBuffers-UndeclaredCommands`), but as the next item says. It is
+//!   refused too where it brings a type or a size the buffer was never given while an
 //!   execution without it may still run (`IndirectCommandBuffers-StateAfterExecution`), and a
 //!   threadgroup size a kernel finds as it runs is refused at the execution, for a kernel that
 //!   observes its threadgroups (`IndirectCommandBuffers-EncodedSizes`).
+//! - **A buffer nothing declares.** Metal takes a buffer that a residency set of the command buffer
+//!   or its queue holds as declared, and the guest tells the host of no such buffer. So where rt
+//!   refuses a dispatch or draw as its encoder declares none (`UndeclaredCommands`), the encoder
+//!   declares each one the guest's process holds then, for writes ([`ProcessCommands`]), and sends
+//!   the command again, once. Each may then hold what the function encodes, as if the app had
+//!   declared them all. An encoder that declares one buffer and leaves another to a set isn't
+//!   refused: the other isn't told of the sizes and types the function encodes, and a command of
+//!   one that is new to it runs nothing, or draws as the type it was given.
 //! - **Its commands' own pipeline states.** An execution of a buffer made without
 //!   `inheritPipelineState` needs no state of the encoder's and leaves it the one it has. rt runs
 //!   it as one execution for each run of neighbouring commands of one state, where Metal runs one.
@@ -141,6 +148,7 @@
 //!   which answer 0 or nil, rt reading no command back.
 
 use std::ops::Range;
+use std::sync::{Arc, OnceLock, Weak};
 
 use metal2vulkan::metal::PrimitiveType;
 use metal2vulkan_runtime as rt;
@@ -148,7 +156,8 @@ use metal2vulkan_runtime as rt;
 use crate::core::platform::Platform;
 use crate::core::platform::icb::{
     IcbComputeCmd, IcbRenderCmd, IndirectCommandBuffer, IndirectComputeCommand,
-    IndirectRenderCommand, KeptCommands, KeptCompute, KeptDispatch, KeptDraw, LiveStates,
+    IndirectRenderCommand, KeptCommands, KeptCompute, KeptDispatch, KeptDraw, LiveCommands,
+    LiveStates,
 };
 use crate::core::platform::made_again::take_place;
 use crate::core::platform::resource::Buffer as _;
@@ -176,6 +185,62 @@ pub struct RtIcb {
     inherits_state: bool,
     /// Whether its commands are dispatches.
     dispatches: bool,
+}
+
+/// The code of the commands sent again once their encoder declared the buffers of the guest's
+/// process ([`ProcessCommands::declared`]).
+pub(super) const DECLARED_CODE: &str = "rt-undeclared-commands-declared";
+
+/// The indirect command buffers of the guest process a queue runs for, as its encoders ask for
+/// them (the module's docs, "A buffer nothing declares"): none where the queue is the host's own,
+/// and once the process went.
+#[derive(Clone, Default)]
+pub struct ProcessCommands(Arc<OnceLock<Weak<dyn LiveCommands<RtPlatform>>>>);
+
+/// Whether rt refused a dispatch or draw, `stop`, as its encoder declares no buffer its functions
+/// may encode commands into.
+pub(super) fn undeclared(stop: &Stop) -> bool {
+    matches!(
+        stop,
+        Stop::Rt(rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers {
+            kind: rt::IndirectCommandsKind::UndeclaredCommands,
+        }))
+    )
+}
+
+impl ProcessCommands {
+    /// The queue's process is the one that holds `commands`; the first alone is kept.
+    pub(super) fn set(&self, commands: Weak<dyn LiveCommands<RtPlatform>>) {
+        let _ = self.0.set(commands);
+    }
+
+    /// `declare`s, for writes, each buffer the process holds, after rt refused `sel` as
+    /// [`undeclared`]: whether there is one, so the command is to be sent again. Err: rt's refusal
+    /// of a declaration, which would leave that buffer without what the command encodes into it.
+    #[cold]
+    pub(super) fn declared(
+        &self,
+        sel: &'static str,
+        mut declare: impl FnMut(rt::Resource<'_>, rt::ResourceUsage) -> Result<(), rt::Error>,
+    ) -> Result<bool, Stop> {
+        let process = self.0.get().and_then(Weak::upgrade);
+        let held = process.map_or_else(Vec::new, |process| process.live_commands());
+        for icb in &held {
+            let resource = rt::Resource::IndirectCommandBuffer(icb.rt());
+            declare(resource, rt::ResourceUsage::WRITE)?;
+        }
+        if held.is_empty() {
+            return Ok(false);
+        }
+        crate::counted_warn!(
+            DECLARED_CODE,
+            "{sel}: an app's GPU function encodes commands into an indirect command buffer its \
+             encoder does not name, as one a residency set holds: each of the app's {} is taken as \
+             named",
+            held.len()
+        );
+        Ok(true)
+    }
 }
 
 /// Whether a buffer of `types` holds dispatches (`MTLIndirectCommandTypeConcurrentDispatch`,

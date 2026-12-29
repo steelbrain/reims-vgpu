@@ -1,10 +1,11 @@
 //! Platform trait: `CommandQueue`, `CommandBuffer`: queue and command-buffer selectors.
 
 use std::any::Any;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use super::event::EventRef;
+use super::icb::LiveCommands;
 use super::types::{CommandBufferStatus, NsErrorText};
 use super::values::{ComputePassDesc, RenderPassDesc};
 use super::{Handle, Platform};
@@ -289,6 +290,12 @@ pub trait CommandQueue<P: Platform>: Handle {
     /// sel: commandBuffer — core never checks for nil; later sends
     /// go to nil.
     fn command_buffer(&self) -> Option<P::CommandBuffer>;
+    /// The platform's own, no Metal call, before any command buffer: the queue is of the guest
+    /// process that holds `commands`, which its command buffers' encoders may ask for. The first
+    /// alone is kept. Nothing by default, for a platform that needs none.
+    fn runs_for(&self, commands: Weak<dyn LiveCommands<P>>) {
+        let _ = commands;
+    }
     /// sel: setLabel: — for the queues of the host's video. No path reaches it under a handler: a
     /// raise inside it dies at the send.
     fn set_label(&self, label: &str);

@@ -63,6 +63,9 @@
 //!   usage with a bit past sample (4); an index, a length or a size past rt's 32 bits; a list of
 //!   another length than its range; and a command after `endEncoding`. A nil entry of a serial
 //!   encoder's resources, or of a heap list, is skipped, as Metal skips it.
+//! - **A dispatch that encodes commands** into an indirect command buffer its encoder declares none
+//!   of is made again once the encoder declared those of its guest's process (`super::icb`'s docs,
+//!   "A buffer nothing declares").
 //! - **A stage's fill holds a dispatch.** Where rt refuses a dispatch for a stage whose compile is
 //!   not in its store, counted (`super::stage`, `UNFILLED_AT_DISPATCH`), the dispatch waits for
 //!   that stage's fill ([`held`]) and is made again after the fill filled the store, an execution of
@@ -201,7 +204,7 @@ impl RtComputeEncoder {
     }
 
     /// Encodes `cmd` but `endEncoding`, which the caller ends.
-    fn command(&self, open: &mut Open, cmd: ComputeCmd<'_, RtPlatform>) -> Result<(), Stop> {
+    fn command(&self, open: &mut Open, cmd: &ComputeCmd<'_, RtPlatform>) -> Result<(), Stop> {
         let sel = cmd.selector();
         let Open {
             rt: encoder,
@@ -212,7 +215,7 @@ impl RtComputeEncoder {
         let Some(e) = encoder.as_mut() else {
             return Err(Stop::Metal("a command after endEncoding"));
         };
-        match cmd {
+        match *cmd {
             ComputeCmd::DispatchThreadgroups {
                 threadgroups_per_grid,
                 threads_per_threadgroup,
@@ -599,7 +602,18 @@ impl RtObj<RtComputeEncoder> {
         if let Some(names) = open.naming.names() {
             note_names(names, &cmd);
         }
-        let stopped = self.command(&mut open, cmd).err();
+        let mut stopped = self.command(&mut open, &cmd).err();
+        if let Some(stop) = &stopped
+            && super::icb::undeclared(stop)
+            && let Some(e) = open.rt.as_mut()
+        {
+            let process = self.kept.process();
+            match process.declared(sel, |icb, usage| e.use_resource(icb, usage)) {
+                Ok(true) => stopped = self.command(&mut open, &cmd).err(),
+                Ok(false) => {}
+                Err(stop) => stopped = Some(stop),
+            }
+        }
         let functions = match (&stopped, &open.kernel) {
             (Some(Stop::Rt(_) | Stop::Unbuilt(_)), Some(kernel)) if dispatch => {
                 vec![("kernel", kernel.clone())]

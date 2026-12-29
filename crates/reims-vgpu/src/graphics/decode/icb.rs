@@ -4631,4 +4631,209 @@ mod tests {
         // Thread `i`'s texel `i`, as `pack_float_to_unorm4x8` packs it, little-endian.
         assert_eq!(written, texels.as_flattened());
     }
+
+    /// On the GPU, through the guest's messages: a kernel encodes dispatches into an indirect command
+    /// buffer its encoder declares nothing of, as where a residency set holds it, of which the guest
+    /// tells the host nothing. The queue's process holds the buffer, so the dispatch runs and its
+    /// commands do what the kernel encoded. The process is asked for its own buffers alone, not for
+    /// another's. Where rt makes no indirect command buffer on the device, the test prints so and
+    /// stops.
+    #[test]
+    fn on_vulkan_a_kernel_encodes_into_a_buffer_a_residency_set_alone_holds() {
+        use reims_vgpu_graphics::ops::compute::{
+            RGFX_OP_COMPUTE_DISPATCH_THREADS, RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER,
+            RGFX_OP_COMPUTE_SET_BUFFERS, RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE,
+            RgfxBufferBinding, RgfxComputeOpDispatchThreads, RgfxComputeOpExecuteCommandsInBuffer,
+            RgfxOpBindRange, RgfxOpSetPipelineState,
+        };
+        use reims_vgpu_graphics::ops::{
+            RGFX_COMMAND_BUFFER_OPS_OFFSET, RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_ENCODER_END,
+            RgfxCommandBuffer, RgfxComputePassDesc, RgfxOpHeader,
+        };
+        use reims_vgpu_graphics::wire::{
+            RGFX_CB_OK, RGFX_CMD_COMMAND_BUFFER, RGFX_CMD_QUEUE_CREATE, RgfxCbComplete,
+            RgfxQueueCreate,
+        };
+        use reims_vgpu_vulkan::RtPlatform;
+        use reims_vgpu_vulkan::core::platform::icb::LiveCommands as _;
+        use reims_vgpu_vulkan::core::platform::resource::{
+            Buffer as _, ComputePipeline as _, Library as _,
+        };
+        use reims_vgpu_vulkan::core::platform::values::FullComputePipelineDesc;
+
+        use crate::platform::ApiPlatform as _;
+
+        const STATES: &[u8] = include_bytes!("../../../../../tests/shaders/icb_states.metallib");
+        const PROCESS: u64 = 1 << RGFX_CONTEXT_OBJ_ID_SHIFT;
+        const OTHER: u64 = 2 << RGFX_CONTEXT_OBJ_ID_SHIFT;
+        const QUEUE: u64 = PROCESS | 1;
+        const ICB: u64 = PROCESS | 2;
+        const HELD: u64 = PROCESS | 3;
+        const INPUT: u64 = PROCESS | 4;
+        const OUT: u64 = PROCESS | 5;
+        const ENCODE: u64 = PROCESS | 6;
+        const COMMANDS: u64 = PROCESS | 7;
+
+        fn op(tag: u16, body: &[u8]) -> Vec<u8> {
+            let header = RgfxOpHeader {
+                tag,
+                flags: 0,
+                len: (size_of::<RgfxOpHeader>() + body.len()) as u32,
+            };
+            [header.as_bytes(), body].concat()
+        }
+
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
+        let platform = crate::rt_test_end::platform();
+        let device = platform.metal_device(None).unwrap();
+        let desc = IcbDesc {
+            command_types: 1 << 6, // MTLIndirectCommandTypeConcurrentDispatchThreads
+            max_kernel_buffer_bind_count: 2,
+            ..IcbDesc::default()
+        };
+        let make = || device.new_indirect_command_buffer(&desc, 4, 0);
+        let (Some(icb), Some(other)) = (make(), make()) else {
+            println!("rt makes no indirect command buffer on this device: nil, its gap");
+            return;
+        };
+        let library = device.new_library(STATES).unwrap().unwrap();
+        let state = |name: &str, indirect: bool| {
+            let kernel = library.new_function(name).unwrap();
+            let mut desc = FullComputePipelineDesc::new(&kernel);
+            desc.fields.support_indirect_command_buffers = indirect;
+            let made = device.new_compute_pipeline_state_full(&desc);
+            made.unwrap().unwrap()
+        };
+        let (add, mul) = (state("icb_add", true), state("icb_mul", true));
+        let shared = |words: &[u32]| {
+            let made = device.new_buffer_of_length(size_of_val(words) as u64, 0);
+            let made = made.unwrap();
+            // SAFETY: the Shared buffer's contents are mapped, as long as `words`, and no command
+            // uses it yet.
+            unsafe {
+                let at = made.contents().as_ptr::<u32>();
+                at.copy_from_nonoverlapping(words.as_ptr(), words.len());
+            }
+            made
+        };
+        let ids = [
+            icb.gpu_resource_id(),
+            add.gpu_resource_id(),
+            mul.gpu_resource_id(),
+        ];
+        let own = ids[0];
+        let halves = ids.map(|id| [id as u32, (id >> 32) as u32]);
+
+        let mut dec = GraphicsDecoder::<RtPlatform>::new(
+            Arc::clone(&platform),
+            Arc::new(crate::platform::test_region(&*platform, 0x10000)),
+        );
+        let completed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&completed);
+        let record = move |m: RgfxCbComplete| sink.lock().push((m.cb_obj_id, m.status));
+        dec.set_completion_sink(Arc::new(record));
+        let queue = RgfxQueueCreate {
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
+            obj_id: QUEUE,
+            ..RgfxQueueCreate::default()
+        };
+        assert_eq!(dec.decode(&device, queue.as_bytes()).unwrap(), Ok(()));
+        for (obj_id, handle) in [
+            (ICB, ObjHandle::Icb(icb)),
+            (OTHER | 2, ObjHandle::Icb(other)),
+            (HELD, ObjHandle::Buffer(shared(halves.as_flattened()))),
+            (INPUT, ObjHandle::Buffer(shared(&[7, 8, 9, 10]))),
+            (OUT, ObjHandle::Buffer(shared(&[0; 16]))),
+            (
+                ENCODE,
+                ObjHandle::ComputePipeline(state("icb_set_states", false)),
+            ),
+        ] {
+            dec.insert(obj_id, handle).unwrap();
+        }
+        let process = dec.context_state(super::super::context_of(QUEUE)).unwrap();
+        let held = process.live_commands();
+        assert_eq!(
+            held.iter()
+                .map(|icb| icb.gpu_resource_id())
+                .collect::<Vec<_>>(),
+            [own]
+        );
+        drop(held);
+
+        // One command buffer: the kernel encodes the four commands, and another encoder runs them.
+        let set = RgfxOpSetPipelineState {
+            pipeline_obj_id: ENCODE,
+        };
+        let bound = [HELD, INPUT, OUT].map(|buffer_obj_id| RgfxBufferBinding {
+            buffer_obj_id,
+            offset: 0,
+        });
+        let head = RgfxOpBindRange {
+            location: 0,
+            length: 3,
+        };
+        let four = RgfxComputeOpDispatchThreads {
+            grid_width: 4,
+            grid_height: 1,
+            grid_depth: 1,
+            threads_width: 4,
+            threads_height: 1,
+            threads_depth: 1,
+        };
+        let execute = RgfxComputeOpExecuteCommandsInBuffer {
+            indirect_command_buffer_obj_id: ICB,
+            location: 0,
+            length: 4,
+        };
+        let begin = op(
+            RGFX_OP_ENCODER_BEGIN_COMPUTE,
+            RgfxComputePassDesc::default().as_bytes(),
+        );
+        let ops = [
+            begin.clone(),
+            op(RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE, set.as_bytes()),
+            op(
+                RGFX_OP_COMPUTE_SET_BUFFERS,
+                &[head.as_bytes(), bound.as_bytes()].concat(),
+            ),
+            op(RGFX_OP_COMPUTE_DISPATCH_THREADS, four.as_bytes()),
+            op(RGFX_OP_ENCODER_END, &[]),
+            begin,
+            op(
+                RGFX_OP_COMPUTE_EXECUTE_COMMANDS_IN_BUFFER,
+                execute.as_bytes(),
+            ),
+            op(RGFX_OP_ENCODER_END, &[]),
+        ]
+        .concat();
+        let m = RgfxCommandBuffer {
+            header: RgfxMsgHeader::of(
+                RGFX_CMD_COMMAND_BUFFER,
+                RGFX_COMMAND_BUFFER_OPS_OFFSET as usize + ops.len(),
+                COMMANDS,
+            ),
+            queue_obj_id: QUEUE,
+            cb_obj_id: COMMANDS,
+            op_bytes: ops.len() as u64,
+        };
+        let message = [m.as_bytes(), ops.as_slice()].concat();
+        assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+        assert!(
+            crate::graphics::tests::eventually(|| !completed.lock().is_empty()),
+            "the command buffer never completed"
+        );
+        assert_eq!(*completed.lock(), [(COMMANDS, RGFX_CB_OK)]);
+
+        let Some(ObjHandle::Buffer(out)) = dec.object(OUT) else {
+            panic!("no output buffer");
+        };
+        // SAFETY: a Shared buffer of 64 bytes, read after the command buffer that wrote it
+        // completed.
+        let words = unsafe { std::slice::from_raw_parts(out.contents().as_ptr::<u32>(), 16) };
+        let (sum, product) = ([12, 13, 14, 15], [21, 24, 27, 30]);
+        assert_eq!(words, [sum, product, sum, product].concat());
+        // The states live as long as their numbers are used.
+        drop((add, mul));
+    }
 }
