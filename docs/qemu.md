@@ -4123,9 +4123,12 @@ one ("arm64 guests: the boot check of our configuration", below), with:
   beside its disks. While the VM's first boot is left, the bundle's
   `BootArgs` are `serial=3`, which lowers how often that boot fails by
   chance (crates/reims-restore/docs/design.md, "The Data volume, by
-  EACS"), and its serial port goes nowhere, or, where QEMU emulates the CPU,
-  to a buffer in QEMU's memory that reims-ctl reads for a crash of macOS's at
-  that boot, so the guest's console is in no log.
+  EACS"), and its serial port goes to a buffer in QEMU's memory, which
+  reims-ctl reads for a crash of macOS's at that boot where the host's CPU
+  doesn't run the VM, and to `logs/serial.log`, with the VM's logs off too.
+  There a panic of macOS's kernel, which resets the VM and so ends QEMU, can be
+  read; reims-ctl says it, and a report has it. The log goes once such a boot
+  ended well.
 
 While the VM starts, its display shows the Apple logo, which Ambrosia reads
 from the VM's own disk, and from the kernel's start the progress bar under

@@ -29,6 +29,11 @@
 //! kernel says the eraser crashed, it powers QEMU off and starts the first boot again, one of the
 //! tries a boot whose EACS failed is given too, counted and said as those are.
 //!
+//! What the guest's kernel wrote to its console at a first boot is in the VM's serial log too
+//! (crate::qemu), whatever its logs are set to. Where macOS stopped with an error there, a kernel
+//! panic, which resets the VM, the log is what says so ([`panic`]), to the user and in a report; it
+//! goes once such a boot ends well ([`finish`]).
+//!
 //! [`finish_eacs`]: reims_restore::pipeline::finish_eacs
 
 use crate::host::{Host, Profile};
@@ -93,6 +98,27 @@ pub const NO_UPDATES: &str = "turn off automatic updates in this macOS (System S
                               Software Update): macOS can't update itself inside an Apple silicon \
                               VM. For a newer macOS, shut the VM down and run reims-ctl upgrade";
 
+/// What macOS's kernel said as it stopped with an error, its panic, at the first boot of `vm` that
+/// ended last: the first such line of the serial log, which holds that boot's console alone, without
+/// the kernel's addresses before it and cut to [`PANIC_LEN`]. None where the log tells of none.
+pub fn panic(vm: &Vm) -> Option<String> {
+    let console = crate::logs::read_tail(&vm.serial_log(), CONSOLE_SIZE as u64).ok()?;
+    let console = String::from_utf8_lossy(&console);
+    let said = console
+        .lines()
+        .find_map(|l| l.split_once("panic(cpu ")?.1.split_once("): "))?
+        .1;
+    let said: String = said.chars().filter(|c| !c.is_control()).collect();
+    let cut: String = said.chars().take(PANIC_LEN).collect();
+    Some(match cut.len() < said.len() {
+        true => format!("{}...", cut.trim_end()),
+        false => cut.trim_end().into(),
+    })
+}
+
+/// The most characters of a panic that [`panic`] gives.
+const PANIC_LEN: usize = 160;
+
 /// What hears the finish's outcome before QEMU starts, with the start's `progress`: its error
 /// ends the start there.
 pub type Go<'a> = dyn FnMut(&Finish, &mut dyn FnMut(&str)) -> Result<()> + 'a;
@@ -110,6 +136,9 @@ pub fn finish(vm: &Vm, go: &mut Go, progress: &mut dyn FnMut(&str)) -> Result<()
     };
     match &done {
         Finish::Ready => {
+            // The console of a boot that went well is no one's to read, and a report takes every
+            // log.
+            let _ = std::fs::remove_file(vm.serial_log());
             progress(FINISHED);
             progress(NO_UPDATES);
         }
@@ -235,20 +264,32 @@ pub fn wait_on(
                     return Ok(());
                 }
                 early += 1;
+                let panic = panic(vm);
                 if early >= EARLY_MAX {
+                    let stopped = match &panic {
+                        Some(said) => format!("macOS stopped with an error, \"{said}\", and"),
+                        None => "macOS".into(),
+                    };
                     bail!(
-                        "{name} reset {EARLY_MAX} times in a row before macOS began making its \
-                         Data volume, so it was not started again: its log, {}, has what QEMU \
-                         saw of the last boot. reims-ctl start {name} tries again; a VM restored \
-                         again (reims-ctl delete {name}, then reims-ctl create {name} --ipsw) \
-                         starts over",
-                        paths::tilde(&vm.qemu_log())
+                        "{stopped} reset {name} {EARLY_MAX} times in a row before it began making \
+                         its Data volume, so {name} was not started again. {} has what macOS said \
+                         last, and reims-ctl report {name} zips what a bug report needs. \
+                         reims-ctl start {name} tries again; a VM restored again (reims-ctl delete \
+                         {name}, then reims-ctl create {name} --ipsw) starts over",
+                        paths::tilde(&vm.serial_log())
                     );
                 }
-                progress(&format!(
-                    "it reset before macOS began making its Data volume ({early} of {EARLY_MAX} \
-                     such resets in a row): starting its first boot again"
-                ));
+                progress(&match panic {
+                    Some(said) => format!(
+                        "macOS stopped with an error, \"{said}\", before it began making its Data \
+                         volume ({early} of {EARLY_MAX} such stops in a row): starting its first \
+                         boot again"
+                    ),
+                    None => format!(
+                        "it reset before macOS began making its Data volume ({early} of \
+                         {EARLY_MAX} such resets in a row): starting its first boot again"
+                    ),
+                });
                 Ok(())
             },
             progress,
@@ -490,8 +531,12 @@ mod tests {
     }
 
     fn run(fake: &mut Fake) -> (Result<Option<Started>, String>, Vec<String>) {
+        run_vm(&vm(), fake)
+    }
+
+    fn run_vm(vm: &Vm, fake: &mut Fake) -> (Result<Option<Started>, String>, Vec<String>) {
         let mut said = Vec::new();
-        let r = wait_on(&vm(), fake, &mut |s| said.push(s.to_string()));
+        let r = wait_on(vm, fake, &mut |s| said.push(s.to_string()));
         (r.map_err(|e| format!("{e:#}")), said)
     }
 
@@ -783,8 +828,8 @@ mod tests {
         let e = r.unwrap_err();
         assert!(
             e.starts_with(
-                "t reset 3 times in a row before macOS began making its Data volume, so it was \
-                 not started again"
+                "macOS reset t 3 times in a row before it began making its Data volume, so t was \
+                 not started again. "
             ),
             "{e}"
         );
@@ -797,5 +842,51 @@ mod tests {
         assert_eq!(early.len(), 3, "{said:?}");
         assert!(early[0].contains("(1 of 3 such resets in a row)"));
         assert!(early[2].contains("(2 of 3 such resets in a row)"));
+    }
+
+    /// A first boot that macOS's kernel ended with a panic is said to be one, with the panic's own
+    /// words out of the serial log, at each start again and as the wait gives up.
+    #[test]
+    fn a_first_boot_that_macos_stopped_with_an_error_says_so() {
+        let dir = crate::testenv::SocketDir::new("panicked-first-boot");
+        let vm = Vm {
+            dir: dir.0.clone(),
+            ..vm()
+        };
+        std::fs::create_dir_all(vm.logs_dir()).unwrap();
+        assert_eq!(panic(&vm), None);
+        std::fs::write(
+            vm.serial_log(),
+            b"Darwin Kernel Version 26\nno panic here\n",
+        )
+        .unwrap();
+        assert_eq!(panic(&vm), None);
+        let console = b"Darwin Kernel\npanic(cpu 1 caller 0xfffffe0008a1b2c4): zone \xff bound \
+                        @zalloc.c:12\0\r\nDebugger message: panic\npanic(cpu 0 caller 0x1): two\n";
+        std::fs::write(vm.serial_log(), console).unwrap();
+        let said = "zone \u{fffd} bound @zalloc.c:12";
+        assert_eq!(panic(&vm).as_deref(), Some(said));
+        let mut fake = Fake {
+            ends: vec![Some("guest-reset"); 3],
+            finishes: vec![Finish::FirstBootLeft; 3],
+            started: Vec::new(),
+        };
+        let (r, told) = run_vm(&vm, &mut fake);
+        let e = r.unwrap_err();
+        assert!(
+            e.starts_with(&format!(
+                "macOS stopped with an error, \"{said}\", and reset t 3 times in a row"
+            )),
+            "{e}"
+        );
+        assert!(e.contains("serial.log has what macOS said last"), "{e}");
+        assert!(e.contains("reims-ctl report t zips"), "{e}");
+        let again: Vec<&String> = (told.iter())
+            .filter(|s| s.starts_with(&format!("macOS stopped with an error, \"{said}\", before")))
+            .collect();
+        assert_eq!(again.len(), 2, "{told:?}");
+        let long = format!("panic(cpu 0 caller 0x1): {}\n", "é".repeat(PANIC_LEN + 1));
+        std::fs::write(vm.serial_log(), long).unwrap();
+        assert_eq!(panic(&vm), Some(format!("{}...", "é".repeat(PANIC_LEN))));
     }
 }

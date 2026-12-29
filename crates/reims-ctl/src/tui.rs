@@ -794,6 +794,13 @@ impl App {
             return self.say_state(&s, Level::Info, &name, pid);
         }
         let text = runtime::run_log(&log);
+        if runtime::fatal_line(&text).is_none()
+            && crate::first_boot::left(vm)
+            && crate::first_boot::panic(vm).is_some()
+        {
+            let s = format!("{name}: {}", runtime::state_line(vm, None, None));
+            return self.say(&s, Level::Error);
+        }
         // The end of a first boot, and of a VM's run as it was suspended, is no crash, whatever the
         // log lacks.
         let planned = match runtime::fatal_line(&text) {

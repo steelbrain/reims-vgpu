@@ -1566,21 +1566,22 @@ fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     let qemu_window = !c.graphics().library() && ctx.screen && !ctx.headless;
     push(&["-display", if qemu_window { "gtk" } else { "none" }]);
     // At an arm64 VM's first boot the guest's kernel writes its console to the serial port
-    // (crate::prebuilt), which goes nowhere: a report takes every log of the VM's
-    // (crate::logs::bundle). Where the host's CPU doesn't run the VM it goes to a buffer in QEMU's
-    // memory, which the start reads for the crash that boot can meet there (crate::first_boot). With
-    // logs off, an arm64 VM's later starts have the buffer too, for a report (crate::logs).
+    // (crate::prebuilt), which goes to a buffer in QEMU's memory, for the crash that boot can meet
+    // where the host's CPU doesn't run the VM, and to the serial log, whatever the VM's logs are set
+    // to: a kernel that panics resets the VM, which ends QEMU, and the log alone keeps what it said.
+    // One of a boot that went well goes as the VM is finished (crate::first_boot). With logs off, an
+    // arm64 VM's later starts have the buffer alone, for a report (crate::logs).
     let arm64 = c.profile == Profile::VmappleArm64;
     let first_boot = arm64 && crate::first_boot::left(vm);
-    let buffer = match first_boot {
-        true => crate::first_boot::reads_console(vm, ctx.host),
-        false => arm64 && !c.logs.enabled,
-    };
-    if buffer {
+    if first_boot || arm64 && !c.logs.enabled {
         let (id, size) = (crate::first_boot::CONSOLE, crate::first_boot::CONSOLE_SIZE);
-        push(&["-chardev", &format!("ringbuf,id={id},size={size}")]);
+        let log = match first_boot {
+            true => format!(",logfile={}", optp(&vm.serial_log())),
+            false => String::new(),
+        };
+        push(&["-chardev", &format!("ringbuf,id={id},size={size}{log}")]);
         push(&["-serial", &format!("chardev:{id}")]);
-    } else if c.logs.enabled && !first_boot {
+    } else if c.logs.enabled {
         push(&["-serial", &format!("file:{}", vm.serial_log().display())]);
     } else {
         push(&["-serial", "none"]);
@@ -3229,41 +3230,46 @@ pub(crate) mod tests {
         );
     }
 
-    /// The console the guest's kernel writes at an arm64 VM's first boot is in no log of the VM's,
-    /// so in no report: that boot's serial port goes nowhere with the VM's logs on too, whose
-    /// other lines stay as they are, and where QEMU emulates the CPU to a buffer in QEMU's
-    /// memory, for the start that waits on that boot. The boots after it write serial.log.
+    /// The console the guest's kernel writes at an arm64 VM's first boot goes to serial.log with the
+    /// VM's logs off too, on every host, since a panic there ends QEMU, and what its memory alone
+    /// held would be lost; and to a buffer in QEMU's memory, for the start that waits on that boot. The
+    /// boots after it write serial.log where the logs are on, and the buffer alone where they are off.
     #[test]
-    fn an_arm64_first_boot_writes_no_serial_log() {
+    fn an_arm64_first_boots_console_outlives_its_qemu() {
         use reims_restore::pipeline::{EACS_AUX, EACS_ISC};
         let dir = crate::testenv::SocketDir::new("first-boot-serial");
         let mut vm = arm64_vm();
-        vm.dir = dir.0.clone();
-        vm.config.logs.enabled = true;
-        let file = format!("file:{}", vm.serial_log().display());
-        let after = invocation(&vm, &arm64_ctx(mac())).unwrap().args;
-        assert!(after.contains(&file), "{after:?}");
-        for f in [EACS_ISC, EACS_AUX] {
-            std::fs::write(vm.dir.join(f), "").unwrap();
-        }
-        let first = invocation(&vm, &arm64_ctx(mac())).unwrap().args;
-        assert!(has(&first, &["-serial", "none"]), "{first:?}");
-        assert!(!first.iter().any(|a| a.contains("serial.log")), "{first:?}");
-        assert!(has(&first, &["-msg", "timestamp=on"]), "{first:?}");
+        vm.dir = dir.0.join("a, comma");
+        std::fs::create_dir_all(&vm.dir).unwrap();
         let linux = Host {
             os: Os::Linux,
             arch: crate::host::Arch::X86_64,
         };
-        let emulated = invocation(&vm, &arm64_ctx(linux)).unwrap().args;
-        let ring = ["-chardev", "ringbuf,id=console,size=1048576"];
-        assert!(has(&emulated, &ring), "{emulated:?}");
-        assert!(
-            has(&emulated, &["-serial", "chardev:console"]),
-            "{emulated:?}"
-        );
-        assert!(!emulated.iter().any(|a| a.contains("serial.log")));
-        for args in [&first, &after] {
-            assert!(!args.iter().any(|a| a.contains("ringbuf")), "{args:?}");
+        let serial = |vm: &Vm, host| {
+            let args = invocation(vm, &arm64_ctx(host)).unwrap().args;
+            let after = |flag: &str| {
+                let at = args.iter().position(|a| a == flag);
+                at.map(|at| args[at + 1].clone())
+            };
+            (after("-serial").unwrap(), after("-chardev"))
+        };
+        let buffer = "ringbuf,id=console,size=1048576";
+        let log = vm.serial_log().display().to_string();
+        let console = || String::from("chardev:console");
+        for host in [mac(), linux] {
+            vm.config.logs.enabled = true;
+            assert_eq!(serial(&vm, host), (format!("file:{log}"), None));
+            vm.config.logs.enabled = false;
+            assert_eq!(serial(&vm, host), (console(), Some(buffer.into())));
+        }
+        for f in [EACS_ISC, EACS_AUX] {
+            std::fs::write(vm.dir.join(f), "").unwrap();
+        }
+        // QEMU reads two commas as one.
+        let kept = format!("{buffer},logfile={}", log.replace(',', ",,"));
+        for (host, logs) in [(mac(), true), (mac(), false), (linux, true), (linux, false)] {
+            vm.config.logs.enabled = logs;
+            assert_eq!(serial(&vm, host), (console(), Some(kept.clone())));
         }
     }
 

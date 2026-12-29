@@ -519,8 +519,11 @@ fn not_running(vm: &Vm, log: &str) -> String {
         "suspended".to_string()
     } else if crate::first_boot::left(vm) {
         format!(
-            "stopped, its first boot unfinished: reims-ctl start {} finishes it",
-            vm.name()
+            "stopped, its first boot unfinished: reims-ctl start {} finishes it{}",
+            vm.name(),
+            crate::first_boot::panic(vm).map_or(String::new(), |said| format!(
+                "\nmacOS stopped with an error, which resets the VM: {said} (logs/serial.log)"
+            ))
         )
     } else {
         return stopped_state(log, ended);
@@ -738,7 +741,7 @@ fn builds(ctl: &str, library: &Library, install: Option<&str>) -> String {
     s
 }
 
-fn read_tail(p: &Path, cap: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_tail(p: &Path, cap: u64) -> Result<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = steps::open(p)?;
     let len = f.metadata()?.len();
@@ -1564,6 +1567,12 @@ mod tests {
         let told = state(&fatal);
         assert!(told.starts_with(&format!("{left}stopped: ")), "{told}");
         assert!(told.contains("rt-device-lost"), "{told}");
+        // The guest's kernel wrote its panic to the console before it reset the VM.
+        std::fs::write(vm.serial_log(), "Darwin\npanic(cpu 0 caller 0x1): why\n").unwrap();
+        let panicked = format!(
+            "{left}macOS stopped with an error, which resets the VM: why (logs/serial.log)\n"
+        );
+        assert_eq!(state(""), format!("{panicked}{reset}{crash}\n"));
 
         for f in [EACS_ISC, EACS_AUX] {
             std::fs::remove_file(vm.dir.join(f)).unwrap();

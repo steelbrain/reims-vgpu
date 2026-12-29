@@ -742,7 +742,7 @@ pub fn stopped_why(vm: &Vm) -> Option<String> {
 
 /// What the lists say of the first boot of the stopped `vm`, which is left
 /// ([`crate::first_boot::left`]): that a start finishes it, and what ended its last run where that
-/// was reims-vgpu's fatal error or want of memory. That boot ends at the guest's reset, which QEMU
+/// was reims-vgpu's fatal error, want of memory or macOS's own panic. That boot ends at the guest's reset, which QEMU
 /// does not trace, so a log that tells no end is no sign of a crash there.
 pub fn first_boot_left(vm: &Vm) -> String {
     let finishes = format!("unfinished: reims-ctl start {} finishes it", vm.name());
@@ -750,7 +750,12 @@ pub fn first_boot_left(vm: &Vm) -> String {
         Some(end) if matches!(end.end, End::Fault | End::OutOfMemory) => {
             format!("{finishes}. Its last run: {}", end.why)
         }
-        _ => finishes,
+        _ => match crate::first_boot::panic(vm) {
+            Some(said) => {
+                format!("{finishes}. At its last run macOS stopped with an error: {said}")
+            }
+            None => finishes,
+        },
     }
 }
 
@@ -9884,7 +9889,8 @@ mod tests {
 
     /// An arm64 VM whose first boot made its Data volume and reset, which an older reims-ctl
     /// left for its finish by hand (its QEMU stopped in Ambrosia, then stopped), is
-    /// finished by its next start before QEMU runs: the restore's copies go, the start says so,
+    /// finished by its next start before QEMU runs: the restore's copies go, and what that boot's
+    /// kernel wrote to its console, the start says so,
     /// and it goes on to start the VM, here as far as Ambrosia's image, which the tests do not
     /// download.
     #[test]
@@ -9893,11 +9899,14 @@ mod tests {
         let env = crate::testenv::Env::new("first-boot-older");
         let (vm, t, n) = restored_vm(&env);
         testkit::boot_by_eacs(&vm.dir, &t, &n);
+        std::fs::create_dir_all(vm.logs_dir()).unwrap();
+        std::fs::write(vm.serial_log(), "that boot's console").unwrap();
         let mut said = Vec::new();
         let e = start(&vm, arm64_mac(), true, &StartExtras::default(), &mut |s| {
             said.push(s.to_string())
         })
         .unwrap_err();
+        assert!(!vm.serial_log().exists());
         assert_eq!(
             said,
             [

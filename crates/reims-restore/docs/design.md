@@ -467,9 +467,9 @@ Data out and has the first boot make it, by EACS:
 
   Why the argument helps, and a file more, is not known. It is not a slower check alone: from the
   last NVRAM write before the check to the first after it, the boot that failed with a file took
-  127 ms, and the 28 that passed with one 85 to 138 ms **[measured]**. reims-ctl does not use the
-  file, as nothing bounds its size, it would hold the guest's console, and it saves one failed boot
-  of about 16 s in some first starts.
+  127 ms, and the 28 that passed with one 85 to 138 ms **[measured]**. reims-ctl uses the file, the
+  VM's serial log, which keeps a kernel panic's words as well, and removes it once such a boot ended
+  well.
 - From QEMU's start to the reset, the first boot took 95 s on 14.6.1, 105 s on 15.6.1 and 96 s
   on 26.6.2 and 27.2.1, on the M3 Max under HVF with Ambrosia 0.1.3; each VM then went through
   Setup Assistant, its first account and two restarts, and with FileVault turned on, restarted
