@@ -63,15 +63,17 @@
 //!   state and one set on a command that inherits the encoder's are Metal's refusals; a pipeline
 //!   state made without `supportIndirectCommandBuffers` is rt's gap
 //!   (`IndirectCommandBuffers-UnflaggedState`), and so is another state than the command has while
-//!   a command buffer that executes or copies it isn't committed yet
+//!   a command buffer that executes or copies it can't run yet
 //!   (`IndirectCommandBuffers-StateAfterExecution`), where Metal draws with the state the command
-//!   has as the GPU reaches it. `indirectRenderCommandAtIndex:` of a buffer of dispatches and
+//!   has as the GPU reaches it. One can't that isn't committed, or that waits, itself or behind
+//!   another of its queue, for an event's value nothing that can run sets, or for a command buffer
+//!   enqueued and not committed. `indirectRenderCommandAtIndex:` of a buffer of dispatches and
 //!   `indirectComputeCommandAtIndex:` of one of draws answer nil, Metal's refusal.
 //! - **A dispatch's fields** are rt's too (`indirectComputeCommandAtIndex:`): its pipeline state,
 //!   buffers with or without a stride, threadgroup memory lengths, imageblock size, stage-in
 //!   region, barrier and grid. What an execution makes a pipeline for (all but the buffers, the
 //!   region and the counts) is the execution's as it was encoded: a change of it while a command
-//!   buffer that executes or copies the command isn't committed yet is rt's gap
+//!   buffer that executes or copies the command can't run yet is rt's gap
 //!   (`IndirectCommandBuffers-StateAfterExecution`). An execution over a range of which a command
 //!   held no dispatch yet is recorded at the commit instead, with what each of its commands holds
 //!   then, as Metal runs it. What rt would have refused of a command at the call it refuses there,
@@ -94,8 +96,8 @@
 //!   `MTLBufferLayoutStrideDynamic` fetches at the stride. rt runs the commands from a barrier on as
 //!   an execution of their own; a stride lies in the command's record. A stride other than
 //!   Metal's static one on a buffer made without `supportDynamicAttributeStride` is Metal's
-//!   refusal, the slot as it was. While a command buffer that executes or copies the command isn't
-//!   committed yet, another barrier or primitive type of it is rt's gap
+//!   refusal, the slot as it was. While a command buffer that executes or copies the command can't
+//!   run yet, another barrier or primitive type of it is rt's gap
 //!   (`IndirectCommandBuffers-StateAfterExecution`), and it draws with what it had.
 //! - **What functions encode** of a command that rt must know as it encodes an execution: the
 //!   primitive types a function's draws name, and the threadgroup sizes of its dispatches. rt gives
