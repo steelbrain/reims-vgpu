@@ -1446,6 +1446,12 @@ impl App {
             Msg::Looked => {
                 self.asking_qemu = false;
                 self.read_problems();
+                // The question which VM to make says what runs each, which is known now.
+                if let Some(Overlay::Confirm { body, options, .. }) = &mut self.overlay
+                    && options.iter().any(|(_, a)| matches!(a, Action::Create(_)))
+                {
+                    *body = kinds_here(self.host);
+                }
             }
             Msg::Gpus(list) => {
                 let options = gpu_options(&list);
@@ -2926,17 +2932,6 @@ impl App {
             [] => self.say(crate::host::UNSUPPORTED, Level::Error),
             [profile] => self.open_create_form(*profile),
             _ => {
-                let mut body = String::from("This host runs:");
-                let mut emulated = false;
-                for &p in profiles {
-                    let engine = crate::engine::known(p, host);
-                    body += &format!("\n- {}", p.describe_on(host, engine.as_deref()));
-                    emulated |= crate::engine::emulated(p, host, engine.as_deref());
-                }
-                if emulated {
-                    body += "\n\nTCG, QEMU's emulation, runs an arm64 guest several times slower \
-                             than an arm64 host does.";
-                }
                 let mut options: Vec<(&'static str, Action)> = profiles
                     .iter()
                     .map(|&p| (profile_label(p), Action::Create(p)))
@@ -2944,7 +2939,7 @@ impl App {
                 options.push(("Cancel", Action::None));
                 self.overlay = Some(Overlay::Confirm {
                     title: "New VM".into(),
-                    body,
+                    body: kinds_here(host),
                     options,
                     choice: 0,
                 });
@@ -5491,6 +5486,28 @@ fn profile_label(p: Profile) -> &'static str {
     }
 }
 
+/// What the question which VM to make says: what `host` runs and on what, as far as that is known
+/// now, and how slow it is where TCG runs one.
+fn kinds_here(host: Host) -> String {
+    let mut body = String::from("This host runs:");
+    let mut slow = false;
+    for &p in Profile::supported_on(host) {
+        let runs = crate::engine::known(p, host);
+        body += &format!("\n- {}", runs.describe(p, host));
+        slow |= runs.emulates(p, host);
+    }
+    if slow {
+        body += "\n\nTCG, QEMU's emulation, runs an arm64 guest several times slower than an arm64 \
+                 host does.";
+        for why in
+            (Profile::supported_on(host).iter()).filter_map(|p| crate::engine::why_slow(*p, host))
+        {
+            body += &format!(" {why}");
+        }
+    }
+    body
+}
+
 /// The arm64 form's choices of macOS: the newest that's supported (`latest`), by its name once
 /// Apple's catalog is read, first; then, newest first, the other releases to download
 /// (reims-restore's releases.rs), each by its build, and the IPSWs downloaded, each by its path;
@@ -6161,7 +6178,7 @@ mod tests {
         let labels: Vec<_> = options.iter().map(|o| o.0).collect();
         assert_eq!(labels, ["x86-64 macOS", "arm64 macOS", "Cancel"]);
         assert!(
-            body.contains("arm64 macOS guest (vmapple and Ambrosia, emulated by TCG)"),
+            body.contains("\n- arm64 macOS guest (vmapple and Ambrosia)") && !body.contains("TCG"),
             "{body}"
         );
         press(&mut app, [KeyCode::Esc]);

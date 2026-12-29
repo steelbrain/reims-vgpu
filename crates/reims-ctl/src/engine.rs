@@ -222,14 +222,68 @@ fn versions(vm: &Vm) -> Result<Vec<String>, String> {
     }
 }
 
-/// The accelerator [`installed`] found, where this process has asked by now, for what is drawn
-/// often and must not wait.
-pub fn known(profile: Profile, host: Host) -> Option<String> {
-    if !asks(profile, host) {
-        return None;
-    }
-    kept(&crate::install::qemu_binary(profile).ok()?, None)?.name
+/// What runs the VMs of a kind here, as far as this process knows without a wait: for what is drawn
+/// often. That nobody asked the QEMU yet is an answer of its own, which can't be taken for TCG.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Known {
+    /// The QEMU was not asked yet ([`installed`]), or there is none: nothing is to be said of it.
+    Unasked,
+    /// The host's accelerator ([`Profile::accel`]), TCG among them.
+    Hosts,
+    /// An accelerator of the QEMU's own, by its name.
+    Own(String),
 }
+
+impl Known {
+    /// Whether it is known that the CPU of a VM of `profile` on `host` is emulated.
+    pub fn emulates(&self, profile: Profile, host: Host) -> bool {
+        *self == Known::Hosts && emulated(profile, host, None)
+    }
+
+    /// What a VM of `profile` is on `host`, with what runs it where that is known.
+    pub fn describe(&self, profile: Profile, host: Host) -> String {
+        match self {
+            Known::Unasked => "arm64 macOS guest (vmapple and Ambrosia)".into(),
+            Known::Hosts => profile.describe_on(host, None),
+            Known::Own(name) => profile.describe_on(host, Some(name)),
+        }
+    }
+}
+
+/// What [`installed`] found, where this process has asked by now.
+pub fn known(profile: Profile, host: Host) -> Known {
+    if !asks(profile, host) {
+        return Known::Hosts;
+    }
+    let qemu = crate::install::qemu_binary(profile).ok();
+    match qemu.and_then(|q| kept(&q, None)).map(|found| found.name) {
+        None => Known::Unasked,
+        Some(None) => Known::Hosts,
+        Some(Some(name)) => Known::Own(name),
+    }
+}
+
+/// Why TCG runs the VMs of a kind here where the QEMU lists an accelerator that could, a sentence:
+/// what that said when it was asked, or that its monitor isn't there, as where its release could not
+/// be downloaded, and what brings it.
+pub fn why_slow(profile: Profile, host: Host) -> Option<String> {
+    let found = asks(profile, host).then(|| crate::install::qemu_binary(profile).ok())??;
+    let found = kept(&found, None)?;
+    let (name, why) = found.refused.first().filter(|_| found.name.is_none())?;
+    let name = called(name);
+    if why.contains(NO_MONITOR) {
+        let again = crate::install::run_install_again();
+        return Some(format!("{name} isn't installed with this QEMU: {again}."));
+    }
+    let end = if why.ends_with('.') { "" } else { "." };
+    Some(match why.starts_with(name) {
+        true => format!("{why}{end}"),
+        false => format!("{name} can't run it: {why}{end}"),
+    })
+}
+
+/// What Rootstock says where the program that runs in the VM isn't beside its QEMU.
+const NO_MONITOR: &str = "was not found";
 
 /// The accelerator that runs `vm`, by its own command line where it runs, as another QEMU may be
 /// installed since; else the one a start would run it on, as far as this process has asked by now.
@@ -243,7 +297,10 @@ pub fn of(vm: &Vm, host: Host) -> Option<String> {
     }
     let next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
     let next = next.as_ref().and_then(|n| n.get(&vm.dir).cloned());
-    next.unwrap_or_else(|| known(profile, host))
+    next.unwrap_or_else(|| match known(profile, host) {
+        Known::Own(name) => Some(name),
+        Known::Unasked | Known::Hosts => None,
+    })
 }
 
 /// Whether a VM of `profile` on `host`, run by the accelerator `engine` of QEMU's own or by none,
@@ -685,6 +742,57 @@ mod tests {
             "{said}"
         );
         assert_eq!(asked(&env, "q").len(), 4);
+    }
+
+    /// What is drawn before the QEMU was asked takes no VM for an emulated one: only its answer, that
+    /// it has nothing but TCG or that its accelerator can't run here, does.
+    #[test]
+    fn a_qemu_that_was_not_asked_yet_is_not_tcg() {
+        let env = Env::new("engine-known");
+        let host = "x86-64 macOS guest (q35 and OpenCore, KVM)";
+        for (at, names, check, then) in [
+            ("own", "swift\\n", CAN, Known::Own("swift".into())),
+            ("tcg", "tcg\\n", CAN, Known::Hosts),
+            ("cannot", "swift\\n", "echo no; exit 1", Known::Hosts),
+        ] {
+            env.set("REIMS_CTL_QEMU", stand_in(&env, at, names, check));
+            let before = known(ARM, LINUX);
+            assert_eq!(before, Known::Unasked, "{at}");
+            assert_eq!(why_slow(ARM, LINUX), None);
+            assert!(!before.emulates(ARM, LINUX));
+            assert!(!before.describe(ARM, LINUX).contains("TCG"));
+            assert!(asked(&env, at).is_empty(), "a drawing asks nothing");
+            installed(ARM, LINUX);
+            let after = known(ARM, LINUX);
+            assert_eq!(after, then, "{at}");
+            assert_eq!(after.emulates(ARM, LINUX), then == Known::Hosts);
+            assert_eq!(
+                after.describe(ARM, LINUX).contains("TCG"),
+                then == Known::Hosts
+            );
+        }
+        // Why it is slow: the accelerator's own word, or that it is not whole and what to do.
+        let lost = "echo \"Rootstock can't run here: the monitor 'rootstock.bin' was not found\"";
+        for (at, check, why) in [
+            (
+                "said",
+                "echo \"Rootstock can't run here: no KVM\"",
+                "Rootstock can't run here: no KVM.",
+            ),
+            ("lost", lost, "Rootstock isn't installed with this QEMU: "),
+        ] {
+            let check = format!("{check}; exit 1");
+            env.set("REIMS_CTL_QEMU", stand_in(&env, at, "rootstock\\n", &check));
+            installed(ARM, LINUX);
+            let said = why_slow(ARM, LINUX).unwrap();
+            assert!(said.starts_with(why), "{said}");
+        }
+        // Where there is nothing to ask, the host's accelerator is known at once.
+        assert_eq!(
+            known(Profile::Q35X86_64, LINUX).describe(Profile::Q35X86_64, LINUX),
+            host
+        );
+        assert!(known(ARM, WINDOWS).emulates(ARM, WINDOWS));
     }
 
     /// The accelerator a running QEMU has, by its command line on each system.

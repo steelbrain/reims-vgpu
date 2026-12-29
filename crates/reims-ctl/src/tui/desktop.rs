@@ -189,8 +189,8 @@ pub struct Kind {
     pub label: &'static str,
     /// How this computer runs one.
     pub how: String,
-    /// Its CPU is emulated here, which is several times slower.
-    pub emulated: bool,
+    /// That it is known to be several times slower here, as its CPU is emulated, and why.
+    pub slow: Option<String>,
     /// Why this computer can't run one after all.
     pub why_not: Option<String>,
 }
@@ -1420,12 +1420,12 @@ impl Desk {
             version: VERSION.to_string(),
             kinds: (Profile::supported_on(app.host).iter())
                 .map(|p| {
-                    let engine = crate::engine::known(*p, app.host);
+                    let runs = crate::engine::known(*p, app.host);
                     Kind {
                         id: p.id(),
                         label: macos_of(*p),
-                        how: p.describe_on(app.host, engine.as_deref()),
-                        emulated: crate::engine::emulated(*p, app.host, engine.as_deref()),
+                        how: runs.describe(*p, app.host),
+                        slow: (runs.emulates(*p, app.host)).then(|| slow(*p, app.host)),
                         why_not: cannot_make(*p, app.host),
                     }
                 })
@@ -1778,6 +1778,15 @@ const CUT: &str = "Shut this VM down before this computer, or its unsaved work i
 
 /// What is said once the person put an update of [`Services`] off.
 const LATER: &str = "you can update them at any time under This computer";
+
+/// That a VM of `p` is emulated on `host`, and why where that is known.
+fn slow(p: Profile, host: Host) -> String {
+    let why = crate::engine::why_slow(p, host).map_or(String::new(), |why| format!(" {why}"));
+    format!(
+        "{} is emulated here, and several times slower.{why}",
+        macos_of(p)
+    )
+}
 
 /// The macOS that a VM of `p` runs, as a person knows it.
 fn macos_of(p: Profile) -> &'static str {

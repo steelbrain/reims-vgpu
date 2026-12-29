@@ -190,10 +190,7 @@ fn kinds<'a>(app: &App, all: &[Kind], now: &str) -> Option<E<'a>> {
         };
         (k.label.to_string(), does)
     });
-    let slow = match can.iter().find(|k| k.emulated) {
-        Some(k) => format!("{} is emulated here, and several times slower.", k.label),
-        None => String::new(),
-    };
+    let slow = can.iter().find_map(|k| k.slow.clone()).unwrap_or_default();
     let list = fields::dropdown(fields::control_width(app), picks.collect(), index);
     (can.len() > 1).then(|| fields::setting(app, "Kind of Mac", &slow, None, false, list))
 }

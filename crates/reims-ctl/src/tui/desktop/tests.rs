@@ -253,6 +253,34 @@ fn keyed(s: &str) -> bool {
         })
 }
 
+/// The create's screen, in the window and in the terminal, says that an Apple silicon VM is emulated
+/// once QEMU has answered so, and not before. The terminal's question that is open then changes.
+#[test]
+fn a_new_vm_is_called_emulated_once_that_is_known() {
+    let env = Env::new("desktop-emulated");
+    for (names, check, slow) in [
+        ("swift", "exit 0", false),
+        ("swift", "echo no; exit 1", true),
+        ("tcg", "exit 1", true),
+    ] {
+        let says = format!("#!/bin/sh\n[ \"$2\" = help ] && {{ echo {names}; exit; }}\n{check}\n");
+        let qemu = env.root.join(format!("{names}-{slow}"));
+        env.set("REIMS_CTL_QEMU", crate::testenv::program(&qemu, &says));
+        let (mut desk, _rx) = session(linux());
+        let emulated = |desk: &Desk| desk.board().kinds.iter().any(|k| k.slow.is_some());
+        let asked = |desk: &Desk| match &desk.app.overlay {
+            Some(Overlay::Confirm { body, .. }) => body.clone(),
+            _ => panic!("no question"),
+        };
+        desk.app.open_create();
+        assert!(!emulated(&desk) && !asked(&desk).contains("TCG"));
+        crate::engine::installed(Profile::VmappleArm64, linux());
+        desk.app.message(Msg::Looked);
+        assert_eq!(emulated(&desk), slow, "{names}: {check}");
+        assert_eq!(asked(&desk).contains("several times slower"), slow);
+    }
+}
+
 /// The create form of each kind, and what it asks, filled in and submitted wrongly: the error
 /// shows in the same form, which stays as it was filled in.
 #[test]
@@ -443,7 +471,7 @@ fn what_doctor_finds_is_said_in_a_persons_words() {
             said(all)
         );
     };
-    has(&fine, "macOS", "Intel, Apple silicon (emulated)");
+    has(&fine, "macOS", "Intel, Apple silicon");
     has(&fine, "QEMU", "11.2.0");
     has(&fine, "Virtualization", "On");
     has(&fine, "Graphics", "AMD Radeon 780M Graphics");
