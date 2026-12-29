@@ -113,7 +113,8 @@
 //! no memory), before anything is replaced, the segment stays the file's and no further one is
 //! tried; a driver's is then written back in place. Where the kernel refuses that too, as one does
 //! that lets no process write its own protected pages (`proc_mem.force_override`), the page and
-//! those after it stay the file's.
+//! those after it stay the file's. That is Linux's default from 7.1 on, and so NixOS's; the kernels
+//! of Arch, Fedora and Ubuntu are built to allow it (**read**, their configurations, 2026-12-29).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -709,6 +710,17 @@ mod tests {
 
     static CONSTANT: [usize; 512] = [0x5247_4658; 512];
 
+    /// Whether the kernel lets the process write its own protected pages, as keeping a library where
+    /// it lies takes (the module docs, "Costs"); says so on stderr where it does not.
+    fn can_write_back() -> bool {
+        let constant = (&raw const CONSTANT).expose_provenance();
+        let written = own_memory().and_then(|memory| write_back_page(constant, &memory));
+        if let Err(error) = &written {
+            eprintln!("skipped: no process writes its own protected pages here: {error}");
+        }
+        written.is_ok()
+    }
+
     #[inline(never)]
     fn a_function_that_panics() {
         panic!("on purpose, {}", black_box(CONSTANT[7]));
@@ -942,6 +954,9 @@ mod tests {
     /// that run it meanwhile too.
     #[test]
     fn a_driver_that_writes_its_code_is_kept_in_place() {
+        if !can_write_back() {
+            return;
+        }
         if std::env::var_os(CHILD).is_none() {
             let (passed, stderr) = in_a_child("a_driver_that_writes_its_code_is_kept_in_place");
             return assert!(passed && stderr.contains("in place"), "{stderr}");
@@ -1019,6 +1034,9 @@ mod tests {
     /// kept then. Their constants, and a library that is not named, stay pages of their files.
     #[test]
     fn the_video_driver_s_code_is_kept_from_its_first_use() {
+        if !can_write_back() {
+            return;
+        }
         if std::env::var_os(CHILD).is_none() {
             let (passed, stderr) = in_a_child("the_video_driver_s_code_is_kept_from_its_first_use");
             return assert!(passed && stderr.contains("kept both"), "{stderr}");
@@ -1065,6 +1083,9 @@ mod tests {
     /// as a compile does, and follows them by their addresses.
     #[test]
     fn what_a_compile_used_is_kept() {
+        if !can_write_back() {
+            return;
+        }
         if std::env::var_os(CHILD).is_none() {
             let (passed, stderr) = in_a_child("what_a_compile_used_is_kept");
             return assert!(passed && stderr.contains("kept what it used"), "{stderr}");
