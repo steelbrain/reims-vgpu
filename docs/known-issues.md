@@ -784,6 +784,16 @@ have the problem. We haven't tried those builds with an NVIDIA GPU, so you may s
 Until it's fixed, render on the processor: in Blender's Render Properties, set "Device" to "CPU".
 We're testing a fix.
 
+## An app that computes on the GPU can show garbage or hang on an Intel GPU
+
+On a Linux host with an Intel GPU, an app that uses the GPU to compute, and not only to draw, can
+show garbage or hang in a VM. The cause is in some versions of Mesa, the host's graphics driver:
+26.2.0 to 26.2.7, and 26.3.0. They leave out some of the comparisons such a program makes, so it
+goes on with wrong numbers.
+
+`vulkaninfo --summary` shows your version, in the line `driverInfo`. Update Mesa to 26.2.8, or to
+26.3.1 or newer, from your Linux distribution. Then shut the VM down and start it again.
+
 ## Some OpenGL games could run very slowly
 
 Someone reported that RuneLite's 117 HD plugin doesn't draw properly in a VM. Their log shows our
