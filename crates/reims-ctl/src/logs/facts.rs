@@ -348,6 +348,48 @@ pub(super) fn processor(root: &Path) -> String {
     told.join("\n")
 }
 
+/// How much of the running QEMU `pid`'s memory the kernel under `root` has moved to swap, and how
+/// often QEMU waited for a page to be read from a drive since the VM started: what tells a guest
+/// that freezes as its memory comes back from the drive from one that freezes for another reason.
+/// The cgroup's part is of QEMU's own systemd scope, or says that it has none.
+pub(super) fn swapped(root: &Path, pid: i32) -> String {
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).ok();
+    let status = read(&format!("proc/{pid}/status")).unwrap_or_default();
+    let swap = (status.lines())
+        .find_map(|line| line.strip_prefix("VmSwap:"))
+        .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok());
+    let swap = swap.map_or("not said".to_owned(), |kib| format!("{} MiB", kib / 1024));
+    // As in `processors`: field 12 of stat, the major faults, is the tenth after the name.
+    let stat = read(&format!("proc/{pid}/stat")).unwrap_or_default();
+    let faults = (stat.rsplit_once(')')).and_then(|(_, rest)| rest.split_whitespace().nth(9));
+    let mut told = format!(
+        "QEMU: {swap} in swap, {} major faults",
+        faults.unwrap_or("unknown")
+    );
+    let cgroup = read(&format!("proc/{pid}/cgroup")).unwrap_or_default();
+    let scope = (cgroup.lines())
+        .find_map(|line| line.strip_prefix("0::/"))
+        .filter(|path| path.ends_with(".scope") && path.contains("/reims-ctl-"));
+    let Some(scope) = scope else {
+        return told + "\nno systemd scope of its own";
+    };
+    // Bytes, or the word max, as the kernel gives them.
+    let of_scope = |file: &str| read(&format!("sys/fs/cgroup/{scope}/{file}"));
+    for file in [
+        "memory.current",
+        "memory.swap.current",
+        "memory.swap.peak",
+        "memory.swap.max",
+        "memory.events",
+        "memory.pressure",
+    ] {
+        let said = of_scope(file).unwrap_or("not counted".to_owned());
+        let said: Vec<&str> = said.lines().collect();
+        told += &format!("\n{file}: {}", said.join(", "));
+    }
+    told
+}
+
 /// How far the host's processors are in demand, by the kernel under `root` (the share of the last
 /// 10, 60 and 300 s in which a program waited for one, and the load), and of the running QEMU `pid`
 /// its nice value and how long the guest's processors ran and waited for one of the host's since
@@ -572,6 +614,63 @@ mod tests {
             format!(
                 "{host}\nQEMU: nice 9; the guest's 2 processors ran 1520 s and waited 71 s for one \
                  of the host's"
+            )
+        );
+    }
+
+    /// A guest that freezes as its memory is read back from the drive shows it in the report: what
+    /// QEMU has in swap, its major faults, and what its own scope counted. The scope's path, with
+    /// the VM's name, stays out.
+    #[test]
+    fn what_a_vm_has_in_swap_is_told_with_its_waits_for_the_drive() {
+        let env = crate::testenv::Env::new("facts-swapped");
+        let write = |file: &str, text: &str| {
+            let file = env.root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        assert_eq!(
+            swapped(&env.root, 7),
+            "QEMU: not said in swap, unknown major faults\nno systemd scope of its own"
+        );
+        write(
+            "proc/7/status",
+            "Name:\tqemu\nVmRSS:\t 8192 kB\nVmSwap:\t 3145728 kB\n",
+        );
+        write(
+            "proc/7/stat",
+            "7 (qemu (a) b) S 1 7 7 0 -1 4194560 900 0 51234 0 5 6 0 0 29 9 40 0 100 200 300\n",
+        );
+        let qemu = "QEMU: 3072 MiB in swap, 51234 major faults";
+        // Started without a scope, QEMU is in its caller's, whose counts are not the VM's.
+        write("proc/7/cgroup", "0::/user.slice/session-3.scope\n");
+        assert_eq!(
+            swapped(&env.root, 7),
+            format!("{qemu}\nno systemd scope of its own")
+        );
+        let scope = "user.slice/app.slice/reims-ctl-kv-26.scope";
+        write("proc/7/cgroup", &format!("0::/{scope}\n"));
+        for (file, text) in [
+            ("memory.current", "9000000000\n"),
+            ("memory.swap.current", "3221225472\n"),
+            ("memory.swap.max", "max\n"),
+            ("memory.events", "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n"),
+            (
+                "memory.pressure",
+                "some avg10=1.00 avg60=2.00 avg300=3.00 total=4\n\
+                 full avg10=0.00 avg60=1.00 avg300=2.00 total=3\n",
+            ),
+        ] {
+            write(&format!("sys/fs/cgroup/{scope}/{file}"), text);
+        }
+        assert_eq!(
+            swapped(&env.root, 7),
+            format!(
+                "{qemu}\nmemory.current: 9000000000\nmemory.swap.current: 3221225472\n\
+                 memory.swap.peak: not counted\nmemory.swap.max: max\n\
+                 memory.events: low 0, high 0, max 0, oom 0, oom_kill 0\n\
+                 memory.pressure: some avg10=1.00 avg60=2.00 avg300=3.00 total=4, \
+                 full avg10=0.00 avg60=1.00 avg300=2.00 total=3"
             )
         );
     }

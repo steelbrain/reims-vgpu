@@ -20,7 +20,8 @@
 //! kernel said of GPU faults then, as far as the user may read it ([`kernel`]), and system.txt what
 //! it said of KVM. system.txt says too which firmware the VM boots, what kind of address the host's name servers have, what the PCI
 //! devices are that the VM is given, and on a Linux host what it has taken out of memory, how far
-//! its processors are in demand and what file system the VM's disk is on ([`facts`]). gpu-check.txt
+//! its processors are in demand, what a running VM has in swap and what file system the VM's disk is
+//! on ([`facts`]). gpu-check.txt
 //! says whether the host's GPU and driver answer right, checked by the VM's own QEMU
 //! ([`mod@gpu_check`]).
 //! guest-panic.txt, where there is one, is the text of the last panic of its kernel that an x86-64
@@ -165,6 +166,11 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
             (
                 "processors",
                 (host.os == Os::Linux).then(|| facts::processors(Path::new("/"), running)),
+            ),
+            (
+                "the VM's memory",
+                (running.filter(|_| host.os == Os::Linux))
+                    .map(|pid| facts::swapped(Path::new("/"), pid)),
             ),
             (
                 "the VM's disk",
