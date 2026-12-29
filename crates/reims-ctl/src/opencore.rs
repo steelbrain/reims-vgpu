@@ -515,8 +515,12 @@ pub fn shows_picker(vm: &Vm) -> Option<bool> {
 }
 
 /// What a VM's OpenCore image makes of System Integrity Protection where it is not on
-/// ([`Sip::changed`]); None too for an image reims-ctl cannot read, or a VM with no OpenCore.
+/// ([`Sip::changed`]), or an arm64 VM's settings, where it is off ([`crate::vm::Vmapple::sip_off`]);
+/// None too for an image reims-ctl cannot read.
 pub fn sip_changed(vm: &Vm) -> Option<String> {
+    if let Some(a) = &vm.config.vmapple {
+        return a.sip_off.then(|| "off".into());
+    }
     let q = vm.config.q35.as_ref()?;
     let config = Config::read(&vm.path(&q.opencore), q.opencore_format).ok()?;
     config.sip().changed()
@@ -945,19 +949,35 @@ pub fn renew(
 
 /// [`renew`], with System Integrity Protection on or off as `sip` says, or as the old image has it
 /// when `None`: what update-opencore's `--sip` asks for. macOS takes it from its next boot on, and
-/// each later renewal keeps it. Refused for an arm64 VM, which boots no OpenCore.
+/// each later renewal keeps it.
+///
+/// An arm64 VM boots no OpenCore: `sip` alone is for it too, and goes into its settings, from which
+/// each start makes its configuration bundle ([`crate::prebuilt::ambrosia_bundle`]), so the VM may
+/// run meanwhile. Refused while it is suspended, as every change of its settings is.
 pub fn renew_with_sip(
     vm: &mut Vm,
     show_picker: Option<bool>,
     sip: Option<bool>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<String> {
-    ensure!(
-        sip.is_none() || vm.config.q35.is_some(),
-        "{} is an arm64 VM, which boots without OpenCore: --sip is for x86-64 VMs",
-        vm.name()
-    );
-    renewal(vm, show_picker, sip, false, progress)
+    if vm.config.vmapple.is_none() {
+        return renewal(vm, show_picker, sip, false, progress);
+    }
+    let name = vm.name();
+    let (Some(on), None) = (sip, show_picker) else {
+        bail!("{name} is an arm64 VM, which boots without OpenCore: only --sip is for it");
+    };
+    (*vm, _) = Vm::change(&vm.dir, |vm| {
+        let settings = vm
+            .config
+            .vmapple
+            .as_mut()
+            .context("no [vmapple] settings")?;
+        settings.sip_off = !on;
+        Ok(())
+    })?;
+    let said = said_of_sip(sip, if on { &Sip::On } else { &Sip::Off });
+    Ok(format!("{}: {}", vm.name(), said.trim_start_matches("; ")))
 }
 
 /// Renews a stopped VM's OpenCore image as a start does, where its image holds other builds of

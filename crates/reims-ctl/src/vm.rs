@@ -1259,6 +1259,10 @@ pub struct Vmapple {
     /// [`QEMU_SERIAL`], which such a VM keeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serial: Option<String>,
+    /// Whether the VM boots with System Integrity Protection off, which its configuration bundle
+    /// tells Ambrosia ([`crate::prebuilt::ambrosia_bundle`]): what `update-opencore --sip` sets.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sip_off: bool,
 }
 
 /// The serial number an arm64 VM has where none is given: `vmapple-cfg`'s default
@@ -3402,6 +3406,7 @@ pub(crate) mod tests {
             aux: "aux.img".into(),
             ecid: 0x9e35_f01e_dc0c_5536,
             serial: None,
+            sip_off: false,
         });
         a.usb = many(5);
         assert_eq!(
@@ -4671,6 +4676,7 @@ pub(crate) mod tests {
             aux: "aux.img".into(),
             ecid: 13_981_697_631_839_962_497,
             serial: None,
+            sip_off: false,
         };
         let text = toml::to_string(&a).unwrap();
         assert_eq!(text, "aux = \"aux.img\"\necid = \"0xc208f7eafebdc581\"\n");
@@ -4707,6 +4713,7 @@ pub(crate) mod tests {
             aux: "aux.img".into(),
             ecid: 0xc208_f7ea_febd_c581,
             serial: None,
+            sip_off: false,
         });
         let vm = Vm {
             dir: dir.clone(),

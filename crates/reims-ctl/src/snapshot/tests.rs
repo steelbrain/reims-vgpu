@@ -1201,6 +1201,7 @@ pub(crate) fn arm64_vm(env: &Env) -> Vm {
         aux: "aux.img".into(),
         ecid: 0x1234,
         serial: None,
+        sip_off: false,
     });
     raw_image(&dir.join("disk.img"), b'a');
     std::fs::write(dir.join("aux.img"), b"aux").unwrap();

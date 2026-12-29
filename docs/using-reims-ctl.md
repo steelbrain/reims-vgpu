@@ -179,6 +179,13 @@ starts gain from it. A macOS 26 VM on a laptop with an NVMe drive came to its lo
 macOS no longer protects its own files and processes from programs with administrator rights,
 malware among them. `reims-ctl show mac` says so while it's off.
 
+An Apple silicon VM takes the same two commands, while it runs too, each from its next start. With
+the protection off, `csrutil status` in the VM still says `enabled`: it goes by a setting of the
+macOS on the disk, which the command leaves alone. To see that it's off, run
+`sudo dtrace -n 'BEGIN { exit(0) }'` in the VM, which says `system integrity protection is on` only
+while it is. A script that `reims-ctl command` wrote starts the VM as it was then, so write it again
+after the change.
+
 On a Linux host, a VM can use your computer's Wi-Fi, and an x86-64 one its Bluetooth, and AirDrop
 and AirPlay to the VM where the Wi-Fi card can do them and, for now, your computer doesn't use that
 card itself. On a Windows host, an x86-64 VM can use your PC's Wi-Fi. See [wireless.md](wireless.md).

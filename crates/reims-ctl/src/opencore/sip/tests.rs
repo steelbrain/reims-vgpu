@@ -213,9 +213,10 @@ fn a_merge_keeps_the_images_protection() {
     }
 }
 
-/// An arm64 VM, which boots no OpenCore, refuses `--sip`, and says why.
+/// An arm64 VM, which boots no OpenCore, keeps `--sip` in its settings, which name it only while the
+/// protection is off, and is told as off then; its boot selection it has none of, and it says so.
 #[test]
-fn an_arm64_vm_refuses_it() {
+fn an_arm64_vm_keeps_it_in_its_settings() {
     let env = Env::new("sip-arm64");
     let dir: &Path = &env.root.join("vm");
     std::fs::create_dir_all(dir).unwrap();
@@ -226,13 +227,29 @@ fn an_arm64_vm_refuses_it() {
     )
     .unwrap();
     let mut vm = Vm::load(dir).unwrap();
-    for on in [false, true] {
-        let e = renew_with_sip(&mut vm, None, Some(on), &mut |_| {}).unwrap_err();
+    let file = dir.join(crate::vm::CONFIG_FILE);
+    assert_eq!(sip_changed(&vm), None);
+    for (on, says) in [(false, "off"), (true, "on")] {
+        let said = renew_with_sip(&mut vm, None, Some(on), &mut |_| {}).unwrap();
+        assert_eq!(
+            said,
+            format!("t: System Integrity Protection is {says} from its next start")
+        );
+        assert_eq!(vm.config, Vm::load(dir).unwrap().config);
+        assert_eq!(sip_changed(&vm), (!on).then(|| "off".into()));
+        let now = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(now.contains("sip_off = true"), !on, "{now}");
+        assert_eq!(now.contains("sip_off"), !on, "{now}");
+    }
+    let before = std::fs::read_to_string(&file).unwrap();
+    for (picker, sip) in [(Some(true), None), (Some(true), Some(false)), (None, None)] {
+        let e = renew_with_sip(&mut vm, picker, sip, &mut |_| {}).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "t is an arm64 VM, which boots without OpenCore: --sip is for x86-64 VMs"
+            "t is an arm64 VM, which boots without OpenCore: only --sip is for it"
         );
     }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 }
 
 /// Where a reims-util makes its image with the protection off, though it is to be on, the image

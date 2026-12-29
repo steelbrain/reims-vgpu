@@ -1570,6 +1570,7 @@ fn copy_parts(
         aux: VMAPPLE_AUX.into(),
         ecid: reims_restore::import::ecid(&ours.identifier)?,
         serial: Some(crate::vm::random_serial()),
+        sip_off: false,
     });
     let macos = format!("{} ({})", found.version, found.build);
     progress(&format!("the VM has macOS {macos}"));
@@ -1639,6 +1640,7 @@ fn make_vmapple(
         aux: VMAPPLE_AUX.into(),
         ecid: restored.ecid,
         serial: Some(crate::vm::random_serial()),
+        sip_off: false,
     });
     let macos = format!("{} ({})", restored.version, restored.build);
     progress(&format!("restored macOS {macos}"));

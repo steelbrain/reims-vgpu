@@ -488,7 +488,8 @@ pub enum Cmd {
         size: u64,
     },
     /// Replace a VM's OpenCore image with one the installed reims-util makes, presenting
-    /// the same Mac
+    /// the same Mac; with --sip, turn System Integrity Protection off or on, in an Apple silicon
+    /// VM too
     #[command(name = "update-opencore", after_help = UPDATE_OPENCORE_HELP)]
     UpdateOpencore {
         name: String,
@@ -1029,7 +1030,10 @@ macOS's startup disk at once. So is System Integrity Protection, unless --sip gi
 OpenCore sets it at each start, so csrutil in the VM's Recovery doesn't change it for good. With it \
 off, macOS no longer protects its own files and processes from programs with administrator rights, \
 malware among them. Whatever else was changed in the old image is not carried over. The \
-VM must be stopped.";
+VM must be stopped.
+
+An Apple silicon (arm64) VM boots without OpenCore, and takes --sip alone, from its next start: \
+the protection stays off until --sip on, though csrutil status in the VM still says enabled.";
 
 /// `webcams --help`'s account of what `set --webcam` gives a VM.
 const WEBCAMS_HELP: &str = "\

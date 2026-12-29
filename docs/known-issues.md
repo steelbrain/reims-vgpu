@@ -1112,6 +1112,10 @@ longer protects its own files and processes from programs with administrator rig
 them. The command makes the VM a new OpenCore image, so other changes you made in the old one by
 hand are gone; a `csr-active-config` you put there yourself is kept unless you give `--sip`.
 
+The command is for an Apple silicon guest too, where it makes no image, only sets the VM's setting,
+and you needn't shut the VM down first. `csrutil status` in that guest still says `enabled` while the
+protection is off ([using-reims-ctl.md](using-reims-ctl.md) says how to check it).
+
 ## Text your host composes doesn't reach the guest
 
 The VM's window works like a keyboard plugged into the guest. Each key you press reaches the guest

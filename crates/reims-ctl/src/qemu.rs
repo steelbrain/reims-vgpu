@@ -1999,6 +1999,7 @@ pub(crate) mod tests {
             aux: "aux.img".into(),
             ecid: 0x9e35_f01e_dc0c_5536,
             serial: None,
+            sip_off: false,
         });
         // The command lines below are a VM's without audio; arm64_with_audio_has_virtio_sound
         // adds it.

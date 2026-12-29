@@ -8415,6 +8415,7 @@ mod tests {
             aux: "aux.img".into(),
             ecid: 0x9e35_f01e_dc0c_5536,
             serial: None,
+            sip_off: false,
         });
         c.audio.enabled = true;
         c.network.ssh_port = Some(2222);
