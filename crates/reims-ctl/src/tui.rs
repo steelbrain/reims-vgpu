@@ -2803,7 +2803,7 @@ impl App {
         };
         self.spawn(&vm.config.name.clone(), doing, move |_| {
             let p = logs::bundle(&vm, host)?;
-            let mut s = format!("wrote {}", paths::tilde(&p));
+            let mut s = format!("wrote {}. {}", paths::tilde(&p), logs::still_private(&vm));
             if !logs_on {
                 s.push_str(
                     " · logs were off: turn them on (l), reproduce the problem, and report again",

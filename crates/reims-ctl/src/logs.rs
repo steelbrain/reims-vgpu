@@ -17,8 +17,8 @@
 //! what reims-ctl start would run now, flag by flag ([`command_section`]). On a Windows host,
 //! display-resets.txt holds Windows' own record of display driver resets and GPU engine hangs
 //! around the VM's last run, and of its own stops since ([`resets`]); on a Linux host, what its
-//! kernel said of GPU faults then, as far as the user may read it ([`kernel`]). system.txt says
-//! too which firmware the VM boots, what kind of address the host's name servers have, what the PCI
+//! kernel said of GPU faults then, as far as the user may read it ([`kernel`]), and system.txt what
+//! it said of KVM. system.txt says too which firmware the VM boots, what kind of address the host's name servers have, what the PCI
 //! devices are that the VM is given, and on a Linux host what it has taken out of memory, how far
 //! its processors are in demand and what file system the VM's disk is on ([`facts`]). gpu-check.txt
 //! says whether the host's GPU and driver answer right, checked by the VM's own QEMU
@@ -238,6 +238,24 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
     crate::record::replace(&out, &zip.finish())
         .with_context(|| format!("write {}", out.display()))?;
     Ok(out)
+}
+
+/// What a report of `vm` holds that its user may not want to post, a sentence for after it is
+/// written: the stand-ins ([`private`]) are for none of it.
+pub fn still_private(vm: &Vm) -> String {
+    let wrote = |e: std::fs::DirEntry| {
+        let serial = e.file_name().to_string_lossy().starts_with("serial");
+        serial && e.metadata().is_ok_and(|m| m.len() > 0)
+    };
+    let console = std::fs::read_dir(vm.logs_dir()).is_ok_and(|d| d.flatten().any(wrote));
+    format!(
+        "Look through it before you post it: it has the VM's name, what hardware this computer has{} \
+         after a crash, what was in the CPU's registers",
+        match console {
+            true => ", what macOS wrote to its console and,",
+            false => " and,",
+        }
+    )
 }
 
 /// What a report says of a VM's run ([`the_run`]): state.txt, and the head of system.txt's
@@ -1079,12 +1097,8 @@ fn system_info(
                 "os-release",
                 std::fs::read_to_string("/etc/os-release").unwrap_or_default(),
             );
-            section(
-                "cpu",
-                sh(
-                    "grep -m1 'model name' /proc/cpuinfo; echo \"threads: $(nproc)\"; grep MemTotal /proc/meminfo",
-                ),
-            );
+            section("cpu", facts::processor(Path::new("/")));
+            section("kvm", kernel::kvm());
             section("memory", facts::memory(Path::new("/")));
             section(
                 "pci display devices",
@@ -2505,9 +2519,17 @@ Graphics/Displays:
             let line = crate::testenv::stand_in_line(tool);
             assert!(contains_bytes(system, line.as_bytes()), "{tool}");
         }
+        // What stays in it is said after it is written, macOS's console where it wrote any.
+        let private = still_private(&vm);
+        assert!(!private.contains("console"), "{private}");
+        std::fs::write(vm.serial_log(), "").unwrap();
+        assert_eq!(still_private(&vm), private);
+        std::fs::write(vm.serial_log(), "Darwin").unwrap();
+        assert!(still_private(&vm).contains("wrote to its console"));
         // What a Linux host takes out of memory, how its processors are used, and what the VM's disk
         // is on.
         for section in [
+            "kvm\n",
             "memory\ntransparent_hugepage: ",
             "processors\npressure: ",
             "the VM's disk\n",

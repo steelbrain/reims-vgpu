@@ -3712,6 +3712,9 @@ fn run_qemu(
         if let Some(n) = &short {
             writeln!(log, "warning: {n}")?;
         }
+        if let Some(monitor) = crate::engine::monitor_line(&inv.program, &inv.args) {
+            writeln!(log, "{monitor}")?;
+        }
         log.write_all(inv.shell_script("the command").as_bytes())?;
         writeln!(log, "----")?;
 
@@ -4044,6 +4047,9 @@ fn begin_script_log(vm: &Vm, headless: bool, command: &Invocation) -> Result<()>
         writeln!(log, "{HEADLESS_START}")?;
     }
     writeln!(log, "{SCRIPT_START}")?;
+    if let Some(monitor) = crate::engine::monitor_line(&command.program, &command.args) {
+        writeln!(log, "{monitor}")?;
+    }
     log.write_all(command.shell_script("the command").as_bytes())?;
     writeln!(log, "----")?;
     Ok(())

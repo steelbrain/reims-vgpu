@@ -23,6 +23,7 @@ use crate::ask;
 use crate::host::{Arch, Host, Os, Profile};
 use crate::vm::Vm;
 use std::collections::HashMap;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -363,8 +364,34 @@ pub fn note(vm: &Vm, host: Host) -> Option<String> {
     refused_note(&installed_for(vm, host), "it runs")
 }
 
-/// What a report says of what runs `vm`, where the host's own CPU doesn't: which does now, and what
-/// became of the accelerators of its own that the installed QEMU lists.
+/// What a start writes into its VM's QEMU log before the SHA-256 of the monitor it gives an
+/// accelerator of the QEMU's own ([`monitor_line`]).
+const MONITOR: &str = "reims-ctl: this start's monitor has the SHA-256 ";
+
+/// The SHA-256 of the monitor that the accelerator `name` of `qemu` runs in a VM: NAME.bin among the
+/// data files of its build. None where there is none.
+fn monitor(qemu: &Path, name: &str) -> Option<String> {
+    let build = std::fs::canonicalize(qemu).ok()?;
+    let share = build.parent()?.parent()?.join("share/qemu");
+    crate::release::sha256_of(&share.join(format!("{name}.bin"))).ok()
+}
+
+/// The line on the monitor in the head of the QEMU log of a start that runs `args` with `qemu`, as an
+/// update can replace the file while the VM runs on; None where the VM has none.
+pub fn monitor_line(qemu: &Path, args: &[String]) -> Option<String> {
+    Some(format!("{MONITOR}{}", monitor(qemu, &of_args(args)?)?))
+}
+
+/// The SHA-256 a start wrote into the head of its QEMU log, `log` ([`monitor_line`]).
+fn monitor_in(log: impl BufRead) -> Option<String> {
+    let lines = log.lines().map_while(Result::ok);
+    (lines.take_while(|l| l.trim() != "----"))
+        .find_map(|l| l.strip_prefix(MONITOR).map(String::from))
+}
+
+/// What a report says of what runs `vm`, where the host's own CPU doesn't: which does now, what
+/// became of the accelerators of its own that the installed QEMU lists, what the one it takes says of
+/// this computer, and which monitor the VM's last start ran with and which is installed.
 pub fn report(vm: &Vm, host: Host) -> Option<String> {
     let profile = vm.config.profile;
     if !foreign(profile, host) {
@@ -376,8 +403,22 @@ pub fn report(vm: &Vm, host: Host) -> Option<String> {
     for (name, why) in &found.refused {
         said += &format!("not on {name}, which QEMU lists: {why}\n");
     }
+    if !found.says.is_empty() {
+        said += &format!("it says: {}\n", found.says);
+    }
     if asks(profile, host) {
         use crate::rootstock::{ABI, SHA256, URL};
+        let log = std::fs::File::open(vm.qemu_log()).ok();
+        let ran = log.and_then(|f| monitor_in(std::io::BufReader::new(f.take(1 << 20))));
+        let qemu = crate::install::qemu_binary(profile).ok();
+        let names = (found.name.iter()).chain(found.refused.iter().map(|(name, _)| name));
+        let now = qemu.and_then(|q| names.into_iter().find_map(|name| monitor(&q, name)));
+        let sum = |of: Option<String>| of.unwrap_or("none".into());
+        said += &format!(
+            "the monitor its last start names, by SHA-256: {}\n",
+            sum(ran)
+        );
+        said += &format!("the installed one: {}\n", sum(now));
         said += &format!("its installs name {URL} (sha256 {SHA256}, interface {ABI})\n");
     }
     Some(said)
@@ -785,10 +826,46 @@ mod tests {
         assert!(!of("audio").contains("arm64"), "{}", of("audio"));
         let said = report(&vm, LINUX).unwrap();
         assert!(
-            said.starts_with("runs on swift\nits installs name"),
+            said.starts_with("runs on swift\nit says: swift can run macOS on here\n"),
             "{said}"
         );
         assert_eq!(asked(&env, "q").len(), 4);
+    }
+
+    /// A report names the monitor the VM's last start ran with, which an update replaces while the VM
+    /// runs on, and the one that is installed now.
+    #[test]
+    fn a_report_names_the_monitor_a_vm_ran_with() {
+        let env = Env::new("engine-monitor");
+        let qemu = stand_in(&env, "bin", "swift\n", CAN);
+        env.set("REIMS_CTL_QEMU", &qemu);
+        let vm = vm_with(&env, "27.3");
+        let says = |line: &str| {
+            let said = report(&vm, LINUX).unwrap();
+            assert!(said.lines().any(|l| l == line), "no {line:?} in {said}");
+        };
+        let own = args(ARM, LINUX, Some("swift"), None);
+        assert_eq!(monitor_line(&qemu, &own), None);
+        says("the monitor its last start names, by SHA-256: none");
+        says("the installed one: none");
+
+        let share = env.root.join("share/qemu");
+        std::fs::create_dir_all(&share).unwrap();
+        std::fs::write(share.join("swift.bin"), "abc").unwrap();
+        // FIPS 180's own example.
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let line = monitor_line(&qemu, &own).unwrap();
+        assert_eq!(line, format!("{MONITOR}{abc}"));
+        assert_eq!(monitor_line(&qemu, &args(ARM, LINUX, None, None)), None);
+        let log = format!("a start\n{line}\n#!/bin/sh\n----\n{MONITOR}of the guest's\n");
+        std::fs::write(vm.qemu_log(), log).unwrap();
+        std::fs::write(share.join("swift.bin"), "a newer one").unwrap();
+        says(&format!(
+            "the monitor its last start names, by SHA-256: {abc}"
+        ));
+        let newer = monitor(&qemu, "swift").unwrap();
+        assert_ne!(newer, abc);
+        says(&format!("the installed one: {newer}"));
     }
 
     /// What is drawn before the QEMU was asked takes no VM for an emulated one: only its answer, that

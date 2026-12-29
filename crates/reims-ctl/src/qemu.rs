@@ -29,8 +29,8 @@
 //!   controller with a line-out codec on that backend, for OpenCore's boot chime: its AudioDxe
 //!   drives HDA, not virtio sound, and x86-64 macOS 26 has no HDA driver, so the guest's only
 //!   output is the virtio device;
-//! - the library's log (`REIMS_VGPU_LOG`) in QEMU's: with logs on at their level, with the
-//!   serial console and timestamps; with logs off its warnings, its GPU's name, how
+//! - the library's log (`REIMS_VGPU_LOG`) in QEMU's, whose lines have their times: with logs on at
+//!   their level, with the serial console; with logs off its warnings, its GPU's name, how
 //!   its window presents, its check of NVIDIA's video and the first times a game took the pointer
 //!   ([`LOGS_OFF`]).
 //!
@@ -1579,9 +1579,9 @@ fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     } else {
         push(&["-serial", "none"]);
     }
-    if c.logs.enabled {
-        push(&["-msg", "timestamp=on"]);
-    }
+    // QEMU's own lines are in the log whatever the VM's logs are set to, and a report sets their times
+    // beside the library's and the kernel's.
+    push(&["-msg", "timestamp=on"]);
     push(&["-monitor", "none"]);
     push(&[
         "-qmp",
@@ -2051,6 +2051,8 @@ pub(crate) mod tests {
             "none",
             "-serial",
             "none",
+            "-msg",
+            "timestamp=on",
             "-monitor",
             "none",
             "-qmp",
@@ -2631,6 +2633,8 @@ pub(crate) mod tests {
             "none",
             "-serial",
             "none",
+            "-msg",
+            "timestamp=on",
             "-monitor",
             "none",
             "-qmp",
@@ -3304,6 +3308,8 @@ pub(crate) mod tests {
             env["REIMS_VGPU_LOG"].clone()
         };
         assert!(!vm.config.logs.enabled);
+        let args = invocation(&vm, &ctx(linux())).unwrap().args;
+        assert!(has(&args, &["-msg", "timestamp=on"]), "{args:?}");
         assert_eq!(
             level(&vm),
             "warn,reims_vgpu_vulkan::device_choice=info,\

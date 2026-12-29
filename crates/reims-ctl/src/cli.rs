@@ -899,7 +899,8 @@ fn report_help() -> String {
          as the VM's disk names it, and on Linux, for a running VM, the flags its QEMU runs with that reims-ctl start would \
          not give it now and those start would add, the checksum of the VM's firmware, what the \
          PCI devices are that you gave it, and whether this computer asks a public, a private or \
-         its own name server, without the address; \
+         its own name server, without the address; for an arm64 VM on an x86-64 computer, what \
+         runs it and what that says of this computer; \
          vulkaninfo.txt, all vulkaninfo says about this host's \
          Vulkan drivers and GPUs, below a line that says how it ended: its exit status, that it \
          was stopped after {} s, or that vulkaninfo isn't installed (on Linux and on a Mac, the \
@@ -953,8 +954,8 @@ fn report_help() -> String {
          VM's MAC, Mac identity, USB and disk serials and environment values named TOKEN, \
          PASSWORD or SECRET. Its logs have stand-ins for every network and Bluetooth address too, \
          and on Linux for the names of the Wi-Fi networks and Bluetooth devices this computer \
-         knows, its own name and your full one. It still names the VM, and its logs hold whatever else was written \
-         to them, a MAC or a device the VM no longer has among it, so look through the zip before \
+         knows, its own name and your full one. It still names the VM and says what \
+         hardware this computer has, and its logs hold whatever else was written to them, a MAC or a device the VM no longer has among it, so look through the zip before \
          posting it.",
         logs::VULKANINFO_LIMIT.as_secs(),
         logs::GPU_CHECK_LIMIT.as_secs(),
@@ -2247,6 +2248,7 @@ pub fn main(cli: Cli) -> Result<i32> {
             );
             let p = logs::bundle(&vm, host)?;
             println!("wrote {}", p.display());
+            println!("{}", logs::still_private(&vm));
             if !vm.config.logs.enabled {
                 println!(
                     "logs were off for {name}: turn them on (reims-ctl set {name} --logs), reproduce, and report again for the library's log"

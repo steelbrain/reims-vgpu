@@ -9,6 +9,9 @@
 //!   arguments give it, which their addresses there don't tell. QEMU maps the VM's whole memory for
 //!   them, the GPU's memory that reims-vgpu lends the guest among it, so what they are, their IOMMU
 //!   group and how much memory QEMU may lock decide whether it can;
+//! - **the processor** ([`processor`]), on a Linux host: which one it is to the last digit, its
+//!   microcode, what it can do and which of its cores are of which kind, as what runs an arm64 VM on
+//!   an x86-64 host goes by all of them;
 //! - **memory** ([`memory`]), on a Linux host: whether Linux takes files out of memory, whose next
 //!   read then waits for the disk and a VM with it. Linux does so where memory is short, and with
 //!   gigabytes free where a program asks for a huge page there is none of and `defrag` has that wake
@@ -299,6 +302,52 @@ pub(super) fn memory(root: &Path) -> String {
     )
 }
 
+/// What /proc/cpuinfo says of a processor that a report has: x86-64's lines, then arm64's.
+const PROCESSOR: [&str; 14] = [
+    "vendor_id",
+    "cpu family",
+    "model",
+    "model name",
+    "stepping",
+    "microcode",
+    "flags",
+    "vmx flags",
+    "Features",
+    "CPU implementer",
+    "CPU architecture",
+    "CPU variant",
+    "CPU part",
+    "CPU revision",
+];
+
+/// The host's processor, by the kernel under `root`: what it is ([`PROCESSOR`]) by its first core,
+/// how many threads it runs, which of them are of which kind where the kernel tells the kinds apart,
+/// and the host's memory.
+pub(super) fn processor(root: &Path) -> String {
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap_or_default();
+    let info = read("proc/cpuinfo");
+    let is = |line: &str, key: &str| line.split(':').next().is_some_and(|k| k.trim() == key);
+    let mut told: Vec<String> = (info.lines().take_while(|l| !l.trim().is_empty()))
+        .filter(|l| PROCESSOR.iter().any(|key| is(l, key)))
+        .map(|l| l.replace('\t', ""))
+        .collect();
+    let threads = info.lines().filter(|l| is(l, "processor")).count();
+    told.push(format!("threads: {threads}"));
+    for (kind, dir) in [
+        ("performance", "cpu_core"),
+        ("efficiency", "cpu_atom"),
+        ("low-power efficiency", "cpu_lowpower"),
+    ] {
+        let cpus = read(&format!("sys/devices/{dir}/cpus"));
+        if !cpus.trim().is_empty() {
+            told.push(format!("{kind} threads: {}", cpus.trim()));
+        }
+    }
+    let memory = read("proc/meminfo");
+    told.extend(memory.lines().find(|l| is(l, "MemTotal")).map(String::from));
+    told.join("\n")
+}
+
 /// How far the host's processors are in demand, by the kernel under `root` (the share of the last
 /// 10, 60 and 300 s in which a program waited for one, and the load), and of the running QEMU `pid`
 /// its nice value and how long the guest's processors ran and waited for one of the host's since
@@ -363,6 +412,35 @@ pub(super) fn disk(file_system: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The processor is told to its microcode and flags, once, with how many threads it runs and
+    /// which are of which kind.
+    #[test]
+    fn a_processor_is_told_once_with_its_kinds_of_cores() {
+        let env = crate::testenv::Env::new("report-processor");
+        let put = |file: &str, text: &str| {
+            let at = env.root.join(file);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        };
+        let core = |n: u32| {
+            format!(
+                "processor\t: {n}\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 186\n\
+                 model name\t: A CPU\nstepping\t: 2\nmicrocode\t: 0x6134\ncpu MHz\t\t: 3280.1\n\
+                 flags\t\t: fpu waitpkg\nvmx flags\t: ept\n\n"
+            )
+        };
+        put("proc/cpuinfo", &(core(0) + &core(1) + &core(2)));
+        put("proc/meminfo", "MemTotal:       31810 kB\nMemFree:  1 kB\n");
+        let cpu = "vendor_id: GenuineIntel\ncpu family: 6\nmodel: 186\nmodel name: A CPU\n\
+                   stepping: 2\nmicrocode: 0x6134\nflags: fpu waitpkg\nvmx flags: ept\nthreads: 3\n";
+        let memory = "MemTotal:       31810 kB";
+        assert_eq!(processor(&env.root), format!("{cpu}{memory}"));
+        put("sys/devices/cpu_core/cpus", "0-1\n");
+        put("sys/devices/cpu_atom/cpus", "2\n");
+        let kinds = "performance threads: 0-1\nefficiency threads: 2\n";
+        assert_eq!(processor(&env.root), format!("{cpu}{kinds}{memory}"));
+    }
 
     #[test]
     fn a_name_server_is_told_by_its_kind_and_never_its_address() {

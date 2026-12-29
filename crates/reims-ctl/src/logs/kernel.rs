@@ -1,13 +1,14 @@
-//! What a Linux host's kernel said of its GPUs around a VM's last run, for a report's
-//! `display-resets.txt`, which is Windows' own record on a Windows host ([`super::resets`]): a
-//! driver that reset a hung GPU, a fault it reported, a GPU that left its bus. A lost Vulkan device
-//! says only that it is lost; the kernel's driver says why.
+//! What a Linux host's kernel said of its GPUs around a VM's last run, and of KVM since the
+//! computer started ([`kvm`], a section of system.txt). The GPUs' lines are a report's
+//! `display-resets.txt`, which is Windows' own record on a Windows host ([`super::resets`]): a driver
+//! that reset a hung GPU, a fault it reported, a GPU that left its bus. A lost Vulkan device says only
+//! that it is lost; the kernel's driver says why.
 //!
 //! The kernel's lines come from the journal, or from `dmesg` where this computer has none, as the
 //! user may read them: many distributions let the first user, and some no one but root. reims-ctl
 //! asks for no other rights, and says so where the user may not.
 //!
-//! A report is attached to public bug reports, so only a line that names a GPU's driver or an
+//! A report is attached to public bug reports, so only a line that is KVM's, or one that names a GPU's driver or an
 //! IOMMU, with a word of a fault or the program a driver blames, goes in ([`of_a_gpu`]), without
 //! the computer's name, which the journal's own text has, and with every program's name left out
 //! but QEMU's ([`without_programs`]).
@@ -70,6 +71,11 @@ fn of_a_gpu(line: &str) -> bool {
     let blames = (line.split_once("process ")).is_some_and(|(_, name)| name.contains(" pid "));
     // "default" is no fault.
     has(&line, &DRIVERS) && (blames || has(&line.replace("default", ""), &FAULTS))
+}
+
+/// Whether the kernel's `line` is KVM's, or tells of a VM's processor, whose thread is `CPU 0/KVM`.
+fn of_kvm(line: &str) -> bool {
+    !line.starts_with("audit") && line.to_ascii_lowercase().contains("kvm")
 }
 
 /// The forms in which a driver names the program whose work failed, in small letters: what stands
@@ -188,9 +194,10 @@ fn ring(text: &str) -> Vec<(i64, String)> {
     text.lines().filter_map(line).collect()
 }
 
-/// The GPUs' lines of `lines` in `w`, as the file has them; `none` where there is none.
-fn told(mut lines: Vec<(i64, String)>, w: &Window) -> String {
-    lines.retain(|(at, line)| (w.from..=w.to).contains(at) && of_a_gpu(line));
+/// The lines of `lines` in `w` that are `of` what is told, as a report has them; `none` where there
+/// is none.
+fn told(mut lines: Vec<(i64, String)>, w: &Window, of: fn(&str) -> bool) -> String {
+    lines.retain(|(at, line)| (w.from..=w.to).contains(at) && of(line));
     lines.sort_by_key(|(at, _)| *at);
     let mut seen = std::collections::HashMap::<String, usize>::new();
     let all = lines.len();
@@ -221,8 +228,9 @@ fn told(mut lines: Vec<(i64, String)>, w: &Window) -> String {
     said.join("\n")
 }
 
-/// What the kernel said in `w`, from the journal, or dmesg where that answers nothing.
-fn said(w: &Window) -> String {
+/// What the kernel said in `w` that is `of` what is told, from the journal, or dmesg where that
+/// answers nothing. The journal is asked with `more` too.
+fn said(w: &Window, of: fn(&str) -> bool, more: &[&str]) -> String {
     let secs = |t: i64, up: i64| format!("@{}", t.div_euclid(MICROS) + up);
     let journal = run_limited(
         Command::new("journalctl")
@@ -230,12 +238,13 @@ fn said(w: &Window) -> String {
             .arg(format!("--since={}", secs(w.from, 0)))
             .arg(format!("--until={}", secs(w.to, 1)))
             .arg(format!("--lines={LOOKED}"))
+            .args(more)
             .arg("_TRANSPORT=kernel"),
         LIMIT,
     );
     let lines = entries(&String::from_utf8_lossy(&journal.stdout));
     if !lines.is_empty() {
-        return told(lines, w);
+        return told(lines, w, of);
     }
     // Nobody but root may read the ring on most distributions, and it has this boot's lines alone.
     let ring_of = run_limited(
@@ -246,7 +255,7 @@ fn said(w: &Window) -> String {
     );
     let lines = ring(&String::from_utf8_lossy(&ring_of.stdout));
     if !lines.is_empty() {
-        return format!("{}\n(from dmesg: this boot's alone)", told(lines, w));
+        return format!("{}\n(from dmesg: this boot's alone)", told(lines, w, of));
     }
     // What the tools wrote why names files after this computer's own ID, so it is not here.
     "not read: this computer gives this user none of its kernel's lines".to_owned()
@@ -254,7 +263,19 @@ fn said(w: &Window) -> String {
 
 /// `display-resets.txt` on a Linux host, over `w`.
 pub(super) fn report(w: &Window) -> String {
-    text(w, &said(w))
+    text(w, &said(w, of_a_gpu, &[]))
+}
+
+/// system.txt's section on what KVM said since the computer started: a module that found the
+/// processor's virtualisation off, an instruction it could not carry out for a VM.
+pub(super) fn kvm() -> String {
+    // To the year 2100, as journalctl takes no time without end.
+    let always = Window {
+        from: 0,
+        to: 4_102_444_800 * MICROS,
+        rule: String::new(),
+    };
+    said(&always, of_kvm, &["--boot"])
 }
 
 /// The file, with `said`, the kernel's lines.
@@ -281,6 +302,26 @@ mod tests {
             from: AT,
             to: AT + 600 * MICROS,
             rule: "from a, to b".into(),
+        }
+    }
+
+    /// KVM's own lines are told, and those of a VM's processor; no line of the audit's.
+    #[test]
+    fn kvm_s_lines_are_told() {
+        for line in [
+            "kvm: support for 'kvm_amd' disabled by bios",
+            "kvm_intel: L1TF CPU bug present and SMT on, data leak possible.",
+            "kvm [4321]: vcpu0, guest rIP: 0xffff8000 unhandled WRMSR(0x1a0) = 0x850089",
+            "x86/split lock detection: #AC: CPU 3/KVM/4321 took a split_lock trap at address: 0x1",
+        ] {
+            assert!(of_kvm(line), "{line}");
+            assert_eq!(without_programs(line), line);
+        }
+        for line in [
+            "audit: type=1400 comm=\"CPU 0/KVM\" name=\"/home/someone\"",
+            "usb 1-1: new high-speed USB device number 3 using xhci_hcd",
+        ] {
+            assert!(!of_kvm(line), "{line}");
         }
     }
 
@@ -386,13 +427,13 @@ mod tests {
             "not json\n".to_owned(),
         ]
         .concat();
-        let said = told(entries(&json), &window());
+        let said = told(entries(&json), &window(), of_a_gpu);
         assert_eq!(
             said,
             "2026-12-12T07:31:34.026884Z amdgpu 0000:c4:00.0: GPU reset begin!\n\
              2026-12-12T07:31:34.026885Z NVRM: Xid"
         );
-        assert_eq!(told(Vec::new(), &window()), "none");
+        assert_eq!(told(Vec::new(), &window(), of_a_gpu), "none");
         let file = text(&window(), &said);
         assert!(
             file.contains("window: 2026-12-12T07:31:34.026882Z to "),
@@ -409,7 +450,7 @@ mod tests {
             String::from_iter([letter(n / 676), letter(n / 26), letter(n)])
         };
         let line = |n: i64| (AT + n, format!("amdgpu: ring {} timeout {n}", word(n)));
-        let said = told((0..1000).map(line).collect(), &window());
+        let said = told((0..1000).map(line).collect(), &window(), of_a_gpu);
         let lines: Vec<&str> = said.lines().collect();
         assert_eq!(lines.len(), 201);
         assert!(
@@ -419,7 +460,11 @@ mod tests {
         assert_eq!(lines[100], "… 800 more …");
         let same = |n: i64| (AT + n, format!("NVRM: GPU0 Check failed: at {n}"));
         let xid = (AT + 500, "NVRM: Xid 109".to_owned());
-        let said = told((0..999).map(same).chain([xid]).collect(), &window());
+        let said = told(
+            (0..999).map(same).chain([xid]).collect(),
+            &window(),
+            of_a_gpu,
+        );
         let lines: Vec<&str> = said.lines().collect();
         assert_eq!(lines.len(), 5, "{said}");
         assert!(lines[3].ends_with("NVRM: Xid 109"), "{said}");
