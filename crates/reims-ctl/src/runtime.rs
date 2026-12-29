@@ -968,6 +968,7 @@ fn preflight_on(
 ) -> Result<()> {
     let c = &vm.config;
     c.check()?;
+    c.check_cpus_started(crate::create::host_cpus())?;
     if !crate::host::Profile::supported_on(host).contains(&c.profile) {
         bail!("{}", crate::host::UNSUPPORTED);
     }
@@ -9885,6 +9886,26 @@ mod tests {
         let e = on(crate::host::Arch::Aarch64).unwrap_err();
         assert!(e.starts_with("arm64 macOS needs a CPU with"), "{e}");
         assert_eq!(on(crate::host::Arch::X86_64), Ok(()));
+    }
+
+    /// A start ends before QEMU for an arm64 VM that has more CPUs than one boots with, where the
+    /// host has them to give.
+    #[test]
+    fn a_start_refuses_an_arm64_vm_with_too_many_cpus() {
+        let env = crate::testenv::Env::new("start-arm64-cpus");
+        let (mut vm, ..) = restored_vm(&env);
+        vm.config.cpus = 24;
+        let on = |cores| {
+            let cores = crate::create::HostCores {
+                performance: cores,
+                efficiency: 0,
+            };
+            crate::create::on_a_host_of(cores, cores.performance, 65536);
+            preflight(&vm, arm64_mac()).map_err(|e| e.to_string())
+        };
+        assert_eq!(on(16), Ok(()));
+        let e = on(32).unwrap_err();
+        assert!(e.contains("reims-ctl set t --cpus 16"), "{e}");
     }
 
     /// An arm64 VM whose first boot made its Data volume and reset, which an older reims-ctl

@@ -4672,8 +4672,9 @@ fn cores_field(profile: Profile, now: u32) -> Field {
         &create::cores_help(profile),
     )
     .tip("")
-    .unit(&create::cores_unit())
+    .unit(&create::cores_unit(profile))
     .over(create::cores_over())
+    .most(profile.cpus_max())
 }
 
 /// The threads of each of an x86-64 VM's cores, at `now`; an arm64 VM's cores have one each.
@@ -7090,9 +7091,16 @@ mod tests {
         create::on_a_host_of(eight, 16, 64 << 10);
         let mut app = test_app(Vec::new());
         app.open_create_form(Profile::VmappleArm64);
-        let f = form(&app);
+        let mut f = form(&app).clone();
         assert_eq!(f.text("cores"), "8");
         assert!(f.fields.iter().all(|f| f.key != "threads_per_core"));
+        f.set_text("cores", "16");
+        assert_eq!(f.wrong("cores"), None);
+        assert!(f.layout().is_some());
+        f.set_text("cores", "17");
+        let said = f.said_of("cores").unwrap();
+        assert_eq!(said, "Give a number of cores, from 1 to 16.");
+        assert!(f.layout().is_none());
     }
 
     /// A form says of the memory that is filled in what it leaves the computer, where that is too

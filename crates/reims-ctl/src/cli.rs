@@ -1573,7 +1573,8 @@ fn delete_downloads(names: &[String], yes: bool) -> Result<()> {
 // What create and set both take. No doc comment: clap would give it to both as their own help.
 #[derive(Args)]
 pub struct Settings {
-    /// vCPUs, all of its cores' threads together: at most one for each of the host's threads
+    /// vCPUs, all of its cores' threads together: at most one for each of the host's threads, and
+    /// 16 for an arm64 VM
     #[arg(long)]
     pub cpus: Option<u32>,
     /// The threads of each of an x86-64 VM's cores, 1 or 2 (the default on a Linux host whose
@@ -3726,6 +3727,7 @@ fn apply_set(
     }
     if let Some(n) = given.cpus {
         c.cpus = n;
+        c.check_cpus()?;
     }
     if let Some(m) = &given.memory {
         c.memory_mib = parse_size_mib(m)?;
@@ -6899,7 +6901,17 @@ mod tests {
         assert_eq!(said(), "10 (5 cores, 2 threads each)");
         let e = set_to("a", &["--threads-per-core", "2"]).unwrap_err();
         assert!(e.contains("an arm64 VM's cores have one each"), "{e}");
+        let e = set_to("a", &["--cpus", "17"]).unwrap_err();
+        assert_eq!(e, "an arm64 VM takes at most 16 CPUs, not 17");
         assert_eq!(of(&arm), (2, None));
+        // One that has more already takes other settings, and fewer CPUs.
+        let mut had = Vm::load(&arm).unwrap();
+        had.config.cpus = 24;
+        had.save().unwrap();
+        set_to("a", &["--memory", "8G"]).unwrap();
+        assert_eq!(of(&arm), (24, None));
+        set_to("a", &["--cpus", "16"]).unwrap();
+        assert_eq!(of(&arm), (16, None));
     }
 
     /// `set --serial` saves an arm64 VM's serial number, or a random one for `new`, which its

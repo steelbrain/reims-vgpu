@@ -50,6 +50,8 @@ pub struct Field {
     pub hide_if: Option<(&'static str, &'static str)>,
     /// The number past which a text field says more, and what ([`Field::note`]).
     pub over: Option<(u32, String)>,
+    /// The most CPUs that a VM's cores are taken for ([`Field::most`]); None for a VM of any kind.
+    pub most: Option<u32>,
     /// What there is to say of options of a choice, each while it is picked ([`Field::note`]).
     pub says: Vec<(String, String)>,
     /// The kind of VM whose RAM a text field sets, which says where that leaves the host too little
@@ -148,6 +150,7 @@ impl Field {
             show_if: None,
             hide_if: None,
             over: None,
+            most: None,
             says: Vec::new(),
             ram_of: None,
             names: None,
@@ -186,6 +189,7 @@ impl Field {
             show_if: None,
             hide_if: None,
             over: None,
+            most: None,
             says: Vec::new(),
             ram_of: None,
             names: None,
@@ -206,6 +210,7 @@ impl Field {
             show_if: None,
             hide_if: None,
             over: None,
+            most: None,
             says: Vec::new(),
             ram_of: None,
             names: None,
@@ -244,6 +249,12 @@ impl Field {
     /// Has the field say what `over` holds while its number is above the one there.
     pub fn over(mut self, over: Option<(u32, String)>) -> Field {
         self.over = over;
+        self
+    }
+
+    /// Has the field of a VM's cores take no more of them than make `most` CPUs.
+    pub fn most(mut self, most: u32) -> Field {
+        self.most = Some(most);
         self
     }
 
@@ -492,7 +503,13 @@ impl Form {
             threads: self.choice("threads_per_core").parse().unwrap_or(1),
         };
         let cpus = layout.cores.checked_mul(layout.threads)?;
-        (1..=256).contains(&cpus).then_some(layout)
+        (1..=self.most_cpus()).contains(&cpus).then_some(layout)
+    }
+
+    /// The most CPUs that the VM of the form can have.
+    fn most_cpus(&self) -> u32 {
+        let most = self.field("cores").and_then(|f| f.most);
+        most.unwrap_or(Profile::Q35X86_64.cpus_max())
     }
 
     /// What stands beside the field `f`: what bounds or counts its number, and of a core's threads
@@ -608,8 +625,8 @@ impl Form {
         match key {
             "cores" => {
                 let most = match self.choice("threads_per_core").as_str() {
-                    "2" => 128,
-                    _ => 256,
+                    "2" => self.most_cpus() / 2,
+                    _ => self.most_cpus(),
                 };
                 let right = text.parse().is_ok_and(|n: u32| (1..=most).contains(&n));
                 unless(right, &format!("Give a number of cores, from 1 to {most}."))

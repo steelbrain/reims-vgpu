@@ -1520,6 +1520,33 @@ impl VmConfig {
         Ok(())
     }
 
+    /// Refuses more vCPUs than an arm64 VM starts with ([`Profile::cpus_max`]), where they are
+    /// chosen. [`VmConfig::check`] takes them, so that a VM that has more already keeps its other
+    /// settings changeable; its start says so ([`VmConfig::check_cpus_started`]).
+    pub fn check_cpus(&self) -> Result<()> {
+        let most = self.profile.cpus_max();
+        if self.profile == Profile::VmappleArm64 && self.cpus > most {
+            bail!("an arm64 VM takes at most {most} CPUs, not {}", self.cpus);
+        }
+        Ok(())
+    }
+
+    /// Refuses a start of an arm64 VM that would get more vCPUs than one starts with, on a host
+    /// that gives this process `present` logical CPUs.
+    pub fn check_cpus_started(&self, present: u32) -> Result<()> {
+        let (most, name) = (self.profile.cpus_max(), &self.name);
+        if self.profile == Profile::VmappleArm64
+            && crate::create::vm_cpus(self.cpus, present) > most
+        {
+            bail!(
+                "{name} has {} CPUs, and an arm64 VM starts with at most {most}: reims-ctl set \
+                 {name} --cpus {most} gives it that many",
+                self.cpus
+            );
+        }
+        Ok(())
+    }
+
     /// [`VmConfig::check`] but for the machine's own settings, which a create has only once the VM
     /// is made.
     pub fn check_settings(&self) -> Result<()> {
@@ -4605,6 +4632,34 @@ pub(crate) mod tests {
         let text = toml::to_string_pretty(&c).unwrap();
         assert!(text.contains("\nwireless = true\n"), "{text}");
         assert_eq!(toml::from_str::<VmConfig>(&text).unwrap(), c);
+    }
+
+    /// An arm64 VM is given at most the vCPUs one starts with, and one that has more, as those made
+    /// before had, still loads and saves, and its start names the command that lowers them; not
+    /// where the host has no more to give. An x86-64 VM can have as many as before.
+    #[test]
+    fn an_arm64_vm_takes_and_starts_with_at_most_16_cpus() {
+        let most = crate::host::ARM64_CPUS_MAX;
+        let mut c = x86_64_config();
+        c.cpus = 256;
+        assert!(c.check_cpus().is_ok() && c.check_cpus_started(256).is_ok());
+        c.profile = Profile::VmappleArm64;
+        c.cpus = most;
+        assert!(c.check_cpus().is_ok() && c.check_cpus_started(256).is_ok());
+        c.cpus = most + 1;
+        let e = c.check_cpus().unwrap_err().to_string();
+        assert_eq!(e, "an arm64 VM takes at most 16 CPUs, not 17");
+        c.check_settings().unwrap();
+        let e = c.check_cpus_started(most + 1).unwrap_err().to_string();
+        assert_eq!(
+            e,
+            format!(
+                "{0} has 17 CPUs, and an arm64 VM starts with at most 16: reims-ctl set {0} --cpus \
+                 16 gives it that many",
+                c.name
+            )
+        );
+        c.check_cpus_started(most).unwrap();
     }
 
     /// A bridged VM is saved so, and settings without that, as every VM made before it, are not. It

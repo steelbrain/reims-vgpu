@@ -137,8 +137,8 @@ GPU, audio and logs, change its installer, print the exact QEMU command it runs,
 with the host's details into Downloads for a bug report. A VM asking for more vCPUs than the host
 has threads gets one for each thread.
 
-In an arm64 VM on a PC, more vCPUs help work that uses all of them, such as compiling, and fewer
-keep windows smooth.
+An arm64 VM takes at most 16 vCPUs, as none has been seen to start with more. On a PC, more vCPUs in
+it help work that uses all of them, such as compiling, and fewer keep windows smooth.
 
 A new VM gets half your computer's memory, at most 16 GB. An arm64 VM that runs on Rootstock takes
 up to 4 GB more beside its own, so a new one gets half of the rest. If you give it more and that

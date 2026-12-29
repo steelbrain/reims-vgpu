@@ -497,11 +497,13 @@ pub fn cores_help(profile: Profile) -> String {
     cores_help_for(default_layout(profile).cores, host_cpus(), shown_cores())
 }
 
-/// What a VM's cores are of, beside their number in a form: the host's, or its threads where its
-/// cores aren't known.
-pub fn cores_unit() -> String {
+/// What the cores of a VM of `profile` are of, beside their number in a form: the host's, or its
+/// threads where its cores aren't known, and no more than such a VM can have.
+pub fn cores_unit(profile: Profile) -> String {
+    let most = profile.cpus_max();
     match shown_cores() {
-        Some(c) => format!("up to {}", c.performance + c.efficiency),
+        Some(c) => format!("up to {}", (c.performance + c.efficiency).min(most)),
+        None if host_cpus() > most => format!("up to {most}"),
         None => format!("up to {}", count_of(host_cpus(), "thread")),
     }
 }
@@ -888,6 +890,7 @@ fn create_until(
     // Before the download, the restore and the disk's copy: the VM's save, which refuses them too,
     // is after all three.
     let config = base_config(&spec, profile, PathBuf::new(), ImageFormat::Raw);
+    config.check_cpus()?;
     config.check_settings()?;
     let asked = asked_for(&spec, profile);
     if spec.macos.is_some() || spec.installer.is_some() {
@@ -3493,7 +3496,13 @@ pub(crate) mod tests {
             "This host runs 8 threads: we recommend 4."
         );
         on_a_host_of(cores(6, 8), 20, 65536);
-        assert_eq!(cores_unit(), "up to 14");
+        let units = |on: HostCores| {
+            on_a_host_of(on, 64, 65536);
+            [Profile::Q35X86_64, Profile::VmappleArm64].map(cores_unit)
+        };
+        assert_eq!(units(cores(24, 0)), ["up to 24", "up to 16"]);
+        assert_eq!(units(cores(6, 8)), ["up to 14", "up to 14"]);
+        on_a_host_of(cores(6, 8), 20, 65536);
         let said = cores_help(Profile::Q35X86_64);
         assert!(said.ends_with("we recommend 10."), "{said}");
     }
@@ -6165,7 +6174,10 @@ esac
         type Wrong<'a> = (&'a dyn Fn(&mut Spec), &'a str);
         let wrong: [Wrong; 4] = [
             (&|s| s.cpus = Some(0), "cpus must be 1 to 256, not 0"),
-            (&|s| s.cpus = Some(300), "cpus must be 1 to 256, not 300"),
+            (
+                &|s| s.cpus = Some(17),
+                "an arm64 VM takes at most 16 CPUs, not 17",
+            ),
             (
                 &|s| s.memory_mib = Some(1024),
                 "memory must be at least 2 GB, not 1024 MB",

@@ -537,7 +537,21 @@ pub enum Profile {
     VmappleArm64,
 }
 
+/// The most vCPUs an arm64 VM is given, and starts with: the most that one has been seen to boot
+/// with. With more, the guest resets itself as its kernel starts: QEMU's board numbers the 17th CPU
+/// 0x100, in a second cluster, where Apple's device tree has 0x10. An arm64 VM seen to boot with
+/// more raises this number alone, up to the board's own most, 32.
+pub const ARM64_CPUS_MAX: u32 = 16;
+
 impl Profile {
+    /// The most vCPUs a VM can have.
+    pub fn cpus_max(self) -> u32 {
+        match self {
+            Profile::Q35X86_64 => 256,
+            Profile::VmappleArm64 => ARM64_CPUS_MAX,
+        }
+    }
+
     pub fn supported_on(host: Host) -> &'static [Profile] {
         match (host.os, host.arch) {
             (Os::Linux | Os::Windows, Arch::X86_64) => &[Profile::Q35X86_64, Profile::VmappleArm64],

@@ -15,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 /// of the VM's.
 fn values(argument: &str) -> &'static [&'static str] {
     match argument {
-        "cpus" => &["0", "1", "3", "4", "256", "257", "4294967295"],
+        "cpus" => &["0", "1", "3", "4", "16", "17", "256", "257", "4294967295"],
         "threads_per_core" => &["1", "2"],
         "memory" => &[
             "0", "512M", "2047M", "2G", "3G", "8GB", "1T", "900000T", "-1", "lots",
