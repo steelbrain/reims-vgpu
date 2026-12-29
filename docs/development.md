@@ -65,7 +65,7 @@ scripts/internal/           what developing the project runs
                             and to no machine that takes no job of ours; one
                             that asks for no GPU is shown none
                             (dispatch_test.py is its test, as land.py's)
-  mac-lints.sh              clippy and rustdoc for the Mac, and reims-ctl's
+  mac-lints.sh              clippy for the Mac, and reims-ctl's
                             lints for the Mac, Windows and arm64 Linux, on Linux
   conformance.sh            the video decoders' conformance suite in a job,
                             its streams kept between runs
@@ -350,16 +350,12 @@ the profile's filter turned over (`--profile ci --ignore-default-filter -E 'not 
 tests `#[ignore]` keeps for a hardware host stay ignored everywhere.
 
 What a landing runs in the lab beside it (`scripts/internal/land.py`, AGENTS.md, "Checking a
-change"): the lints and rustdoc, which take a few minutes and would make this red; the library's
-tests on real GPUs; and reims-ctl's tests on one Linux host, and on a Mac too where the change is to
-what copies files or sets their lengths and holes, which each system does by calls of its own. The
-rest is this workflow's alone.
+change"): the lints, which take a few minutes; the library's tests on real GPUs; and the tests of the
+modules of reims-ctl that a change touches, or that read a file it touches, on one Linux host. The
+rest is this workflow's alone, all of reims-ctl's tests among it.
 Those tests need a `qemu-img`: `REIMS_CTL_TEST_QEMU_IMG` names one, else it is the PATH's or the
 installed reims-ctl's, and without one they fail. `REIMS_CTL_TEST_QEMU_IMG=none` leaves out those
 that run it.
-Otherwise reims-ctl's tests stay on one host because most of this workflow's red runs came from them,
-on every system at once: tests that hold its code to a file elsewhere in the tree, which one host
-finds before the push.
 
 What stays in the lab: the tests ignored for a hardware host (VA-API, NVDEC and NVENC,
 VideoToolbox, Direct3D 11, and their streams); the device tests on real GPUs, the Windows host's

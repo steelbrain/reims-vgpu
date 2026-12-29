@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# The lints of the code that only a Mac, Windows or an arm64 Linux builds, on Linux: clippy and rustdoc
-# with no machine of that system, as nothing links. land.py's jobs run it.
+# The lints of the code that only a Mac, Windows or an arm64 Linux builds, on Linux: clippy with no
+# machine of that system, as nothing links. land.py's jobs run it. GitHub's CI runs rustdoc.
 #
 #   scripts/internal/mac-lints.sh library   the library's workspace for the Mac
-#   scripts/internal/mac-lints.sh ctl       make check-ctl-lints, for Linux on x86-64 and arm64,
-#                                           Windows and the Mac
+#   scripts/internal/mac-lints.sh ctl       make check-ctl-lints without rustdoc, for Linux on
+#                                           x86-64 and arm64, Windows and the Mac
 #
 # The library's lints for an arm64 Linux are cargo xtask check's.
 #
@@ -39,11 +39,7 @@ rustup target add "$mac"
 
 case ${1:-} in
   library)
-    bad=
-    cargo clippy --workspace --all-targets --all-features --keep-going --target "$mac" -- -D warnings || bad=1
-    RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features --document-private-items \
-      --keep-going --target "$mac" || bad=1
-    [ -z "$bad" ]
+    cargo clippy --workspace --all-targets --all-features --keep-going --target "$mac" -- -D warnings
     ;;
   ctl)
     # The names the Makefile looks for on the PATH, in a directory without the host's own `cc`, which links
@@ -52,7 +48,7 @@ case ${1:-} in
     ln -sf ../cc "$stubs/mingw/x86_64-w64-mingw32-gcc"
     ln -sf ../ar "$stubs/mingw/x86_64-w64-mingw32-ar"
     rustup target add "$arm_linux"
-    PATH=$stubs/mingw:$PATH make check-ctl-lints CTL_TARGETS="host x86_64-pc-windows-gnullvm $mac $arm_linux"
+    PATH=$stubs/mingw:$PATH make check-ctl-lints CTL_RUSTDOC= CTL_TARGETS="host x86_64-pc-windows-gnullvm $mac $arm_linux"
     ;;
   *)
     echo "usage: scripts/internal/mac-lints.sh library|ctl" >&2

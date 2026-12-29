@@ -25,8 +25,9 @@ starts none.
   where the first ends red.
 - **One frozen tip.** The script rebases the lanes on origin's `development`
   and freezes that tip: no lane and no fix joins it afterwards.
-- **Cheap checks first.** The lints and rustdoc run before anything long
-  starts. One red there, or the first red after them, ends the landing.
+- **Cheap checks first.** The lints, and the tests of the modules of reims-ctl
+  that changed, run before anything long starts. One red there, or the first red
+  after them, ends the landing.
 - **Green lands by itself.** With `--push` the script moves origin's
   `development` and `master` to the tip as the last check passes, and the main
   checkout's `development` after them. No person's word stands between.

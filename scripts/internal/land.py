@@ -11,8 +11,9 @@ and moves origin's development and master to it.
    the jobs' logs beside it). A branch that
    descends from it already keeps its commits, so a merge of a user's pull request stays a merge.
    The branches themselves are left as they are.
-2. Plan: the changed paths give the legs (plan(), below), as AGENTS.md's "Checking a change" does.
-   What GitHub's CI covers gets no leg: docs/development.md, "CI".
+2. Plan: the changed paths give the legs (Plan, below), as AGENTS.md's "Checking a change" does.
+   What GitHub's CI covers gets no leg (docs/development.md, "CI"), but for clippy and the tests of the
+   modules of reims-ctl that changed.
    A branch with a fix of product code, a `:bug:` commit, and no test added or changed in it is
    refused, but where the fix's message has a line `No test: WHY`, which the landing prints. So is a
    fix without a line that says what keeps its kind from coming back, `Guard: ...`, in its message or a
@@ -109,17 +110,28 @@ KINDS = {"mac": "macos gpu=apple", "linux": "linux", "lints": "linux", "amd": "l
 # --------------------------------------------------------------------------------------------
 # What a change asks for.
 
-DOC_FEATURES = "reims-vgpu-vulkan/testkit,reims-vgpu/testkit,reims-vgpu-window/sdl-no-link"
-RUSTDOC = "cargo doc --workspace --no-deps --document-private-items --keep-going"
-WINDOWS = "x86_64-pc-windows-gnullvm"
 CTL = ("crates/reims-ctl", "crates/reims-ctl-gui", "crates/reims-restore")
 
 
 # The tests' files are in a folder with a space, an apostrophe and letters outside ASCII in its name, as a person's
 # may be, and as in GitHub's runs of them (.github/odd-host.sh).
-CTL_TESTS = "\n".join([
-    'export TMPDIR="${TMPDIR:?}/Zoë Łuk\'s VMs"; mkdir -p "$TMPDIR"',
-    *(f"cargo nextest run --no-fail-fast --manifest-path {w}/Cargo.toml --workspace" for w in CTL)])
+CTL_TESTS = 'export TMPDIR="${TMPDIR:?}/Zoë Łuk\'s VMs"; mkdir -p "$TMPDIR"\n$LAND_CTL_TESTS'
+
+
+def ctl_tests(sources=None):
+    """nextest's calls for the tests of the modules that SOURCES, files of reims-ctl's three workspaces, are in, with
+    what is beside each: src/usb/linux.rs asks for `usb::`. All of them without SOURCES, as GitHub's CI runs them."""
+    line = "cargo nextest run --no-fail-fast --manifest-path {}/Cargo.toml --workspace"
+    if sources is None:
+        return "\n".join(line.format(w) for w in CTL)
+    asked = {}
+    for path in sources:
+        found = re.search(rf"^({'|'.join(CTL)})/(?:.*/)?src/(?!bin/)(.*)\.rs$", path)
+        if found:
+            *above, name = found[2].split("/")
+            module = "::".join(above) or ("tests" if name in ("lib", "main") else name)
+            asked.setdefault(found[1], set()).add(f"test(/^{module}::/)")
+    return "\n".join(f"{line.format(w)} --no-tests=pass -E '{' | '.join(sorted(asked[w]))}'" for w in CTL if w in asked)
 
 
 class Step:
@@ -154,19 +166,11 @@ LEGS = {
     "lints": Leg("lints", [Step(
         "cargo xtask header --check\ncargo xtask check --lints --since $LAND_BASE\ncargo nextest run -p xtask",
         25, 6)], cheap=True),
-    # Clippy and rustdoc for the Mac, whose files no other system reads. No lint runs on the Mac: it is a
+    # Clippy for the Mac, for its own files, which nothing else reads. No lint runs on the Mac: it is a
     # person's computer, and three landings' lints there at once brought it to a load of 240.
     "lints-mac": Leg("linux", [Step("scripts/internal/mac-lints.sh library", 25, 6)], cheap=True),
-    "rustdoc": Leg("linux", [Step(
-        "export RUSTDOCFLAGS='-D warnings'\n"
-        f"rustup target add {WINDOWS}\n"
-        f"{RUSTDOC} --features {DOC_FEATURES}\n"
-        f"{RUSTDOC} --features {DOC_FEATURES} --target {WINDOWS}",
-        20, 5)], cheap=True),
     "ctl-lints": Leg("linux", [Step("scripts/internal/mac-lints.sh ctl", 25, 6)], cheap=True),
-    "ctl-tests": Leg("linux", [Step(CTL_TESTS, 30, 8)]),
-    # Its peak there was 4.5 GiB, in 4 minutes.
-    "ctl-tests-mac": Leg("mac", [Step(CTL_TESTS, 30, 9, cpu=8)]),
+    "ctl-tests": Leg("linux", [Step(CTL_TESTS, 30, 8)], cheap=True),
     "tests-mac": Leg("mac", [
         Step("scripts/internal/mac-tests.sh build", 40, 7),
         Step("scripts/internal/mac-tests.sh device", 20, 8, gpu=True),
@@ -179,33 +183,27 @@ LEGS = {
 }
 DEVICE_LEGS = ("tests-mac", "tests-gpus")
 
-LIBRARY = r"Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo/|\.config/|clippy\.toml|rustfmt\.toml"
+BUILD = r"Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo/"
 # Each rule: the paths it takes, and the legs they ask for. A path takes every rule it matches.
 RULES = [(re.compile(pattern), legs) for pattern, legs in (
     # The library's workspace. The crates with a test that makes a GPU device, and what they build
     # from, take the GPU legs. The tests of the others run on GitHub's three systems.
-    (rf"^({LIBRARY}|xtask/|tests/|crates/reims-vgpu[^/]*/)", ("lints", "lints-mac", "rustdoc")),
-    (rf"^({LIBRARY}|tests/|crates/reims-vgpu(-vulkan|-c|-graphics|-video)?/(?!tools/))", DEVICE_LEGS),
+    (rf"^({BUILD}|\.config/|clippy\.toml|rustfmt\.toml|xtask/|tests/|crates/reims-vgpu[^/]*/)", ("lints",)),
+    (r"^crates/reims-vgpu.*/(macos|videotoolbox)(/|\.rs$)", ("lints-mac",)),
+    (rf"^({BUILD}|tests/|crates/reims-vgpu(-vulkan|-c|-graphics|-video)?/(?!tools/))", DEVICE_LEGS),
     (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(vaapi|video)))", ("video-amd",)),
     (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(nvidia|video)))", ("video-nvidia",)),
     (r"^crates/reims-vgpu-video/src/(vaapi|codec)", ("conformance",)),
     (r"^crates/reims-vgpu(-video/src/(videotoolbox|codec)|/src/graphics/videotoolbox)", ("videotoolbox",)),
-    # reims-ctl, and what its tests hold it to or its build carries. They run on one host here, as
-    # they fail on every host alike when that moves without it.
-    (r"^(crates/reims-(ctl|ctl-gui|restore)/|Makefile$)", ("ctl-lints", "ctl-tests")),
-    (r"^(crates/reims-vgpu-(wireless|awdl|awdl-radio|bt-arbiter)/|crates/reims-vgpu-graphics/include/"
-     r"|guest/(prebuilt|prebuilt-arm64e|wlan)/|firmware/|scripts/[^/]*$|rust-toolchain\.toml)", ("ctl-tests",)),
-    # What copies files, or sets their lengths and holes: each system's own calls do that, and the Mac's answer
-    # otherwise than Linux's, as APFS does.
-    (r"^crates/reims-(ctl/src/(compact|copy|create|disc|import|os|outbox/fat|resize|snapshot)|restore/src/(asif|import"
-     r"|pipeline|sys))(/|\.rs$)", ("ctl-tests-mac",)),
+    # reims-ctl: its legs are clippy, and the tests of the modules that changed or read a changed file (Plan).
+    (r"^(crates/reims-(ctl|ctl-gui|restore)/|Makefile$)", ("ctl-lints",)),
     # The records of the prebuilt ROM and kext sets, which prove that they build, and README.md.
     (r"^(guest/|firmware/|README\.md$)", ("lints",)),
     # This script and those beside it, whose tests xtask's run.
     (r"^scripts/internal/(land|dispatch|without-card|tidy_disk|dev[-_]env|mini[-_]base|test[-_]archive|windows[-_](gpu|tests))", ("lints",)),
 )]
 # Paths that ask for no leg by themselves. A path neither here nor in a rule takes every library leg.
-NONE = re.compile(r"^(docs/|os/|assets/|scripts/internal/|\.github/|LICENSES?|vendor/qemu$|\.git[a-z]+$|[^/]+\.md$"
+NONE = re.compile(r"^(docs/|os/|assets/|scripts/|\.github/|LICENSES?|vendor/qemu$|\.git[a-z]+$|[^/]+\.md$"
                   r"|crates/.*\.md$|guest/.*\.md$|firmware/.*\.md$)")
 TEXT = re.compile(r"\.md$|^assets/|^LICENSES?")
 
@@ -217,8 +215,6 @@ BOOTS = [(re.compile(pattern), why) for pattern, why in (
     (r"^crates/reims-vgpu/src/graphics/(device_info|guest_drivers)\.rs$"
      r"|^crates/reims-vgpu-vulkan/src/(rt_platform/answers|gpu/caps)\.rs$", "what the guest's device is told"),
     (r"^crates/reims-vgpu-c/include/", "the C API QEMU calls"),
-    (r"^crates/reims-ctl/src/qemu\.rs$", "the QEMU command reims-ctl builds"),
-    (r"^scripts/(install-ctl\.sh|install\.ps1)$", "the installer: an install, and a boot of a VM"),
     (r"^firmware/ambrosia/.*\.(c|h|S|plist)$", "the module an arm64 guest's firmware runs"),
 )]
 DEATHS = re.compile(r"^[-+](?!\s*//).*\b(fatal(_with_detail)?|unrepresentable|metal_reads_near_null)\(", re.M)
@@ -256,13 +252,11 @@ class Plan:
                 unknown.append(path)
             legs.update(leg for _, names in asked for leg in names)
         if unknown:
-            legs.update(("lints", "lints-mac", "rustdoc", *DEVICE_LEGS))
+            legs.update(("lints", "lints-mac", *DEVICE_LEGS))
         # A file the tests read by its path, wherever it is.
-        ctl_dirs = [f"{w}/*.rs" for w in CTL]
-        others = ["*.rs", *(f":!{w}" for w in CTL)]
-        read_by_ctl = self.read(repo, tip, ctl_dirs)
-        read_by_library = self.read(repo, tip, others)
-        if read_by_ctl:
+        read_by_library = self.read(repo, tip, ["*.rs", *(f":!{w}" for w in CTL)])
+        self.ctl = ctl_tests([*self.paths, *self.readers(repo, tip, [f"{w}/*.rs" for w in CTL])])
+        if self.ctl:
             legs.add("ctl-tests")
         self.legs = [name for name in LEGS if name in legs]
         self.unknown = unknown
@@ -281,14 +275,17 @@ class Plan:
 
     def read(self, repo, tip, where):
         """The changed paths outside the crates' sources that a string of the sources at WHERE ends with."""
+        hits = self.grep(repo, tip, where, "-ohF")
+        return {p for p in self.paths if not p.endswith(".rs") and p + '"' in hits}
+
+    def readers(self, repo, tip, where):
+        """The sources at WHERE that have such a string."""
+        return [line.partition(":")[2] for line in self.grep(repo, tip, where, "-lF").splitlines()]
+
+    def grep(self, repo, tip, where, how):
         paths = [p for p in self.paths if not p.endswith(".rs")]
-        found = set()
-        for at in range(0, len(paths), 200):
-            some = paths[at:at + 200]
-            names = [x for p in some for x in ("-e", p + '"')]
-            hits = git("grep", "-ohF", *names, tip, "--", *where, cwd=repo, check=False).stdout
-            found.update(p for p in some if p + '"' in hits)
-        return found
+        return "".join(git("grep", how, *(x for p in paths[at:at + 200] for x in ("-e", p + '"')), tip, "--", *where,
+                           cwd=repo, check=False).stdout for at in range(0, len(paths), 200))
 
     def show(self, repo):
         print(f"{len(self.paths)} changed paths")
@@ -306,7 +303,7 @@ class Plan:
             print(f"\n{name} ({'cheap, first' if leg.cheap else 'after the cheap ones'}; {leg.kind})")
             for step in leg.steps:
                 print("  " + shlex.join(dispatch_line(leg, step, KINDS[leg.kind].split())) + " -- bash -lc '...'")
-                print("    " + step.body.replace("\n", "\n    "))
+                print("    " + step.body.replace("$LAND_CTL_TESTS", self.ctl).replace("\n", "\n    "))
         for path in self.unknown:
             print(f"\nno rule names {path}: every library leg")
         for why in self.boots:
@@ -708,15 +705,18 @@ class Landing:
         self.lock = threading.Lock()
         self.live = set()
         self.repeat, self.folded = None, []
-        self.ctl_green = False  # reims-ctl's tests, and nothing that asks for them came in since
+        self.ctl = ctl_tests()
 
     def head(self):
         return git("rev-parse", "HEAD", cwd=self.tree)
 
+    def filled(self, body):
+        return body.replace("$LAND_BASE", self.base).replace("$LAND_CTL_TESTS", self.ctl)
+
     def job(self, name, number, leg, step, words, extra=(), body=None, retry=""):
         """(exit code, its log's path, its workspace) of one job."""
         tip = self.head()
-        text = shell((body or step.body).replace("$LAND_BASE", self.base))
+        text = shell(self.filled(body or step.body))
         log = self.out / f"{tip[:12]}-{name}-{number}.log"
         again = f"-{int(time.time())}" if name in self.options.again else retry
         (self.out / f"{tip[:12]}-{name}.on").write_text(" ".join(words))
@@ -952,7 +952,7 @@ class Landing:
             runs = [*kinds, *self.options.card, *leg.arguments]
             runs += [self.repeat or "", *self.folded] if name == "tests-gpus" else [""]
         else:
-            runs = [step.body.replace("$LAND_BASE", self.base) for step in leg.steps] + driver(self.repo)
+            runs = [self.filled(step.body) for step in leg.steps] + driver(self.repo)
         what = json.dumps([git("rev-parse", "HEAD^{tree}", cwd=self.tree), name, *runs])
         return self.out.parent / GREEN / hashlib.sha256(what.encode()).hexdigest()[:24]
 
@@ -1006,7 +1006,7 @@ class Landing:
 
     def run(self, plan, only=None):
         """Whether the legs of PLAN (those in ONLY alone, where given) are green."""
-        self.repeat = plan.repeat
+        self.repeat, self.ctl = plan.repeat, plan.ctl
         legs = [name for name in plan.legs if only is None or name in only]
         self.folded = with_the_suite(legs)
         legs = [name for name in legs if name not in self.folded]
@@ -1017,8 +1017,6 @@ class Landing:
         cheap = [name for name in legs if name in LEGS and LEGS[name].cheap]
         rest = [name for name in legs if name not in cheap]
         for stage, names in (("cheap legs", cheap), ("legs", rest)):
-            if names is rest and "lints" in cheap and not (self.ctl_green or "ctl-tests" in rest) and self.reaches_ctl():
-                rest.append("ctl-tests")
             if not names:
                 continue
             say(f"{stage}: {', '.join(names)}"
@@ -1031,23 +1029,8 @@ class Landing:
                 return False
         return True
 
-    def reaches_ctl(self):
-        """Whether the lints said that the change reaches reims-ctl, by a path RULES does not have."""
-        said = re.search(r"^check: this change reaches `make check-ctl`.*: (.*)$",
-                         (self.out / f"{self.head()[:12]}-lints-1.log").read_text(errors="replace"), re.M)
-        if not said:
-            return False
-        for leg, _, why in (x.partition("=") for x in self.options.skip):
-            if leg == "ctl-tests":
-                say(f"ctl-tests: skipped: {why}")
-                return False
-        say(f"ctl-tests too: {said.group(1)}")
-        return True
-
     def finish(self, name, stops):
         _, green = self.run_leg(name)
-        if name == "ctl-tests":
-            self.ctl_green = green
         if not green and stops:
             self.stopping.set()
         return green
@@ -1301,7 +1284,7 @@ def push(main, tree, url, owes=False):
     print(r.stdout + r.stderr, flush=True)
     now = remote_heads(url)
     if r.returncode != 0:
-        if "fetch first" in r.stderr or "non-fast-forward" in r.stderr:
+        if any(why in r.stderr for why in ("fetch first", "non-fast-forward", "cannot lock ref")):
             return False
         stop("the push was refused, and nothing moved", 1)
     if owes:
@@ -1460,7 +1443,7 @@ def legs_alone(repo, main_checkout, url, options):
     landing.runtime = runtime(main_checkout, landing.head())
     plan = Plan(landing.tree, base, landing.head())
     plan.legs = [name for name in LEGS if name in options.leg]
-    landing.ctl_green = True  # the lints add no leg
+    plan.ctl = ctl_tests()
     landing.stop_with_the_script()
     try:
         green = landing.run(plan)
@@ -1587,7 +1570,6 @@ def main():
             came = Plan(tree, before, landing.head())
             base, plan = now, leave_out(Plan(tree, now, landing.head()), o.skip)
             landing.base = base
-            landing.ctl_green &= "ctl-tests" not in came.legs
             refuse_skip(tree, plan)
             only = [name for name in plan.legs if name in came.legs or (checked and LEGS[name].cheap)]
             only += ["boot"] if plan.boots and came.boots else []

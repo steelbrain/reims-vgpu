@@ -125,29 +125,30 @@ header --check` keeps the committed header equal to cbindgen's output.
 
 ## Checking a change
 
-Run the checks a change can reach, and no others. The table has those a
-landing runs here (`scripts/internal/land.py` works them out from the changed
-paths): the lints, which cost little and would turn GitHub's CI red, and what
-its runners cannot do. **GitHub's CI runs the rest after the push**: the
+Before a check, say which decision its result changes for this diff. If none,
+don't run it. The table has those a landing runs here
+(`scripts/internal/land.py` works them out from the changed paths): that it
+compiles, clippy, the tests of what changed, each once on one machine, and what
+GitHub's runners cannot do. **GitHub's CI runs the rest after the push**: the
 library's tests that need no GPU on Linux, macOS and Windows, its device tests
-on lavapipe, reims-ctl's tests on macOS and Windows, the guest's tests, and
-QEMU's build and tests ([docs/development.md](docs/development.md), "CI"). A
+on lavapipe, all of reims-ctl's tests on the three, rustdoc, the guest's tests,
+and QEMU's build and tests ([docs/development.md](docs/development.md), "CI"). A
 red run there is mended forward at once, before the next landing. Measured on
 the M3 Max on 2026-11-20, the workspace's tests take 13 s of GPU time after
 their build (`cargo nextest run --workspace`, 2260 tests).
 
 | the change touches | check it with |
 |---|---|
-| the library (`crates/reims-vgpu*`), the C API or its header | while the change is being made, `cargo xtask check --since development`, which lints and tests only the crates it reaches; for its landing, `cargo xtask check --lints` and `scripts/internal/mac-lints.sh library` on Linux, and rustdoc; where a crate whose tests make a GPU device changes (`reims-vgpu`, `-vulkan`, `-c`, `-graphics`, `-video`), the workspace's tests on a GPU of each kind, AMD, NVIDIA, Intel and the Mac's, there but for those that open a window (`scripts/internal/test-archive.sh`, `mac-tests.sh`) |
+| the library (`crates/reims-vgpu*`), the C API or its header | while the change is being made, `cargo xtask check --since development`, which lints and tests only the crates it reaches; for its landing, `cargo xtask check --lints` on Linux, and `scripts/internal/mac-lints.sh library` where a file of the Mac's own changes; where a crate whose tests make a GPU device changes (`reims-vgpu`, `-vulkan`, `-c`, `-graphics`, `-video`), the workspace's tests on a GPU of each kind, AMD, NVIDIA, Intel and the Mac's, there but for those that open a window (`scripts/internal/test-archive.sh`, `mac-tests.sh`) |
 | what the Vulkan platform ends the process on, or what device info, GPU families or feature queries answer | the library's checks; before it lands, a cold boot of each guest the change can reach (1) |
 | a `.metal` source of the Vulkan crate, `shaders.metal` among them | `cargo xtask metallibs` on a Mac, committing the metallibs it writes with the change; then the library's checks |
 | the video crate (`crates/reims-vgpu-video`), or its arms in `reims-vgpu` | the library's checks; the ignored tests on a VA-API host and on an NVIDIA host (2); where the `vaapi` module's decoders change, the conformance suite, `crates/reims-vgpu-video/tools/h264-check.sh` and `hevc-check.sh`, on a VA-API host (2); where the `videotoolbox` module or its arm changes, `crates/reims-vgpu-video/tools/vt-check.sh` on a Mac (3) |
 | Windows-only code (`cfg(windows)` files) | the library's lints; after the landing, `scripts/internal/windows-tests.sh -p <crate>` for the crate's tests on homelab-mac-mini-2018 (4) |
 | `xtask/` | the library's lints; `cargo nextest run -p xtask` |
-| `crates/reims-ctl`, `crates/reims-ctl-gui` or `crates/reims-restore` | `scripts/internal/mac-lints.sh ctl` and the three workspaces' tests on one Linux host (5), and on a Mac too where it copies files or sets their lengths and holes; where the change is to the QEMU command reims-ctl builds, or to `scripts/install-ctl.sh` or `scripts/install.ps1`, an install and a VM boot on each host it touches (6) |
-| what reims-ctl's build or tests read elsewhere, which `cargo xtask check --since` names (the guest sets, `firmware/`, the wireless crates, whose log lines reims-ctl lists, `scripts/`, some docs) | reims-ctl's tests on one Linux host |
-| `guest/` (kext, bundle, rgfxgate, loader) | GitHub's CI, `make -C guest test` (7); where a source the sets are built from changes, `make -C guest prebuilt` and `make -C guest prebuilt-arm64e`, committing `guest/prebuilt` and `guest/prebuilt-arm64e` with it |
-| `firmware/`, the option ROM | `make -C firmware`; where what `ReimsGraphics.rom` is built from changes, `make -C firmware prebuilt` on a Mac, committing the ROM and record it writes (8) |
+| `crates/reims-ctl`, `crates/reims-ctl-gui` or `crates/reims-restore` | `scripts/internal/mac-lints.sh ctl` and the tests of the modules it touches, on one Linux host (5); after the landing, where the change is to the QEMU command reims-ctl builds, or to `scripts/install-ctl.sh` or `scripts/install.ps1`, an install and a VM boot on each kind of host it touches |
+| a file elsewhere that reims-ctl's sources name (one of `scripts/`, some docs) | the tests of the modules that name it (5) |
+| `guest/` (kext, bundle, rgfxgate, loader) | GitHub's CI, `make -C guest test` (6); where a source the sets are built from changes, `make -C guest prebuilt` and `make -C guest prebuilt-arm64e`, committing `guest/prebuilt` and `guest/prebuilt-arm64e` with it |
+| `firmware/`, the option ROM | `make -C firmware`; where what `ReimsGraphics.rom` is built from changes, `make -C firmware prebuilt` on a Mac, committing the ROM and record it writes (7) |
 | `firmware/ambrosia` | `make -C firmware/ambrosia bundle`; where what it does with the device changes, an arm64 guest's boot on Ambrosia with the device and the module ([docs/qemu.md](docs/qemu.md), "arm64 guests") |
 | `vendor/qemu` | GitHub's CI, which builds it and starts every command of reims-ctl's on it with the guest standing still; where `hw/display/reims-graphics-pci.c` or what QEMU calls changes, a VM boot, and with it `qtest/reims-graphics-load-test` where the interrupt, a load or the first run does ([docs/lessons.md](docs/lessons.md), [docs/qemu.md](docs/qemu.md)) |
 | `README.md` | the library's lints (its length, and its links) |
@@ -180,16 +181,16 @@ The table's notes:
    the target says so and fails. `scripts/internal/mac-lints.sh ctl` runs the
    target on Linux for x86-64 and arm64 Linux, Windows and the Mac, with a
    compiler that makes empty objects in the other targets' place, as clippy
-   and rustdoc link nothing.
-6. The install and boot run before the landing on each Linux and Mac host the
-   change touches. On Windows they run after it ("Landing work"), and the
-   lane's request to land says "not run: Windows".
-7. On Apple silicon it also runs the bundle's checks a second time for
+   links nothing, and leaves rustdoc to GitHub's CI. The tests are nextest's
+   with a filter: `cargo nextest run --manifest-path
+   crates/reims-ctl/Cargo.toml -E 'test(/^usb::/)'` for `src/usb.rs`. Every
+   test runs after the push, on GitHub's CI, and a red there is mended forward.
+6. On Apple silicon it also runs the bundle's checks a second time for
    arm64, natively, in `guest/bundle/build/arm64` (its x86_64 checks run
    under Rosetta there, and natively on an x86-64 Mac). `make -C guest
    prebuilt-check`, which checks both sets, fails where a set was not
    rewritten with its sources.
-8. A change not meant to alter what the guest's firmware sees keeps the
+7. A change not meant to alter what the guest's firmware sees keeps the
    ROM's bytes. The ROM is built from its sources, the Makefile and
    `crates/reims-vgpu-graphics/include/reims_graphics_wire.h`.
 
@@ -235,7 +236,7 @@ Three tiers:
 3. **The landing**, once per batch of finished branches, by whoever lands
    them: `scripts/internal/land.py` freezes one tip, the branches rebased on
    origin's `development`, and runs the checks their changes reach (the
-   table) on it. The cheap ones run first (the lints, rustdoc), and the first
+   table) on it. The cheap ones run first (the lints), and the first
    red stops the rest. A failure gets a fix commit on its branch; a later
    fix, or a branch that finishes meanwhile, goes into the next landing, never
    into a frozen tip. A GPU test's failure under load is one only as "GPU and
@@ -328,8 +329,7 @@ agents' and queues' included.
   `[ci skip]` over code is refused, since GitHub's CI would not run.
 - **The Windows host's checks never hold a landing.** homelab-mac-mini-2018's
   UHD 630 is the one Windows GPU, so a landing does not wait for its checks
-  there: the Windows tests, and a reims-ctl change's install and VM boot on
-  Windows. They run after the push, and what they find is mended forward. No
+  there. They run after the push, and what they find is mended forward. No
   lane holds other work for a slot on the mini. One exception: a metal2vulkan
   pin whose range changes what a device without the attachment feedback loop
   does runs the Windows tests on the UHD 630 before it lands, as every other

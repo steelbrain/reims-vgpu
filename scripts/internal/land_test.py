@@ -32,7 +32,7 @@ spec.loader.exec_module(land)
 LIBRARY = "crates/reims-vgpu/src/lib.rs"
 CTL = "crates/reims-ctl/src/main.rs"
 WINDOW = "crates/reims-vgpu-window/src/lib.rs"
-CHEAP = ["lints", "lints-mac", "rustdoc"]
+CHEAP = ["lints"]
 
 
 class Origin(unittest.TestCase):
@@ -430,33 +430,38 @@ class Repeated(Origin):
             self.assertEqual(self.repeated(), "package(reims-vgpu-c)" if life else None, line)
 
 
-class ReachesCtl(Origin):
-    """A library change that only the lints know to reach reims-ctl."""
+class Ctl(Origin):
+    """What a change to reims-ctl asks for."""
 
-    def land_with(self, other):
-        """The legs run, in their order, where a landing of the files OTHER comes in before the push."""
-        ran = []
+    def plan(self, *paths):
+        base = self.git("rev-parse", "HEAD")
+        self.commit("a change", {path: f"// {len(self.git('log', '--oneline').splitlines())}\n" for path in paths})
+        return land.Plan(self.main, base, "HEAD")
 
-        def leg(landing, name):
-            ran.append(name)
-            if name == "lints":
-                (landing.out / f"{landing.head()[:12]}-lints-1.log").write_text(
-                    f"check: this change reaches `make check-ctl` too: {LIBRARY} changed, which reims-ctl reads\n")
-            if name == "ctl-tests" and ran.count(name) == 1:
-                self.git("checkout", "-q", "-b", "other", "origin/development")
-                self.commit("another landing", other)
-                self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
-                self.git("checkout", "-q", "change")
-            return name, True
+    def test_the_tests_of_the_modules_that_changed(self):
+        plan = self.plan("crates/reims-ctl/src/usb/linux.rs", "crates/reims-ctl/src/tui/forms/disk.rs",
+                         "crates/reims-ctl/src/copy.rs", CTL, "crates/reims-ctl-gui/src/bin/shots.rs",
+                         "crates/reims-restore/apfs/src/tree.rs")
+        self.assertEqual(plan.legs, ["ctl-lints", "ctl-tests"])
+        ctl, restore = plan.ctl.splitlines()
+        self.assertTrue(ctl.endswith("reims-ctl/Cargo.toml --workspace --no-tests=pass -E 'test(/^copy::/) | test(/^tests::/)"
+                                     " | test(/^tui::forms::/) | test(/^usb::/)'"), ctl)
+        self.assertTrue(restore.endswith("reims-restore/Cargo.toml --workspace --no-tests=pass -E 'test(/^tree::/)'"), restore)
 
-        self.assertEqual(self.land("--push", "change", legs=leg), 0)
-        return ran
+    def test_those_of_the_modules_that_read_a_changed_file(self):
+        self.commit("a reader", {"crates/reims-ctl/src/install.rs": 'const A: &str = include_str!("../../../scripts/a.sh");\n'})
+        plan = self.plan("scripts/a.sh", "scripts/b.sh")
+        self.assertEqual(plan.legs, ["ctl-tests"])
+        self.assertIn("-E 'test(/^install::/)'", plan.ctl)
 
-    def test_its_tests_run_once_where_what_came_in_does_not_reach_it(self):
-        self.assertEqual(self.land_with({WINDOW: "// other\n"}).count("ctl-tests"), 1)
+    def test_none_where_no_module_changed(self):
+        self.assertEqual(self.plan("crates/reims-ctl/Cargo.lock", "scripts/b.sh").legs, ["ctl-lints"])
 
-    def test_its_tests_run_again_where_reims_ctl_came_in(self):
-        self.assertEqual(self.land_with({WINDOW: "// other\n", CTL: "// other\n"}).count("ctl-tests"), 2)
+    def test_a_leg_run_alone_runs_all_of_them(self):
+        asked = []
+        with mock.patch.object(land, "runtime", lambda *_: []):
+            self.land("--leg", "ctl-tests", "change", legs=lambda landing, name: (asked.append(landing.ctl), (name, True))[1])
+        self.assertEqual((asked[0].count("cargo nextest run"), asked[0].count(" -E ")), (3, 0))
 
 
 class GreenAlready(Origin):
@@ -499,17 +504,6 @@ class GreenAlready(Origin):
         for words in (("--push", "--leg", "lints", "change"), ("--leg", "lint", "change"), ("--leg", "lints", "change", "other")):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 self.land(*words)
-
-    def test_what_copies_files_asks_for_the_mac_s_tests(self):
-        for path, asked in (("crates/reims-ctl/src/copy.rs", True), ("crates/reims-ctl/src/copy/unix.rs", True),
-                            ("crates/reims-restore/src/sys/unix.rs", True), ("crates/reims-ctl/src/os.rs", True),
-                            ("crates/reims-ctl/src/outbox/fat.rs", True), ("crates/reims-ctl/src/outbox.rs", False),
-                            ("crates/reims-ctl/src/created.rs", False), (CTL, False)):
-            base = self.git("rev-parse", "HEAD")
-            self.commit(path, {path: f"// {path}\n"})
-            legs = land.Plan(self.main, base, "HEAD").legs
-            self.assertIn("ctl-tests", legs)
-            self.assertEqual("ctl-tests-mac" in legs, asked, path)
 
 
 class Windows(Origin):
