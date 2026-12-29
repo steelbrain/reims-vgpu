@@ -44,7 +44,7 @@ use crate::vm::Vm;
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use reims_restore::pipeline::{Finish, GiveUp, eraser_crashed};
+use reims_restore::pipeline::{EACS_DISK, Finish, GiveUp, eraser_crashed};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -242,7 +242,7 @@ pub fn wait_on(
 ) -> Result<Option<Started>> {
     let name = vm.name();
     let mut early = 0;
-    progress(&waiting(name));
+    progress(&waiting(vm));
     loop {
         let end = match boots.end(vm) {
             Ok(end) => end,
@@ -320,13 +320,21 @@ pub fn wait_on(
     }
 }
 
-/// The one line said while a first boot of the VM `name` runs: what it does, and that
-/// `reims-ctl start` finishes the VM where the wait ends first.
-fn waiting(name: &str) -> String {
+/// The one line said while `vm`'s first boot runs: what it does, that it is to be left alone until
+/// macOS's setup appears, with what one that is cut off costs, which is a new restore where the file
+/// system kept no clone of the restored disk; and that `reims-ctl start` finishes the VM where the
+/// wait ends first.
+fn waiting(vm: &Vm) -> String {
+    let name = vm.name();
+    let cut = match vm.dir.join(EACS_DISK).is_file() {
+        true => "it starts over if it is cut off",
+        false => "if it is cut off, macOS may have to be installed again",
+    };
     format!(
         "its first boot runs: macOS makes its Data volume and then resets the VM on its own, \
          after which this command finishes the VM and starts it again; where TCG emulates the \
-         VM's CPU, that boot takes far longer. If this command ends first, reims-ctl start {name} \
+         VM's CPU, that boot takes far longer. Leave the VM running, and its window open, until \
+         macOS's setup appears: {cut}. If this command ends first, reims-ctl start {name} \
          finishes the VM"
     )
 }
@@ -579,14 +587,14 @@ mod tests {
         assert_eq!(
             said,
             [
-                waiting("t"),
+                waiting(&vm()),
                 ended_with("guest-reset"),
                 again.into(),
                 started_again("t", 100),
                 ended_with("guest-panic")
             ]
         );
-        for said in [waiting("t"), started_again("t", 100)] {
+        for said in [waiting(&vm()), started_again("t", 100)] {
             assert!(
                 said.ends_with("reims-ctl start t finishes the VM"),
                 "{said}"
@@ -623,7 +631,7 @@ mod tests {
             assert_eq!(
                 said,
                 [
-                    waiting("t"),
+                    waiting(&vm()),
                     format!(
                         "its first boot ended before it finished ({why}): reims-ctl start t \
                          finishes it"
@@ -645,6 +653,25 @@ mod tests {
             "{e}"
         );
         assert!(e.ends_with("reims-ctl start t finishes the VM"), "{e}");
+    }
+
+    /// Before a first boot runs its course the user reads to leave it alone until macOS's setup
+    /// appears, and what cutting it off costs: only where the restore kept a clone of its disk does
+    /// it start over.
+    #[test]
+    fn a_first_boot_says_to_leave_its_window_open() {
+        let dir = crate::testenv::SocketDir::new("leave-open");
+        let vm = Vm {
+            dir: dir.0.clone(),
+            ..vm()
+        };
+        let leave = "Leave the VM running, and its window open, until macOS's setup appears: ";
+        let installed =
+            format!("{leave}if it is cut off, macOS may have to be installed again. If");
+        assert!(waiting(&vm).contains(&installed), "{}", waiting(&vm));
+        std::fs::write(vm.dir.join(EACS_DISK), "").unwrap();
+        let over = format!("{leave}it starts over if it is cut off. If");
+        assert!(waiting(&vm).contains(&over), "{}", waiting(&vm));
     }
 
     /// A first boot whose eraser crashed is started again, said and counted as one whose EACS
@@ -683,7 +710,7 @@ mod tests {
         assert_eq!(
             said,
             [
-                waiting("t"),
+                waiting(&vm),
                 again(2),
                 started_again("t", 100),
                 again(3),
