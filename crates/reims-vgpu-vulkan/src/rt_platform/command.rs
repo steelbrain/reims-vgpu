@@ -1193,15 +1193,21 @@ impl RtCommandBuffer {
 /// list of command buffers in flight (`super::fault`'s `Encoded`), and the indirect command
 /// buffers of its guest process (`super::icb`).
 #[derive(Clone, Default)]
-pub struct Kept(
-    Arc<Mutex<KeptObjects>>,
-    Uses,
-    Takes,
-    Failed,
-    super::copied::Used,
-    super::fault::Encoded,
-    ProcessCommands,
-);
+pub struct Kept(Arc<Recording>);
+
+/// The encoders share their command buffer's recording. Cloning the
+/// handle takes one reference. The lists still have independent locks,
+/// and completed handlers can keep the failure code on its own.
+#[derive(Default)]
+struct Recording {
+    objects: Mutex<KeptObjects>,
+    uses: Uses,
+    takes: Takes,
+    failed: Failed,
+    copies: super::copied::Used,
+    encoded: super::fault::Encoded,
+    process: ProcessCommands,
+}
 
 /// The objects a command buffer keeps ([`Kept`]), by their identity, on the fixed hasher.
 type KeptObjects = HashMap<ObjId, Box<dyn Send>, KeyBuild>;
@@ -1250,40 +1256,40 @@ impl Failed {
 impl Kept {
     /// Of a command buffer that kept nothing yet, for the guest process of `process`.
     fn of(process: ProcessCommands) -> Kept {
-        Kept(
-            Arc::default(),
-            Uses::default(),
-            Takes::default(),
-            Failed::default(),
-            super::copied::Used::default(),
-            super::fault::Encoded::default(),
+        Kept(Arc::new(Recording {
+            objects: Mutex::default(),
+            uses: Uses::default(),
+            takes: Takes::default(),
+            failed: Failed::default(),
+            copies: super::copied::Used::default(),
+            encoded: super::fault::Encoded::default(),
             process,
-        )
+        }))
     }
 
     /// The indirect command buffers of its guest process (`super::icb`).
     pub(super) fn process(&self) -> &ProcessCommands {
-        &self.6
+        &self.0.process
     }
 
     /// Its uses of textures over an imported block (`super::diag`).
     pub fn uses(&self) -> &Uses {
-        &self.1
+        &self.0.uses
     }
 
     /// The tiled textures it used whose bytes are to take (`super::tiled`).
     pub fn takes(&self) -> &Takes {
-        &self.2
+        &self.0.takes
     }
 
     /// The copies of host pages it used, to sync at its commit and completion (`super::copied`).
     pub fn copies(&self) -> &super::copied::Used {
-        &self.4
+        &self.0.copies
     }
 
     /// Its encoders' names, each joined as its encoder ends (`super::fault`'s `Naming`).
     pub fn encoded(&self) -> &super::fault::Encoded {
-        &self.5
+        &self.0.encoded
     }
 
     /// An encoder of it used `texture` as `how` says: a use for the boot diagnostics
@@ -1292,14 +1298,14 @@ impl Kept {
     /// that can write it unless the texture is a blit's source or is bound to a shader's slot and
     /// no shader writes it (`RtTexture::shader_writes`).
     pub fn used(&self, texture: &RtObj<RtTexture>, how: Use) {
-        self.1.add(texture, how);
-        self.2.used(texture);
+        self.0.uses.add(texture, how);
+        self.0.takes.used(texture);
         let writes = match how {
             Use::Slot => texture.shader_writes(),
             Use::Blitted => false,
             Use::Rendered | Use::BlittedInto => true,
         };
-        self.4.texture(texture, writes);
+        self.0.copies.texture(texture, writes);
     }
 
     /// Fails the command buffer with `OutOfMemory` (8), unless it was failed already, where rt
@@ -1311,7 +1317,7 @@ impl Kept {
     /// callers each answer their own refusal.
     pub fn refused(&self, error: &rt::Error) {
         if nil_cause(error) == NilCause::Memory {
-            self.3.fail(ERROR_OUT_OF_MEMORY);
+            self.0.failed.fail(ERROR_OUT_OF_MEMORY);
         }
     }
 
@@ -1325,12 +1331,12 @@ impl Kept {
     /// Keeps the object `object` makes, whose identity is `id`, unless an object of that identity
     /// is kept: `object` runs only where none is.
     pub fn keep(&self, id: ObjId, object: impl FnOnce() -> Box<dyn Send>) {
-        self.0.lock().entry(id).or_insert_with(object);
+        self.0.objects.lock().entry(id).or_insert_with(object);
     }
 
     /// What is kept, taken: none is kept since.
     fn take(&self) -> KeptObjects {
-        std::mem::take(&mut *self.0.lock())
+        std::mem::take(&mut *self.0.objects.lock())
     }
 }
 
@@ -1629,7 +1635,7 @@ impl RtObj<RtCommandBuffer> {
             // device's hang is the first it ends in flight (the module's docs). Its GPU times join
             // the pacing line's GPU time (`crate::pacing`).
             let failure = Arc::clone(&self.failure);
-            let failed = self.kept.3.clone();
+            let failed = self.kept.0.failed.clone();
             let left = Arc::clone(&self.handed);
             #[cfg(test)]
             let unrun = self.unrun.load(Ordering::SeqCst);
@@ -1696,7 +1702,7 @@ impl RtObj<RtCommandBuffer> {
             // failed runs on the GPU like any other, so what is behind it finds it done, as it does
             // one that ended in error: neither makes good what it owes.
             for work in owes {
-                let failed = self.kept.3.clone();
+                let failed = self.kept.0.failed.clone();
                 let work = move |made: &rt::CommandBuffer| {
                     if made.error().is_none() && !failed.holds() {
                         work();
@@ -1756,7 +1762,7 @@ impl RtObj<RtCommandBuffer> {
                 super::copied::declare(&self.rt, &escaped, writes_unbound)?;
                 super::copied::copy_in(&copies).map_err(|no_base| no_base.error())?;
                 if let Err(NilCause::Memory) = self.kept.takes().take(&self.device) {
-                    self.kept.3.fail(ERROR_OUT_OF_MEMORY);
+                    self.kept.0.failed.fail(ERROR_OUT_OF_MEMORY);
                 }
                 // Not complete until its first completed handler runs, which a refusal never runs.
                 let loss = &self.failure.loss;
@@ -1846,7 +1852,7 @@ impl RtObj<RtCommandBuffer> {
     /// runs core's handlers, `left`, as it completes. Where rt refuses that one too, as each of a
     /// quiesced device, whose work has ended, they are handed on at once ([`hand_on`]).
     fn end_refused(&self, code: i64, left: Left) {
-        self.kept.3.unrun(code);
+        self.kept.0.failed.unrun(code);
         let left = Arc::new(Mutex::new(Some(left)));
         let ends = |merges| {
             let left = Arc::clone(&left);
@@ -1884,7 +1890,7 @@ fn keeps_opengl_s_depths(says: bool, takes: bool) -> bool {
 impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// Held until the commit, behind the completion-seen handlers (the module's docs).
     fn add_completed_handler(&self, block: CompletedHandler) {
-        let handler = completed(block, Arc::clone(&self.failure), self.kept.3.clone());
+        let handler = completed(block, Arc::clone(&self.failure), self.kept.0.failed.clone());
         self.hold("addCompletedHandler:", |h| &mut h.completed, handler);
     }
 
@@ -1913,7 +1919,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
 
     /// Run first of the completed handlers, on rt's completion thread.
     fn add_completion_seen_handler(&self, block: CompletedHandler) {
-        let handler = completed(block, Arc::clone(&self.failure), self.kept.3.clone());
+        let handler = completed(block, Arc::clone(&self.failure), self.kept.0.failed.clone());
         self.hold("addCompletionSeenHandler", |h| &mut h.seen, handler);
     }
 
@@ -2014,7 +2020,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         if let Some(&code) = self.refused.get() {
             return Some(refused_error(code));
         }
-        error_of(&self.rt, &self.failure, &self.kept.3)
+        error_of(&self.rt, &self.failure, &self.kept.0.failed)
     }
 
     /// rt's render encoder of `pass`: nil where Metal refuses the pass (an action Metal has none
@@ -2092,7 +2098,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
         if self.refused.get().is_some() {
             return CommandBufferStatus::ERROR;
         }
-        let status = status_of(&self.rt, &self.kept.3);
+        let status = status_of(&self.rt, &self.kept.0.failed);
         if (status == CommandBufferStatus::COMPLETED || status == CommandBufferStatus::ERROR)
             && let Some(id) = crate::recorder::completion_key(self)
         {
@@ -2104,13 +2110,13 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// Ends the command buffer with `OutOfMemory` (the module's docs, "What a completed handler
     /// learns").
     fn fail_out_of_memory(&self) {
-        self.kept.3.fail(ERROR_OUT_OF_MEMORY);
+        self.kept.0.failed.fail(ERROR_OUT_OF_MEMORY);
     }
 
     /// Ends the command buffer with `Internal` (the module's docs, "What a completed handler
     /// learns").
     fn fail_internal(&self) {
-        self.kept.3.fail(ERROR_INTERNAL);
+        self.kept.0.failed.fail(ERROR_INTERNAL);
     }
 
     /// rt's wait, then the wait for its completed handlers handed on ([`hand_on`]); none,
@@ -2291,6 +2297,107 @@ mod tests {
     use crate::core::platform::resource::Buffer as _;
     use crate::core::platform::types::NsRange;
     use crate::rt_platform::{RtBuffer, RtQueue};
+
+    #[test]
+    fn one_handle_per_encoder_keeps_the_objects_until_completion() {
+        use super::super::fault::{EncoderKind, EncoderNames, Naming};
+
+        assert_eq!(size_of::<Kept>(), size_of::<usize>());
+        let command = Kept::default();
+        let first = command.clone();
+        let second = command.clone();
+        let next = Kept::default();
+        let object = Arc::new(());
+        let alive = Arc::downgrade(&object);
+        first.keep(ObjId(7), || Box::new(object));
+        second.keep(ObjId(7), || panic!("already kept by this command buffer"));
+        next.keep(ObjId(7), || Box::new(()));
+        let mut names = Naming::new(first.encoded(), EncoderNames::new(EncoderKind::Render));
+        drop(first);
+        names.end();
+        drop(names);
+        second.0.failed.fail(ERROR_INTERNAL);
+        assert_eq!(command.0.failed.code(), Some(ERROR_INTERNAL));
+        assert_eq!(next.0.failed.code(), None);
+        assert_eq!(
+            command.encoded().take(),
+            [EncoderNames::new(EncoderKind::Render)]
+        );
+        assert!(second.encoded().take().is_empty());
+        let completed = command.take();
+        assert_eq!(completed.len(), 1);
+        assert!(second.take().is_empty());
+        assert_eq!(next.take().len(), 1);
+        let failure = command.0.failed.clone();
+        drop(second);
+        drop(command);
+        assert_eq!(failure.code(), Some(ERROR_INTERNAL));
+        assert!(alive.upgrade().is_some());
+        drop(completed);
+        assert!(alive.upgrade().is_none());
+    }
+
+    #[test]
+    fn concurrent_encoders_keep_a_pipeline_once_and_take_starts_a_fresh_list() {
+        let handles = Kept::default();
+        let made = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let kept = handles.clone();
+                let made = &made;
+                scope.spawn(move || {
+                    for id in 1..=16 {
+                        kept.keep(ObjId(id), || {
+                            made.fetch_add(1, Ordering::Relaxed);
+                            Box::new(id)
+                        });
+                    }
+                });
+            }
+        });
+        assert_eq!(made.load(Ordering::Relaxed), 16);
+        assert_eq!(handles.take().len(), 16);
+        handles.keep(ObjId(1), || Box::new(()));
+        assert_eq!(handles.take().len(), 1);
+    }
+
+    /// A command buffer and its split parts see the same process,
+    /// including a registration made after the encoders opened. Their
+    /// references to the process remain weak.
+    #[test]
+    fn a_recording_and_its_parts_share_the_queues_live_commands() {
+        use crate::core::platform::icb::LiveCommands;
+        use crate::rt_platform::RtIcb;
+
+        #[derive(Default)]
+        struct Process(AtomicUsize);
+        impl LiveCommands<RtPlatform> for Process {
+            fn live_commands(&self) -> Vec<RtObj<RtIcb>> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Vec::new()
+            }
+        }
+
+        let queue = ProcessCommands::default();
+        let command = Kept::of(queue.clone());
+        let encoder = command.clone();
+        let part = Kept::of(command.process().clone());
+        let process = Arc::new(Process::default());
+        let commands: Arc<dyn LiveCommands<RtPlatform>> = process.clone();
+        queue.set(Arc::downgrade(&commands));
+        let ask = |kept: &Kept| {
+            let result = kept.process().declared("test", |_, _| Ok(()));
+            assert!(matches!(result, Ok(false)));
+        };
+        ask(&encoder);
+        ask(&part);
+        ask(&Kept::default());
+        assert_eq!(process.0.load(Ordering::Relaxed), 2);
+        let weak = Arc::downgrade(&process);
+        drop((commands, process));
+        assert!(weak.upgrade().is_none());
+        ask(&encoder);
+    }
 
     /// rt's errors are Metal's, in Metal's command buffer domain, as Metal answers its GPU's
     /// recovery: of a lost device's work, the first command buffer lost in flight the hang,
