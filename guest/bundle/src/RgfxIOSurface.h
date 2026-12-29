@@ -395,13 +395,15 @@ public:
 			return; // the common case: no surface bound, and none binding
 		rebind(index, texture, overSurface);
 	}
-	/// `resource` made resident (useResource:usage:) with no Write in its usage: a texture over an
-	/// IOSurface or a resource over app memory, which a function may yet write through an
-	/// argument buffer (noteWrites).
-	// The classification belongs to this call only, never the next bind
-	// or command buffer. A resident can be named in up to four stages.
+	/// What a resource made resident (useResource:usage:) with no Write in its usage is to the
+	/// stages it is made resident in, up to four of a call's, looked up once for them all: nothing
+	/// (None), or a texture over an IOSurface or a resource over app memory, which a function may
+	/// yet write through an argument buffer (noteWrites), a texture or a buffer, not yet asked
+	/// which (CheckTexture). It holds for that one call.
 	enum class Residency : unsigned char { None, CheckTexture, Texture, Buffer };
 	static Residency classify(__unsafe_unretained id _Nullable resource);
+	/// `resource` made resident in this stage, as `kind` (classify's, not None), which the first
+	/// stage that did not hold it yet has say whether it is a texture.
 	void resident(__unsafe_unretained id _Nonnull resource, Residency &kind);
 	/// At a draw or dispatch of the function whose arguments are `fn`, records on `enc` as
 	/// written, once each while it stays bound or resident:
