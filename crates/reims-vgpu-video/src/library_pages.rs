@@ -396,18 +396,19 @@ pub mod testkit {
         ///
         /// Where the kernel refuses that.
         pub fn becomes_the_processs(&self) {
-            use std::os::unix::fs::FileExt as _;
-            let mut options = File::options();
-            let memory = options.read(true).write(true).open("/proc/self/mem");
-            let memory = memory.unwrap();
             for &Segment {
                 address, length, ..
             } in &self.segments
             {
+                let all = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
+                // SAFETY: the segment's pages, which nothing but the tests uses.
+                let writable =
+                    unsafe { libc::mprotect(with_exposed_provenance_mut(address), length, all) };
+                assert_eq!(writable, 0, "{}", std::io::Error::last_os_error());
                 for at in (address..address + length).step_by(page_size()) {
-                    let (mut byte, at) = ([0], u64::try_from(at).unwrap());
-                    memory.read_exact_at(&mut byte, at).unwrap();
-                    memory.write_all_at(&byte, at).unwrap();
+                    let byte = with_exposed_provenance_mut::<u8>(at);
+                    // SAFETY: a byte of a page that is writable now.
+                    unsafe { byte.write_volatile(byte.read_volatile()) };
                 }
             }
         }
