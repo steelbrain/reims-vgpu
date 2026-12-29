@@ -797,6 +797,49 @@ impl TiledOver {
 /// block, and the buffer's bytes from there.
 type Span = (u64, Range<u64>);
 
+/// The tiled textures read over one copy, in order of first use. Keep
+/// one read inline. Only a second distinct texture needs a vector.
+#[derive(Clone, Default)]
+enum TileReads<T> {
+    #[default]
+    Empty,
+    One(T),
+    Several(Vec<T>),
+}
+
+impl<T> TileReads<(Arc<T>, Option<Span>)> {
+    /// Views can name the same tile. Keep its first span, even when absent.
+    fn note(&mut self, tile: &Arc<T>, span: impl FnOnce() -> Option<Span>) {
+        let seen = match self {
+            Self::Empty => false,
+            Self::One((first, _)) => Arc::ptr_eq(first, tile),
+            Self::Several(all) => all.iter().any(|(held, _)| Arc::ptr_eq(held, tile)),
+        };
+        if seen {
+            return;
+        }
+        let item = (Arc::clone(tile), span());
+        *self = match std::mem::take(self) {
+            Self::Empty => Self::One(item),
+            Self::One(first) => Self::Several(vec![first, item]),
+            Self::Several(mut all) => {
+                all.push(item);
+                Self::Several(all)
+            }
+        };
+    }
+
+    /// Visit each texture at the commit, when its take is checked.
+    fn into_reads(self) -> impl Iterator<Item = (Arc<T>, Option<Span>)> {
+        let (first, rest) = match self {
+            Self::Empty => (None, Vec::new()),
+            Self::One(one) => (Some(one), Vec::new()),
+            Self::Several(all) => (None, all),
+        };
+        first.into_iter().chain(rest)
+    }
+}
+
 /// A copy a command buffer uses, and the bytes of it its uses can read and can write ([`Used`]),
 /// as ranges of the copy's bytes from its first, which is its block's.
 #[derive(Clone)]
@@ -819,7 +862,7 @@ pub(super) struct CopyUse {
     named: Vec<Arc<Pending>>,
     /// The tiled textures over it that its uses only read, each once, and the bytes each takes
     /// ([`texture_span`]), which join `reads` at the commit where it owes a take ([`Used::take`]).
-    tiled: Vec<(Arc<TiledOver>, Option<Span>)>,
+    tiled: TileReads<(Arc<TiledOver>, Option<Span>)>,
 }
 
 impl CopyUse {
@@ -829,7 +872,7 @@ impl CopyUse {
         self.reads.is_empty()
             && self.writes.is_empty()
             && self.named.is_empty()
-            && self.tiled.is_empty()
+            && matches!(self.tiled, TileReads::Empty)
     }
 
     /// The bytes of the copy that `bytes` from `offset` are, clamped to its length.
@@ -846,7 +889,7 @@ impl CopyUse {
     /// Joins the bytes of each tiled texture that owes a take to those it reads, and counts the
     /// others ([`TILED_KEPT_CODE`]).
     fn take_tiled(&mut self) {
-        for (texture, span) in std::mem::take(&mut self.tiled) {
+        for (texture, span) in std::mem::take(&mut self.tiled).into_reads() {
             if !texture.owes() {
                 crate::answer::count_measure(TILED_KEPT_CODE);
                 continue;
@@ -987,7 +1030,7 @@ impl Used {
                     writes: Ranges::EMPTY,
                     writes_live: true,
                     named: Vec::new(),
-                    tiled: Vec::new(),
+                    tiled: TileReads::Empty,
                 };
                 note(&mut use_);
                 if !use_.is_empty() {
@@ -1116,9 +1159,7 @@ impl Used {
         }
         if let Some(tiled) = texture.tiled_over().filter(|_| !writes) {
             self.note(copied, |u| {
-                if !u.tiled.iter().any(|(noted, _)| Arc::ptr_eq(noted, tiled)) {
-                    u.tiled.push((Arc::clone(tiled), Self::span_of(texture)));
-                }
+                u.tiled.note(tiled, || Self::span_of(texture));
             });
             return;
         }
@@ -2337,6 +2378,36 @@ mod tests {
         let copy = NonNull::new(memory.as_mut_ptr().cast::<u8>()).expect("the memory");
         // SAFETY: the caller's for `home`; the memory is the copy's alone, never freed, 8-aligned.
         unsafe { Copied::new(home, len, kind, (copy, cap, None)) }
+    }
+
+    /// An absent span stays absent on a second reference. A distinct
+    /// texture with equal contents still has its own place in the list.
+    #[test]
+    fn tiled_reads_keep_the_first_span_and_visit_distinct_tiles_in_order() {
+        let first = Arc::new(0);
+        let second = Arc::new(0);
+        let mut reads = TileReads::default();
+        reads.note(&first, || None);
+        reads.note(&first, || panic!("repeat took another span"));
+        assert!(matches!(reads, TileReads::One(_)));
+        reads.note(&second, || Some((8, 0..4)));
+        reads.note(&first, || panic!("repeat after spill"));
+        reads.note(&second, || panic!("repeat of second tile"));
+        let entries: Vec<_> = std::mem::take(&mut reads).into_reads().collect();
+        assert_eq!(entries.len(), 2);
+        assert!(Arc::ptr_eq(&entries[0].0, &first));
+        assert_eq!(entries[0].1, None);
+        assert!(Arc::ptr_eq(&entries[1].0, &second));
+        assert_eq!(entries[1].1, Some((8, 0..4)));
+        drop(entries);
+        assert_eq!(Arc::strong_count(&first), 1);
+        assert_eq!(Arc::strong_count(&second), 1);
+        assert_eq!(std::mem::take(&mut reads).into_reads().count(), 0);
+        reads.note(&first, || Some((4, 4..8)));
+        assert_eq!(
+            reads.into_reads().collect::<Vec<_>>(),
+            [(first, Some((4, 4..8)))]
+        );
     }
 
     /// 96 rows of 15 RGBA8 texels at a pitch of 64 take two chunks. The table
