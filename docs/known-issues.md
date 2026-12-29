@@ -784,13 +784,16 @@ have the problem. We haven't tried those builds with an NVIDIA GPU, so you may s
 Until it's fixed, render on the processor: in Blender's Render Properties, set "Device" to "CPU".
 We're testing a fix.
 
-## An app that computes on the GPU can show garbage or hang on an Intel GPU
+## An app that computes on the GPU can show garbage or hang on an Intel or AMD GPU
 
-On a Linux host with an Intel GPU, an app that uses the GPU to compute, and not only to draw, can
-show garbage or hang in a VM. The cause is in some versions of Mesa, the host's graphics driver:
+On a Linux host with an Intel or AMD GPU, an app that uses the GPU to compute, and not only to draw,
+can hang in a VM, or show garbage or things in the wrong place, the same way each time. Some visual
+effects compute this way too. The cause is in some versions of Mesa, the host's graphics driver:
 26.2.0 to 26.2.7, and 26.3.0. They leave out some of the comparisons such a program makes, so it
-goes on with wrong numbers. We found this with small test programs, and nobody has reported it from
-a real app yet.
+goes on with wrong numbers. NVIDIA GPUs aren't affected.
+
+We found this with small test programs on an Intel GPU, and for AMD GPUs by reading the code that
+Mesa makes of them. Nobody has reported it from a real app yet.
 
 `vulkaninfo --summary` shows your version, in the line `driverInfo`. Update Mesa to 26.2.8, or to
 26.3.1 or newer, from your Linux distribution. Then shut the VM down and start it again.
