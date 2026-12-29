@@ -6401,7 +6401,7 @@ mod tests {
     /// place.
     #[test]
     fn the_offer_to_restart_runs_the_reims_ctl_an_update_installed() {
-        let mut app = App::with(Host::current());
+        let mut app = App::with(LINUX);
         let exe = PathBuf::from("/opt/bin/reims-ctl");
         app.restart_offer(exe.clone());
         let Some(Overlay::Confirm {
@@ -6762,7 +6762,7 @@ mod tests {
     fn a_busy_form_closes_once_its_work_succeeds_and_opens_again_if_it_fails() {
         // The list each work's end reads again is of these VMs, not the user's.
         let _env = crate::testenv::Env::new("tui-busy");
-        let mut app = App::with(Host::current());
+        let mut app = App::with(LINUX);
         let busy = |app: &mut App, id| {
             let mut f = Form::new("t", "save", Vec::new());
             f.busy = Some((id, "working".into()));
@@ -6875,8 +6875,10 @@ mod tests {
         }
     }
 
+    /// The app of a Linux host, whatever host the test runs on, as the forms differ by it: a test of
+    /// another host sets `app.host`.
     fn test_app(rows: Vec<VmRow>) -> App {
-        let mut app = App::with(Host::current());
+        let mut app = App::with(LINUX);
         app.rows = rows;
         app.table.select(Some(0));
         app.gpus = Some(Vec::new());
@@ -8121,11 +8123,6 @@ mod tests {
         n.forwards = vec![smb, mdns];
         let vm = row.vm.as_ref().unwrap().clone();
         let mut app = test_app(vec![row]);
-        // The one kind of host whose form can put a VM on the network.
-        app.host = Host {
-            os: Os::Linux,
-            arch: Arch::X86_64,
-        };
         app.open_edit();
         assert_eq!(
             form(&app).text("forwards"),
@@ -9089,7 +9086,7 @@ mod tests {
         let mut reg = Registry::default();
         reg.add("t", &dir).unwrap();
         reg.save().unwrap();
-        let mut app = App::with(Host::current());
+        let mut app = App::with(LINUX);
         app.reload().unwrap();
         let mut vm = Vm::load(&dir).unwrap();
         vm.config.memory_mib = 8192;
