@@ -393,7 +393,11 @@ Data out and has the first boot make it, by EACS:
   Ambrosia without the policy, or run no EACS without the request. So `finish_eacs` puts the VM
   back as the restore left it, as after a failed first boot (below), and counts the boot in
   `eacs-tries`; so it does after one that made the keys and deleted the request but left no Data
-  volume of the group. What goes is only what that boot wrote: its unfinished Data volume, its
+  volume of the group, and after one that left such a volume but that something other than the
+  guest's own reset ended, as its caller tells it: EACS makes the volume and deletes the request
+  before its template migration fills the volume, which was not done two and a half minutes later
+  on 27.3.1 under TCG **[measured]**, and nothing `finish_eacs` reads on the disk tells that a boot
+  was cut off meanwhile. reims-ctl goes by the reset's line in QEMU's log. What goes is only what that boot wrote: its unfinished Data volume, its
   NVRAM and ean storage writes and its logs, as the guest had not reached Setup Assistant.
 - `mobile_obliterator` clears `/<G>/` in Preboot item by item, the request's `var` among them,
   and stops at the first item it can't delete. A 27.2.1 (26B131) first boot under TCG on an

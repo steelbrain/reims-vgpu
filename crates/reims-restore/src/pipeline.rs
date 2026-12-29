@@ -788,7 +788,8 @@ impl std::error::Error for GiveUp {}
 ///   where the restore left them, it changes nothing: [`Finish::FirstBootLeft`].
 /// - After a first boot whose EACS failed ([`aux::recovery_boot_mode`]), or one that was cut
 ///   short, which left the request or the policy gone without the keys, or the keys and no
-///   request without the Data volume, it starts the VM again from the restore's copies
+///   request without the Data volume, or, as `cut_short` says, one the guest did not end itself,
+///   it starts the VM again from the restore's copies
 ///   (`start_again`), where the restore kept its disk's clone; where it kept none, it gives up.
 /// - After one that made the Data volume but left EACS's request on Preboot (`Main::request`),
 ///   which would have the next boot run EACS again and delete what this puts back, it puts the
@@ -797,10 +798,16 @@ impl std::error::Error for GiveUp {}
 ///   its keys (a power-off, or the crash of the program that runs EACS), it puts the same back,
 ///   keeps the copies too and counts the boot in [`EACS_TRIES`].
 ///
+/// `cut_short` is what the VM's runner knows of that boot, and the disk doesn't say: that something
+/// other than the guest's own reset ended it. EACS makes the Data volume and deletes its request
+/// before it fills the volume from its template, which took more than two and a half minutes on
+/// 27.3.1 under TCG **\[measured\]**, and the guest resets the VM once that is done; a boot cut off
+/// meanwhile leaves the same as one that ended well, but for the volume's files.
+///
 /// Each readies one more first boot ([`Finish::BootAgain`]), up to [`EACS_MAX_AGAIN`] first boots
 /// that made the Data volume and left the request and [`EACS_MAX_TRIES`] of the others, after
 /// which it leaves the VM as it is and gives up ([`GiveUp`]). A run cut short can run again.
-pub fn finish_eacs(dir: &Path) -> Result<Finish> {
+pub fn finish_eacs(dir: &Path, cut_short: bool) -> Result<Finish> {
     use reims_apfs::file_at::FileAt as _;
     let (isc, pre_aux) = (dir.join(EACS_ISC), dir.join(EACS_AUX));
     ensure!(
@@ -829,7 +836,7 @@ pub fn finish_eacs(dir: &Path) -> Result<Finish> {
         };
     }
     let main = Main::read(&disk_path)?;
-    if main.request.is_none() && !main.data {
+    if main.request.is_none() && (!main.data || cut_short) {
         return start_again(dir, Again::CutShort);
     }
     // One more first boot where the request is left: the file its boots are counted in, this one's
@@ -1087,8 +1094,8 @@ enum Again {
     /// The first boot's EACS failed: its template migration asked for recoveryOS
     /// ([`aux::recovery_boot_mode`]).
     Failed,
-    /// The first boot was cut short (a power-off, a crash) after EACS began and before it made
-    /// the Data volume, as [`finish_eacs`] says.
+    /// The first boot was cut short (a power-off, a crash) after EACS began and before the Data
+    /// volume was made and filled, as [`finish_eacs`] says.
     CutShort,
 }
 
@@ -1104,7 +1111,7 @@ fn start_again(dir: &Path, why: Again) -> Result<Finish> {
     let failed = count_at(&tries) + 1;
     let what = match why {
         Again::Failed => "failed to make its Data volume (its installer asked for recoveryOS)",
-        Again::CutShort => "was cut short before it made its Data volume",
+        Again::CutShort => "was cut short before its Data volume was ready",
     };
     if failed >= EACS_MAX_TRIES
         && why == Again::Failed
@@ -1690,7 +1697,7 @@ mod tests {
         std::fs::write(d.join(EACS_TRIES), b"1\n").unwrap();
         std::fs::write(d.join(EACS_AGAIN), b"1\n").unwrap();
         let main = crc_at(&d.join(DISK), t.main().offset(), 0x100_0000);
-        assert_eq!(finish_eacs(&d).unwrap(), Finish::Ready);
+        assert_eq!(finish_eacs(&d, false).unwrap(), Finish::Ready);
         assert_eq!(isc_crc(&d, &t), restored_isc);
         assert_eq!(
             crc_at(&d.join(DISK), t.main().offset(), 0x100_0000),
@@ -1720,7 +1727,7 @@ mod tests {
         for f in [EACS_ISC, EACS_AUX, EACS_DISK, EACS_TRIES, EACS_AGAIN] {
             assert!(!d.join(f).exists(), "{f} is left");
         }
-        assert!(finish_eacs(&d).is_err(), "nothing left to finish");
+        assert!(finish_eacs(&d, false).is_err(), "nothing left to finish");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1731,7 +1738,7 @@ mod tests {
         let (d, t, n, a) = restored_for_eacs();
         let restored_isc = isc_crc(&d, &t);
         assert!(isc_holds(&d.join(DISK), &policy_path(&n)).unwrap());
-        assert_eq!(finish_eacs(&d).unwrap(), Finish::FirstBootLeft);
+        assert_eq!(finish_eacs(&d, false).unwrap(), Finish::FirstBootLeft);
         assert_eq!(std::fs::read(d.join(AUX_TRIMMED)).unwrap(), a);
         assert_eq!(isc_crc(&d, &t), restored_isc);
         assert!(d.join(EACS_ISC).exists() && d.join(EACS_AUX).exists());
@@ -1747,7 +1754,7 @@ mod tests {
         aux::add_system_entry(&mut a, 0, "recovery-boot-mode", b"the guest's");
         std::fs::write(d.join(AUX_TRIMMED), &a).unwrap();
         let main = crc_at(&d.join(DISK), t.main().offset(), 0x100_0000);
-        let e = finish_eacs(&d).unwrap_err();
+        let e = finish_eacs(&d, false).unwrap_err();
         assert!(e.downcast_ref::<GiveUp>().is_some(), "{e:#}");
         let e = e.to_string();
         assert!(e.contains("failed to make its Data volume"), "{e}");
@@ -1792,7 +1799,7 @@ mod tests {
         for k in 1..EACS_MAX_AGAIN {
             boot_by_eacs(&d, &t, &n);
             write_main(&d.join(DISK), &t, n.group, true, true);
-            let Finish::BootAgain(e) = finish_eacs(&d).unwrap() else {
+            let Finish::BootAgain(e) = finish_eacs(&d, false).unwrap() else {
                 panic!("not readied for another first boot");
             };
             assert!(e.contains("left the request for it on Preboot"), "{e}");
@@ -1821,7 +1828,7 @@ mod tests {
             );
         }
         boot_by_eacs(&d, &t, &n);
-        assert_eq!(finish_eacs(&d).unwrap(), Finish::Ready);
+        assert_eq!(finish_eacs(&d, false).unwrap(), Finish::Ready);
         for f in [EACS_ISC, EACS_AUX, EACS_DISK, EACS_AGAIN] {
             assert!(!d.join(f).exists(), "{f} is left");
         }
@@ -1837,7 +1844,7 @@ mod tests {
         let k = EACS_MAX_AGAIN - 1;
         std::fs::write(d.join(EACS_AGAIN), format!("{k}\n")).unwrap();
         let a = std::fs::read(d.join(AUX_TRIMMED)).unwrap();
-        let e = finish_eacs(&d).unwrap_err();
+        let e = finish_eacs(&d, false).unwrap_err();
         assert!(e.downcast_ref::<GiveUp>().is_some(), "{e:#}");
         let e = e.to_string();
         assert!(e.contains("restore the VM again"), "{e}");
@@ -1866,11 +1873,11 @@ mod tests {
                 write_isc(&d.join(DISK), &t, &n, false);
             }
             guest_aux(&d, &n, 1);
-            let Finish::BootAgain(e) = finish_eacs(&d).unwrap() else {
+            let Finish::BootAgain(e) = finish_eacs(&d, false).unwrap() else {
                 panic!("not readied for another first boot");
             };
             assert!(
-                e.contains("was cut short before it made its Data volume"),
+                e.contains("was cut short before its Data volume was ready"),
                 "{e}"
             );
             assert!(e.contains("losing only what that boot wrote"), "{e}");
@@ -1898,7 +1905,7 @@ mod tests {
         std::fs::write(d.join(EACS_DISK), b"the restored disk").unwrap();
         boot_by_eacs(&d, &t, &n);
         write_main(&d.join(DISK), &t, n.group, false, false);
-        let Finish::BootAgain(e) = finish_eacs(&d).unwrap() else {
+        let Finish::BootAgain(e) = finish_eacs(&d, false).unwrap() else {
             panic!("not readied for another first boot");
         };
         assert!(e.contains("was cut short"), "{e}");
@@ -1918,7 +1925,7 @@ mod tests {
         let ended = || {
             boot_by_eacs(&d, &t, &n);
             write_main(&d.join(DISK), &t, n.group, true, false);
-            finish_eacs(&d)
+            finish_eacs(&d, false)
         };
         for k in 1..=EACS_MAX_AGAIN {
             assert_eq!(
@@ -1977,7 +1984,7 @@ mod tests {
         write_isc(&d.join(DISK), &t, &n, false);
         guest_aux(&d, &n, 1);
         let guests_isc = isc_crc(&d, &t);
-        let e = finish_eacs(&d).unwrap_err();
+        let e = finish_eacs(&d, false).unwrap_err();
         assert!(e.downcast_ref::<GiveUp>().is_some(), "{e:#}");
         let e = e.to_string();
         assert!(e.contains("was cut short"), "{e}");
@@ -2065,7 +2072,7 @@ mod tests {
         for t in 1..EACS_MAX_TRIES {
             // A boot before this one left EACS's request, on the disk the restore's replaces.
             std::fs::write(d.join(EACS_AGAIN), b"1\n").unwrap();
-            let Finish::BootAgain(e) = finish_eacs(&d).unwrap() else {
+            let Finish::BootAgain(e) = finish_eacs(&d, false).unwrap() else {
                 panic!("not readied for another first boot");
             };
             assert_eq!(
@@ -2087,7 +2094,7 @@ mod tests {
             assert!(!d.join(EACS_AGAIN).exists(), "its count starts over");
             fail_first_boot(&d, &restored);
         }
-        let e = finish_eacs(&d).unwrap_err();
+        let e = finish_eacs(&d, false).unwrap_err();
         assert!(e.downcast_ref::<GiveUp>().is_some(), "{e:#}");
         let e = e.to_string();
         assert!(e.contains(&format!("in {EACS_MAX_TRIES} tries")), "{e}");
@@ -2110,7 +2117,7 @@ mod tests {
         let (d, _) = failed_first_boot();
         std::fs::write(d.join(EACS_TRIES), format!("{}\n", EACS_MAX_TRIES - 1)).unwrap();
         write_isc_copy(&d, "27.0.1", "26A434");
-        let e = finish_eacs(&d).unwrap_err();
+        let e = finish_eacs(&d, false).unwrap_err();
         assert!(e.downcast_ref::<GiveUp>().is_some(), "{e:#}");
         let e = e.to_string();
         assert!(
@@ -2124,7 +2131,7 @@ mod tests {
             "{e}"
         );
         write_isc_copy(&d, "27.2.1", "26B131");
-        let e = finish_eacs(&d).unwrap_err().to_string();
+        let e = finish_eacs(&d, false).unwrap_err().to_string();
         assert!(e.ends_with("restore the VM again"), "{e}");
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -2133,7 +2140,7 @@ mod tests {
     fn finishing_eacs_after_a_failed_first_boot_needs_the_restored_disk() {
         let (d, _) = failed_first_boot();
         std::fs::remove_file(d.join(EACS_DISK)).unwrap();
-        let e = finish_eacs(&d).unwrap_err();
+        let e = finish_eacs(&d, false).unwrap_err();
         assert!(e.downcast_ref::<GiveUp>().is_some(), "{e:#}");
         let e = e.to_string();
         assert!(e.contains("no copy of the restored disk"), "{e}");

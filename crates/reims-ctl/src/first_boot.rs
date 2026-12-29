@@ -5,7 +5,7 @@
 //! Data volume by EACS, which deletes the LocalPolicy the VM boots with and NVRAM's policy nonces,
 //! and resets the VM; booted again as it is, the VM stops in Ambrosia (`can't read the boot
 //! objects`). reims-restore's finish ([`finish_eacs`]) puts back what EACS deleted, or, where the
-//! boot failed or was cut short, puts the VM back as the restore left it for one more first boot
+//! boot failed or was cut short (`cut_short`), puts the VM back as the restore left it for one more first boot
 //! where the restore kept a clone of its disk, and gives up where it kept none.
 //! The restore's copies in the VM's directory, `isc.pre-eacs` and `aux.pre-eacs`, mark a VM whose
 //! first boot is left ([`left`]); the finish removes them once the VM is ready.
@@ -98,6 +98,25 @@ pub const NO_UPDATES: &str = "turn off automatic updates in this macOS (System S
                               Software Update): macOS can't update itself inside an Apple silicon \
                               VM. For a newer macOS, shut the VM down and run reims-ctl upgrade";
 
+/// Whether something other than macOS's own reset ended the first boot of the stopped `vm` that ran
+/// last, a stop, the window's close, a kill or a power cut among them, or a panic, whose reset is no
+/// sign of a boot that did its work: by the QEMU log of that run, which each start begins anew after
+/// the finish. QEMU writes the line of the guest's reset there itself ([`RESET_BY_GUEST`]), so a
+/// boot is known to have ended well with no command left to wait on it. False where the log holds no
+/// run, as where its file is gone: then what the disk says counts, and no VM stays unfinished for a
+/// lost log.
+fn cut_short(vm: &Vm) -> bool {
+    let log = vm.qemu_log();
+    // The library's lines as it exits come after the reset's.
+    let end = crate::logs::read_tail(&log, 1 << 20).unwrap_or_default();
+    let reset = String::from_utf8_lossy(&end).contains(RESET_BY_GUEST);
+    let ran = runtime::run_log(&log).lines().any(|l| l.trim() == "----");
+    ran && (!reset || panic(vm).is_some())
+}
+
+/// QEMU's line of a reset the guest asked for, in its log (vendor/qemu's `system/runstate.c`).
+const RESET_BY_GUEST: &str = "VM reset asked for: guest-reset";
+
 /// What macOS's kernel said as it stopped with an error, its panic, at the first boot of `vm` that
 /// ended last: the first such line of the serial log, which holds that boot's console alone, without
 /// the kernel's addresses before it and cut to [`PANIC_LEN`]. None where the log tells of none.
@@ -130,7 +149,7 @@ pub fn finish(vm: &Vm, go: &mut Go, progress: &mut dyn FnMut(&str)) -> Result<()
     if !left(vm) {
         return Ok(());
     }
-    let done = match reims_restore::pipeline::finish_eacs(&vm.dir) {
+    let done = match reims_restore::pipeline::finish_eacs(&vm.dir, cut_short(vm)) {
         Ok(done) => done,
         Err(e) => return Err(unfinished(vm, e)),
     };

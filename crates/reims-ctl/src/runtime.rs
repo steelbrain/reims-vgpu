@@ -10107,7 +10107,7 @@ mod tests {
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(
             said[0].starts_with(
-                "macOS's first boot was cut short before it made its Data volume: the VM is back \
+                "macOS's first boot was cut short before its Data volume was ready: the VM is back \
                  as the restore left it for one more first boot (try 2 of 20), losing only what \
                  that boot wrote"
             ),
@@ -10158,7 +10158,7 @@ mod tests {
         let e = format!("{e:#}");
         assert!(
             e.contains(&format!(
-                "macOS's first boot was cut short before it made its Data volume, and {} holds no \
+                "macOS's first boot was cut short before its Data volume was ready, and {} holds no \
                  copy of the restored disk to start again from, which a restore keeps only where \
                  the file system makes clones: restore the VM again (reims-ctl delete t, then \
                  reims-ctl create t --ipsw)",
@@ -10175,6 +10175,67 @@ mod tests {
         }
         for c in [EACS_DISK, EACS_TRIES, EACS_AGAIN] {
             assert!(!vm.dir.join(c).exists(), "{c}");
+        }
+    }
+
+    /// Only a first boot that macOS's own reset ended is finished. One that was ended otherwise,
+    /// as macOS filled the Data volume it had just made, whose disk looks the same, starts again
+    /// from the restore's copies, which stay: a stop, the window's close, a signal, a kill or a
+    /// power cut, a reset from outside, a panic. A boot whose end no command saw is finished by the
+    /// line QEMU itself wrote, whatever the library wrote after it, and so is one whose log is gone.
+    #[test]
+    fn only_a_first_boot_that_macos_ended_itself_is_finished() {
+        use reims_restore::pipeline::{EACS_AUX, EACS_ISC, EACS_TRIES, testkit};
+        let reset = "2026-12-29T10:00:00Z qemu-system-aarch64: info: VM reset asked for: ";
+        let guest = format!("{reset}guest-reset\n");
+        let exit = "reims-vgpu: counts: rt-submit-barriers 5\n".repeat(4000);
+        let trace = |n: u32| Some(format!("qemu_system_shutdown_request reason={n}\n"));
+        for (how, lines, console, finished) in [
+            ("its reset", Some(guest.clone() + &exit), "Darwin\n", true),
+            ("a lost log", None, "", true),
+            ("a stop", trace(2), "", false),
+            ("the window's close", trace(5), "", false),
+            ("a signal", trace(4), "", false),
+            ("a kill or a power cut", Some(exit.clone()), "", false),
+            (
+                "another's reset",
+                Some(format!("{reset}host-qmp-system-reset\n")),
+                "",
+                false,
+            ),
+            (
+                "a panic",
+                Some(guest.clone()),
+                "panic(cpu 0 caller 0x1): why\n",
+                false,
+            ),
+        ] {
+            let env = crate::testenv::Env::new("first-boot-ends");
+            let (vm, t, n) = restored_vm(&env);
+            testkit::boot_by_eacs(&vm.dir, &t, &n);
+            std::fs::create_dir_all(vm.logs_dir()).unwrap();
+            std::fs::write(vm.serial_log(), console).unwrap();
+            if let Some(lines) = lines {
+                let head = "reims-ctl 0.1.0 started t at 2026-12-29 10:00:00 +0000\n#!/bin/sh\n\
+                            exec qemu-system-aarch64 \\\n  -trace qemu_system_shutdown_request\n\
+                            ----\n";
+                std::fs::write(vm.qemu_log(), format!("{head}{lines}")).unwrap();
+            }
+            let mut said = Vec::new();
+            let e = start(&vm, arm64_mac(), true, &StartExtras::default(), &mut |s| {
+                said.push(s.to_string())
+            })
+            .unwrap_err();
+            let e = format!("{e:#}");
+            assert!(e.starts_with("the tests download nothing"), "{how}: {e}");
+            let kept = [EACS_ISC, EACS_AUX].map(|f| vm.dir.join(f).exists());
+            assert_eq!(kept, [!finished; 2], "{how}: {said:?}");
+            assert_eq!(vm.dir.join(EACS_TRIES).exists(), !finished, "{how}");
+            let says = match finished {
+                true => crate::first_boot::FINISHED,
+                false => "macOS's first boot was cut short before its Data volume was ready",
+            };
+            assert!(said[0].starts_with(says), "{how}: {said:?}");
         }
     }
 
