@@ -781,8 +781,12 @@ instead of starting. This happens with the nightly builds from December 25 to De
 the weekly release of December 28 (2026-12-28.5b25cbd). The weekly release of December 22 doesn't
 have the problem. We haven't tried those builds with an NVIDIA GPU, so you may see it there too.
 
-Until it's fixed, render on the processor: in Blender's Render Properties, set "Device" to "CPU".
-We're testing a fix.
+The nightly release of December 29 (2026-12-29.18e7a27) fixes it. To get it before the next weekly
+release, run `reims-ctl update --channel nightly`, then shut the VM down and start it again. The
+first GPU render of a scene prepares Blender's GPU programs and can take several minutes to begin,
+longer while your computer is busy. Later renders of that scene start much sooner, also after you
+quit Blender and open it again. If you stay on an affected build, render on the processor: in
+Blender's Render Properties, set "Device" to "CPU".
 
 ## An app that computes on the GPU can show garbage or hang on an Intel or AMD GPU
 
