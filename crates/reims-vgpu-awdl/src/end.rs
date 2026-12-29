@@ -889,9 +889,7 @@ impl End {
                     || w.tries == 0
                         && self.held() <= MOST_WITH_RADIO
                         && self.peers.any_here(now).is_none();
-                if keep
-                    && let Some(given) = self.with_radio.last_mut()
-                {
+                if keep && let Some(given) = self.with_radio.last_mut() {
                     (w.tries, w.tried) = (w.tries.saturating_add(1), now);
                     given.packet = Some((w, m.slot()));
                 }

@@ -150,7 +150,12 @@ fn multicast_waiting_for_a_listener_has_a_limit_and_its_original_deadline() {
     end.packet(GROUP, &[0x60; 100], 0).unwrap();
     let first = end.next_frame(0).unwrap();
     end.sent(first.number, false, SLOT);
-    end.heard(&peer_says(Slots::ALL, 0, DATA_WAITS), DATA_WAITS, true, None);
+    end.heard(
+        &peer_says(Slots::ALL, 0, DATA_WAITS),
+        DATA_WAITS,
+        true,
+        None,
+    );
     assert!(end.next_frame(DATA_WAITS).is_none());
     assert_eq!(end.counts().late, 1);
 }
