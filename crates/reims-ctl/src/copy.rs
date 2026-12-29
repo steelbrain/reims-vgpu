@@ -747,7 +747,8 @@ mod tests {
             let src = d.join("src");
             copy_with(&src, &dst, LONG, &refuse, &room, &mut |_| {}, &cancel)
         };
-        let e = copied(need - 1, false).unwrap_err().to_string();
+        // Less than its bytes that aren't zeros, which are all a copy writes.
+        let e = copied(299_999, false).unwrap_err().to_string();
         assert!(
             e.starts_with("not enough space to copy src: it holds "),
             "{e}"
