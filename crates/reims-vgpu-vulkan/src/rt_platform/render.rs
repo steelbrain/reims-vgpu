@@ -8714,7 +8714,7 @@ mod tests {
         let mut texels = [0u8; 16 * 8 * 4];
         target.read_pixels(&mut texels, 64);
         let alpha: Vec<u8> = texels.iter().skip(3).step_by(4).copied().collect();
-        let mut want = vec![0u8; 16 * 8];
+        let mut want = [0u8; 16 * 8];
         for (i, &at) in AT.iter().enumerate() {
             for y in 0..TALL {
                 for x in 0..ACROSS {
