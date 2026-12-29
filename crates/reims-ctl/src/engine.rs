@@ -555,8 +555,9 @@ fn accel_in(line: &[u8]) -> Option<String> {
 /// `vendor` made, a clause; None where it is asked, and its answer decides.
 ///
 /// On Windows Rootstock runs on Intel's CPUs alone. Its monitor needs the timer of the TSC deadline,
-/// which KVM makes for a VM on any CPU, and Windows gave none to one on an AMD EPYC: the
-/// monitor didn't start there. This goes once `check` asks Windows for the timer itself.
+/// which KVM makes for a VM on any CPU, and Windows gave none to one on an AMD EPYC: the monitor
+/// didn't start there. `check` now asks Windows for the timer itself, so this can go once that
+/// answer has been seen on such a PC.
 fn not_here(host: Host, name: &str, vendor: &str) -> Option<&'static str> {
     (host.os == Os::Windows && name == "rootstock" && vendor != "GenuineIntel")
         .then_some("on Windows it runs only on a PC with an Intel processor so far")
