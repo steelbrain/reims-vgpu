@@ -1222,9 +1222,10 @@ without the GPU finishing any of it, we treat the GPU as stuck: the VM's window 
 stops, and reims-ctl shows `stopped: reims-vgpu: fatal: platform call the device's reset: the GPU
 had not run the work committed before the reset: ...`, with where QEMU's log is. A single piece of
 GPU work that runs longer than 30 seconds, on a driver that never stops it, ends the same way.
-The drivers we test stop hung work well before that (AMD's after 2 seconds, Intel's within 25),
-so this only happens on a GPU no driver recovered. Start the VM again. If it happens again, send
-us QEMU's log.
+The AMD and Intel drivers we test stop hung work well before that (AMD's after 2 seconds, Intel's
+within 25), so there this only happens on a GPU no driver recovered. On a Mac it may not be stopped
+at all: see "Graphics work that never ends isn't stopped", under "On a Mac". Start the VM again. If
+it happens again, send us QEMU's log.
 
 ## Updating your graphics driver while a VM runs can make heavy GPU work in it fail
 
@@ -1428,6 +1429,14 @@ use and stops. The prebuilt archive carries the driver. Building from source,
 `scripts/install-ctl.sh` installs Homebrew's `mesa` for you on macOS 26 and later, and tells you
 when your Mac's macOS is too old. We've booted arm64
 macOS 27.0.1 to its desktop this way on an M3 Max.
+
+### Graphics work that never ends isn't stopped
+
+If an app in the VM gives a Mac's GPU work that never ends, the VM's screen stands still, and the
+GPU stays fully busy, which can slow the Mac's other apps. Closing the VM doesn't stop the work: if
+it doesn't end by itself, restart the Mac. We've seen this once, on one Mac with Mesa 26.3.2, after
+Blender 5.3.1's 3D view was switched to Material Preview. For now, don't switch to Material Preview
+or Rendered in Blender 5.1 or later in a VM on a Mac.
 
 ### macOS may ask whether the VM can reach your local network
 
