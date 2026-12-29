@@ -7680,6 +7680,158 @@ mod tests {
         assert_eq!(drawn(executed(every, inherits, (0, 3))), blue);
     }
 
+    /// A kernel gives draws their pipeline states, and an execution of them draws once the GPU has.
+    /// Where one of the states is of another attachment format than the pass, which Metal leaves
+    /// undefined for that command alone, none of the execution draws. The draw behind it in the pass
+    /// does, and the command buffer completes with no error, the execution counted. Where rt makes
+    /// no indirect command buffer on the device, the test prints so and stops.
+    #[test]
+    fn a_refused_execution_of_draws_whose_states_a_kernel_gave_is_dropped_alone_on_vulkan() {
+        use crate::core::sync::Mutex;
+        use crate::rt_platform::command::DRAWS_DROPPED;
+        const STATES: &[u8] = include_bytes!("../../../../tests/shaders/icb_draw_states.metallib");
+        /// `MTLPixelFormatRGBA16Float`.
+        const RGBA16_FLOAT: u64 = 115;
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        if !makes_commands(&device) {
+            return;
+        }
+        let queue = device.new_command_queue().expect("a command queue");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
+        let every = icb_state(&device, "icb_vertex", true);
+        let blues = icb_state_writing(&device, "icb_vertex", true, 2);
+        let of_floats = {
+            let vertex = function(&device, ICB, "icb_vertex");
+            let fragment = function(&device, ICB, "icb_fragment");
+            let mut desc = FullRenderPipelineDesc::new(&vertex, Some(&fragment));
+            desc.fields.colors = vec![(
+                0,
+                ColorAttachmentDesc {
+                    pixel_format: RGBA16_FLOAT,
+                    ..ColorAttachmentDesc::default()
+                },
+            )];
+            desc.fields.support_indirect_command_buffers = true;
+            let state = device.new_render_pipeline_state_full(&desc);
+            state.expect("a render state").expect("a render state")
+        };
+        let gives = {
+            let kernel = function(&device, STATES, "icb_set_draw_states");
+            let state = device.new_compute_pipeline_state_for_function(Some(&kernel));
+            state.expect("a compute state").expect("a compute state")
+        };
+        let scene = IcbScene::new(&device, &[[0.0, 1.0, 0.0, 1.0]]);
+        let blue = shared(&device, &words(&[0, 0, 1.0f32.to_bits(), 1.0f32.to_bits()]));
+        let gap = RtRefusal::Gap.code();
+
+        for (second, drawn, texel) in [
+            (&every, true, [0, 255, 255, 255]),
+            (&of_floats, false, [255, 0, 255, 255]),
+        ] {
+            let desc = IcbDesc {
+                command_types: 1, // MTLIndirectCommandTypeDraw
+                inherit_pipeline_state: false,
+                ..icb_desc(1)
+            };
+            let icb = device.new_indirect_command_buffer(&desc, 3, 0);
+            let icb = icb.expect("a buffer of the draws");
+            for index in 0..3 {
+                let cmds = [
+                    IcbRenderCmd::SetVertexBuffer {
+                        buffer: Some(&scene.positions),
+                        offset: 0,
+                        index: 0,
+                    },
+                    IcbRenderCmd::SetFragmentBuffer {
+                        buffer: Some(&scene.colours),
+                        offset: 0,
+                        index: 0,
+                    },
+                    IcbRenderCmd::DrawPrimitives {
+                        primitive_type: TRIANGLE,
+                        vertex_start: 0,
+                        vertex_count: 3,
+                        instance_count: 1,
+                        base_instance: 0,
+                    },
+                ];
+                encoded_by_cpu(&icb, index, cmds);
+            }
+            let held = [&every, second].map(|state| state.gpu_resource_id());
+            let held = [icb.gpu_resource_id(), held[0], held[1]].map(u64::to_le_bytes);
+            let held = shared(&device, held.as_flattened());
+            let commands = queue.command_buffer().expect("a command buffer");
+            let encoder = commands.compute_encoder().expect("a compute encoder");
+            for cmd in [
+                ComputeCmd::SetComputePipelineState {
+                    state: Some(&gives),
+                },
+                ComputeCmd::SetBuffers {
+                    buffers: &[Some(&held)],
+                    offsets: &[0],
+                    range: NsRange::new(0, 1),
+                },
+                ComputeCmd::UseResources {
+                    resources: &[Some(ResourceRef::Icb(&icb))],
+                    usage: 2,
+                },
+                ComputeCmd::DispatchThreads {
+                    threads_per_grid: MtlSize::new(3, 1, 1),
+                    threads_per_threadgroup: MtlSize::new(3, 1, 1),
+                },
+                ComputeCmd::EndEncoding,
+            ] {
+                assert_eq!(encoder.encode(cmd), Encoded::RECORDED);
+            }
+            assert_eq!(commands.commit(), Ok(()));
+
+            let commands = queue.command_buffer().expect("a command buffer");
+            let learnt = Arc::new(Mutex::new(None));
+            commands.add_completed_handler(Box::new({
+                let learnt = Arc::clone(&learnt);
+                move |info| *learnt.lock() = Some((info.status, info.error.map(|e| e.code)))
+            }));
+            let before = (counted(gap), counted(DRAWS_DROPPED));
+            let cmds = vec![
+                RenderCmd::ExecuteCommandsInBuffer {
+                    indirect_command_buffer: &icb,
+                    execution_range: NsRange::new(0, 3),
+                },
+                RenderCmd::SetRenderPipelineState {
+                    pipeline_state: Some(&blues),
+                },
+                RenderCmd::SetVertexBuffer {
+                    buffer: Some(&scene.positions),
+                    offset: 0,
+                    index: 0,
+                },
+                RenderCmd::SetFragmentBuffer {
+                    buffer: Some(&blue),
+                    offset: 0,
+                    index: 0,
+                },
+                RenderCmd::primitives(TRIANGLE, 0, 3),
+            ];
+            let done = CommandBufferStatus::COMPLETED;
+            assert_eq!(run(&commands, &pass(&target, 2), cmds), done);
+            assert_eq!(*learnt.lock(), Some((done, None)));
+            let dropped = u64::from(!drawn);
+            let after = (counted(gap), counted(DRAWS_DROPPED));
+            assert_eq!(after, (before.0 + dropped, before.1 + dropped));
+            let mut texels = [0u8; 64];
+            target.read_pixels(&mut texels, 16);
+            assert!(texels.chunks(4).all(|at| at == texel), "{texels:?}");
+        }
+    }
+
     /// The CPU's encodes of patch and indexed patch draws draw what the same draws in an encoder
     /// draw: the patches from their start, or through a patch index buffer from its offset, and
     /// an indexed one its control points through their index buffer from its offset. A draw of no

@@ -466,12 +466,14 @@ a draw, a dispatch, a copy) is dropped, the rest of the command buffer runs, and
 (`crates/reims-vgpu-vulkan/src/rt_platform/command.rs`, `Kept::refused`). A blit or compute command
 refused for a reason that is not Metal's is dropped too, and the command buffer ends with
 `MTLCommandBufferErrorInternal` (1) once the rest ran (`rt_platform/blit.rs`, `Stop::answer`), and
-so does one with an execution of an indirect command buffer's dispatches, or of draws whose pipeline
-states a function gave, refused so as it is recorded at the commit (`command.rs`,
-`refused_at_commit`). That is not Metal's answer, which runs
+so does one with an execution of an indirect command buffer's dispatches refused so as it is
+recorded at the commit (`command.rs`, `refused_executions`). That is not Metal's answer, which runs
 the command and completes: the guest is told because an app that waits for the command buffer would
 take what the command was to write for written. Work refused for anything else is dropped and
-counted alone, Metal's own refusals among it. A command buffer whose commit rt refuses, which is
+counted alone, Metal's own refusals among it. So is an execution of an indirect command buffer's
+draws whose pipeline states a function gave, refused once the GPU has given them, whole
+(`rt-draw-execution-dropped`): where one of the states has other attachment formats or another sample
+count than the pass, Metal leaves the draws of that state undefined and draws the others. A command buffer whose commit rt refuses, which is
 where a driver reports a recording that ran out of memory, runs none of its work: a stand-in signals
 its events, and it ends with 8 where the refusal was for want of memory, as Metal's, else with
 `MTLCommandBufferErrorInternal` (1).

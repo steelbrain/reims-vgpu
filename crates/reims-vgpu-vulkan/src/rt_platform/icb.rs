@@ -130,9 +130,10 @@
 //!   state it refuses as it records the execution, all of it: a state of other attachment formats
 //!   or another sample count than the pass, whose command alone Metal leaves undefined, or one of
 //!   more buffer slots than a command carries ("The commands' slots"). The rest of the command
-//!   buffer runs, and it ends in error, as for a dispatch refused at the commit. A function that
-//!   gives draws their states runs in no encoder that declares no buffer of draws written
-//!   (`IndirectCommandBuffers-UndeclaredCommands`), but as "A buffer nothing declares" says.
+//!   buffer runs and it completes, as after a draw refused at its call, the execution counted
+//!   (`rt-draw-execution-dropped`). A function that gives draws their states runs in no encoder
+//!   that declares no buffer of draws written (`IndirectCommandBuffers-UndeclaredCommands`), but as
+//!   "A buffer nothing declares" says.
 //! - **The commands functions copy** (`copy_command`). rt gives the buffers a function's encoder
 //!   declares written what the commands of every buffer it declares hold beside their records:
 //!   their barriers and primitive types. A copy draws with the state its record names, as a command
@@ -261,7 +262,7 @@ impl ProcessCommands {
 
 /// Whether a buffer of `types` holds dispatches (`MTLIndirectCommandTypeConcurrentDispatch`,
 /// `MTLIndirectCommandTypeConcurrentDispatchThreads`).
-fn of_dispatches(types: rt::IndirectCommandType) -> bool {
+pub(super) fn of_dispatches(types: rt::IndirectCommandType) -> bool {
     let of = rt::IndirectCommandType::CONCURRENT_DISPATCH
         | rt::IndirectCommandType::CONCURRENT_DISPATCH_THREADS;
     types.bits() & of.bits() != 0
