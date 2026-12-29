@@ -296,6 +296,17 @@ where core may use `unsafe` and which lints it denies.
     visible. So a guest that draws unevenly, whose late frames are in the
     counts alone, is told from a picture that stood.
 
+    The same look writes the compute pipelines the guest's dispatches waited
+    5 ms or more for, the eight worst and how many more
+    (`rt_platform::variant_waits`): `reims-vgpu: dispatches waited 5 ms or
+    more for 1 compute pipelines in the last minute, by the seconds before
+    this line: 41.198: 169.3 ms in 2 waits, of a make of 181.0 ms begun
+    ahead, function 0123456789abcdef, dispatchThreads with partial
+    threadgroups, 8x8x1 threads a threadgroup, threadgroup memory 0: 512`. A
+    Vulkan pipeline is of one threadgroup size, which comes with the
+    dispatch, so the first dispatch of each shape can wait for its compile.
+    The function is named by the first 16 digits of its AIR's hash.
+
     A draw's wait for a render pipeline another thread is still finishing is
     not named, as the runtime counts those only in all
     (`rt-first-use-unfinished-waits`). The counts line has the late frames by

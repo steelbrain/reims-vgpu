@@ -91,6 +91,7 @@ pub mod tiled;
 pub mod trip;
 pub mod unbuilt;
 pub(crate) mod unmade;
+pub mod variant_waits;
 pub mod window_frames;
 pub mod window_times;
 

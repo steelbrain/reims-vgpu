@@ -69,6 +69,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use metal2vulkan::Budget;
+use metal2vulkan::cache::Hash256;
 use metal2vulkan::metal::{AttributeFormat, IndexType, StepFunction};
 use metal2vulkan::pipeline::{
     LinkedFunction, LinkedFunctions, StageEntries, StageInputAttributeDescriptor,
@@ -100,6 +101,7 @@ use super::unbuilt::{
     RtRefusal, naming_functions, refused_error_as, rt_refused, rt_refused_error, stage_function,
     translation,
 };
+use super::variant_waits::{self, Shape};
 use super::{RtObj, RtPlatform};
 
 /// `newComputePipelineStateWithFunction:error:`.
@@ -238,6 +240,8 @@ pub struct RtComputePipeline {
     /// names (`super::compute`): the name alone, which keeps none of a library the guest
     /// released.
     kernel: Option<FunctionName>,
+    /// Its kernel's hash, by which a line on its dispatches names it (`super::variant_waits`).
+    hash: Option<Hash256>,
     /// The blocks its device knows, among them those the host takes for its function tables.
     known: KnownBlocks,
     /// rt's precision notes of it counted so far: the make's, and those of each variant a make
@@ -436,6 +440,10 @@ fn make(
     let notes = rt.precision_notes();
     super::precision::noted(sel, notes.iter().copied());
     let written = written_slots(rt.texture_accesses());
+    let hash = match &descriptor.kernel {
+        rt::StageSource::Function(f) => Some(f.function.info().air_hash),
+        rt::StageSource::Compiled(_) => None,
+    };
     let unique_identifier = identified(device, |id| rt.set_gpu_resource_id(id));
     Ok(RtObj::new(RtComputePipeline {
         rt,
@@ -444,6 +452,7 @@ fn make(
         written,
         fills: Arc::clone(device.stage_fills()),
         kernel,
+        hash,
         known: device.known_blocks().clone(),
         noted: Mutex::new(notes),
     }))
@@ -697,6 +706,11 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
             return;
         };
         let state = &self.rt;
+        let variant =
+            state.dispatch_variant(args.dispatch, args.threads, &args.lengths, args.imageblock);
+        if let Some((key, false)) = variant {
+            variant_waits::making(key, args.shape(self.hash));
+        }
         let prepared =
             state.prepare_dispatch(args.dispatch, args.threads, &args.lengths, args.imageblock);
         if !matches!(prepared, Ok(false)) {
@@ -783,6 +797,17 @@ impl RtDispatch {
             lengths,
             imageblock: [small(width)?, small(height)?],
         })
+    }
+
+    /// Its shape, of a kernel whose hash is `function`.
+    fn shape(&self, function: Option<Hash256>) -> Shape {
+        Shape {
+            function,
+            dispatch: self.dispatch,
+            threads: self.threads,
+            lengths: self.lengths.clone(),
+            imageblock: self.imageblock,
+        }
     }
 }
 
@@ -1096,6 +1121,10 @@ mod tests {
         let grid = Dispatch::Threadgroups(MtlSize::new(2, 1, 1));
         first.prepare_dispatch(grid, MtlSize::new(32, 1, 1), &[], IMAGEBLOCK_UNSET);
         assert_eq!(variant(&first, 2, 32, &[]), made.map(|key| (key, true)));
+        // A line on a wait for that make can say its shape, and its kernel by its hash.
+        let shape = made.and_then(variant_waits::shape_of).expect("its shape");
+        assert_eq!((shape.threads, shape.function), ([32, 1, 1], first.hash));
+        assert!(shape.function.is_some());
         assert_eq!(variant(&second, 4, 32, &[]), made.map(|key| (key, true)));
         assert_eq!(key(&first, 4, 32, &[]), made);
         let wider = key(&first, 2, 64, &[]);
