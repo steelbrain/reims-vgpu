@@ -19,7 +19,7 @@
 //! - **processors** ([`processors`]), on a Linux host: whether other programs keep the host's
 //!   processors from the guest's, which stutters while they wait, QEMU's nice value, which some
 //!   distributions raise by a rule of their own, and what sets the processors' frequency and how
-//!   far it favours power over speed, on mains or on battery ([`power`]);
+//!   far it favours power over speed, plugged in or on battery ([`power`]);
 //! - **the VM's disk** ([`disk`]), on a Linux host: which file system its image is on, as each writes
 //!   and flushes in its own way, and a network drive's waits are the network's.
 //!
@@ -405,8 +405,8 @@ pub(super) fn swapped(root: &Path, pid: i32) -> String {
 
 /// What sets the frequency of the host's processors, by the kernel under `root`: their driver,
 /// their governor and, where the driver takes one, their preference between power and speed, each
-/// value once, with how many processors have it where they differ; and whether the host runs on
-/// mains, where it has a supply that says so. No supply is named.
+/// value once, with how many processors have it where they differ; and whether the host runs on its
+/// battery ([`supplied`]). No supply is named.
 fn power(root: &Path) -> String {
     let under = |dir: &str| {
         let entries = std::fs::read_dir(root.join(dir));
@@ -445,19 +445,43 @@ fn power(root: &Path) -> String {
     if let Some(preference) = set("energy_performance_preference") {
         told += &format!(", preference {preference}");
     }
-    let mains: Vec<bool> = under("sys/class/power_supply")
-        .filter(|supply| read(&supply.join("type")).is_some_and(|kind| kind.trim() == "Mains"))
-        .filter_map(|supply| Some(read(&supply.join("online"))?.trim() != "0"))
-        .collect();
-    if !mains.is_empty() {
-        let on = if mains.contains(&true) {
-            "mains"
-        } else {
-            "battery"
+    told + "\npower: " + supplied(root)
+}
+
+/// Whether the host runs on its battery, by the kernel under `root`, in words. Its battery says so
+/// where it has one: a laptop that takes its power over USB-C can have a supply of type `Mains`
+/// that is not in use. Where no battery says, a supply that is online does. A battery or a supply
+/// of scope `Device` is a mouse's or another device's, and not the host's.
+fn supplied(root: &Path) -> &'static str {
+    let supplies = std::fs::read_dir(root.join("sys/class/power_supply"));
+    let (mut discharging, mut powered, mut online) = (false, false, false);
+    for supply in supplies.into_iter().flatten().flatten() {
+        let read = |file: &str| {
+            let said = std::fs::read_to_string(supply.path().join(file)).unwrap_or_default();
+            said.trim().to_owned()
         };
-        told += &format!("\npower: on {on}");
+        if read("scope") == "Device" {
+            continue;
+        }
+        match read("type").as_str() {
+            "Battery" => match read("status").as_str() {
+                "Discharging" => discharging = true,
+                "Charging" | "Full" | "Not charging" => powered = true,
+                _ => {}
+            },
+            kind if kind == "Mains" || kind.starts_with("USB") => {
+                online |= !matches!(read("online").as_str(), "" | "0");
+            }
+            _ => {}
+        }
     }
-    told
+    if discharging {
+        "on battery"
+    } else if powered || online {
+        "plugged in"
+    } else {
+        "not said"
+    }
 }
 
 /// Whether a thread of QEMU's named `name` runs a processor of the guest's: `CPU <n>/` and what
@@ -694,7 +718,7 @@ mod tests {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, text).unwrap();
         };
-        let unsaid = "frequency: driver not said, governor not said";
+        let unsaid = "frequency: driver not said, governor not said\npower: not said";
         assert_eq!(
             processors(&env.root, None),
             format!("pressure: not counted\nload: \n{unsaid}")
@@ -771,9 +795,9 @@ mod tests {
     }
 
     /// What sets the host's processors' frequency is told once each, with how many have it where
-    /// they differ, and mains or battery without a name of the supply's.
+    /// they differ.
     #[test]
-    fn what_sets_the_processors_frequency_is_told_with_mains_or_battery() {
+    fn what_sets_the_processors_frequency_is_told_once() {
         let env = crate::testenv::Env::new("facts-power");
         let write = |file: &str, text: &str| {
             let file = env.root.join(file);
@@ -796,7 +820,7 @@ mod tests {
             "sys/devices/system/cpu/cpuidle/cpufreq/scaling_driver",
             "no",
         );
-        let same = "frequency: driver acpi-cpufreq, governor schedutil";
+        let same = "frequency: driver acpi-cpufreq, governor schedutil\npower: not said";
         assert_eq!(power(&env.root), same);
 
         for cpu in 0..12 {
@@ -804,16 +828,63 @@ mod tests {
             set(cpu, "scaling_governor", governor);
             set(cpu, "energy_performance_preference", "balance_power");
         }
-        write("sys/class/power_supply/hidpp_battery_0/type", "Battery");
-        write("sys/class/power_supply/hidpp_battery_0/online", "1");
         let differ = "frequency: driver acpi-cpufreq, governor performance on 4, powersave on 8, \
-                      preference balance_power";
-        assert_eq!(power(&env.root), differ, "a mouse's battery is no mains");
+                      preference balance_power\npower: not said";
+        assert_eq!(power(&env.root), differ);
+    }
 
-        write("sys/class/power_supply/ACAD/type", "Mains");
-        for (online, on) in [("0", "battery"), ("1", "mains")] {
-            write("sys/class/power_supply/ACAD/online", online);
-            assert_eq!(power(&env.root), format!("{differ}\npower: on {on}"));
+    /// The host's battery says whether the host runs on it, before a supply that is online or not:
+    /// a laptop charged over USB-C has power, though its supply of type `Mains` is not in use. A
+    /// mouse's battery says nothing of the host, and without a battery's word an online supply does.
+    #[test]
+    fn a_laptop_charged_over_usb_c_is_plugged_in_and_a_mouse_s_battery_is_not_its_own() {
+        let env = crate::testenv::Env::new("facts-supplies");
+        let told = |supplies: &[(&str, &[(&str, &str)])]| {
+            let all = env.root.join("sys/class/power_supply");
+            let _ = std::fs::remove_dir_all(&all);
+            for (name, files) in supplies {
+                std::fs::create_dir_all(all.join(name)).unwrap();
+                for (file, text) in *files {
+                    std::fs::write(all.join(name).join(file), format!("{text}\n")).unwrap();
+                }
+            }
+            supplied(&env.root)
+        };
+        let battery = |status| [("type", "Battery"), ("scope", "System"), ("status", status)];
+        let plain = |status| [("type", "Battery"), ("status", status)];
+        let mouse = [
+            ("type", "Battery"),
+            ("scope", "Device"),
+            ("status", "Discharging"),
+            ("online", "1"),
+        ];
+        let (unused, used) = (
+            [("type", "Mains"), ("online", "0")],
+            [("type", "Mains"), ("online", "1")],
+        );
+        let usb_c = [("type", "USB"), ("scope", "System"), ("online", "1")];
+        for (status, want) in [
+            ("Charging", "plugged in"),
+            ("Full", "plugged in"),
+            ("Not charging", "plugged in"),
+            ("Discharging", "on battery"),
+        ] {
+            assert_eq!(told(&[("AC", &unused), ("BAT0", &battery(status))]), want);
+            assert_eq!(told(&[("AC", &used), ("BAT0", &plain(status))]), want);
+        }
+        let (idle, in_use) = (battery("Not charging"), plain("Discharging"));
+        assert_eq!(told(&[("BAT0", &idle), ("BAT1", &in_use)]), "on battery");
+        let port = ("ucsi-source-psy-1", &usb_c[..]);
+        assert_eq!(told(&[("AC", &unused), port]), "plugged in");
+        assert_eq!(told(&[port, ("BAT0", &plain("Unknown"))]), "plugged in");
+        assert_eq!(told(&[("AC", &used), ("hidpp_battery_0", &mouse)]), "plugged in");
+        for none in [
+            &[("hidpp_battery_0", &mouse[..])][..],
+            &[("AC", &unused[..])],
+            &[("BAT0", &plain("Unknown")[..])],
+            &[],
+        ] {
+            assert_eq!(told(none), "not said");
         }
     }
 
