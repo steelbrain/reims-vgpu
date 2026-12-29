@@ -1,6 +1,6 @@
 //! The rt platform's indirect command buffers ([`RtIcb`]): rt's, of draw commands of one kind or
 //! several (plain, indexed, patch and indexed patch draws) that draw with the executing encoder's
-//! pipeline state (`inheritPipelineState`) or each with the one the CPU set on it, and bind their
+//! pipeline state (`inheritPipelineState`) or each with the one it was given, and bind their
 //! own buffers or draw with the encoder's (`inheritBuffers`), which a kernel or a vertex function
 //! encodes on the GPU through the buffer's `gpuResourceID`, or the CPU through its commands
 //! ([`RtIndirectRenderCommand`]); or of dispatches, which are encoded the same two ways
@@ -33,18 +33,18 @@
 //!   ([`length`]), so that a later process takes them again at their address, and in rt's own
 //!   elsewhere. A command's words name buffers by their addresses, and a slot no encode bound by
 //!   the address of the device's zeros, which the host has rt take again too.
-//! - **What no record holds** of a command rt keeps on the CPU: its own pipeline state, its
-//!   barrier and, beside the record's own word of it, the primitive type its draw names (with a
-//!   strip's index type). A save reads them, and its vertex buffers' strides, with a copy of the
-//!   records ([`kept`]), each state by the guest's id
-//!   it is tagged with (`super::fault`), and a load sets them again ([`keep_again`]) ahead of the
+//! - **What no record holds** of a command rt keeps on the CPU: its own pipeline state, whose
+//!   number alone the record has, its barrier and, beside the record's own word of it, the
+//!   primitive type its draw names (with a strip's index type). A save reads them, and its vertex
+//!   buffers' strides, with a copy of the records ([`kept`]), each state by the guest's id it is
+//!   tagged with (`super::fault`), and a load sets them again ([`keep_again`]) ahead of the
 //!   records' bytes, whose copy is of a command buffer committed after those calls and so replaces
 //!   what they wrote of the records. A command may hold a state its guest let go of, which nothing
-//!   makes again, or the number of one, given by a function: that save is refused. Of a
-//!   dispatch it is the pipeline state, the buffers' strides, the threadgroup memory lengths, the
-//!   imageblock's size, the barrier and the dispatch itself, of which rt keeps the threadgroup's
-//!   size and whether its grid ends in a partial one. A save is refused too where a kernel gave a
-//!   command a threadgroup memory length it found as it ran, which rt can't read back
+//!   makes again, or the number of one, given by a function: that save is refused. Of a dispatch it
+//!   is the pipeline state, the buffers' strides, the threadgroup memory lengths, the imageblock's
+//!   size, the barrier and the dispatch itself, of which rt keeps the threadgroup's size and
+//!   whether its grid ends in a partial one. A save is refused too where a kernel gave a command a
+//!   threadgroup memory length it found as it ran, which rt can't read back
 //!   (`IndirectCommandBuffers-EncodedSizes`).
 //! - **Its answers.** `gpuResourceID` is rt's, the device address of the records' header: the
 //!   guest's argument encoder writes it into an argument buffer's `command_buffer` member, and a
@@ -118,13 +118,29 @@
 //! - **Its commands' own pipeline states.** An execution of a buffer made without
 //!   `inheritPipelineState` needs no state of the encoder's and leaves it the one it has. rt runs
 //!   it as one execution for each run of neighbouring commands of one state, where Metal runs one.
-//!   Where a function copies render commands (`copy_command`), rt gives the buffers its encoder
-//!   declares written what the commands of every buffer it declares hold: their states, barriers and
-//!   primitive types. An execution of commands that may so be of several pipeline states, or of a
-//!   copied draw of an indexed strip, is rt's gap (`IndirectCommandBuffers-CommandCopies`), and so
-//!   is the function's draw or dispatch where its encoder declares no buffer of draws written while
-//!   a buffer lives whose commands set their states or ever held a barrier or a draw of another type
-//!   than triangles (`IndirectCommandBuffers-UndeclaredCommands`); nothing is encoded of either.
+//! - **The states functions give.** A function gives a command its state by the state's
+//!   `gpuResourceID` (`set_render_pipeline_state`, `set_compute_pipeline_state`), whose number the
+//!   command's record then holds. rt runs an execution of dispatches so given once under each state
+//!   they may have. It draws one of draws once it knows which state each has: it parts the pass
+//!   there, waits until the GPU has run what comes before, reads the numbers and records the
+//!   execution, with one wait for all executions that no write of their commands parts. Metal draws
+//!   on. A command whose number no live state has draws nothing. The execution is refused at its
+//!   call in a pass rt doesn't part (`IndirectCommandBuffers-ChosenStates`): where one of its draws
+//!   read an attachment through a texture, or an attachment has two planes. What rt refuses of a
+//!   state it refuses as it records the execution, all of it: a state of other attachment formats
+//!   or another sample count than the pass, whose command alone Metal leaves undefined, or one of
+//!   more buffer slots than a command carries ("The commands' slots"). The rest of the command
+//!   buffer runs, and it ends in error, as for a dispatch refused at the commit. A function that
+//!   gives draws their states runs in no encoder that declares no buffer of draws written
+//!   (`IndirectCommandBuffers-UndeclaredCommands`), but as "A buffer nothing declares" says.
+//! - **The commands functions copy** (`copy_command`). rt gives the buffers a function's encoder
+//!   declares written what the commands of every buffer it declares hold beside their records:
+//!   their barriers and primitive types. A copy draws with the state its record names, as a command
+//!   the function gave it. An execution of a copied draw of an indexed strip is rt's gap
+//!   (`IndirectCommandBuffers-CommandCopies`), and so is the function's draw or dispatch where its
+//!   encoder declares no buffer of draws written while a buffer lives whose commands set their
+//!   states or ever held a barrier or a draw of another type than triangles
+//!   (`IndirectCommandBuffers-UndeclaredCommands`); nothing is encoded of either.
 //! - **The commands' slots.** Where the device generates the commands
 //!   (`VK_EXT_device_generated_commands`), an execution of a pipeline state carries each buffer
 //!   slot its vertex and fragment functions read below the buffer's bind counts as a slot word of

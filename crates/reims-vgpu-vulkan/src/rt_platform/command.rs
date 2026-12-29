@@ -1428,10 +1428,10 @@ fn refused_error(code: i64) -> NsErrorText {
     }
 }
 
-/// Reports `errors`, why rt refused executions of dispatches it recorded at the commit
-/// (`super::icb`), and fails the command buffer with `Internal` (1), by `failed`, where it would
-/// have failed for one refused at its call ([`Stop::answer`]). Run before core's handlers, so the
-/// guest learns of the error with the completion.
+/// Reports `errors`, why rt refused executions of dispatches it recorded at the commit, or of draws
+/// whose states a function gave (`super::icb`), and fails the command buffer with `Internal` (1),
+/// by `failed`, where a dispatch refused so at its call would have failed it ([`Stop::answer`]).
+/// Run before core's handlers, so the guest learns of the error with the completion.
 fn refused_at_commit(errors: Vec<rt::Error>, failed: &Failed) {
     for error in errors {
         let stop = Stop::Rt(error);

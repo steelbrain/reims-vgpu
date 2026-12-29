@@ -822,8 +822,8 @@ fn state(
 }
 
 impl RenderPipeline for RtObj<RtRenderPipeline> {
-    /// rt's number, as a compute state's. No function gives a command a render state by it yet:
-    /// rt refuses `render_command`'s `set_render_pipeline_state`.
+    /// rt's number, as a compute state's: a function gives an indirect command the state by it
+    /// (`super::icb`, "The states functions give").
     fn gpu_resource_id(&self) -> u64 {
         crate::recorder::resource_id(self, || self.rt.gpu_resource_id())
     }
