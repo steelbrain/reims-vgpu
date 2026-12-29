@@ -14,7 +14,7 @@
 #   (crates/reims-ctl/src/engine.rs), else emulated by TCG;
 # - Windows on x86-64, in MSYS2's CLANG64 shell, whose clang builds the
 #   library and QEMU (QEMU builds on Windows only with MinGW): x86-64 VMs on
-#   the Windows Hypervisor Platform;
+#   the Windows Hypervisor Platform, and arm64 VMs as on Linux;
 # - arm64 Macs: arm64 VMs on HVF;
 # - Linux on arm64 (Ubuntu or Debian, Fedora, Arch): arm64 VMs on KVM.
 # reims-ctl makes an arm64 VM by restoring macOS from an IPSW, and boots it
@@ -258,7 +258,7 @@ case "$OS/$ARCH" in
     [[ ${MSYSTEM:-} == CLANG64 ]] || die "on Windows, run this in MSYS2's CLANG64 shell (\"MSYS2 CLANG64\" in the Start menu), whose clang builds the library and QEMU; this is its ${MSYSTEM:-MSYS} shell"
     PLATFORM=windows-x86_64
     # x86-64 VMs on WHPX, the Windows Hypervisor Platform, in place of KVM, and
-    # arm64 VMs under TCG, QEMU's emulation, as on x86-64 Linux; usbredir for
+    # arm64 VMs on Rootstock or TCG, as on x86-64 Linux; usbredir for
     # QEMU's usb-redir device, which connects a guest USB port to a usbredir
     # chardev, and which reims-ctl attaches no VM's device through yet; the
     # binaries in the prefix's bin, as reims-ctl runs them (qemu/current/bin);
@@ -1045,10 +1045,10 @@ if [[ $SKIP_QEMU == 0 ]]; then
   # tests/docker/docker.py for a container engine unless it is given one, and
   # the probe's last try is `sudo -n docker info`, a sudo on the user's host.
   # "no" is the answer the probe gives where it finds no engine.
-  # Rootstock, which runs arm64 VMs on Linux on x86-64 in TCG's place, where
-  # this QEMU's source has it.
+  # Rootstock, which runs arm64 VMs on x86-64 in TCG's place, where this QEMU's
+  # source has it for this system.
   ROOTSTOCK=""
-  [[ $PLATFORM != linux-x86_64 ]] || ROOTSTOCK="$("$ROOT/scripts/rootstock.sh" option "$ROOT/vendor/qemu")"
+  [[ $PLATFORM != *-x86_64 ]] || ROOTSTOCK="$("$ROOT/scripts/rootstock.sh" option "$ROOT/vendor/qemu" "$PLATFORM")"
   CONFIGURE=("$ROOT/vendor/qemu/configure" --prefix="$PREFIX" "${QEMU_CONFIGURE[@]}" ${ROOTSTOCK:+"$ROOTSTOCK"}
     --enable-reims-vgpu --disable-docs --disable-tests --disable-werror
     --disable-containers --container-command=no)

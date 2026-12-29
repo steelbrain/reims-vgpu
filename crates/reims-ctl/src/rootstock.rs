@@ -1,10 +1,10 @@
-//! Rootstock (<https://github.com/steelbrain/rootstock>), which runs arm64 VMs on x86-64 Linux in
+//! Rootstock (<https://github.com/steelbrain/rootstock>), which runs arm64 VMs on an x86-64 host in
 //! TCG's place ([`crate::engine`]): the release whose monitor goes with the QEMU that
 //! scripts/install-ctl.sh builds.
 //!
 //! The monitor is the program that Rootstock runs in the VM, beside the guest. scripts/rootstock.sh
 //! reads the release from here, checks it, and puts the monitor and its licence texts into QEMU's
-//! `share/qemu`, where that QEMU finds it: so an update replaces both together, and a release
+//! `share/qemu`, where that QEMU finds it, the same file on Linux and on Windows: so an update replaces both together, and a release
 //! archive carries both. It is always a published release, never a commit. Where it can't be had, as
 //! when an old version of reims-ctl is installed long after, the install goes on without it, and arm64
 //! VMs run on TCG.
@@ -44,16 +44,23 @@ mod tests {
     }
 
     /// QEMU is configured with Rootstock only where its source has the option, as it ends on one it
-    /// doesn't know.
+    /// doesn't know, and on Windows only where it has the part for Windows, as it ends without it.
     #[test]
     fn a_qemu_without_the_option_is_not_given_it() {
         let env = Env::new("rootstock-option");
-        let option = || script(&[Path::new("option"), &env.root]).0;
+        let on = |platform: &str| script(&[Path::new("option"), &env.root, platform.as_ref()]).0;
+        let option = || on("linux-x86_64");
         assert_eq!(option(), "");
         let options = env.root.join("meson_options.txt");
         std::fs::write(&options, "option('kvm', type: 'feature')\n").unwrap();
         assert_eq!(option(), "");
         std::fs::write(&options, "option('rootstock', type: 'feature')\n").unwrap();
+        assert_eq!(option(), "--enable-rootstock");
+        assert_eq!(on("windows-x86_64"), "");
+        let accel = env.root.join("accel/rootstock");
+        std::fs::create_dir_all(&accel).unwrap();
+        std::fs::write(accel.join("rootstock-windows.c"), "").unwrap();
+        assert_eq!(on("windows-x86_64"), "--enable-rootstock");
         assert_eq!(option(), "--enable-rootstock");
     }
 

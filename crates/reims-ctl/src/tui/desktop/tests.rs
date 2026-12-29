@@ -562,6 +562,29 @@ fn what_doctor_finds_is_said_in_a_persons_words() {
         ],
     );
     has(&windows, "QEMU", "11.2.0");
+    // The Windows Hypervisor Platform, where no VM needs it: Rootstock is named where it could run.
+    for (whpx, rootstock, how) in [
+        (None, true, "in Windows Features, and restart Windows."),
+        (Some(false), true, "in the PC's firmware settings."),
+        (
+            None,
+            false,
+            "in Windows Features for one, and restart Windows.",
+        ),
+        (Some(false), false, "in the PC's firmware settings for one."),
+    ] {
+        let (_, line) = crate::cli::hypervisor_line(whpx, false, rootstock);
+        let line = format!("ok   hypervisor platform: {line}");
+        let check = samples::checks(Os::Windows, &[&line]).remove(0);
+        assert!(check.ok && check.said == "Off", "{}", check.said);
+        assert_eq!(
+            check.more.contains("Rootstock"),
+            rootstock,
+            "{}",
+            check.more
+        );
+        assert!(check.more.ends_with(how), "{}", check.more);
+    }
     let usb = "A VM can't have 3 of the 4 devices plugged in.";
     has(&windows, "USB devices", usb);
     let more = &windows.iter().find(|c| c.said == usb).unwrap().more;

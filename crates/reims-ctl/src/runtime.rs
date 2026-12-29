@@ -2146,7 +2146,7 @@ fn context_of(
         std::thread::spawn(move || {
             let engine = crate::engine::for_vm(&vm, host, &qemu).name;
             let holds = tablet_holds(vm.config.profile, host, engine.as_deref(), &qemu);
-            let store = (engine.as_ref()).and_then(|e| crate::engine::store(&vm, e, &qemu));
+            let store = (engine.as_ref()).and_then(|e| crate::engine::store(&vm, host, e, &qemu));
             (engine, store, holds)
         })
     };
@@ -4199,11 +4199,11 @@ const NO_DRIVER: &str = "Unable to find a Vulkan driver";
 
 /// How long a start waits before it runs QEMU once more, after its `tries`th try ended `how`
 /// ([`ram_refused`]): [`COMMIT_RETRY`] after a first try Windows refused the VM's RAM
-/// ([`RamRefused::Commit`]); otherwise no more tries, and a second refusal among them ends the
+/// or what goes with it ([`RamRefused::commits`]); otherwise no more tries, and a second refusal among them ends the
 /// start with [`memory_note`]. A user's start refused so worked when it was run again 29 s
 /// later, as what Windows can commit grows where it grows a page file it manages.
 pub fn retry_after(how: Option<RamRefused>, tries: u32) -> Option<Duration> {
-    (how == Some(RamRefused::Commit) && tries == 1).then_some(COMMIT_RETRY)
+    (how.is_some_and(RamRefused::commits) && tries == 1).then_some(COMMIT_RETRY)
 }
 
 /// How long a start Windows refused the VM's RAM waits before it runs QEMU once more
@@ -4748,6 +4748,16 @@ pub enum RamRefused {
     /// limit, the host's RAM and page file together, and refuses past it (a 32 GiB VM's start
     /// a user met failed so, with "Failed to CreateFileMapping: Insufficient system resources").
     Commit,
+    /// On Windows, the RAM was committed, and what runs the VM's CPU found too little left for itself
+    /// ([`crate::engine::NO_MEMORY`]).
+    Beside,
+}
+
+impl RamRefused {
+    /// Whether it was Windows' commit limit.
+    fn commits(self) -> bool {
+        matches!(self, RamRefused::Commit | RamRefused::Beside)
+    }
 }
 
 /// Whether `log`, the tail of QEMU's log of a start it did not survive, shows it ended for want
@@ -4767,6 +4777,9 @@ pub fn ram_refused(log: &str, profile: Profile, host: Host) -> Option<RamRefused
     }
     let says = |s: &str| log.lines().any(|l| l.contains(s));
     if profile.section_ram(host) {
+        if says(crate::engine::NO_MEMORY) {
+            return Some(RamRefused::Beside);
+        }
         return says("Cannot set up guest memory 'ram'").then_some(RamRefused::Commit);
     }
     if log.lines().last().is_some_and(|l| l.trim() == "----") {
@@ -4852,14 +4865,28 @@ pub fn memory_note(
              memory"
         }
         RamRefused::Allocation => "QEMU could not allocate the VM's RAM",
-        RamRefused::Commit => {
+        RamRefused::Commit | RamRefused::Beside => {
+            let beside = match how {
+                RamRefused::Beside => crate::engine::OWN_LEAST_MIB,
+                _ => 0,
+            };
+            let (what, and) = match beside {
+                0 => (format!("its {need} of RAM"), ""),
+                _ => (
+                    format!(
+                        "{need} of RAM and the {} or more that Rootstock takes beside it",
+                        gib(beside)
+                    ),
+                    ", and Rootstock's memory with it,",
+                ),
+            };
             let commit = format!(
-                "Windows did not give {name} its {need} of RAM: QEMU commits all of a VM's RAM \
+                "Windows did not give {name} {what}: QEMU commits all of a VM's RAM{and} \
                  as it starts, against Windows' commit limit (the host's RAM and page file \
                  together)"
             );
             return match room_mib {
-                Some(r) if r >= memory_mib => format!(
+                Some(r) if r >= memory_mib + beside => format!(
                     "{commit}, and Windows can commit {} more now, enough for it, so starting it \
                      again may work. If it does not, close programs to free memory{less}",
                     gib(r)
@@ -7039,6 +7066,13 @@ mod tests {
              requested service."
         );
         assert_eq!(ram_refused(&commit, q35, windows), Some(RamRefused::Commit));
+        let beside = format!(
+            "{command}\nqemu-system-aarch64.exe: rootstock: Windows has no 1024 MiB of memory for the \
+             monitor beside the guest's: The paging file is too small for this operation to \
+             complete."
+        );
+        assert_eq!(ram_refused(&beside, arm, windows), Some(RamRefused::Beside));
+        assert_eq!(retry_after(Some(RamRefused::Beside), 1), Some(COMMIT_RETRY));
         // On Windows, QEMU says why it ended: an end with no error of its own is not taken for
         // the RAM's.
         assert_eq!(ram_refused(command, q35, windows), None);
@@ -7082,6 +7116,18 @@ mod tests {
             ),
             "{note}"
         );
+        // What Rootstock needs beside it counts too: room for the RAM alone is not enough.
+        let beside = |room| memory_note("mac", 8192, Some(room), RamRefused::Beside, false);
+        let note = beside(8704);
+        assert!(
+            note.starts_with(
+                "Windows did not give mac 8 GB of RAM and the 1 GB or more that Rootstock takes \
+                 beside it: QEMU commits all of a VM's RAM, and Rootstock's memory with it, as it \
+                 starts"
+            ) && note.contains("can commit 8.5 GB more now. Close programs"),
+            "{note}"
+        );
+        assert!(beside(9216).contains("enough for it"));
     }
 
     /// A start Windows refused the VM's RAM runs once more after a wait, as a user's start run

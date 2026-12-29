@@ -346,8 +346,26 @@ fn virtualization(host: Host, c: &Line, ok: bool) -> Words {
     let unneeded = format!("No VM here needs it, but one with {of} does.");
     let off = |how: String| Words::new("Off", format!("{unneeded} {how}"));
     if c.what == PLATFORM {
+        // Where Rootstock could run them on it (`crate::cli::hypervisor_line`).
+        let rootstock = |how: &str| {
+            Words::new(
+                "Off",
+                format!(
+                    "Without it, a VM with {} runs on QEMU's own emulator, and with it on \
+                     Rootstock. {how}",
+                    macos_of(Profile::VmappleArm64)
+                ),
+            )
+        };
         return match ok {
             true if d == "on, with a hypervisor running" => Words::new("On", ""),
+            true if d.starts_with("off") && d.contains("Rootstock") => rootstock(
+                "Turn Windows Hypervisor Platform on in Windows Features, and restart Windows.",
+            ),
+            true if d.contains("Rootstock") => rootstock(
+                "If you have just turned Windows Hypervisor Platform on, restart Windows. \
+                 Otherwise turn virtualization (VT-x or AMD-V) on in the PC's firmware settings.",
+            ),
             true if d.starts_with("off") => off(
                 "Turn Windows Hypervisor Platform on in Windows Features for one, and restart \
                  Windows."

@@ -1203,9 +1203,9 @@ fn create_examples_on(host: Host) -> String {
 
     # Download the newest supported macOS's IPSW from Apple (about 25 GB, kept for the next
     # VM; a stopped download continues), restore it onto a new 128G disk, with tickets Apple
-    # signs for the VM, and start it. On x86-64 Linux it runs on Rootstock where that
-    # runs on your computer (reims-ctl doctor says) and with this macOS. Elsewhere on
-    # x86-64 it runs emulated (QEMU's TCG), far slower
+    # signs for the VM, and start it. On x86-64 Linux and Windows it runs on Rootstock
+    # where your QEMU has it and it runs on your computer (reims-ctl doctor says) and
+    # with this macOS. Elsewhere on x86-64 it runs emulated (QEMU's TCG), far slower
     reims-ctl create mac --ipsw latest --start
 
     # An earlier macOS, downloaded the same way, by its version, or by its first number for
@@ -4863,7 +4863,7 @@ fn needs_kvm(host: Host, vms: &[Vm]) -> bool {
 }
 
 /// Whether a VM this Windows host runs needs WHPX: one of `vms` whose profile runs on WHPX, or,
-/// with no VMs yet, the default profile (`q35-x86_64`). Arm64 VMs run on TCG without WHPX.
+/// with no VMs yet, the default profile (`q35-x86_64`). Arm64 VMs run without WHPX, on TCG.
 #[cfg(windows)]
 fn needs_whpx(host: Host, vms: &[Vm]) -> bool {
     let whpx = |p: Profile| p.accel(host) == "whpx";
@@ -4871,6 +4871,46 @@ fn needs_whpx(host: Host, vms: &[Vm]) -> bool {
         return host.default_profile().is_some_and(whpx);
     }
     vms.iter().any(|vm| whpx(vm.config.profile))
+}
+
+/// doctor's line of the Windows Hypervisor Platform, whose answer is `whpx`
+/// (`crate::os::whpx_present`): a failure where a VM can't start without it (`required`). Where none
+/// needs it, it says what runs arm64 VMs without it, and what turns it on where the installed QEMU has
+/// Rootstock, which runs on it (`rootstock`, [`crate::engine::wants_hypervisor_platform`]).
+#[cfg(any(windows, test))]
+pub(crate) fn hypervisor_line(
+    whpx: Option<bool>,
+    required: bool,
+    rootstock: bool,
+) -> (bool, String) {
+    let Some(problem) = crate::host::whpx_problem(whpx) else {
+        return (true, "on, with a hypervisor running".into());
+    };
+    let is = match whpx {
+        Some(_) => "on, with no hypervisor running",
+        None => "off",
+    };
+    let detail = match (required, rootstock) {
+        (true, _) => problem.into(),
+        (false, true) => {
+            let mend = match whpx {
+                Some(_) => {
+                    "restart Windows if you have just turned it on; otherwise turn virtualization \
+                     (VT-x or AMD-V) on in the PC's firmware settings"
+                }
+                None => "turn it on in Windows Features (optionalfeatures), then restart Windows",
+            };
+            format!(
+                "{is}, so arm64 VMs run on TCG, QEMU's own emulator. With it they run on Rootstock: \
+                 {mend}"
+            )
+        }
+        (false, false) if whpx.is_some() => format!("{is}; arm64 VMs run on TCG without it"),
+        (false, false) => format!(
+            "{is}; arm64 VMs run on TCG without it (x86-64 VMs need Windows Hypervisor Platform)"
+        ),
+    };
+    (!required, detail)
 }
 
 /// The Vulkan driver and loader the library's rt platform loads on a Mac, Mesa's KosmicKrisp and
@@ -4929,23 +4969,12 @@ pub fn mac_vulkan_check(qemu: &Path) -> (bool, String) {
 /// doctor's checks of a Windows host, each a `line`.
 #[cfg(windows)]
 fn windows_checks(host: Host, vms: &[Vm], line: &mut dyn FnMut(bool, &str, String)) {
-    let whpx = crate::os::whpx_present();
-    let required = needs_whpx(host, vms);
-    line(
-        whpx == Some(true) || !required,
-        "hypervisor platform",
-        match whpx {
-            Some(false) if !required => {
-                "on, with no hypervisor running; arm64 VMs run on TCG without it".into()
-            }
-            None if !required => "off; arm64 VMs run on TCG without it (x86-64 VMs need Windows \
-                                  Hypervisor Platform)"
-                .into(),
-            _ => crate::host::whpx_problem(whpx)
-                .unwrap_or("on, with a hypervisor running")
-                .into(),
-        },
+    let (ok, detail) = hypervisor_line(
+        crate::os::whpx_present(),
+        needs_whpx(host, vms),
+        crate::engine::wants_hypervisor_platform(host),
     );
+    line(ok, "hypervisor platform", detail);
     let gpus = gpu::list();
     let qemu = host.default_profile().map(install::qemu_binary_or_default);
     let (ok, detail) = vulkan_line(
@@ -7634,6 +7663,27 @@ mod tests {
             "{detail}"
         );
         assert!(!kvm_line(arm, denied(), &[arm64]).0);
+    }
+
+    /// doctor fails on a Windows Hypervisor Platform that is off only where a VM needs it. Where
+    /// none does, it names Rootstock only where QEMU has it, with what turns the platform on.
+    #[test]
+    fn doctor_names_rootstock_where_the_hypervisor_platform_is_all_it_lacks() {
+        for rootstock in [false, true] {
+            for required in [false, true] {
+                let (ok, detail) = hypervisor_line(Some(true), required, rootstock);
+                assert!(ok && detail == "on, with a hypervisor running", "{detail}");
+            }
+            for whpx in [None, Some(false)] {
+                let (ok, detail) = hypervisor_line(whpx, true, rootstock);
+                assert!(!ok);
+                assert_eq!(Some(detail.as_str()), crate::host::whpx_problem(whpx));
+                let (ok, detail) = hypervisor_line(whpx, false, rootstock);
+                assert!(ok && detail.contains("TCG"), "{detail}");
+                assert_eq!(detail.contains("Rootstock"), rootstock, "{detail}");
+                assert_eq!(detail.contains("restart Windows"), rootstock, "{detail}");
+            }
+        }
     }
 
     #[test]
