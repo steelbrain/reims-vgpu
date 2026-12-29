@@ -1010,10 +1010,10 @@ fn running_command(_pid: i32) -> Result<(PathBuf, Vec<String>)> {
 /// The variable of QEMU's environment that names the program a start ran ([`note_program`]).
 const STARTED: &str = "REIMS_CTL_STARTED";
 
-/// Notes `program` in the environment of the QEMU that `cmd` starts with it: it may be a script that
-/// sets things up and runs the QEMU beside it by `exec`, of which /proc tells nothing. The note is the
-/// process's own, so it is never one of another start, and it names the real directory, which an
-/// update that moves a symbolic link leaves.
+/// Notes `program` in the environment of the QEMU that `cmd` starts with it: it may be a script
+/// that sets things up and runs the QEMU beside it by `exec`, of which /proc tells nothing. The
+/// note is the process's own, so it is never one of another start, and it names the real
+/// directory, which an update that moves a symbolic link leaves.
 pub fn note_program(cmd: &mut std::process::Command, program: &Path) {
     let dir = program.parent().and_then(|d| steps::canonicalize(d).ok());
     match dir.zip(program.file_name()) {

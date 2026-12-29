@@ -3609,7 +3609,8 @@ fn script_failed(saved: &crate::suspend::Saved, came: &CameUp) -> bool {
 /// ([`short_host_note`]) and of sound nobody hears ([`qemu::unheard_note`]). A start Windows refused the VM's RAM runs once more after a wait
 /// ([`retry_after`]), and one that did not load every Vulkan driver, on which the library opened no
 /// GPU, once more with every driver ([`every_driver_after`]). A VM brought back whose script did not
-/// run its QEMU as it ran ([`script_failed`]) is started once more by QEMU itself. Where another QEMU runs the VM first
+/// run its QEMU as it ran ([`script_failed`]) is started once more by QEMU itself. Where another
+/// QEMU runs the VM first
 /// ([`CameUp::Another`]), as one a script of `reims-ctl command` runs, which holds the VM from no
 /// start ([`crate::hold`]), the start is refused and names it: the pid returned is one this start
 /// launched, which its caller may end. Of `extras` it takes only whether the start was called off,
