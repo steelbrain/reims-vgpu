@@ -639,15 +639,42 @@ fn each_profile_encodes_through_a_session_and_decodes_back_on_nvdec() {
     }
 }
 
-/// On the NVIDIA host, the device-start check of frames coded in place (`checked_in_place`) leaves
-/// no NVENC session open on its GPU once it is done (where `nvidia-smi` answers the GPU's encoder
-/// sessions), and says, five times over, how long it took. The count is the GPU's, every
-/// process's sessions on it, so the test runs alone (`.config/nextest.toml`).
+/// The GPU-wide count includes other processes. A screen recorder can
+/// have a session open throughout an otherwise isolated test. Require
+/// the exact pre-test count, including zero on a dedicated GPU.
+fn session_count(gpu: &Gpu) -> Option<u32> {
+    let sessions = std::process::Command::new("nvidia-smi")
+        .args([
+            "-i",
+            &gpu.info().pci_bus_id,
+            "--query-gpu=encoder.stats.sessionCount",
+            "--format=csv,noheader,nounits",
+        ])
+        .output();
+    match sessions {
+        Ok(out) => {
+            assert!(
+                out.status.success(),
+                "nvidia-smi could not query the opened GPU"
+            );
+            let count = String::from_utf8_lossy(&out.stdout);
+            Some(count.trim().parse().expect("one GPU's NVENC session count"))
+        }
+        Err(e) => {
+            eprintln!("no nvidia-smi to count NVENC sessions: {e}");
+            None
+        }
+    }
+}
+
+/// The device-start check returns every NVENC session it takes, and says,
+/// five times over, how long it took. Run alone as the count is the GPU's.
 #[test]
 #[ignore = "needs an NVIDIA GPU, and a measurement: run it alone on the NVIDIA host"]
 #[allow(clippy::disallowed_methods)] // a measurement: the wall clock's time
 fn the_in_place_check_leaves_no_nvenc_session() {
     let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
+    let before = session_count(&gpu);
     let supports = encode_profiles(Arc::clone(&gpu)).expect("NVENC's profiles");
     let mut took = Vec::new();
     for _ in 0..5 {
@@ -661,32 +688,12 @@ fn the_in_place_check_leaves_no_nvenc_session() {
         "the in-place check took {took:.1?} ms, median {:.1} ms",
         took[2]
     );
-    let sessions = std::process::Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=pci.bus_id,encoder.stats.sessionCount",
-            "--format=csv,noheader",
-        ])
-        .output();
-    match sessions {
-        Ok(out) => {
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            eprintln!("NVENC sessions after it, by GPU: {}", text.trim());
-            // CUDA's bus ID has a 4-digit domain and nvidia-smi's an 8-digit one: the bus,
-            // device and function after it name the GPU.
-            let ours = |id: &str| {
-                id.split_once(':')
-                    .map(|(_, rest)| rest.trim().to_ascii_lowercase())
-            };
-            let bus = ours(&gpu.info().pci_bus_id);
-            let line = text
-                .lines()
-                .find(|line| ours(line.split(',').next().unwrap_or_default()) == bus)
-                .expect("nvidia-smi lists the GPU opened");
-            let count = line.rsplit(',').next().map(str::trim);
-            assert_eq!(count, Some("0"), "{line}");
-        }
-        Err(e) => eprintln!("no nvidia-smi to count NVENC sessions: {e}"),
-    }
+    let after = session_count(&gpu);
+    eprintln!("NVENC sessions on the GPU before {before:?}, after {after:?}");
+    assert_eq!(
+        after, before,
+        "the in-place check left the GPU's session count changed"
+    );
 }
 
 /// On the NVIDIA host, each codec and profile NVENC encodes, which codes frames in place there
