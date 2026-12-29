@@ -4086,8 +4086,9 @@ it. Where Ambrosia stops, or the disk keeps no logo, the display shows
 Ambrosia's log instead.
 
 Its accelerator is the host's: `hvf,kernel-irqchip=on` on an arm64 Mac,
-`kvm` on arm64 Linux, and `tcg,thread=multi` on x86-64 Linux and Windows.
-On x86-64 Linux a start first asks QEMU whether
+`kvm` on arm64 Linux, `tcg,thread=multi` on x86-64 Windows, and on x86-64
+Linux `rootstock`, or `tcg,thread=multi` where Rootstock can't run the VM.
+There a start first asks QEMU whether
 [Rootstock](https://github.com/steelbrain/rootstock) can run the macOS on the
 VM's disk on this CPU (`-machine none -accel rootstock,check=26.6.2`, which
 answers with a sentence and its exit status: 0 where it can, 1 where it can't, 2

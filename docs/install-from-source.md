@@ -20,8 +20,12 @@ Vulkan (on a Mac, on Mesa's KosmicKrisp, from Homebrew's `mesa`) and QEMU on it,
 `~/.cargo/bin`, and puts the window among your apps as `reims-ctl`. Where x86-64 VMs run, it
 installs [reims-util](https://github.com/steelbrain/reims-util) beside it; where arm64 VMs run, it
 downloads [Ambrosia](https://github.com/steelbrain/ambrosia)'s release, which `reims-ctl` checks
-against the hash it pins. `vendor/qemu` is fetched from its public repository
-(`steelbrain/qemu-reims-vgpu`), at the commit this checkout pins, and Cargo fetches metal2vulkan
+against the hash it pins. On x86-64 Linux it builds QEMU with
+[Rootstock](https://github.com/steelbrain/rootstock), and downloads the other part of it, which runs
+in the VM, from the release this checkout pins. If that download fails, the install says so and goes
+on, and arm64 VMs are emulated, which is slower, until you run the script again. `vendor/qemu` is
+fetched from its public repository (`steelbrain/qemu-reims-vgpu`), at the commit this checkout pins,
+and Cargo fetches metal2vulkan
 from its public repository, at the commit the workspace's `Cargo.toml` names. The app entries on
 Linux are in `~/.local/share/applications`: `reims-ctl-gui.desktop`, and `reims-vgpu.desktop`, a
 hidden one for the VMs' windows, so GNOME can remember your answer when it asks whether a window may

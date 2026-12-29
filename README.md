@@ -12,7 +12,7 @@ nothing to install inside macOS.
 
 | Your computer | The macOS it runs |
 |---|---|
-| Linux or Windows PC (x86-64) | macOS for Intel Macs, 11 and later |
+| Linux or Windows PC (x86-64) | macOS for Intel Macs, 11 and later; on Linux also macOS for Apple silicon, 26 and 27 |
 | Apple silicon Mac, or arm64 Linux | macOS for Apple silicon, 14 and later |
 
 reims-vgpu is in beta: how well it runs still depends on your GPU and its driver.
