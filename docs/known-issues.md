@@ -459,16 +459,6 @@ has both, and we haven't tried to record there. Prebuilt releases before the nig
 Linux too.
 `reims-ctl show` says what a VM has.
 
-## Apple silicon VMs on Rootstock are a trial on Windows
-
-On an x86-64 Windows PC, Rootstock can run an Apple silicon VM. We have tried it on one PC: Windows 11,
-an 8th-generation Intel Core CPU and its built-in graphics, with macOS 27.3. We don't know yet how it
-does on an AMD CPU, or with an AMD or NVIDIA GPU. If a VM doesn't start or stops there, we'd like to
-see its bug report (`reims-ctl report`).
-
-It needs the Windows Hypervisor Platform, which `reims-ctl doctor` checks. It also needs
-[more memory](using-reims-ctl.md#an-apple-silicon-vm) than on Linux, and its VMs can't be suspended.
-
 ## An Apple silicon VM has no pointer authentication on an x86-64 host
 
 Apple silicon signs the addresses a program keeps in memory and checks them before it uses them, which

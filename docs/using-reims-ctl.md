@@ -90,7 +90,7 @@ from the nightly of 30 December 2026 or the weekly release of 4 January 2027 on,
 `reims-ctl update --channel nightly` takes the nightly; an earlier one emulates every version.
 [install.md](install.md) says more, and `reims-ctl show mac` says what runs a VM.
 
-On an x86-64 Windows PC, Rootstock is a trial, and needs the Windows Hypervisor Platform.
+On an x86-64 Windows PC, Rootstock needs the Windows Hypervisor Platform.
 `reims-ctl doctor` says whether that is on and whether Rootstock runs on your CPU. If it doesn't, the VM
 is emulated, and a start says why. A VM on Rootstock takes more memory there than its RAM: up to twice
 its RAM and 1 GB more, of what Windows can give with its page file. A start warns you when Windows has
