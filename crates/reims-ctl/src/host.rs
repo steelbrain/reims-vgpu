@@ -569,7 +569,10 @@ impl Profile {
     /// ([`crate::engine`]).
     pub fn describe_on(self, host: Host, engine: Option<&str>) -> String {
         match engine {
-            Some(name) => format!("arm64 macOS guest (vmapple and Ambrosia, {name})"),
+            Some(name) => format!(
+                "arm64 macOS guest (vmapple and Ambrosia, {})",
+                crate::engine::called(name)
+            ),
             None => self.describe(host).into(),
         }
     }

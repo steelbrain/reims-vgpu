@@ -2401,6 +2401,8 @@ Graphics/Displays:
 
         let dir = env.root.join("vm");
         std::fs::create_dir_all(dir.join("logs")).unwrap();
+        // What the VM's accelerator translated of macOS stays with the VM.
+        std::fs::write(dir.join(crate::engine::STORE), "TRANSLATED-CODE").unwrap();
         // Raw OpenCore image whose ROM is 525400AB12CD (base64 `UlQAqxLN`).
         let oc_plist = crate::opencore::tests::plist("")
             .replace("<data>UlQAAQID</data>", "<data>UlQAqxLN</data>");

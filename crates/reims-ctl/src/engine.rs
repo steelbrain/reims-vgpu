@@ -6,15 +6,18 @@
 //!
 //! KVM, HVF and WHPX run a guest on the host's own CPU, so they run no arm64 guest on an x86-64
 //! host, whatever QEMU lists. There a VM's CPU is emulated by TCG, which is several times slower.
-//! A QEMU that `REIMS_CTL_QEMU` names can have an accelerator made for this pair, which QEMU itself
-//! has not. So on the hosts of [`OWN_ON`] a start asks the QEMU it is about to run what accelerators
-//! it lists (`-accel help`). A name that is none of QEMU's own ([`QEMUS`]) counts once it has
-//! worked: QEMU, given no machine and that accelerator, answers and ends well ([`tried`]). The VM
-//! then runs with it alone, with TCG nowhere behind it, so what is said of the VM, and the sound
-//! devices it gets, are of what runs it.
+//! A QEMU can have an accelerator made for this pair, which QEMU itself has not. So on the hosts of
+//! [`OWN_ON`] a start asks the QEMU it is about to run what accelerators it lists (`-accel help`).
+//! One whose name is none of QEMU's own ([`QEMUS`]) is asked whether it can run the macOS on the
+//! VM's disk here, which it answers without starting a VM ([`checked`]). It alone knows on which
+//! CPUs and with which macOS it was tried, so reims-ctl keeps no list of either.
 //!
-//! Every other VM asks nothing. Where QEMU lists no such name, does not answer in time, or can't
-//! run with it, the VM runs on TCG, as if nothing had been asked.
+//! Where it can, the VM runs with it alone, with TCG nowhere behind it, so what is said of the VM,
+//! and the sound devices it gets, are of what runs it. Everywhere else the VM runs on TCG, as it
+//! always did, and one line says why ([`note`]): the accelerator can't run it here, or was not tried
+//! with it. There is no setting for it.
+//!
+//! Every other VM asks nothing, and where QEMU lists no such name, nothing is said.
 
 use crate::ask;
 use crate::host::{Arch, Host, Os, Profile};
@@ -23,7 +26,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 /// QEMU's accelerators, none of which runs an arm64 guest on an x86-64 host but TCG, which
 /// emulates it.
@@ -38,36 +41,39 @@ const OWN_ON: [(Os, Arch); 1] = [(Os::Linux, Arch::X86_64)];
 /// What QEMU keeps of the code TCG translates for a VM, at most (its default `tb-size`).
 const TRANSLATED_MIB: u64 = 1024;
 
-/// How long QEMU has for each of its answers. Past it the VM runs on TCG.
-const LIMIT: Duration = Duration::from_secs(5);
-
-/// What [`tried`] sends QEMU: which accelerator it runs with, then to end.
-const QUESTIONS: &str = "{\"execute\": \"qmp_capabilities\"}\n\
-                         {\"execute\": \"query-accelerators\"}\n\
-                         {\"execute\": \"quit\"}\n";
-
 /// What a QEMU has for arm64 VMs beside its emulation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
     /// The accelerator that runs the VM; None where TCG does.
     pub name: Option<String>,
-    /// Those it lists and can't run with on this host, each with what it said.
+    /// Those it lists that don't, each with why not, as a clause or sentence.
     pub refused: Vec<(String, String)>,
 }
 
 /// The answers this process has, by QEMU's binary and its modification time, which an update
-/// changes.
-static FOUND: Mutex<Option<HashMap<Binary, Found>>> = Mutex::new(None);
-type Binary = (PathBuf, Option<SystemTime>);
+/// changes, and by the macOS that was asked for.
+static FOUND: Mutex<Option<HashMap<Question, Found>>> = Mutex::new(None);
+type Question = (PathBuf, Option<SystemTime>, Option<String>);
 
-fn binary(qemu: &Path) -> Binary {
+/// What the next start of each VM asked for would run it on, by its directory ([`for_vm`]).
+static NEXT: Mutex<Option<HashMap<PathBuf, Option<String>>>> = Mutex::new(None);
+
+fn question(qemu: &Path, macos: Option<&str>) -> Question {
     let built = std::fs::metadata(qemu).and_then(|m| m.modified()).ok();
-    (qemu.to_path_buf(), built)
+    (qemu.to_path_buf(), built, macos.map(String::from))
 }
 
-fn kept(qemu: &Path) -> Option<Found> {
+fn kept(qemu: &Path, macos: Option<&str>) -> Option<Found> {
     let found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
-    found.as_ref()?.get(&binary(qemu)).cloned()
+    found.as_ref()?.get(&question(qemu, macos)).cloned()
+}
+
+/// The accelerator `name` as people know it.
+pub fn called(name: &str) -> &str {
+    match name {
+        "rootstock" => "Rootstock",
+        name => name,
+    }
 }
 
 /// Whether the host's own CPU can't run `profile`'s VMs on `host`, as an arm64 one on an x86-64 host:
@@ -82,7 +88,8 @@ fn asks(profile: Profile, host: Host) -> bool {
 }
 
 /// QEMU's arguments for the accelerator and the CPU of a VM of `profile` on `host`, run by the
-/// accelerator `engine` of QEMU's own or by none. An arm64 guest runs with the GIC in the kernel on
+/// accelerator `engine` of QEMU's own, which keeps what it translates in `store` ([`store`]), or by
+/// none. An arm64 guest runs with the GIC in the kernel on
 /// HVF, and on TCG a thread for each vCPU; these are the options Ambrosia's boot check runs it with
 /// (firmware/ambrosia/check-boot.sh).
 ///
@@ -91,17 +98,40 @@ fn asks(profile: Profile, host: Host) -> bool {
 /// no pointer authentication, and working out each signature takes a tenth of the vCPUs' time, so
 /// under TCG the VM's CPU signs with nothing: the guest runs as it does on an arm64 host, and a
 /// forged pointer is not caught. On an arm64 host pointers are signed whatever runs the VM.
-pub fn args<'a>(profile: Profile, host: Host, engine: Option<&'a str>) -> Vec<&'a str> {
+pub fn args(
+    profile: Profile,
+    host: Host,
+    engine: Option<&str>,
+    store: Option<&Path>,
+) -> Vec<String> {
     if let Some(engine) = engine {
-        return vec!["-accel", engine];
+        let store = store.map_or(String::new(), |f| {
+            format!(",store={}", crate::qemu::opt(&f.to_string_lossy()))
+        });
+        return vec!["-accel".into(), format!("{engine}{store}")];
     }
-    match (profile, profile.accel(host)) {
+    let args = match (profile, profile.accel(host)) {
         (Profile::VmappleArm64, "hvf") => vec!["-accel", "hvf,kernel-irqchip=on"],
         (Profile::VmappleArm64, "tcg") => {
             vec!["-accel", "tcg,thread=multi", "-cpu", "max,pauth-null=on"]
         }
         (_, accel) => vec!["-accel", accel],
-    }
+    };
+    args.into_iter().map(String::from).collect()
+}
+
+/// The file in a VM's directory where an accelerator of the QEMU's own keeps the code it translates of
+/// the guest's, for its next starts. It can hold tens of GB of what macOS is made of, so it goes with
+/// the VM and nowhere else: no report, snapshot or copy names it. The accelerator makes it where it
+/// is gone, and a start without it is only slower.
+pub const STORE: &str = "translated-code";
+
+/// [`STORE`] of `vm`, where the accelerator `engine` of `qemu` takes such a file: without the option it
+/// would keep one elsewhere, which nobody deletes with the VM.
+pub fn store(vm: &Vm, engine: &str, qemu: &Path) -> Option<PathBuf> {
+    let accel = format!("{engine}-accel");
+    (crate::install::object_has_property(qemu, &accel, "store") == Some(true))
+        .then(|| vm.dir.join(STORE))
 }
 
 /// The memory that what runs a VM of `profile` on `host` takes beside the guest's, at most, in MiB:
@@ -114,8 +144,8 @@ pub fn beside_ram_mib(profile: Profile, host: Host) -> u64 {
     }
 }
 
-/// Whether what runs the CPU of a VM of `profile` on `host` can save it: KVM an x86-64 VM's, and TCG
-/// an arm64 one's.
+/// Whether what runs the CPU of a VM of `profile` on `host` can save it: KVM an x86-64 VM's, and an
+/// arm64 one's what runs it on an x86-64 host.
 pub fn suspends(profile: Profile, host: Host) -> bool {
     match profile {
         Profile::Q35X86_64 => profile.accel(host) == "kvm",
@@ -123,26 +153,72 @@ pub fn suspends(profile: Profile, host: Host) -> bool {
     }
 }
 
-/// What `qemu` has for a VM of `profile` on `host`, asked once by a process.
-pub fn found(profile: Profile, host: Host, qemu: &Path) -> Found {
+/// What `qemu` has for a VM of `profile` on `host` that holds macOS `macos`, or for one of any macOS,
+/// asked once by a process.
+pub fn found(profile: Profile, host: Host, qemu: &Path, macos: Option<&str>) -> Found {
     if !asks(profile, host) {
         return Found::default();
     }
-    if let Some(found) = kept(qemu) {
+    if let Some(found) = kept(qemu, macos) {
         return found;
     }
-    let found = ask(qemu);
+    let found = ask(qemu, macos);
     let mut all = FOUND.lock().unwrap_or_else(|e| e.into_inner());
     all.get_or_insert_default()
-        .insert(binary(qemu), found.clone());
+        .insert(question(qemu, macos), found.clone());
     found
 }
 
-/// [`found`] of the QEMU a start of such a VM would run now.
+/// [`found`] of the QEMU a start of such a VM would run now, for any macOS.
 pub fn installed(profile: Profile, host: Host) -> Found {
     match crate::install::qemu_binary(profile) {
-        Ok(qemu) if asks(profile, host) => found(profile, host, &qemu),
+        Ok(qemu) if asks(profile, host) => found(profile, host, &qemu, None),
         _ => Found::default(),
+    }
+}
+
+/// What a start of `vm` on `host` by `qemu` would run it on now: what QEMU has for the macOS on its
+/// disk.
+pub fn for_vm(vm: &Vm, host: Host, qemu: &Path) -> Found {
+    let profile = vm.config.profile;
+    if !asks(profile, host) {
+        return Found::default();
+    }
+    let mut now = found(profile, host, qemu, None);
+    if let Some(name) = now.name.clone() {
+        let why_not = match versions(vm) {
+            Err(why) => Some(why),
+            Ok(versions) => versions.iter().find_map(|v| {
+                let refused = found(profile, host, qemu, Some(v)).refused;
+                let refusal = refused.into_iter().find(|(of, _)| *of == name);
+                refusal.map(|(_, why)| why)
+            }),
+        };
+        if let Some(why) = why_not {
+            now.name = None;
+            now.refused.insert(0, (name, why));
+        }
+    }
+    let mut next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
+    next.get_or_insert_default()
+        .insert(vm.dir.clone(), now.name.clone());
+    now
+}
+
+/// [`for_vm`] on the QEMU a start would run.
+pub fn installed_for(vm: &Vm, host: Host) -> Found {
+    match crate::install::qemu_binary(vm.config.profile) {
+        Ok(qemu) => for_vm(vm, host, &qemu),
+        Err(_) => Found::default(),
+    }
+}
+
+/// Each version of macOS on `vm`'s disk, or why none is known, a clause.
+fn versions(vm: &Vm) -> Result<Vec<String>, String> {
+    match crate::macos::on_disk(&vm.disk(), vm.config.disk_format) {
+        Ok(held) if held.is_empty() => Err("reims-ctl finds no macOS on its disk".into()),
+        Ok(held) => Ok(held.into_iter().map(|m| m.version).collect()),
+        Err(e) => Err(format!("reims-ctl can't tell which macOS it has: {e:#}")),
     }
 }
 
@@ -152,20 +228,22 @@ pub fn known(profile: Profile, host: Host) -> Option<String> {
     if !asks(profile, host) {
         return None;
     }
-    kept(&crate::install::qemu_binary(profile).ok()?)?.name
+    kept(&crate::install::qemu_binary(profile).ok()?, None)?.name
 }
 
 /// The accelerator that runs `vm`, by its own command line where it runs, as another QEMU may be
-/// installed since; else [`known`].
+/// installed since; else the one a start would run it on, as far as this process has asked by now.
 pub fn of(vm: &Vm, host: Host) -> Option<String> {
     let profile = vm.config.profile;
     if !asks(profile, host) {
         return None;
     }
-    match crate::runtime::pid(vm).and_then(crate::os::cmdline) {
-        Some(line) => own(&accel_in(&line)?),
-        None => known(profile, host),
+    if let Some(line) = crate::runtime::pid(vm).and_then(crate::os::cmdline) {
+        return own(&accel_in(&line)?);
     }
+    let next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
+    let next = next.as_ref().and_then(|n| n.get(&vm.dir).cloned());
+    next.unwrap_or_else(|| known(profile, host))
 }
 
 /// Whether a VM of `profile` on `host`, run by the accelerator `engine` of QEMU's own or by none,
@@ -174,13 +252,23 @@ pub fn emulated(profile: Profile, host: Host, engine: Option<&str>) -> bool {
     engine.is_none() && foreign(profile, host)
 }
 
-/// What a start, and doctor, say where QEMU lists an accelerator it can't run with here.
-pub fn refused_note(found: &Found) -> Option<String> {
-    let (name, said) = found.refused.first().filter(|_| found.name.is_none())?;
+/// Why `found` has TCG run what `runs` names, "it runs" or "arm64 VMs run", where QEMU lists an
+/// accelerator that could: what doctor says of all, and a start, `show` and the interfaces of one VM
+/// ([`note`]).
+pub fn refused_note(found: &Found, runs: &str) -> Option<String> {
+    let (name, why) = found.refused.first().filter(|_| found.name.is_none())?;
     Some(format!(
-        "this QEMU lists the accelerator {name}, which doesn't start here ({said}), so arm64 VMs \
-         run on TCG, QEMU's emulation, which is slower"
+        "{runs} on TCG, QEMU's emulation, which is slower, and not on {}: {why}",
+        called(name)
     ))
+}
+
+/// Why TCG runs `vm` where QEMU lists an accelerator that could. None for a VM that runs on that now.
+pub fn note(vm: &Vm, host: Host) -> Option<String> {
+    if !asks(vm.config.profile, host) || (crate::runtime::running(vm) && of(vm, host).is_some()) {
+        return None;
+    }
+    refused_note(&installed_for(vm, host), "it runs")
 }
 
 /// What a report says of what runs `vm`, where the host's own CPU doesn't: which does now, and what
@@ -190,11 +278,15 @@ pub fn report(vm: &Vm, host: Host) -> Option<String> {
     if !foreign(profile, host) {
         return None;
     }
-    let found = installed(profile, host);
+    let found = installed_for(vm, host);
     let name = of(vm, host);
     let mut said = format!("runs on {}\n", name.as_deref().unwrap_or("tcg"));
     for (name, why) in &found.refused {
-        said += &format!("{name}, which QEMU lists, does not start: {why}\n");
+        said += &format!("not on {name}, which QEMU lists: {why}\n");
+    }
+    if asks(profile, host) {
+        use crate::rootstock::{ABI, SHA256, URL};
+        said += &format!("its installs name {URL} (sha256 {SHA256}, interface {ABI})\n");
     }
     Some(said)
 }
@@ -215,16 +307,16 @@ fn accel_in(line: &[u8]) -> Option<String> {
     Some(name.to_string())
 }
 
-fn ask(qemu: &Path) -> Found {
+fn ask(qemu: &Path, macos: Option<&str>) -> Found {
     let mut found = Found::default();
     let mut help = Command::new(qemu);
     help.args(["-accel", "help"]);
-    let Ok(listed) = ask::ask_within(&mut help, LIMIT) else {
+    let Ok(listed) = ask::ask(&mut help) else {
         return found;
     };
     let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
     for name in listed.lines().filter_map(|l| own(l.trim())) {
-        match tried(qemu, &name) {
+        match checked(qemu, &name, macos) {
             Ok(()) => {
                 found.name = Some(name);
                 break;
@@ -235,28 +327,36 @@ fn ask(qemu: &Path) -> Found {
     found
 }
 
-/// Whether `qemu` runs with its accelerator `name` on this host, or why not in a line. It is given
-/// no machine, so it starts nothing.
-fn tried(qemu: &Path, name: &str) -> Result<(), String> {
+/// Whether `qemu`'s accelerator `name` can run macOS `macos` on this host, or any, or why not. It
+/// says so itself where it is given `check`, in a sentence, and ends: with 0 where it can, 1 where it
+/// can't, and 2 where nobody has tried it on this CPU or with this macOS, which is no different here:
+/// an untried CPU can start a guest and go wrong in it later. One without `check` ends with QEMU's
+/// refusal of the option, and so runs nothing.
+fn checked(qemu: &Path, name: &str, macos: Option<&str>) -> Result<(), String> {
     let mut run = Command::new(qemu);
     run.args(["-machine", "none", "-nodefaults", "-display", "none"]);
-    run.args(["-qmp", "stdio", "-accel", name]);
-    let out = ask::ask_telling(&mut run, QUESTIONS, LIMIT).map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        let said = why(&String::from_utf8_lossy(&out.stderr), name);
-        return Err(said.unwrap_or_else(|| format!("it ended with {}", out.status)));
+    run.args(["-accel", &format!("{name},check={}", macos.unwrap_or("on"))]);
+    let out = ask::ask(&mut run).map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
     }
-    // A QEMU before query-accelerators answers it with an error, and has run with the one it was
-    // given, as it ends at its start on one it can't have.
-    let answers = String::from_utf8_lossy(&out.stdout);
-    let runs = answers.lines().find_map(|l| {
-        let answer: serde_json::Value = serde_json::from_str(l).ok()?;
-        Some(answer["return"]["enabled"].as_str()?.to_string())
-    });
-    match runs {
-        Some(other) if other != name => Err(format!("QEMU ran with {other} in its place")),
-        _ => Ok(()),
+    let sentence = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Err(match sentence.is_empty() {
+        false => sentence,
+        true => why(&String::from_utf8_lossy(&out.stderr), name)
+            .unwrap_or_else(|| format!("it ended with {}", out.status)),
+    })
+}
+
+/// What `line` of QEMU's says after the names it puts before an accelerator's words: the program's,
+/// the option's with all of its value, and the accelerator's own; None for a line that names neither.
+fn of_accelerator<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    let own = format!("{name}: ");
+    if let Some((_, value)) = line.split_once(&format!(": -accel {name}")) {
+        let (_, words) = value.split_once(": ")?;
+        return Some(words.strip_prefix(&own).unwrap_or(words));
     }
+    line.split_once(&format!(": {own}")).map(|(_, words)| words)
 }
 
 /// Why QEMU did not start with the accelerator `name`, from what it `said` on its standard error:
@@ -264,10 +364,10 @@ fn tried(qemu: &Path, name: &str) -> Result<(), String> {
 /// why on the line before (QEMU's system/vl.c), which then comes first. Both without the program
 /// and the option that QEMU puts before them.
 fn why(said: &str, name: &str) -> Option<String> {
-    let option = format!(": -accel {name}: ");
+    let words = |l| of_accelerator(l, name).unwrap_or(l);
     let mut lines = (said.lines().rev().map(str::trim))
         .filter(|l| !l.is_empty())
-        .map(|l| l.split_once(&option).map_or(l, |(_, words)| words));
+        .map(words);
     let last = lines.next()?;
     let reason = lines
         .next()
@@ -284,10 +384,16 @@ mod tests {
         os: Os::Linux,
         arch: Arch::X86_64,
     };
+    const WINDOWS: Host = Host {
+        os: Os::Windows,
+        arch: Arch::X86_64,
+    };
+    const ARM: Profile = Profile::VmappleArm64;
 
-    /// A stand-in QEMU in `env`'s directory `at` that lists `names`, notes each question in `asked`, and answers a
-    /// trial with the shell commands `trial`, which have the accelerator's name in `$a`.
-    fn stand_in(env: &Env, at: &str, names: &str, trial: &str) -> PathBuf {
+    /// A stand-in QEMU in `env`'s directory `at` that lists `names`, notes each question in `asked`,
+    /// and answers whether an accelerator can run a macOS with the shell commands `check`, which have
+    /// the accelerator's name in `$a` and the macOS in `$v`.
+    fn stand_in(env: &Env, at: &str, names: &str, check: &str) -> PathBuf {
         let dir = env.root.join(at);
         std::fs::create_dir_all(&dir).unwrap();
         let script = format!(
@@ -295,45 +401,48 @@ mod tests {
              echo \"$*\" >> {asked}\n\
              [ \"$2\" = help ] && {{ printf 'Accelerators supported in QEMU binary:\\n{names}'; exit; }}\n\
              for a; do :; done\n\
-             {trial}\n",
+             v=${{a#*,check=}}; a=${{a%%,*}}\n\
+             {check}\n",
             asked = crate::testenv::sh(&dir.join("asked")),
         );
         program(&dir.join("qemu-system-aarch64"), &script)
     }
 
-    /// How often the stand-in at `at` was asked.
-    fn asked(env: &Env, at: &str) -> usize {
+    /// The questions the stand-in at `at` was asked.
+    fn asked(env: &Env, at: &str) -> Vec<String> {
         let asked = std::fs::read_to_string(env.root.join(at).join("asked")).unwrap_or_default();
-        asked.lines().count()
+        asked.lines().map(String::from).collect()
     }
 
-    const RUNS: &str = "read -r l; read -r l; read -r l\n\
-                        echo '{\"QMP\": {}}'; echo '{\"return\": {}}'\n\
-                        echo '{\"return\": {\"enabled\": \"'$a'\", \"present\": []}}'\n\
-                        echo '{\"return\": {}}'";
+    const CAN: &str = "echo \"$a can run macOS $v here\"";
+    const NOT_15: &str = "case $v in 15*) echo \"nobody has tried macOS $v on $a\"; exit 2 ;; esac";
 
-    fn arm64(env: &Env, at: &str, names: &str, trial: &str) -> Found {
-        let qemu = stand_in(env, at, names, trial);
-        found(Profile::VmappleArm64, LINUX, &qemu)
+    fn arm64(env: &Env, at: &str, names: &str, check: &str) -> Found {
+        found(ARM, LINUX, &stand_in(env, at, names, check), None)
+    }
+
+    /// An arm64 VM in `env`'s directory whose disk holds macOS `version`.
+    fn vm_with(env: &Env, version: &str) -> Vm {
+        let mut vm = crate::qemu::tests::arm64_vm();
+        vm.dir = env.root.join(format!("vm-{version}"));
+        std::fs::create_dir_all(vm.logs_dir()).unwrap();
+        crate::macos::tests::macos_disk(&vm.disk(), version, "1A1");
+        vm
     }
 
     /// Every x86-64 host runs an arm64 VM on TCG, and only those of [`OWN_ON`] ask QEMU for another:
-    /// on Windows one that QEMU lists is not even tried.
+    /// on Windows one that QEMU lists is not asked.
     #[test]
     fn only_a_host_that_was_let_in_asks() {
         let env = Env::new("engine-hosts");
-        let qemu = stand_in(&env, "q", "swift\\n", RUNS);
-        let windows = Host {
-            os: Os::Windows,
-            ..LINUX
-        };
-        let arm = Profile::VmappleArm64;
-        assert_eq!(found(arm, windows, &qemu), Found::default());
-        assert_eq!(asked(&env, "q"), 0);
-        assert_eq!(found(arm, LINUX, &qemu).name.as_deref(), Some("swift"));
-        for host in [LINUX, windows] {
-            assert!(foreign(arm, host) && emulated(arm, host, None) && suspends(arm, host));
-            assert_eq!(beside_ram_mib(arm, host), TRANSLATED_MIB);
+        let qemu = stand_in(&env, "q", "swift\\n", CAN);
+        assert_eq!(found(ARM, WINDOWS, &qemu, None), Found::default());
+        assert!(asked(&env, "q").is_empty());
+        let on_linux = found(ARM, LINUX, &qemu, None);
+        assert_eq!(on_linux.name.as_deref(), Some("swift"));
+        for host in [LINUX, WINDOWS] {
+            assert!(foreign(ARM, host) && emulated(ARM, host, None) && suspends(ARM, host));
+            assert_eq!(beside_ram_mib(ARM, host), TRANSLATED_MIB);
         }
     }
 
@@ -341,26 +450,41 @@ mod tests {
     #[test]
     fn each_host_has_its_accelerator_and_cpu() {
         let on = |os, arch| Host { os, arch };
-        let (arm, x86) = (Profile::VmappleArm64, Profile::Q35X86_64);
         let tcg = ["-accel", "tcg,thread=multi", "-cpu", "max,pauth-null=on"];
-        let windows = on(Os::Windows, Arch::X86_64);
-        for host in [LINUX, windows] {
-            assert_eq!(args(arm, host, None), tcg);
-            assert_eq!(args(arm, host, Some("swift")), ["-accel", "swift"]);
+        for host in [LINUX, WINDOWS] {
+            assert_eq!(args(ARM, host, None, None), tcg);
+            assert_eq!(args(ARM, host, Some("swift"), None), ["-accel", "swift"]);
         }
-        let mac = args(arm, on(Os::Mac, Arch::Aarch64), None);
+        let mac = args(ARM, on(Os::Mac, Arch::Aarch64), None, None);
         assert_eq!(mac, ["-accel", "hvf,kernel-irqchip=on"]);
-        let arm_linux = args(arm, on(Os::Linux, Arch::Aarch64), None);
+        let arm_linux = args(ARM, on(Os::Linux, Arch::Aarch64), None, None);
         assert_eq!(arm_linux, ["-accel", "kvm"]);
-        // Pointer authentication is the host's on every arm64 host.
-        for os in [Os::Mac, Os::Linux, Os::Windows, Os::Other] {
-            assert!(
-                !args(arm, on(os, Arch::Aarch64), None).contains(&"-cpu"),
-                "{os:?}"
-            );
-        }
-        assert_eq!(args(x86, LINUX, None), ["-accel", "kvm"]);
-        assert_eq!(args(x86, windows, None), ["-accel", "whpx"]);
+        assert_eq!(
+            args(Profile::Q35X86_64, LINUX, None, None),
+            ["-accel", "kvm"]
+        );
+        assert_eq!(
+            args(Profile::Q35X86_64, WINDOWS, None, None),
+            ["-accel", "whpx"]
+        );
+        // The file its translated code is kept in, whose path can have a comma.
+        let own = args(ARM, LINUX, Some("swift"), Some(Path::new("/vms/a,b/x")));
+        assert_eq!(own, ["-accel", "swift,store=/vms/a,,b/x"]);
+    }
+
+    /// The accelerator's file is in the VM's directory, and is named only to one that has the option.
+    #[test]
+    fn what_is_translated_is_kept_with_the_vm() {
+        let env = Env::new("engine-store");
+        let vm = vm_with(&env, "27.3");
+        let help = "#!/bin/sh\n[ \"$2\" = swift-accel,help ] || exit 1\necho '  check=<str>'\n";
+        let older = program(&env.root.join("older"), help);
+        let takes = program(
+            &env.root.join("takes"),
+            &format!("{help}echo '  store=<str>'\n"),
+        );
+        assert_eq!(store(&vm, "swift", &older), None);
+        assert_eq!(store(&vm, "swift", &takes), Some(vm.dir.join(STORE)));
     }
 
     /// No other file of reims-ctl's asks whether TCG runs a VM, but the one that names each host's
@@ -395,7 +519,7 @@ mod tests {
     }
 
     /// None of QEMU's own accelerators runs an arm64 VM on an x86-64 host, KVM neither, so none of
-    /// them is tried there.
+    /// them is asked there.
     #[test]
     fn qemus_own_accelerators_never_count() {
         let env = Env::new("engine-own");
@@ -405,52 +529,86 @@ mod tests {
             ("kvm", "kvm\\n"),
             ("none", ""),
         ] {
-            assert_eq!(arm64(&env, at, names, RUNS), Found::default(), "{at}");
-            assert_eq!(asked(&env, at), 1, "{at}");
+            assert_eq!(arm64(&env, at, names, CAN), Found::default(), "{at}");
+            assert_eq!(asked(&env, at).len(), 1, "{at}");
         }
     }
 
-    /// An accelerator QEMU itself has not runs the VM once QEMU ran with it, and one it can't run
-    /// with leaves the VM on TCG, with QEMU's words. Each QEMU is asked once.
+    /// An accelerator QEMU itself has not runs the VM once it says that it can here, and one that
+    /// can't, that nobody tried here, or that can't say so leaves the VM on TCG, with its own words.
+    /// Each QEMU is asked once.
     #[test]
-    fn an_accelerator_counts_once_it_ran() {
+    fn an_accelerator_counts_once_it_says_it_can() {
         let env = Env::new("engine-runs");
-        let qemu = stand_in(&env, "runs", "tcg\\nswift\\n", RUNS);
+        let qemu = stand_in(&env, "runs", "tcg\\nswift\\n", CAN);
         for _ in 0..2 {
-            let found = found(Profile::VmappleArm64, LINUX, &qemu);
+            let found = found(ARM, LINUX, &qemu, None);
             assert_eq!(found.name.as_deref(), Some("swift"));
-            assert_eq!(refused_note(&found), None);
+            assert_eq!(refused_note(&found, "it runs"), None);
         }
-        assert_eq!(asked(&env, "runs"), 2);
+        let check = "-machine none -nodefaults -display none -accel swift,check=on";
+        assert_eq!(asked(&env, "runs"), ["-accel help", check]);
 
-        let fails = "echo start >&2; echo \"qemu: no /dev/kvm\" >&2; exit 1";
-        let found = arm64(&env, "refused", "swift\\ntcg\\n", fails);
-        assert_eq!(found.name, None);
-        assert_eq!(
-            found.refused,
-            [("swift".to_string(), "qemu: no /dev/kvm".to_string())]
-        );
-        let note = refused_note(&found).unwrap();
-        assert!(
-            note.contains("swift") && note.contains("no /dev/kvm"),
-            "{note}"
-        );
+        let no_option = "echo \"qemu: -accel $a,check=$v: Property 'swift-accel.check' not \
+                         found\" >&2; exit 1";
+        for (at, check, why) in [
+            (
+                "cannot",
+                "echo 'there is no /dev/kvm'; exit 1",
+                "there is no /dev/kvm",
+            ),
+            (
+                "untried",
+                "echo 'nobody has tried this CPU'; exit 2",
+                "nobody has tried this CPU",
+            ),
+            ("older", no_option, "Property 'swift-accel.check' not found"),
+        ] {
+            let found = arm64(&env, at, "swift\\ntcg\\n", check);
+            assert_eq!(found.name, None, "{at}");
+            assert_eq!(found.refused, [("swift".to_string(), why.to_string())]);
+            assert_eq!(
+                refused_note(&found, "arm64 VMs run").unwrap(),
+                format!(
+                    "arm64 VMs run on TCG, QEMU's emulation, which is slower, and not on swift: \
+                     {why}"
+                )
+            );
+        }
 
-        // QEMU that runs with TCG in its place.
-        let found = arm64(&env, "other", "swift\\n", &RUNS.replace("$a", "tcg"));
-        assert_eq!(found.name, None);
-        assert_eq!(found.refused[0].1, "QEMU ran with tcg in its place");
-
-        // One without query-accelerators.
-        let older = "read -r l; echo '{\"error\": {\"class\": \"CommandNotFound\"}}'";
-        let found = arm64(&env, "older", "swift\\n", older);
-        assert_eq!(found.name.as_deref(), Some("swift"));
-
-        // The first that runs.
-        let second = format!("[ $a = kite ] && exit 1\n{RUNS}");
+        // The first that can.
+        let second = format!("[ $a = kite ] && exit 1\n{CAN}");
         let found = arm64(&env, "two", "kite\\nswift\\n", &second);
         assert_eq!(found.name.as_deref(), Some("swift"));
         assert_eq!(found.refused.len(), 1);
+    }
+
+    /// Each VM is asked for by the macOS on its disk: one that the accelerator was not tried with
+    /// runs on TCG beside one that it runs, and so does one whose macOS can't be read.
+    #[test]
+    fn each_vm_is_asked_for_by_its_macos() {
+        let env = Env::new("engine-macos");
+        let qemu = stand_in(&env, "q", "swift\\n", &format!("{NOT_15}\n{CAN}"));
+        env.set("REIMS_CTL_QEMU", &qemu);
+        let (new, old) = (vm_with(&env, "27.3"), vm_with(&env, "15.6.1"));
+        assert_eq!(for_vm(&new, LINUX, &qemu).name.as_deref(), Some("swift"));
+        assert_eq!(note(&new, LINUX), None);
+        assert_eq!(for_vm(&old, LINUX, &qemu).name, None);
+        let why = note(&old, LINUX).unwrap();
+        assert!(
+            why.ends_with("not on swift: nobody has tried macOS 15.6.1 on swift"),
+            "{why}"
+        );
+        // What is drawn without a wait tells the two apart too.
+        assert_eq!(of(&new, LINUX).as_deref(), Some("swift"));
+        assert_eq!(of(&old, LINUX), None);
+
+        std::fs::write(old.disk(), "no disk").unwrap();
+        assert_eq!(for_vm(&old, LINUX, &qemu).name, None);
+        assert!(note(&old, LINUX).unwrap().contains("macOS"));
+        // A QEMU with no such accelerator says nothing of a VM, whatever is on its disk.
+        let plain = stand_in(&env, "plain", "tcg\\n", CAN);
+        assert_eq!(for_vm(&old, LINUX, &plain), Found::default());
     }
 
     /// What is said of an accelerator that didn't start begins with its reason: QEMU 11.1's words
@@ -481,7 +639,7 @@ mod tests {
     fn a_qemu_that_does_not_answer_is_tcg() {
         let env = Env::new("engine-none");
         let none = env.root.join("none");
-        let on = |qemu: &Path| found(Profile::VmappleArm64, LINUX, qemu);
+        let on = |qemu: &Path| found(ARM, LINUX, qemu, None);
         assert_eq!(on(&none), Found::default());
         let broken = program(&env.root.join("broken"), "#!/bin/sh\nexit 1\n");
         assert_eq!(on(&broken), Found::default());
@@ -491,39 +649,42 @@ mod tests {
     #[test]
     fn no_other_vm_asks() {
         let env = Env::new("engine-others");
-        let qemu = stand_in(&env, "q", "swift\\n", RUNS);
+        let qemu = stand_in(&env, "q", "swift\\n", CAN);
         let on = |os, arch| Host { os, arch };
         for (profile, host) in [
             (Profile::Q35X86_64, LINUX),
-            (Profile::Q35X86_64, on(Os::Windows, Arch::X86_64)),
-            (Profile::VmappleArm64, on(Os::Linux, Arch::Aarch64)),
-            (Profile::VmappleArm64, on(Os::Mac, Arch::Aarch64)),
+            (Profile::Q35X86_64, WINDOWS),
+            (ARM, on(Os::Linux, Arch::Aarch64)),
+            (ARM, on(Os::Mac, Arch::Aarch64)),
         ] {
-            assert_eq!(found(profile, host, &qemu), Found::default());
+            assert_eq!(found(profile, host, &qemu, None), Found::default());
             assert!(!emulated(profile, host, None));
         }
-        assert_eq!(asked(&env, "q"), 0);
+        assert!(asked(&env, "q").is_empty());
     }
 
     /// What is said of a VM names its accelerator once QEMU was asked, and waits for no answer.
     #[test]
     fn a_vms_kind_names_its_accelerator() {
         let env = Env::new("engine-kind");
-        let qemu = stand_in(&env, "q", "swift\\ntcg\\n", RUNS);
+        let qemu = stand_in(&env, "q", "swift\\ntcg\\n", CAN);
         env.set("REIMS_CTL_QEMU", &qemu);
-        let vm = crate::qemu::tests::arm64_vm();
+        let vm = vm_with(&env, "27.3");
         let of = |what: &str| {
             let said = crate::cli::describe(&vm, LINUX, None);
             said.into_iter().find(|(k, _)| k == what).unwrap().1
         };
         assert!(of("kind").contains("emulated by TCG"), "{}", of("kind"));
-        assert_eq!(asked(&env, "q"), 0);
-        let found = installed(vm.config.profile, LINUX);
-        assert_eq!(found.name.as_deref(), Some("swift"));
+        assert!(asked(&env, "q").is_empty());
+        assert_eq!(installed_for(&vm, LINUX).name.as_deref(), Some("swift"));
         assert!(of("kind").contains("Ambrosia, swift)"), "{}", of("kind"));
         assert!(!of("audio").contains("arm64"), "{}", of("audio"));
-        assert_eq!(report(&vm, LINUX).unwrap(), "runs on swift\n");
-        assert_eq!(asked(&env, "q"), 2);
+        let said = report(&vm, LINUX).unwrap();
+        assert!(
+            said.starts_with("runs on swift\nits installs name"),
+            "{said}"
+        );
+        assert_eq!(asked(&env, "q").len(), 4);
     }
 
     /// The accelerator a running QEMU has, by its command line on each system.

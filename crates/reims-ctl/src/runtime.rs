@@ -1525,8 +1525,8 @@ pub fn problems(vm: &Vm, host: Host) -> Vec<String> {
 /// Warnings about the host, or the guest's last boot, for a start that would still work, which a
 /// start prints before it runs QEMU, the interface shows in the VM's view and a report lists
 /// (`reims-ctl report` prints the AES one in the terminal too):
-/// that this host gives VMs no AES instructions ([`aes_note`]), an accelerator its QEMU lists and
-/// can't run with ([`crate::engine::refused_note`]), the sound's, what of the host's
+/// that this host gives VMs no AES instructions ([`aes_note`]), why TCG runs it where its QEMU
+/// lists an accelerator that could ([`crate::engine::note`]), the sound's, what of the host's
 /// Wi-Fi and Bluetooth a VM with wireless on does without ([`crate::wireless::left_out`]), and the
 /// rest, which are about the library, which a VM on VMware SVGA does not run.
 pub fn warnings(vm: &Vm, host: Host) -> Vec<String> {
@@ -1557,9 +1557,9 @@ pub fn aes_note(vm: &Vm, aes: Option<bool>) -> Option<String> {
 fn warnings_on(vm: &Vm, host: Host, aes: Option<bool>) -> Vec<String> {
     let mut w = Vec::new();
     w.extend(aes_note(vm, aes));
-    let found = crate::engine::installed(vm.config.profile, host);
-    w.extend(crate::engine::refused_note(&found));
-    if crate::qemu::has_sound(vm, host, found.name.as_deref())
+    w.extend(crate::engine::note(vm, host));
+    let engine = crate::engine::installed_for(vm, host).name;
+    if crate::qemu::has_sound(vm, host, engine.as_deref())
         && let Ok(qemu) = crate::install::qemu_binary(vm.config.profile)
     {
         let backends = crate::install::audio_backends(&qemu);
@@ -2122,15 +2122,16 @@ fn context_of(
         std::thread::spawn(move || starts(&vm, &qemu))
     };
     let engine = {
-        let (profile, qemu) = (vm.config.profile, qemu.clone());
+        let (vm, qemu) = (vm.clone(), qemu.clone());
         std::thread::spawn(move || {
-            let engine = crate::engine::found(profile, host, &qemu).name;
-            let holds = tablet_holds(profile, host, engine.as_deref(), &qemu);
-            (engine, holds)
+            let engine = crate::engine::for_vm(&vm, host, &qemu).name;
+            let holds = tablet_holds(vm.config.profile, host, engine.as_deref(), &qemu);
+            let store = (engine.as_ref()).and_then(|e| crate::engine::store(&vm, e, &qemu));
+            (engine, store, holds)
         })
     };
     let (smbios_error_correction, smbios_memory_slots) = smbios_of_the_model(vm, &qemu);
-    let (engine, tablet_holds) = engine.join().unwrap_or_default();
+    let (engine, engine_store, tablet_holds) = engine.join().unwrap_or_default();
     Ctx {
         host,
         host_cpus: crate::create::host_cpus(),
@@ -2165,6 +2166,7 @@ fn context_of(
         smbios_error_correction,
         smbios_memory_slots,
         engine,
+        engine_store,
         tablet_holds,
         cpu_brand: crate::host::cpu_brand(),
         keyboard: keyboard(&qemu),
@@ -7717,6 +7719,40 @@ mod tests {
             }
             assert!(script_failed(&saved, &CameUp::NotStarted));
         }
+    }
+
+    /// A suspended VM comes back on the engine it ran on, whatever a boot would take now: one of
+    /// TCG's on TCG. Where that can't run, the start ends with its reason, and the state stays.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_state_whose_engine_cannot_run_stays() {
+        let env = crate::testenv::Env::new("back-on-engine");
+        let vm = two_on_one_disk(&env).remove(0);
+        let left = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            crate::suspend::tests::leave_started_by(&vm, "exec \"${0%/*}/qemu\" \"$@\"", &args);
+            crate::suspend::open(&vm).unwrap()
+        };
+        let tcg = ["-accel", "tcg,thread=multi", "-cpu", "max"];
+        assert_eq!(left(&tcg).args()[..2], tcg[..2]);
+
+        let refusal = "echo 'qemu: -accel rootstock: there is no /dev/kvm' >&2; exit 1";
+        let saved = left(&["-c", refusal]);
+        let inv = Invocation {
+            program: saved.program(),
+            args: saved.args(),
+            env: vec![],
+            unset: vec![],
+            dirs: vec![],
+        };
+        let host = Host::current();
+        let ctx = crate::qemu::tests::ctx(host);
+        let (back, none) = (Runs::Back(&saved), StartExtras::default());
+        let e = run_qemu(&vm, host, &ctx, &inv, back, &none, &mut |_| {}).unwrap_err();
+        let said = crate::suspend::kept(&vm, &e);
+        assert!(said.contains("there is no /dev/kvm"), "{said}");
+        assert!(said.contains("--discard-suspended"), "{said}");
+        assert!(crate::suspend::saved(&vm));
     }
 
     /// VMs a and b in the list of VMs, both on one disk and one OpenCore image, each used in

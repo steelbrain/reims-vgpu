@@ -65,6 +65,7 @@ mod release;
 mod rename;
 mod resize;
 mod restore;
+mod rootstock;
 mod runtime;
 mod screen;
 #[cfg(any(target_os = "linux", all(test, unix)))]

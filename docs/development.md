@@ -222,10 +222,14 @@ If you package reims-ctl with a script in QEMU's place that runs the real QEMU b
 VM brought back from a suspend starts through that script again, which must then pass the arguments it
 gets on unchanged: with others, reims-ctl starts the real QEMU itself.
 
-On an x86-64 host, where TCG emulates the CPU of an arm64 VM, `reims-ctl` asks that QEMU for its
-accelerators. If `-accel help` lists one that QEMU itself doesn't have, and the QEMU starts with it
-on this host, the VM runs with it instead of TCG, on that accelerator's own CPU, and gets the sound
-devices of a VM that isn't emulated.
+On x86-64 Linux, where TCG emulates the CPU of an arm64 VM, `reims-ctl` asks that QEMU for its
+accelerators (`-accel help`). One that QEMU itself doesn't have is asked whether it can run the VM's
+macOS on this computer: `qemu-system-aarch64 -machine none -nodefaults -display none -accel
+NAME,check=27.3` says so in one sentence and ends with 0. With any other exit code, or without a
+`check` option, the VM runs on TCG, and a start and `reims-ctl show` give the sentence. A VM
+that was suspended comes back on what it ran on. `crates/reims-ctl/src/engine.rs` decides all of it.
+That accelerator is Rootstock's: `scripts/install-ctl.sh` configures QEMU with it where QEMU's source
+has it, and puts the monitor of the release that `crates/reims-ctl/src/rootstock.rs` names beside it.
 
 ## reims-ctl's window
 

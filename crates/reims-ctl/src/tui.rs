@@ -719,6 +719,7 @@ impl App {
         std::thread::spawn(move || {
             if let Some(vm) = vm {
                 let _ = runtime::problems(&vm, host);
+                let _ = crate::engine::installed_for(&vm, host);
             }
             // What runs an arm64 VM here, which the VM's details and the create's choice name.
             let _ = crate::engine::installed(Profile::VmappleArm64, host);
@@ -3189,7 +3190,7 @@ impl App {
             fields.push(self.gpu_field(&c.gpu).show_if("graphics", LIBRARY));
         }
         // Not where the VM has no sound devices either way (crate::qemu::has_sound).
-        let engine = crate::engine::known(c.profile, self.host);
+        let engine = crate::engine::of(&vm, self.host);
         if crate::qemu::silent(c.profile, self.host, engine.as_deref()).is_none() {
             let devices = if self.host.os == Os::Mac {
                 "Two virtio sound devices on the Mac's sound, a speaker and a microphone. When an \
@@ -3494,7 +3495,7 @@ impl App {
                         p(s);
                     })?;
                     if vm.config.profile == Profile::VmappleArm64 {
-                        let engine = crate::engine::installed(vm.config.profile, host).name;
+                        let engine = crate::engine::installed_for(&vm, host).name;
                         let lacks =
                             crate::qemu::lacks_sound(vm.config.profile, host, engine.as_deref());
                         let sound = lacks.map_or(String::new(), |lacks| format!(" · {lacks}"));

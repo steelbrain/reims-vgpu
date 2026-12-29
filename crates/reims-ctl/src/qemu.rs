@@ -203,9 +203,11 @@ pub struct Ctx {
     /// ([`crate::create::cpu_layout`]).
     pub host_cores: Option<crate::create::HostCores>,
     pub qemu: PathBuf,
-    /// The accelerator of that QEMU's own that runs an arm64 VM on an x86-64 host, where it has one
-    /// ([`crate::engine::found`]).
+    /// The accelerator of that QEMU's own that runs this arm64 VM on an x86-64 host, where it has one
+    /// ([`crate::engine::for_vm`]).
     pub engine: Option<String>,
+    /// Where that accelerator keeps what it translates ([`crate::engine::store`]).
+    pub engine_store: Option<PathBuf>,
     /// Whether an arm64 VM's tablet holds moves of the pointer ([`TABLET_HOLD_US`]): where its CPU
     /// is emulated ([`crate::engine::emulated`]) and QEMU's tablet can.
     pub tablet_holds: bool,
@@ -933,7 +935,8 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     let mem = format!("{}M", c.memory_mib);
     let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
     let engine = ctx.engine.as_deref();
-    push(&crate::engine::args(c.profile, ctx.host, engine));
+    let cpu = crate::engine::args(c.profile, ctx.host, engine, ctx.engine_store.as_deref());
+    push(&cpu.iter().map(String::as_str).collect::<Vec<_>>());
     let mut machine = format!("vmapple,uuid=0x{:016x}", v.ecid);
     let ram = ram(c, &mem, ctx);
     if let Some((named, _)) = &ram {
@@ -1920,6 +1923,7 @@ pub(crate) mod tests {
             host_cores: None,
             qemu: "/q/bin/qemu".into(),
             engine: None,
+            engine_store: None,
             tablet_holds: false,
             audio_backend: "pipewire".into(),
             sound: crate::os::SoundDevices {

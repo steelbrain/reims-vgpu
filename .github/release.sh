@@ -429,6 +429,11 @@ third_party() { # PLATFORM ARCHIVE-ROOT CARRIED
   echo "Bundled:"
   echo "- QEMU, qemu/: vendor/qemu at $qemu_sha, from $url."
   echo "  Its licence: third-party/qemu/."
+  if [[ -e $root/qemu/share/qemu/rootstock.bin ]]; then
+    echo "- Rootstock's monitor, qemu/share/qemu/rootstock.bin, from"
+    echo "  $(sed -n 's/^pub const URL: &str = "\(.*\)";$/\1/p' "$ROOT/crates/reims-ctl/src/rootstock.rs")."
+    echo "  Its licences and what it holds of others: qemu/share/qemu/rootstock/."
+  fi
   if [[ -e $root/bin/reims-util || -e $root/bin/reims-util.exe ]]; then
     util_rev=$(sed -n 's/^pub const REV: &str = "\([0-9a-f]*\)";$/\1/p' "$ROOT/crates/reims-ctl/src/reims_util.rs")
     echo "- reims-util, bin/: https://github.com/steelbrain/reims-util at $util_rev, the commit"

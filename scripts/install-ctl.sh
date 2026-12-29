@@ -10,7 +10,8 @@
 # Homebrew's mesa has on macOS 26 and later), and VMs run on QEMU built on it:
 # - Linux on x86-64 (Ubuntu or Debian, Fedora, Arch or CachyOS; other
 #   distributions get the list of what to install): x86-64 VMs on KVM, and
-#   arm64 VMs, emulated by TCG;
+#   arm64 VMs, on Rootstock where QEMU has it and it can run here
+#   (crates/reims-ctl/src/engine.rs), else emulated by TCG;
 # - Windows on x86-64, in MSYS2's CLANG64 shell, whose clang builds the
 #   library and QEMU (QEMU builds on Windows only with MinGW): x86-64 VMs on
 #   the Windows Hypervisor Platform;
@@ -33,7 +34,8 @@
 #   3. builds the library (cargo xtask dist) on Vulkan and QEMU on it, in
 #      ~/.cache/reims-ctl, and installs QEMU, with the library's stage helper,
 #      and on Linux the Bluetooth sharing service's program, which only
-#      reims-ctl bluetooth-sharing install sets up, beside its binaries, into
+#      reims-ctl bluetooth-sharing install sets up, beside its binaries, and
+#      Rootstock's monitor (scripts/rootstock.sh), into
 #      ~/.local/share/reims-ctl/qemu/<build>. A build never replaces another: a
 #      running VM keeps the binary it started with;
 #   4. installs reims-ctl with cargo install (into ~/.cargo/bin, or
@@ -1026,7 +1028,11 @@ if [[ $SKIP_QEMU == 0 ]]; then
   # tests/docker/docker.py for a container engine unless it is given one, and
   # the probe's last try is `sudo -n docker info`, a sudo on the user's host.
   # "no" is the answer the probe gives where it finds no engine.
-  CONFIGURE=("$ROOT/vendor/qemu/configure" --prefix="$PREFIX" "${QEMU_CONFIGURE[@]}"
+  # Rootstock, which runs arm64 VMs on Linux on x86-64 in TCG's place, where
+  # this QEMU's source has it.
+  ROOTSTOCK=""
+  [[ $PLATFORM != linux-x86_64 ]] || ROOTSTOCK="$("$ROOT/scripts/rootstock.sh" option "$ROOT/vendor/qemu")"
+  CONFIGURE=("$ROOT/vendor/qemu/configure" --prefix="$PREFIX" "${QEMU_CONFIGURE[@]}" ${ROOTSTOCK:+"$ROOTSTOCK"}
     --enable-reims-vgpu --disable-docs --disable-tests --disable-werror
     --disable-containers --container-command=no)
   CONFIGURED="PKG_CONFIG_PATH=$PC ${CONFIGURE[*]}"
@@ -1086,6 +1092,9 @@ if [[ $SKIP_QEMU == 0 ]]; then
     # reims-ctl bluetooth-sharing install installs the services from them.
     [[ $OS != Linux ]] || cp "$DIST/bin/reims-vgpu-bt-arbiter" "$DIST/bin/reims-vgpu-awdl-radio" "$STAGE$PREFIX/bin/"
   fi
+  # Its other half, from Rootstock's release, beside the QEMU of its version.
+  [[ -z $ROOTSTOCK ]] ||
+    "$ROOT/scripts/rootstock.sh" monitor "$ROOT/crates/reims-ctl/src/rootstock.rs" "$STAGE$PREFIX/share/qemu"
   if [[ $OS == Darwin ]]; then
     mac_vulkan_links "$STAGE$PREFIX/lib"
   fi

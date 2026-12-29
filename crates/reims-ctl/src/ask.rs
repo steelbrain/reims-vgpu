@@ -15,7 +15,7 @@
 //! limit. Clippy refuses every wait that has none (clippy.toml), so each of those says at its place
 //! why it may take as long as it takes.
 
-use crate::logs::{End, Limited, run_keeping, run_telling};
+use crate::logs::{End, Limited, run_keeping};
 use std::io::{Error, ErrorKind, Result};
 use std::process::{Child, Command, ExitStatus, Output};
 use std::time::{Duration, Instant};
@@ -37,13 +37,6 @@ pub fn ask(command: &mut Command) -> Result<Output> {
 pub fn ask_within(command: &mut Command, limit: Duration) -> Result<Output> {
     ask_twice(command, limit, |command, _| {
         run_keeping(command, limit, usize::MAX)
-    })
-}
-
-/// [`ask_within`], with `input` on its standard input, which stays open until it ends.
-pub fn ask_telling(command: &mut Command, input: &str, limit: Duration) -> Result<Output> {
-    ask_twice(command, limit, |command, _| {
-        run_telling(command, input.as_bytes(), limit, usize::MAX)
     })
 }
 
