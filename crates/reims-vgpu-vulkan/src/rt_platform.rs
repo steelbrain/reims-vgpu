@@ -67,6 +67,8 @@ mod heaps;
 mod holders;
 pub(crate) mod icb;
 pub(crate) mod library;
+#[cfg(any(test, feature = "testkit"))]
+mod live_at_exit;
 #[cfg(target_os = "linux")]
 mod merge;
 pub mod overlap;
@@ -302,8 +304,12 @@ impl Default for RtPlatform {
     }
 }
 
-/// The bound of the let-go of a platform's drop: the release's (reims-vgpu's `LET_GO_BOUND`).
+/// The bound of the let-go of a platform's drop: the release's (reims-vgpu's `LET_GO_BOUND`), and in
+/// test builds a longer one, past which the test fails ([`live_at_exit`]).
+#[cfg(not(any(test, feature = "testkit")))]
 const DROP_LET_GO: Duration = Duration::from_secs(5);
+#[cfg(any(test, feature = "testkit"))]
+const DROP_LET_GO: Duration = live_at_exit::BOUND;
 
 /// A platform that drops lets go of its device first ([`RtPlatform::let_go_of_device`]), so that
 /// rt's teardown of it has ended when the drop returns. metal2vulkan-runtime's README (Teardown):
@@ -317,15 +323,11 @@ const DROP_LET_GO: Duration = Duration::from_secs(5);
 /// platforms tests make. A let-go past its bound is logged with what was left (handles beyond
 /// the platform's, rt's threads or GPU work, or a teardown not ended), and the devices and
 /// instances kept to the exit are left undropped, since their drops would wait with no deadline
-/// or come ahead of the teardown.
+/// or come ahead of the teardown. In a test build it ends the process as a failed test
+/// ([`live_at_exit`]).
 impl Drop for RtPlatform {
     fn drop(&mut self) {
-        if let Err(held) = self.let_go_of_device(DROP_LET_GO) {
-            log::warn!(
-                target: TARGET,
-                "the platform's drop left its device: after {DROP_LET_GO:?}, {held} still held it"
-            );
-        }
+        self.let_go_at_the_drop(DROP_LET_GO);
         std::mem::forget(std::mem::take(&mut *self.unended.lock()));
     }
 }
@@ -354,6 +356,19 @@ impl RtPlatform {
             host_memory_limit: Mutex::new(None),
             unended: Mutex::new(Vec::new()),
             letting_go: AtomicUsize::new(0),
+        }
+    }
+
+    /// The let-go of the platform's drop, within `bound`.
+    fn let_go_at_the_drop(&self, bound: Duration) {
+        if let Err(held) = self.let_go_of_device(bound) {
+            let left = format!(
+                "the platform's drop left its device: after {bound:?}, {held} still held it"
+            );
+            #[cfg(any(test, feature = "testkit"))]
+            live_at_exit::fail(&left);
+            #[cfg(not(any(test, feature = "testkit")))]
+            log::warn!(target: TARGET, "{left}");
         }
     }
 
@@ -1026,6 +1041,50 @@ mod tests {
         ] {
             assert!(stderr.contains(line), "no {line:?}: {stderr}");
         }
+    }
+
+    /// A test that leaves its device live fails, with one line that says so, and its process never
+    /// reaches the driver's exit handlers: one whose platform's drop runs out of its bound beside a
+    /// handle left, which the line names, on the GPU the test holds. In a child process.
+    #[test]
+    fn on_vulkan_a_platform_dropped_with_its_device_held_fails_the_test() {
+        const TEST: &str =
+            "rt_platform::tests::on_vulkan_a_platform_dropped_with_its_device_held_fails_the_test";
+        if std::env::var("RVG_QUIESCE_CHILD").as_deref() == Ok(TEST) {
+            let platform = RtPlatform::new();
+            let device = (platform.system_default_device()).expect("an rt device on the GPU");
+            platform.let_go_at_the_drop(Duration::from_millis(50));
+            drop(device);
+            return;
+        }
+        let (status, stderr) = run_child(TEST);
+        assert_eq!(status, Some(live_at_exit::FAILED), "{stderr}");
+        let said = "at its process's end: the platform's drop left its device: after 50ms, the rt \
+                    device by 1 handles beyond the platform's";
+        assert!(stderr.contains(said), "no {said:?}: {stderr}");
+    }
+
+    /// A test whose platform is never dropped fails the same way, at the exit's first handler,
+    /// with the device's name, on the GPU the test holds. In a child process.
+    #[cfg(unix)]
+    #[test]
+    fn on_vulkan_a_device_live_at_the_exit_fails_the_test() {
+        const TEST: &str = "rt_platform::tests::on_vulkan_a_device_live_at_the_exit_fails_the_test";
+        if std::env::var("RVG_QUIESCE_CHILD").as_deref() == Ok(TEST) {
+            let platform = RtPlatform::new();
+            let device = (platform.system_default_device()).expect("an rt device on the GPU");
+            eprintln!("made {}", device.facts().name);
+            std::mem::forget(platform);
+            return;
+        }
+        let (status, stderr) = run_child(TEST);
+        assert_eq!(status, Some(live_at_exit::FAILED), "{stderr}");
+        let made = (stderr.lines()).find_map(|line| line.strip_prefix("made "));
+        let said = format!(
+            "at its process's end: {} (rt's gauges",
+            made.expect("a device")
+        );
+        assert!(stderr.contains(&said), "no {said:?}: {stderr}");
     }
 
     /// A let-go that a handle outlives says where the handle was taken, on the GPU the test holds.

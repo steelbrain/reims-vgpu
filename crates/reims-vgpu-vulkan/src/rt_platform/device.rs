@@ -1485,6 +1485,8 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         Arc::new((DeviceLoss::watching(gpu, watch).on_adapter(host_gpu.luid)).driven_by(driver));
     let order = || Arc::clone(loss.flights());
     let stage_fills = Arc::new(super::stage::fills(device.clone(), uuid));
+    #[cfg(all(unix, any(test, feature = "testkit")))]
+    super::live_at_exit::made(&facts.name, device.counters());
     Ok(RtObj::new(RtDevice {
         rt: device,
         facts,
