@@ -14405,6 +14405,44 @@ void test_encoder_owners()
 	}
 }
 
+// Another thread may ask an encoder for its command buffer while the encoder ends, and lets go of
+// the last hold of it: the answer is the buffer, whole, or nil, never one that is going.
+void test_encoder_owner_asked_on_another_thread()
+{
+	QueueFixture f;
+	std::atomic<int> answered{0};
+	for (int i = 0; i < 2000; i++) {
+		__weak id<MTLCommandBuffer> watched = nil;
+		id<MTLBlitCommandEncoder> encoder = nil;
+		@autoreleasepool {
+			id<MTLCommandBuffer> cb = [f.queue commandBufferWithUnretainedReferences];
+			cb.label = @"owner";
+			watched = cb;
+			encoder = [cb blitCommandEncoder];
+		}
+		std::atomic<bool> asking{false};
+		std::thread asker([&] {
+			for (bool held = true; held;) {
+				@autoreleasepool {
+					id<MTLCommandBuffer> cb = [(id<RgfxEncoderBufferView>)encoder commandBuffer];
+					held = cb != nil;
+					if (held && [cb.label isEqualToString:@"owner"])
+						answered.fetch_add(1, std::memory_order_relaxed);
+					asking.store(true, std::memory_order_release);
+				}
+			}
+		});
+		while (!asking.load(std::memory_order_acquire)) {
+		}
+		@autoreleasepool {
+			[encoder endEncoding];
+		}
+		asker.join();
+		CHECK(watched == nil);
+	}
+	CHECK(answered.load() > 0);
+}
+
 // A command buffer's event ops go in its stream between its encoders, in order, each naming
 // its event and value, an event and a shared event alike; one naming an event no device of
 // ours made is not carried.
@@ -29400,6 +29438,7 @@ int main(int argc, char **argv)
 	if (argc == 2 && std::strcmp(argv[1], "--encoder-holds") == 0) {
 		@autoreleasepool {
 			test_encoder_owners();
+			test_encoder_owner_asked_on_another_thread();
 			test_render_pass_record_and_its_reads();
 			test_parallel_sub_encoders_start_from_defaults();
 			test_parallel_sub_encoders_on_threads();
@@ -29565,6 +29604,7 @@ int main(int argc, char **argv)
 		if (Class listener = NSClassFromString(@"IOSurfaceSharedEventListener"))
 			test_reply_reader_event(listener);
 		test_encoder_owners();
+		test_encoder_owner_asked_on_another_thread();
 		test_command_buffer_event_ops();
 		test_message_reserve();
 		test_parallel_sub_encoders_start_from_defaults();
