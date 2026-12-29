@@ -378,6 +378,9 @@ pub fn avx512_xstate(
 pub struct Arm64Boot {
     pub ambrosia: PathBuf,
     pub bundle: PathBuf,
+    /// Whether the guest's counter is faster than a Mac's ([`crate::host::fast_counter`]). What
+    /// Ambrosia says of it is then kept in the serial log ([`crate::runtime::counter_warning`]).
+    pub fast_counter: bool,
 }
 
 /// Where QEMU loads the configuration bundle in an arm64 guest's memory, and Ambrosia reads it.
@@ -1482,20 +1485,6 @@ pub fn lacks_sound(profile: Profile, host: Host, engine: Option<&str>) -> Option
     silent(profile, host, engine).map(|why| format!("no sound: {why}"))
 }
 
-/// What a start says of a VM whose CPU runs on `accel`, on a host whose counter runs at `counter_hz`
-/// ([`crate::host::counter_hz`]), where macOS plays no sound there and can be slow. KVM gives an
-/// arm64 guest the host's counter, which runs at 1 GHz on some Apple silicon. macOS's sound server
-/// counts on a Mac's 24 MHz, and the kernel refuses its threads at another rate; background programs
-/// of macOS were seen to keep every CPU busy there (docs/qemu.md, "arm64 guests: the clock").
-pub fn counter_note(accel: &str, counter_hz: Option<u64>) -> Option<String> {
-    let hz = counter_hz.filter(|hz| accel == "kvm" && *hz != crate::host::MACS_COUNTER_HZ)?;
-    Some(format!(
-        "macOS can be slow in this VM, and its apps can't play sound: this computer's processor \
-         counts time at {} MHz, and macOS is made for the 24 MHz of a Mac",
-        hz / 1_000_000
-    ))
-}
-
 /// What a start says where its VM names no audio backend and `chosen`, the default, is `none`
 /// though `available`, its QEMU's backends, has one that reaches a host's sound server or device:
 /// none of them answers ([`crate::install::default_audio_backend`]), and the guest's sound
@@ -1584,10 +1573,12 @@ fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     // where the host's CPU doesn't run the VM, and to the serial log, whatever the VM's logs are set
     // to: a kernel that panics resets the VM, which ends QEMU, and the log alone keeps what it said.
     // One of a boot that went well goes as the VM is finished (crate::first_boot). With logs off, an
-    // arm64 VM's later starts have the buffer alone, for a report (crate::logs).
+    // arm64 VM's later starts have the buffer alone, for a report (crate::logs), but for one whose
+    // counter is faster than a Mac's: its log says whether macOS could be made to count as on a Mac.
     let arm64 = c.profile == Profile::VmappleArm64;
     let first_boot = arm64 && crate::first_boot::left(vm);
-    if first_boot || arm64 && !c.logs.enabled {
+    let logs = c.logs.enabled || ctx.arm64.as_ref().is_some_and(|b| b.fast_counter);
+    if first_boot || arm64 && !logs {
         let (id, size) = (crate::first_boot::CONSOLE, crate::first_boot::CONSOLE_SIZE);
         let log = match first_boot {
             true => format!(",logfile={}", optp(&vm.serial_log())),
@@ -1595,7 +1586,7 @@ fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         };
         push(&["-chardev", &format!("ringbuf,id={id},size={size}{log}")]);
         push(&["-serial", &format!("chardev:{id}")]);
-    } else if c.logs.enabled {
+    } else if logs {
         push(&["-serial", &format!("file:{}", vm.serial_log().display())]);
     } else {
         push(&["-serial", "none"]);
@@ -2028,6 +2019,7 @@ pub(crate) mod tests {
             arm64: Some(Arm64Boot {
                 ambrosia: "/d/ambrosia/ambrosia-0.1.7.bin".into(),
                 bundle: "/d/prebuilt/Config-0123456789abcdef.cpio".into(),
+                fast_counter: false,
             }),
             ..ctx(host)
         }
@@ -3276,6 +3268,14 @@ pub(crate) mod tests {
             vm.config.logs.enabled = false;
             assert_eq!(serial(&vm, host), (console(), Some(buffer.into())));
         }
+        // Where the counter is faster than a Mac's, it goes to the log.
+        let mut ctx = arm64_ctx(linux);
+        ctx.arm64.as_mut().unwrap().fast_counter = true;
+        let file = format!("file:{log}");
+        assert!(has(
+            &invocation(&vm, &ctx).unwrap().args,
+            &["-serial", &file]
+        ));
         for f in [EACS_ISC, EACS_AUX] {
             std::fs::write(vm.dir.join(f), "").unwrap();
         }
@@ -4493,24 +4493,6 @@ pub(crate) mod tests {
             "{a:?}"
         );
         assert!(!a.iter().any(|x| x.contains("name=")), "{a:?}");
-    }
-
-    /// Issue 426: under KVM on a host whose counter runs at 1 GHz, macOS plays no sound and can be
-    /// slow, and a start says so. Not at a Mac's 24 MHz, nor where the guest gets another counter.
-    #[test]
-    fn a_start_says_what_fails_at_another_counter_rate() {
-        let note = counter_note("kvm", Some(1_000_000_000)).unwrap();
-        assert!(note.contains("can't play sound"), "{note}");
-        assert!(note.contains("can be slow"), "{note}");
-        assert!(note.contains("at 1000 MHz"), "{note}");
-        for (accel, hz) in [
-            ("kvm", Some(crate::host::MACS_COUNTER_HZ)),
-            ("kvm", None),
-            ("hvf", Some(1_000_000_000)),
-            ("tcg", Some(1_000_000_000)),
-        ] {
-            assert_eq!(counter_note(accel, hz), None, "{accel} at {hz:?}");
-        }
     }
 
     /// Where its VM names no backend and the default is `none` though QEMU has a backend for a

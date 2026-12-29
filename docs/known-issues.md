@@ -328,20 +328,22 @@ blocks of 0.085 s. That driver tells macOS a delay of about 2 ms, whatever the h
 macOS the real one needs a driver of ours in the guest, which we don't have yet. We don't know of a
 workaround.
 
-## An Apple silicon VM is slow and has no sound on an M3 with Linux
+## An Apple silicon VM can have no sound on an M3 with Linux
 
-On an M3 Mac that runs Linux, no app in an Apple silicon VM can play sound, on any sound device
+On an M3 Mac that runs Linux, an Apple silicon VM had no sound and could be very slow
 ([issue 426](https://github.com/steelbrain/reims-vgpu/issues/426)). The processor counts time at
-1 GHz there, and macOS's sound works only at the 24 MHz of a Mac.
+1 GHz there, and macOS is made for the 24 MHz of a Mac. reims-ctl now has macOS count at 24 MHz on
+such a computer. You need to do nothing but update reims-ctl, shut the VM down and start it again. A
+suspended VM needs that too. We tried it on another kind of computer with that rate set, not on an
+M3.
 
-macOS can also be slow there. On one user's M3, two of macOS's background programs, `imagent` and
-`rapportd`, kept all of the VM's processors busy, so that copying even small apps took very long.
-Restarting macOS doesn't end it. It looks as if these programs wait for a set time and each wait ends
-at once, but we haven't found the cause.
+It knows the macOS versions from 14.0 to 27.3.1. On a later one it may not work, and the VM then has
+no sound and can be slow, as before: `reims-ctl start` says so, and a newer reims-vgpu may be able
+to.
 
-`reims-ctl start` says both. macOS's clock itself is right. Any other computer whose counter runs at
-1 GHz should have the same problems. An M1 with Linux counts at 24 MHz and has sound. We don't know
-of a workaround.
+Asking for the time takes a program longer on such a computer, about 0.3 microseconds in our test
+instead of 0.02. You would notice it only in a program that asks for the time millions of times a
+second.
 
 ## A USB audio interface may not play in a VM on a Windows host
 

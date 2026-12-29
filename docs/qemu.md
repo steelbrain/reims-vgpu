@@ -4288,26 +4288,49 @@ clock 1.6 % fast. The timers are set in nanoseconds, for the first one at which
 the counter has reached a timer's value.
 
 On some hosts Linux runs that counter at 1 GHz, on an M3 for one (**reported**,
-issue 426). Under KVM macOS's clock is right there, but some of its programs
-never rest: with macOS 27.3.1 on an M3, imagent took about 245 % of a CPU and
-rapportd about 130 %, imagent's threads in Swift's
-`Task._sleep(until:tolerance:clock:)`, which seems to return at once
-(**reported**, issue 426; the cause is not known). It also plays no sound. Its
-sound server asks for realtime threads with a period, a computation and a
-constraint of 1,200 ticks, which are 50 microseconds at 24 MHz and 1.2 at 1 GHz.
-The kernel takes no computation under 50 microseconds (read from the kernels of
-24 releases, 14.0 to 27.3.1) and refuses the threads, and each player ends with
-`AudioQueueStart failed (35)`. A start on such a host says
-both (`qemu::counter_note`).
-**Measured** 2026-12-29 with macOS 26.6.2 on Rootstock, the guest's counter at
-24 MHz or at 1 GHz:
-- at 1 GHz every play fails with that error, and at 24 MHz none does;
-- with the kernel's least patched to 1,200 ticks the error is gone, and the
-  player hangs, the rest of the guest with it;
-- with the kernel patched to raise such a computation to 50 microseconds the
-  player runs, but a tone of 70 seconds ended after 12 and 26 seconds in two
-  boots, with under half a second of sound heard. So more of macOS's sound
-  counts on 24 MHz than these threads. What does is not known.
+issue 426), and KVM gives it to the guest so. macOS counts on a Mac's 24 MHz:
+- Its sound server asks for realtime threads with a period, a computation and a
+  constraint of 1,200 ticks, 50 microseconds at 24 MHz and 1.2 at 1 GHz. The
+  kernel takes no computation under 50 microseconds (read from the kernels of 24
+  releases, 14.0 to 27.3.1), and each player ends with
+  `AudioQueueStart failed (35)`.
+- Swift's runtime turns nanoseconds into ticks by a fixed 125/3 on Apple's arm64
+  (read from its public source, `DispatchGlobalExecutor.cpp`), so a `Task.sleep`
+  ends after a 41st of its time at 1 GHz. imagent and rapportd, which sleep so
+  in a loop, never rest: 245 % and 130 % of a CPU (**reported**, issue 426).
+
+So from 0.1.7 on Ambrosia changes the kernel in memory before it starts, where
+the counter runs faster than 24 MHz: each of its reads of the counter gives the
+count scaled down, each setting of its timer is scaled up, and user space is
+told to ask the kernel for the time (Ambrosia's docs/boot-process.md, "A counter
+faster than a Mac's"). All of macOS then sees 24 MHz. Where the counter runs at
+24 MHz nothing is changed.
+
+**Measured** 2026-12-29 on Rootstock, whose counter can be set to 1 GHz, with
+macOS 14.6.1, 26.6.2 and 27.3; no host that counts at 1 GHz was tried, nor KVM:
+
+| | unchanged | with Ambrosia's change |
+|---|---|---|
+| imagent | 245 % of a CPU | at rest |
+| a tone of 70 s | no sound | plays in 70.5 to 71.3 s, whole, at its pitch |
+| waits of 1 s (`dispatch_after`, `usleep`, `mach_wait_until`) | 1.01 to 1.11 s | 1.00 to 1.07 s |
+| the clock over 500 s | | 0.33 ppm off the host's counter |
+| 8 threads that read the time for 20 s | | never a step back |
+| a `mach_absolute_time` | 16 to 23 ns without the kernel | 0.2 to 0.4 microseconds |
+
+What stays as it was:
+- **A program that reads `CNTVCT_EL0` itself** sees the host's 1 GHz, as
+  `CNTFRQ_EL0` tells it: right for one that goes by that register, 41 times too
+  much for one that takes 24 MHz or `mach_timebase_info` for its rate. In macOS
+  27.3 those with such reads, beside dyld and libsystem, are JavaScriptCore, apsd
+  and Rosetta, which read `CNTFRQ_EL0` too, and VFX, CryptexServer and
+  SensorAccess (**measured** by a scan of the shared cache, `/usr` and most of
+  `/System/Library`).
+- **A kernel that isn't built as those of 14.0 to 27.3.1** starts unchanged, with
+  sound and waits as before. Ambrosia says why on the serial port, which
+  reims-ctl keeps in the VM's serial log on such a host whatever the VM's logs
+  are set to, and a start and the VM's page then say so
+  (`runtime::counter_warning`).
 
 **Measured** with macOS 26.6.2 on an x86-64 host, network time off, the guest's
 clock against the host's over ten minutes: 1.6260 % fast (9.8 s) with upstream's

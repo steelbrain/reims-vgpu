@@ -1604,14 +1604,11 @@ fn warnings_on(vm: &Vm, host: Host, aes: Option<bool>) -> Vec<String> {
     let mut w = Vec::new();
     w.extend(aes_note(vm, aes));
     w.extend(crate::engine::note(vm, host));
+    w.extend(counter_warning(vm));
     let engine = crate::engine::installed_for(vm, host).name;
     if crate::qemu::has_sound(vm, host, engine.as_deref())
         && let Ok(qemu) = crate::install::qemu_binary(vm.config.profile)
     {
-        let accel = vm.config.profile.accel(host);
-        if vm.config.profile == Profile::VmappleArm64 {
-            w.extend(crate::qemu::counter_note(accel, crate::host::counter_hz()));
-        }
         let backends = crate::install::audio_backends(&qemu);
         let backend = match &vm.config.audio.backend {
             Some(b) => b.clone(),
@@ -1885,6 +1882,35 @@ pub fn on_cpu(vm: &Vm) -> Option<String> {
 pub fn picked_gpu(vm: &Vm) -> Option<(String, bool)> {
     let gpu = guest_drivers_in(&vm.qemu_log()).picked?;
     Some((gpu, pid(vm).is_some()))
+}
+
+/// What to tell of an arm64 VM whose counter is faster than a Mac's, and whose macOS Ambrosia could
+/// not have count at 24 MHz at its last boot (docs/qemu.md, "arm64 guests: the clock"): a macOS
+/// newer than Ambrosia knows, whose kernel is built another way, which then starts with the counter
+/// as it is.
+pub fn counter_warning(vm: &Vm) -> Option<String> {
+    if vm.config.profile != Profile::VmappleArm64 {
+        return None;
+    }
+    let log = crate::logs::read_tail(&vm.serial_log(), 1 << 20).ok()?;
+    let mhz = unscaled_counter(&String::from_utf8_lossy(&log))? / 1_000_000;
+    Some(format!(
+        "macOS can be slow in {}, and its apps can't play sound: this computer's processor counts \
+         time at {mhz} MHz, and this version of reims-vgpu can't have this version of macOS count \
+         at the 24 MHz of a Mac. A newer reims-vgpu may be able to.",
+        vm.name()
+    ))
+}
+
+/// The rate in Hz of the counter that Ambrosia's last word on it in `log`, a VM's serial log, says
+/// the kernel can't be made to scale.
+fn unscaled_counter(log: &str) -> Option<u64> {
+    let said = log
+        .lines()
+        .filter_map(|l| l.split_once("ambrosia: the counter runs at ").map(|x| x.1))
+        .next_back()?;
+    let hz = said.split(' ').next()?.parse().ok()?;
+    said.contains("can't be made to count").then_some(hz)
 }
 
 /// What to tell of the VM `name` that is drawn on the CPU, by `cpu` ([`on_cpu`]).
@@ -2221,6 +2247,10 @@ fn context_of(
         arm64: (vm.config.profile == Profile::VmappleArm64).then(|| qemu::Arm64Boot {
             ambrosia: crate::ambrosia::path(),
             bundle,
+            fast_counter: crate::host::fast_counter(
+                vm.config.profile.accel(host),
+                crate::host::counter_hz(),
+            ),
         }),
         disk_qcow2_version: crate::vm::qcow2_version(&vm.disk()),
         disk_counts_lazily: crate::snapshot::counts_lazily(&vm.disk()),
@@ -7086,6 +7116,47 @@ mod tests {
         );
         let other = exited_message(vm, "qemu-system-x86_64: no disk", None, false);
         assert_eq!(other, "QEMU exited:\nqemu-system-x86_64: no disk");
+    }
+
+    /// Issue 426: on a host whose counter runs at 1 GHz, an arm64 VM is told of only where
+    /// Ambrosia's last boot couldn't have its kernel count at 24 MHz, in Ambrosia's own words.
+    #[test]
+    fn a_macos_that_cannot_count_at_24_mhz_is_told_of() {
+        let env = crate::testenv::Env::new("counter");
+        let mut vm = two_on_one_disk(&env).into_iter().next().unwrap();
+        vm.config.profile = Profile::VmappleArm64;
+        assert_eq!(counter_warning(&vm), None);
+        let scaled = "ambrosia: the counter runs at 1000000000 Hz: the kernel's 882 reads of it and \
+                      4 settings of its timer now count at 24 MHz\n";
+        let not = "ambrosia: the counter runs at 1000000000 Hz, and macOS expects 24 MHz: the kernel \
+                   can't be made to count so, as its code has spare room for 700 of 886 changes\n";
+        std::fs::create_dir_all(vm.logs_dir()).unwrap();
+        for (log, told) in [
+            (format!("ambrosia: Ambrosia 0.1.7\n{scaled}"), false),
+            (format!("ambrosia: Ambrosia 0.1.7\n{not}Darwin\n"), true),
+            // macOS was updated in the VM and restarted.
+            (format!("{scaled}{not}"), true),
+            (format!("{not}{scaled}"), false),
+        ] {
+            std::fs::write(vm.serial_log(), &log).unwrap();
+            let said = counter_warning(&vm);
+            assert_eq!(said.is_some(), told, "{log}");
+            assert!(said.is_none_or(|s| s.contains("at 1000 MHz")));
+        }
+        vm.config.profile = Profile::Q35X86_64;
+        std::fs::write(vm.serial_log(), not).unwrap();
+        assert_eq!(counter_warning(&vm), None);
+        use crate::host::fast_counter;
+        assert!(fast_counter("kvm", Some(1_000_000_000)));
+        for (accel, hz) in [
+            ("kvm", Some(crate::host::MACS_COUNTER_HZ)),
+            ("kvm", Some(19_200_000)),
+            ("kvm", None),
+            ("hvf", Some(1_000_000_000)),
+            ("tcg", Some(1_000_000_000)),
+        ] {
+            assert!(!fast_counter(accel, hz), "{accel} at {hz:?}");
+        }
     }
 
     /// A VM drawn on the CPU is told of, by the implementation's name, while it runs and until its

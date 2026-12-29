@@ -568,6 +568,13 @@ pub fn counter_hz() -> Option<u64> {
     None
 }
 
+/// Whether an arm64 guest on `accel` gets a counter faster than a Mac's, on a host whose own runs at
+/// `counter_hz` ([`counter_hz`]): KVM alone gives a guest the host's. Ambrosia then has macOS's
+/// kernel scale it down to 24 MHz.
+pub fn fast_counter(accel: &str, counter_hz: Option<u64>) -> bool {
+    accel == "kvm" && counter_hz.is_some_and(|hz| hz > MACS_COUNTER_HZ)
+}
+
 impl Profile {
     /// The most vCPUs a VM can have.
     pub fn cpus_max(self) -> u32 {
