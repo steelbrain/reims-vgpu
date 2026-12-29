@@ -16,7 +16,8 @@
 //!   the ask, or ended inside the answer, among them. rt tells of a make only once it ended, so a
 //!   make still running when the answer is read is not among them.
 //! - **A slow make by itself.** A make of [`SLOW_MAKE_NS`] or more, whether an answer ran over it
-//!   or not, is logged at info, the first and every tenth after it ([`slow_line`]).
+//!   or not, is logged at info: the first, every tenth after it, and each of [`LONG_MAKE_NS`] or
+//!   more, which a guest's user sees as a stop ([`slow_line`]).
 //! - **Reading a make's time on a CPU.** It is an upper bound: it holds what the thread did since
 //!   its make before too, on rt's block-maker thread the frees between the two. A make that was
 //!   hardly on a CPU waited for something; one that was on a CPU for most of its length worked,
@@ -56,6 +57,9 @@ pub const KEPT: usize = 16;
 
 /// How long a make of rt's pool takes, in nanoseconds, to be logged by itself: 20 ms.
 const SLOW_MAKE_NS: u64 = 20_000_000;
+
+/// How long a make of rt's pool takes, in nanoseconds, to be logged whatever its number: 100 ms.
+const LONG_MAKE_NS: u64 = 100_000_000;
 
 /// How a line names a thread that has no name.
 pub const UNNAMED: &str = "an unnamed thread";
@@ -263,13 +267,14 @@ pub(super) fn pool_made(began: u64, nanos: u64, len: u64, class: rt::MemoryClass
 }
 
 /// Counts `make` in `slow` where it took [`SLOW_MAKE_NS`] or more; its line where it is the first
-/// counted there or a tenth after it.
+/// counted there or a tenth after it, or took [`LONG_MAKE_NS`] or more.
 fn slow_line(make: &PoolMake, slow: &AtomicU64) -> Option<String> {
-    if make.ended.saturating_sub(make.began) < SLOW_MAKE_NS {
+    let took = make.ended.saturating_sub(make.began);
+    if took < SLOW_MAKE_NS {
         return None;
     }
     let before = slow.fetch_add(1, Ordering::Relaxed);
-    before.is_multiple_of(10).then(|| {
+    (before.is_multiple_of(10) || took >= LONG_MAKE_NS).then(|| {
         format!(
             "a make of rt's pool, number {} of those of {} ms or more: {}",
             before + 1,
@@ -411,10 +416,11 @@ mod tests {
         assert!((SPUN.min(took)..=took).contains(&spun.cpu), "{spun:?}");
     }
 
-    /// The first make of 20 ms or more and every tenth after it has a line, with its length, its
-    /// time on a CPU, its storage mode, its bytes and its thread; a shorter one is not counted
+    /// The first make of 20 ms or more, every tenth after it and each of 100 ms or more has a line,
+    /// with its length, its time on a CPU, its storage mode, its bytes and its thread; a make
+    /// shorter than 20 ms is not counted
     #[test]
-    fn the_first_slow_make_and_every_tenth_after_it_has_a_line() {
+    fn the_first_slow_make_every_tenth_after_it_and_each_long_one_has_a_line() {
         let thread = std::thread::Builder::new().name("reims-vgpu.test-maker".into());
         let thread = thread.spawn(std::thread::current).expect("a thread");
         let thread = thread.join().expect("the thread");
@@ -430,17 +436,22 @@ mod tests {
         assert_eq!(slow_line(&make(SLOW_MAKE_NS - 1), &slow), None);
         assert_eq!(slow.load(Ordering::Relaxed), 0);
         let lines: Vec<Option<String>> = (0..11)
-            .map(|_| slow_line(&make(548_779_000), &slow))
+            .map(|_| slow_line(&make(48_779_000), &slow))
             .collect();
-        let line = |nth| {
+        let line = |nth: u32, ms: &str| {
             format!(
-                "a make of rt's pool, number {nth} of those of 20 ms or more: 548.779 ms, at most \
+                "a make of rt's pool, number {nth} of those of 20 ms or more: {ms} ms, at most \
                  0.400 of them on a CPU, a Shared 16.000 MiB on reims-vgpu.test-maker"
             )
         };
-        assert_eq!(lines[0], Some(line(1)));
+        assert_eq!(lines[0], Some(line(1, "48.779")));
         assert!(lines[1..10].iter().all(Option::is_none), "{lines:?}");
-        assert_eq!(lines[10], Some(line(11)));
+        assert_eq!(lines[10], Some(line(11, "48.779")));
+        assert_eq!(slow_line(&make(LONG_MAKE_NS - 1), &slow), None);
+        for (nth, ms) in [(13, 396), (14, 450)] {
+            let line = line(nth, &format!("{ms}.000"));
+            assert_eq!(slow_line(&make(ms * 1_000_000), &slow), Some(line));
+        }
     }
 
     /// Of more makes than [`KEPT`], the last [`KEPT`] are kept, in the order they began
