@@ -93,6 +93,7 @@ impl Hears {
 
     /// The offer on the wide channel. Require two streams and the short
     /// guard intervals in both the HT and the VHT capabilities.
+    #[cfg(any(target_os = "linux", test))]
     fn eighty(&self) -> Option<[u8; 12]> {
         let [ht, _, _, first, second, ..] = self.ht;
         let [bits, b, c, d, rx, rx_high, _, _, tx, tx_high, _, _] = self.vht;
@@ -496,6 +497,7 @@ pub fn carries(card: &Card, interfaces: &[Interface], mhz: u32) -> bool {
 /// What the receiver can advertise on 149 while a single station keeps
 /// all four parts of the 80 MHz channel open. Check the live interfaces
 /// on every offer. The station can narrow without changing its primary.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn eighty(card: &Card, interfaces: &[Interface]) -> Option<[u8; 12]> {
     let mut active = interfaces
         .iter()
