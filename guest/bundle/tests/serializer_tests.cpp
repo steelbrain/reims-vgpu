@@ -7028,6 +7028,10 @@ void test_memory_shadow()
 	TestRing ring(0x1000);
 	RgfxRingWriter writer(ring.base(), ring.dataSize, 1, TestRing::doorbell, nullptr);
 	RgfxEncoder enc(writer, 1, 2);
+	std::vector<uint8_t> told(16, 8), toldBlock(16);
+	enc.noteShadowUse(std::make_shared<RgfxMemoryShadow>(told.data(), toldBlock.data(), 16, false,
+	                                                     false),
+	                  true); // no command buffer syncs it: no note
 	enc.noteShadowUse(a, false);
 	enc.noteShadowUse(a, false); // the same as the last: one note
 	enc.noteShadowUse(b, false);
@@ -7087,7 +7091,8 @@ void test_memory_shadow()
 // from reading, or other memory mapped at its address, while the shadow syncs both ways. Each sync
 // goes on with the pages of the make, as Metal's kernel side holds them; a sync at the app's
 // address would end the process here, or take the other memory's bytes. Before that, a CPU write
-// after the make is seen in each kind of memory, in memory made writable since the make too.
+// after the make is seen in each kind of memory, in memory made writable since the make too. The
+// pages are held from the make, before a sync entered one (`touched` false).
 void test_memory_shadow_holds_the_app_s_pages()
 {
 	const size_t page = vm_page_size, n = 3 * page;
@@ -7100,7 +7105,8 @@ void test_memory_shadow_holds_the_app_s_pages()
 	const std::vector<uint8_t> file(n, 3);
 	for (Kind kind : {kAnonymous, kUntouched, kPrivateFile, kSharedFile}) {
 		for (After after : {kUnmapped, kProtected, kReplaced}) {
-			for (bool writable : {true, false}) {
+			for (int how = 0; how < 4; how++) {
+				const bool writable = (how & 1) != 0, touched = (how & 2) != 0;
 				CHECK(pwrite(fd, file.data(), n, 0) == static_cast<ssize_t>(n));
 				const bool mapsFile = kind == kPrivateFile || kind == kSharedFile;
 				void *mapped = mmap(nullptr, n, PROT_READ | PROT_WRITE,
@@ -7116,18 +7122,21 @@ void test_memory_shadow_holds_the_app_s_pages()
 					CHECK(mprotect(app, n, PROT_READ) == 0);
 				std::vector<uint8_t> block(length, 0xee);
 				RgfxMemoryShadow s(app + at, block.data(), length, writable);
-				CHECK(s.ok() && s.holdsPages());
+				CHECK(s.ok() && s.holdsPages() && !s.pagesEntered());
 				CHECK(block == std::vector<uint8_t>(length, was));
 
 				if (!writable)
 					CHECK(mprotect(app, n, PROT_READ | PROT_WRITE) == 0);
 				app[at] = 11;
 				app[at + length - 1] = 12;
-				s.syncIn(true);
-				CHECK(block[0] == 11 && block[1] == was && block[length - 1] == 12);
-				block[1] = 13; // the GPU's
-				s.writeBack();
-				CHECK(app[at + 1] == (writable ? 13 : was) && app[at - 1] == was);
+				if (touched) {
+					s.syncIn(true);
+					CHECK(block[0] == 11 && block[1] == was && block[length - 1] == 12);
+					CHECK(s.pagesEntered());
+					block[1] = 13; // the GPU's
+					s.writeBack();
+					CHECK(app[at + 1] == (writable ? 13 : was) && app[at - 1] == was);
+				}
 
 				if (after == kUnmapped)
 					CHECK(munmap(app, n) == 0);
@@ -7136,6 +7145,11 @@ void test_memory_shadow_holds_the_app_s_pages()
 				else
 					CHECK(mmap(app, n, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANON,
 					           -1, 0) == app);
+				if (!touched) {
+					CHECK(!s.pagesEntered());
+					s.syncIn(true);
+					CHECK(block[0] == 11 && block[1] == was && block[length - 1] == 12);
+				}
 				block[page] = 14; // the GPU's
 				CHECK(s.writeBackInFlight() == writable);
 				s.syncIn(true);

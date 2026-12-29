@@ -617,7 +617,12 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 	std::shared_ptr<RgfxMemoryShadow> shadow;
 	void *contents = pointer;
 	if (pointer != nullptr) {
-		shadow = std::make_shared<RgfxMemoryShadow>(pointer, bytes, length, writable);
+		// A GPU with memory of its own reads a Managed buffer in the host's copy there, which takes
+		// the block's bytes at the make and at a didModifyRange: alone (this class's syncs them in
+		// first). So a commit has nothing to bring it. Writable memory still takes the GPU's writes
+		// back at a completion, against what the two last agreed on.
+		const bool ofItsOwn = managed && !writable && ![device hasUnifiedMemory];
+		shadow = std::make_shared<RgfxMemoryShadow>(pointer, bytes, length, writable, !ofItsOwn);
 		if (!shadow->ok()) {
 			slabs->give(range);
 			return nil;

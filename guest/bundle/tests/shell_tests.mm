@@ -19989,6 +19989,126 @@ void test_no_copy_buffers()
 	CHECK(!RgfxMemoryShadow::anyLive());
 }
 
+// A no-copy buffer over read-only Managed memory. Where the device's GPU has memory of its own, it
+// reads the host's copy of the buffer, which takes the block's bytes at the make and at a
+// didModifyRange: alone: so no commit writes the memory into the block, the first after the make
+// among them, a write of the memory's reaches the block at the didModifyRange:, ahead of its
+// message, and the memory's second mapping is entered by none of the rest. Where the GPU shares the
+// CPU's memory it reads the block, which each commit writes whole. On both, memory the program gives
+// back, before a sync went through it too, is held from the make.
+void test_read_only_managed_memory_goes_to_the_block_where_the_gpu_reads_it()
+{
+	for (BOOL shares : {NO, YES}) {
+	@autoreleasepool {
+	QueueFixture f;
+	(void)expectQueueCreate(f.control);
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x200000, 0xff);
+	RgfxRegion region(mem.data(), mem.size());
+	RgfxRegionSlabSource slabSource(region, f.ser);
+	RgfxSlabs slabs(slabSource);
+	RgfxUnifiedTestDevice *device = [RgfxUnifiedTestDevice new];
+	device.unified = shares;
+	const size_t kBytes = 0x4000;
+	auto readOnlyMemory = [&](uint8_t value) {
+		vm_address_t at = 0;
+		CHECK(vm_allocate(mach_task_self(), &at, kBytes, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
+		std::memset(reinterpret_cast<void *>(at), value, kBytes);
+		CHECK(vm_protect(mach_task_self(), at, kBytes, false, VM_PROT_READ) == KERN_SUCCESS);
+		return at;
+	};
+	auto over = [&](vm_address_t at) {
+		return [RgfxBuffer bufferWithBytesNoCopy:reinterpret_cast<void *>(at)
+		                                  length:kBytes
+		                                 options:MTLResourceStorageModeManaged
+		                             deallocator:nil
+		                               maxLength:0
+		                                  region:&region
+		                                   slabs:&slabs
+		                                  device:(id<MTLDevice>)device
+		                              serializer:&f.ser];
+	};
+	const vm_address_t app = readOnlyMemory(0x11);
+	@autoreleasepool {
+		RgfxBuffer *b = over(app);
+		CHECK(b != nil && [b rgfxShadow] != nullptr);
+		std::shared_ptr<RgfxMemoryShadow> shadow = [b rgfxShadow];
+		CHECK(!shadow->writable() && shadow->syncsAtCommits() == shares && shadow->holdsPages());
+		auto heap = expectMessage<RgfxHeapOverHostMemory>(f.control, RGFX_CMD_HEAP_OVER_HOST_MEMORY);
+		auto at = expectMessage<RgfxBufferAtOffset>(f.control, RGFX_CMD_BUFFER_AT_OFFSET);
+		uint8_t *block = mem.data() + heap.region_offset + at.offset;
+		drainRing(f.control);
+		RgfxRegion::Block other = region.allocate(0x1000);
+		RgfxBuffer *dst = [RgfxBuffer bufferOverHostMemoryWithContents:const_cast<uint8_t *>(other.ptr)
+		                                                  regionOffset:other.offset
+		                                                        length:0x1000
+		                                                       options:MTLResourceStorageModeShared
+		                                                   deallocator:nil
+		                                                        device:nil
+		                                                    serializer:&f.ser];
+		// The bytes the commit of a command buffer that reads `source` went through.
+		auto bytesOfACommit = [&](RgfxBuffer *source) {
+			const unsigned kind = RgfxShadowCounts::kReadOnly;
+			const RgfxShadowCounts before = rgfxShadowCounts();
+			id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+			id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+			[blit copyFromBuffer:source sourceOffset:0 toBuffer:dst destinationOffset:0 size:0x100];
+			[blit endEncoding];
+			[cb commit];
+			RgfxCbComplete done = cbComplete(f.nextSeqno(), ((RgfxResource *)cb).rgfxObjId);
+			CHECK(f.completion.postFromHost(&done, sizeof(done)));
+			[cb waitUntilCompleted];
+			const RgfxShadowCounts after = rgfxShadowCounts();
+			CHECK(after.commits[kind] - before.commits[kind] == (shares ? 1 : 0));
+			return after.bytes[kind] - before.bytes[kind];
+		};
+		const uint64_t whole = shares ? kBytes : 0;
+
+		// The first commit: the block has held the make's bytes since the make.
+		CHECK(std::memcmp(block, reinterpret_cast<void *>(app), kBytes) == 0);
+		CHECK(bytesOfACommit(b) == whole);
+		CHECK(shadow->pagesEntered() == shares);
+
+		// A write the program tells nothing of.
+		uint8_t *p = reinterpret_cast<uint8_t *>(app);
+		CHECK(vm_protect(mach_task_self(), app, kBytes, false, VM_PROT_READ | VM_PROT_WRITE) ==
+		      KERN_SUCCESS);
+		p[0x10] = 0xa1;
+		CHECK(vm_protect(mach_task_self(), app, kBytes, false, VM_PROT_READ) == KERN_SUCCESS);
+		CHECK(bytesOfACommit(b) == whole);
+		CHECK(block[0x10] == (shares ? 0xa1 : 0x11));
+
+		// One it tells of: in the block as the message goes.
+		drainRing(f.control);
+		[b didModifyRange:NSMakeRange(0x10, 1)];
+		CHECK(block[0x10] == 0xa1 && shadow->pagesEntered());
+		auto told =
+		    expectMessage<RgfxBufferDidModifyRange>(f.control, RGFX_CMD_BUFFER_DID_MODIFY_RANGE);
+		CHECK(told.obj_id == b.rgfxObjId && told.location == 0x10 && told.length == 1);
+		CHECK(bytesOfACommit(b) == whole && block[0x10] == 0xa1);
+
+		// Memory given back: this one's, whose pages were entered, and one's no sync went through.
+		const vm_address_t second = readOnlyMemory(0x22);
+		RgfxBuffer *early = over(second);
+		CHECK(early != nil && ![early rgfxShadow]->pagesEntered());
+		auto at2 = expectMessage<RgfxBufferAtOffset>(f.control, RGFX_CMD_BUFFER_AT_OFFSET);
+		CHECK(at2.heap_obj_id == heap.obj_id);
+		uint8_t *earlyBlock = mem.data() + heap.region_offset + at2.offset;
+		CHECK(vm_deallocate(mach_task_self(), app, kBytes) == KERN_SUCCESS);
+		CHECK(vm_deallocate(mach_task_self(), second, kBytes) == KERN_SUCCESS);
+		block[0x20] = earlyBlock[0x20] = 0x77; // the GPU's, a synchronize's
+		CHECK(bytesOfACommit(b) == whole && bytesOfACommit(early) == whole);
+		[b didModifyRange:NSMakeRange(0, kBytes)];
+		[early didModifyRange:NSMakeRange(0, kBytes)];
+		CHECK(block[0x10] == 0xa1 && block[0x20] == 0x11 && block[kBytes - 1] == 0x11);
+		CHECK(earlyBlock[0] == 0x22 && earlyBlock[0x20] == 0x22 && earlyBlock[kBytes - 1] == 0x22);
+		CHECK(bytesOfACommit(b) == whole && bytesOfACommit(early) == whole);
+	}
+	drainRing(f.control);
+	}
+	}
+	CHECK(!RgfxMemoryShadow::anyLive());
+}
+
 // newBufferWithBytesNoCopy: makes no buffer of more bytes than maxBufferLength, as the Intel 630
 // under macOS 26.7.1 answers (oracle_errors bounds, nocopy.L+1 and nocopy.L+P: made at its
 // maxBufferLength, nil one byte and one page past it, its process going on; the AMD 5300M makes
@@ -29950,6 +30070,7 @@ int main(int argc, char **argv)
 	test_memoryless_heap_textures_take_none_of_the_heap();
 		test_managed_texture_copy_block_after_destroys();
 		test_no_copy_buffers();
+		test_read_only_managed_memory_goes_to_the_block_where_the_gpu_reads_it();
 		test_no_copy_buffers_past_max_buffer_length_are_nil();
 		test_no_copy_buffers_in_place();
 		test_a_texture_over_pages_the_device_refuses_is_nil();

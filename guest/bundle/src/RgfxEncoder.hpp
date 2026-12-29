@@ -600,9 +600,11 @@ public:
 	}
 	/// Records that the command buffer uses the copy of app memory `shadow` (a no-copy
 	/// buffer's; RgfxMemoryShadow.hpp), which its commit syncs in, and, where `writes`, its
-	/// completion writes back. Held until taken.
+	/// completion writes back; none of one no command buffer syncs. Held until taken.
 	void noteShadowUse(const std::shared_ptr<RgfxMemoryShadow> &shadow, bool writes)
 	{
+		if (!shadow->syncsAtCommits())
+			return;
 		if (!m_shadowUses.empty() && m_shadowUses.back().shadow == shadow) {
 			m_shadowUses.back().writes = m_shadowUses.back().writes || writes;
 			return;

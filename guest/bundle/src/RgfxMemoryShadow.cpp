@@ -80,12 +80,20 @@ RgfxHeldPages::RgfxHeldPages(const void *memory, size_t length, bool writable)
 			       length, kr);
 		return;
 	}
-	// The first sync goes through every page: their entries at once, not by a fault each. Where the
-	// kernel makes none, the faults do.
-	(void)madvise(reinterpret_cast<void *>(static_cast<uintptr_t>(base)), size, MADV_WILLNEED);
 	m_base = base;
 	m_mapped = size;
 	m_bytes = reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(base + (at - first)));
+}
+
+void RgfxHeldPages::enter()
+{
+	if (m_entered)
+		return;
+	m_entered = true;
+	// Where the kernel makes none, the faults do.
+	if (m_mapped != 0)
+		(void)madvise(reinterpret_cast<void *>(static_cast<uintptr_t>(m_base)), m_mapped,
+		              MADV_WILLNEED);
 }
 
 RgfxHeldPages::~RgfxHeldPages()

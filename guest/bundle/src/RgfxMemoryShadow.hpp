@@ -26,13 +26,19 @@
  * the bytes both agreed on last are kept (`m_agreed`). Where both moved the same byte, the
  * side that syncs last wins, as a data race on Metal's shared memory has no answer either.
  *
+ * A read-only Managed buffer's on a device whose GPU has memory of its own syncs at no command
+ * buffer (syncsAtCommits()). The host keeps a GPU copy of such a buffer, filled from the block at
+ * its make and by each didModifyRange:, so the GPU reads nothing else of the block, and the
+ * buffer's didModifyRange: syncs it in (RgfxBuffer.mm). A program's write with no such call never
+ * reaches the GPU, as on the AMD 5300M (docs/graphics-kext/dgpu-oracle.md, Q3).
+ *
  * The buffers of a queue complete in its order, but a buffer of one queue that waited by an event
  * for another's may be taken first, and the app then reads what the other wrote: so its completion
  * writes back the shadows of every buffer in flight (rgfxShadowsWriteBackInFlight). A write-back
  * twice, or of a block the GPU still writes, does no harm: each moves what changed since the last.
  *
  * Memory the process maps read-only is never written back, and keeps no agreed copy: each
- * commit that uses its block writes the whole of the memory into it, with no compare, so the
+ * commit that syncs its block in writes the whole of the memory into it, with no compare, so the
  * GPU's writes to the block are dropped at the next such commit, as Metal's GPU drops writes to
  * read-only memory.
  *
@@ -100,10 +106,11 @@ RgfxShadowCounts rgfxShadowCounts();
 /// Measured on macOS 27, arm64 and x86-64: a CPU write by the app after the make is seen in
 /// anonymous memory, touched or not, malloc's, a stack, a private file mapping, written before or
 /// not, a shared one, a copy-on-write copy, after a fork and before one, and in memory that was
-/// read-only at the make and made writable since. It takes 3 to 20 us, and its pages' entries
-/// 0.9 ms for 8 MiB of 4 KiB pages: they are asked for together, as a fault for each page at the
-/// first sync took 2 ms. The kernel counts its pages in the process's footprint beside the app's
-/// own mapping of them.
+/// read-only at the make and made writable since. It takes 3 to 20 us, and holds the pages from
+/// then on, by the kernel's object of them, touched or not. The pages' entries take 0.9 ms for 8 MiB
+/// of 4 KiB pages, and the kernel counts the entered pages in the process's footprint beside the
+/// app's own mapping of them, so enter() makes them at the first sync, which many buffers never
+/// have; together, as a fault for each page took 2 ms.
 class RgfxHeldPages {
 public:
 	RgfxHeldPages(const void *memory, size_t length, bool writable);
@@ -115,11 +122,17 @@ public:
 	uint8_t *bytes() const { return m_bytes; }
 	/// Whether it is a mapping of its own.
 	bool held() const { return m_mapped != 0; }
+	/// Before the bytes are gone through: asks for the entries of all the mapping's pages, once.
+	/// The caller holds a lock against another's.
+	void enter();
+	/// Whether enter() ran.
+	bool entered() const { return m_entered; }
 
 private:
 	uint8_t *m_bytes;
 	uint64_t m_base = 0;   // the mapping's address
 	uint64_t m_mapped = 0; // its bytes, whole pages; 0 for none
+	bool m_entered = false;
 };
 
 class RgfxMemoryShadow {
@@ -127,10 +140,12 @@ public:
 	/// The block `block` (`length` bytes) as the GPU's copy of the app's `memory`, seeded from
 	/// it. `writable`: the GPU's writes go back to the memory (false for memory the process
 	/// maps read-only, which keeps no agreed copy). ok() is false where the agreed copy could not
-	/// be allocated. The app's own mapping is read here alone.
-	RgfxMemoryShadow(const void *memory, void *block, size_t length, bool writable)
+	/// be allocated. The app's own mapping is read here alone. `syncsAtCommits`: syncsAtCommits().
+	RgfxMemoryShadow(const void *memory, void *block, size_t length, bool writable,
+	                 bool syncsAtCommits = true)
 	    : m_pages(memory, length, writable), m_memory(m_pages.bytes()),
 	      m_block(static_cast<uint8_t *>(block)), m_length(length), m_writable(writable),
+	      m_syncsAtCommits(syncsAtCommits),
 	      m_agreed(writable ? new (std::nothrow) uint8_t[length == 0 ? 1 : length] : nullptr)
 	{
 		if (m_agreed != nullptr)
@@ -147,8 +162,17 @@ public:
 	bool ok() const { return !m_writable || m_agreed != nullptr; }
 	size_t length() const { return m_length; }
 	bool writable() const { return m_writable; }
+	/// Whether the command buffers that use the buffer sync it: not where the GPU reads a copy of
+	/// the host's that takes the block's bytes at the make and at a didModifyRange: alone.
+	bool syncsAtCommits() const { return m_syncsAtCommits; }
 	/// Whether it holds the app's pages itself (RgfxHeldPages).
 	bool holdsPages() const { return m_pages.held(); }
+	/// Whether a sync went through the held pages yet (RgfxHeldPages::enter).
+	bool pagesEntered()
+	{
+		std::lock_guard<std::mutex> g(m_lock);
+		return m_pages.entered();
+	}
 
 	/// Memory -> block: the bytes the CPU wrote since the last sync; the whole of read-only
 	/// memory, which puts back the GPU's writes to the block. `written`: for a command buffer
@@ -157,6 +181,7 @@ public:
 	{
 		std::lock_guard<std::mutex> g(m_lock);
 		m_writers += written ? 1 : 0;
+		m_pages.enter();
 		if (!m_writable)
 			std::memcpy(m_block, m_memory, m_length);
 		else if (m_agreed != nullptr)
@@ -284,6 +309,7 @@ private:
 	uint8_t *m_block;
 	size_t m_length;
 	bool m_writable;
+	bool m_syncsAtCommits;
 	size_t m_writers = 0; // the command buffers in flight that may write it
 	std::unique_ptr<uint8_t[]> m_agreed;
 };

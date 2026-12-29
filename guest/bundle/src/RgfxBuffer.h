@@ -151,7 +151,8 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
 /// (RGFX_FEATURE_READ_ONLY_PAGES), a buffer of Metal's private bit 24, whose GPU writes the host
 /// drops. Read-only Managed bytes, and those the kext or the host makes no pages block of, get a
 /// range of a slab of `slabs` as a device buffer of their options does (RgfxSlabs.hpp), the GPU's
-/// copy, synced with them at the command buffers that use the buffer (RgfxMemoryShadow.hpp). A
+/// copy, synced with them at the command buffers that use the buffer (RgfxMemoryShadow.hpp), and
+/// read-only Managed ones at its didModifyRange: alone where the GPU has memory of its own. A
 /// null `pointer` is a buffer with contents of its own, zeroed, in such a range, whose
 /// deallocator gets null.
 ///

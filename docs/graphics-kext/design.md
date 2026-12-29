@@ -6016,7 +6016,8 @@ The bundle maps the memory's pages a second time as it makes the buffer, and
 syncs through that mapping, so an app that unmaps or protects its memory, or maps
 other memory at its address, leaves the buffer the pages of its make, as Metal's
 kernel side holds them; the buffer's end unmaps it. Where the kernel makes no
-second mapping (`MAP_JIT` memory), the syncs read the app's address.
+second mapping (`MAP_JIT` memory), the syncs read the app's address. The
+mapping's pages are entered at the first sync, not at the make.
 The range syncs with the memory as the IOSurface copies do
 (Decided 14): from the memory before the commit of each command buffer that uses
 the buffer, and back to it as one that may write it completes, before its
@@ -6026,9 +6027,14 @@ to the other, byte by byte, so CPU and GPU writes beside each other both stand
 its command buffer's completion, not as it runs. Memory mapped read-only is
 never written back and keeps no agreed copy: the whole of it is written into
 the range before each commit that uses it, with no compare, so the GPU's writes
-to the range are dropped at the next such commit, as Metal's are dropped. The
-bundle counts the commits that sync each kind, the bytes and the time, and logs
-the process's totals at the info level within a minute of a change.
+to the range are dropped at the next such commit, as Metal's are dropped. A
+read-only Managed buffer on a GPU with memory of its own syncs at no commit: the
+GPU reads the host's copy of it, which takes the range's bytes at the make and at
+a `didModifyRange:` alone, and the bundle writes the memory into the range before
+it sends that. A write the program tells nothing of never reaches the GPU, as on
+the AMD 5300M (dgpu-oracle.md Q3). The bundle counts the commits that sync each
+kind, the bytes and the time, and logs the process's totals at the info level
+within a minute of a change.
 
 **The memory a large no-copy buffer leaves.** The kext wires a no-copy buffer's
 pages for the buffer's life, and wired pages can be neither compressed nor
