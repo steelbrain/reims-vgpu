@@ -48,6 +48,7 @@
 #ifndef RGFX_REGION_HPP_
 #define RGFX_REGION_HPP_
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -55,6 +56,19 @@
 #include <vector>
 
 #include "reims_graphics_wire.h"
+
+/// The exact mapping of a byte range. One region needs no allocation. Preserve
+/// boundaries and offsets for a range spanning any number of VM objects.
+struct RgfxPagesIdentity {
+	using Part = std::array<uint64_t, 3>; // object, offset, byte count
+	Part first = {};
+	std::vector<Part> rest;
+
+	bool operator==(const RgfxPagesIdentity &other) const
+	{
+		return first == other.first && rest == other.rest;
+	}
+};
 
 class RgfxRegion {
 public:
@@ -447,10 +461,13 @@ private:
 		uint32_t joinable; // the times given whose leavePages has not come
 		uint32_t held;     // the times given whose release has not come
 		// The memory the bytes were when the block was given (rgfxPagesIdentity).
-		std::vector<uint64_t> identity;
+		RgfxPagesIdentity identity;
+		uint64_t serial; // distinguishes successive blocks reusing the same offset
 		// The GPU address the device gave the block's view (Block::gpuAddress).
 		uint64_t gpuAddress;
 	};
+	Block tryJoinPages(const PagesRange &range);
+	uint64_t m_pagesSerial = 0; // under m_pagesLock
 	std::map<PagesRange, uint64_t> m_joinablePages;
 	std::map<uint64_t, JoinedPages> m_joinedPages;
 	uint64_t m_rejoinsRefused = 0; // pagesRejoinsRefused(), under m_pagesLock
@@ -469,6 +486,6 @@ private:
 /// live object of the kernel's has), the offset in that object of the first of the bytes the
 /// region holds, and how many of them it holds. False where a byte is not mapped, a region has
 /// no object yet, or the kernel answers no `object_id_full`.
-bool rgfxPagesIdentity(const void *address, uint64_t length, std::vector<uint64_t> *identity);
+bool rgfxPagesIdentity(const void *address, uint64_t length, RgfxPagesIdentity *identity);
 
 #endif // RGFX_REGION_HPP_

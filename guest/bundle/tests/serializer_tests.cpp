@@ -7409,6 +7409,70 @@ void test_region_pages_joins()
 	CHECK(src.released.size() == 3 && src.released[2] == others[4].offset);
 }
 
+// The first VM region is inline. Compare all later regions, even a
+// different object behind the same address, and forget them on reuse.
+void test_region_split_identity()
+{
+	const mach_vm_size_t page = vm_page_size;
+	mach_vm_address_t at = 0;
+	CHECK(mach_vm_allocate(mach_task_self(), &at, 3 * page, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
+	auto *bytes = reinterpret_cast<uint8_t *>(at);
+	std::memset(bytes, 0x51, 3 * page);
+	CHECK(mach_vm_protect(mach_task_self(), at + page, page, false, VM_PROT_READ) == KERN_SUCCESS);
+	RgfxPagesIdentity before, after;
+	CHECK(rgfxPagesIdentity(bytes + 1, 3 * page - 2, &before));
+	CHECK(before.first[2] == page - 1 && before.rest.size() == 2);
+	CHECK(before.rest[0][2] == page && before.rest[1][2] == page - 1);
+	CHECK(rgfxPagesIdentity(bytes + 1, 3 * page - 2, &after) && before == after);
+	mach_vm_address_t last = at + 2 * page;
+	CHECK(mach_vm_allocate(mach_task_self(), &last, page, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE) ==
+	      KERN_SUCCESS);
+	std::memset(bytes + 2 * page, 0x62, page);
+	CHECK(rgfxPagesIdentity(bytes + 1, 3 * page - 2, &after));
+	CHECK(before.first == after.first && !(before == after));
+	CHECK(rgfxPagesIdentity(bytes, page, &after) && after.rest.empty() && after.first[2] == page);
+	CHECK(mach_vm_deallocate(mach_task_self(), at, 3 * page) == KERN_SUCCESS);
+}
+
+// Another creator finishes its wire while the first call is away. It
+// keeps the join even after the first call gets a different block back.
+void test_region_wire_race()
+{
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x100000, 0);
+	RgfxRegion region(mem.data(), mem.size());
+	struct Source {
+		RgfxRegion *region;
+		unsigned calls = 0;
+		RgfxRegion::Block other = {};
+		static bool block(void *c, const void *p, uint64_t n, uint32_t, uint64_t *at,
+		                  uint64_t *size, uint64_t *gpu)
+		{
+			auto &s = *static_cast<Source *>(c);
+			const unsigned call = ++s.calls;
+			if (call == 1)
+				s.other = s.region->acquirePages(p, n, true, 1);
+			*at = RGFX_ALLOCATIONS_OFFSET + call * 0x4000;
+			*size = 0x4000;
+			*gpu = 0;
+			return true;
+		}
+	} src{&region};
+	region.setPagesBlockSource(&Source::block, &src);
+	std::vector<uint8_t> bytes(0x4000, 0x23);
+	const auto a = region.acquirePages(bytes.data(), bytes.size(), true, 1);
+	const auto b = region.acquirePages(bytes.data(), bytes.size(), true, 1);
+	CHECK(a.ok && src.other.ok && b.ok && src.calls == 2);
+	CHECK(a.offset != b.offset && b.offset == src.other.offset);
+	for (const auto &block : {a, b, src.other}) {
+		region.leavePages(block.offset);
+		region.release(block.offset);
+	}
+	const auto fresh = region.acquirePages(bytes.data(), bytes.size(), true, 1);
+	CHECK(fresh.ok && src.calls == 3 && fresh.offset != b.offset);
+	region.leavePages(fresh.offset);
+	region.release(fresh.offset);
+}
+
 // A joinable pages block is joined only while the memory at its bytes is the memory it was given
 // for (RgfxRegion::acquirePages, rgfxPagesIdentity): new memory mapped at the same address and
 // length, with other contents, takes a block of its own while the first is still held and
@@ -7448,8 +7512,9 @@ void test_region_pages_join_over_remapped_memory()
 	CHECK(mach_vm_allocate(mach_task_self(), &at, length, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
 	uint8_t *bytes = reinterpret_cast<uint8_t *>(at);
 	std::memset(bytes, 0xaa, length);
-	std::vector<uint64_t> first;
-	CHECK(rgfxPagesIdentity(bytes, 0x4000, &first) && first.size() == 3);
+	RgfxPagesIdentity first;
+	CHECK(rgfxPagesIdentity(bytes, 0x4000, &first) && first.first[2] == 0x4000 &&
+	      first.rest.empty());
 
 	RgfxRegion::Block a = region.acquirePages(bytes, 0x4000, true, join);
 	RgfxRegion::Block b = region.acquirePages(bytes, 0x4000, true, join);
@@ -7474,8 +7539,8 @@ void test_region_pages_join_over_remapped_memory()
 	      KERN_SUCCESS);
 	CHECK(again == at);
 	std::memset(bytes, 0x55, length);
-	std::vector<uint64_t> second;
-	CHECK(rgfxPagesIdentity(bytes, 0x4000, &second) && second != first);
+	RgfxPagesIdentity second;
+	CHECK(rgfxPagesIdentity(bytes, 0x4000, &second) && !(second == first));
 	RgfxRegion::Block c = region.acquirePages(bytes, 0x4000, true, join);
 	CHECK(c.ok && c.offset != a.offset && src.asked == 2);
 	CHECK(region.pagesRejoinsRefused() == 1);
@@ -7517,7 +7582,7 @@ void test_region_pages_join_over_remapped_memory()
 	// Memory with no pages yet: no identity, so neither joined nor joinable.
 	CHECK(mach_vm_allocate(mach_task_self(), &again, length, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE) ==
 	      KERN_SUCCESS);
-	std::vector<uint64_t> none;
+	RgfxPagesIdentity none;
 	CHECK(!rgfxPagesIdentity(bytes, 0x4000, &none));
 	RgfxRegion::Block f = region.acquirePages(bytes, 0x4000, true, join);
 	RgfxRegion::Block g = region.acquirePages(bytes, 0x4000, true, join);
@@ -8383,6 +8448,8 @@ int main(int argc, char **argv)
 	test_wire_room();
 	test_region_pages_blocks();
 	test_region_pages_joins();
+	test_region_split_identity();
+	test_region_wire_race();
 	test_region_pages_join_over_remapped_memory();
 	test_file_pages_classify();
 	test_region_unchanging_file_pages();
