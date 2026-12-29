@@ -1309,7 +1309,8 @@ mod tests {
         let line = record.minute_line(1, at).expect("three were 50 ms late");
         let began = "reims-vgpu: display 1 showed 8 frames in the last minute, the guest's display \
                      at 60.00 Hz, the screen at 120.00 Hz, late by one refresh: guest 0, other 1; \
-                     by two: guest 0, other 0; by more: guest 2, other 1; 3 of them 50 ms or more late, by the seconds before this line: ";
+                     by two: guest 0, other 0; by more: guest 2, other 1; 3 of them 50 ms or \
+                     more late, by the seconds before this line: ";
         assert!(line.starts_with(began), "{line}");
         assert_eq!(record.late.iter().sum::<u64>(), 19);
     }
