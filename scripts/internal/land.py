@@ -44,6 +44,10 @@ and moves origin's development and master to it.
                 the plan asks for LEG (or "windows", the Windows host's tests) and the change cannot
                 affect it: say why, as AGENTS.md's "Checking a change" asks. That it was green at another
                 tip is no such reason: --checked
+  --green LEG=JOB
+                a job that a lane ran by itself checked what LEG would: it ended green, and the commit it ran
+                has every file that this landing changes as the tip has it. Its commit is potluck's record of
+                it or, of an older job, its log's line `COMMIT <sha>`
   --checked TIP every leg of an earlier call, without --push, was green at TIP: a leg it ran runs again only
                 where the tree to be pushed is not TIP's, and then the cheap ones always, and another where
                 the difference asks for it. The trees are compared after the last rebase
@@ -1433,6 +1437,39 @@ def leave_out(plan, skips):
     return plan
 
 
+JOB = re.compile(r"\b(?:[a-z0-9]+-)*\d{6,}\b")
+
+
+def commit_of(job):
+    """The commit that JOB ran, or None where neither potluck's list of the last jobs nor the job's log has it."""
+    status = subprocess.run(["potluck", "status", "--json"], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+    with contextlib.suppress(ValueError, KeyError, TypeError):
+        for ended in json.loads(status)["recent"]:
+            if ended["id"] == job:
+                return ended["spec"]["repo"]["commit"]
+    said = subprocess.run(["potluck", "logs", job], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+    found = re.search(r"^COMMIT ([0-9a-f]{40})$", said, re.M)
+    return found and found[1]
+
+
+def take_green(tree, plan, greens):
+    """PLAN without the legs that --green names. A job that is not green, or ran other files, stops the landing."""
+    for leg, _, job in (x.partition("=") for x in greens):
+        why = subprocess.run(["potluck", "why", job], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+        if not re.match(rf"job {re.escape(job)} (?:is |was )?succeeded", why):
+            stop(f"--green {leg}={job}: potluck says {(why.splitlines() or ['nothing of it'])[0]!r}, not that it succeeded")
+        ran = commit_of(job)
+        if not ran:
+            stop(f"--green {leg}={job}: neither potluck nor its log (`COMMIT <sha>`) says which commit it ran")
+        other = git("diff", "--name-only", ran, "HEAD", "--", *plan.paths, cwd=tree).splitlines()
+        if other:
+            stop(f"--green {leg}={job}: it ran {ran[:12]}, whose {', '.join(other[:5])} is not what lands")
+        if leg in plan.legs:
+            say(f"{leg}: green in {job}, which ran {ran[:12]} with the same {len(plan.paths)} files")
+        plan.legs = [name for name in plan.legs if name != leg]
+    return plan
+
+
 def legs_alone(repo, main_checkout, url, options):
     """The exit code of --leg: the legs named, on the one commit as it is. A landing of the same files takes them."""
     commit = options.branches[0]
@@ -1462,7 +1499,7 @@ def main():
     p.add_argument("branches", nargs="*")
     for flag in ("--push", "--fixes-ci", "--dry-run"):
         p.add_argument(flag, action="store_true")
-    for flag in ("--boot", "--again", "--card", "--skip", "--behind", "--leg"):
+    for flag in ("--boot", "--again", "--card", "--skip", "--green", "--behind", "--leg"):
         p.add_argument(flag, action="append", default=[])
     p.add_argument("--no-boot")
     p.add_argument("--no-guard")
@@ -1476,6 +1513,11 @@ def main():
         p.error("branches to land, or --dry-run --range BASE..TIP")
     if any(leg not in (*LEGS, "windows") or not why.strip() for leg, _, why in (x.partition("=") for x in o.skip)):
         p.error("--skip LEG=WHY, LEG one of " + ", ".join((*LEGS, "windows")))
+
+    if any(JOB.search(why) for _, _, why in (x.partition("=") for x in o.skip)):
+        p.error("--skip with a job's number as its reason: --green LEG=JOB, which looks at what that job ran")
+    if any(leg not in LEGS or not JOB.fullmatch(job) for leg, _, job in (x.partition("=") for x in o.green)):
+        p.error("--green LEG=JOB, LEG one of " + ", ".join(LEGS))
 
     if o.leg and (o.push or o.dry_run or len(o.branches) != 1 or not set(o.leg) <= set(LEGS)):
         p.error("--leg LEG... COMMIT, without --push, LEG one of " + ", ".join(LEGS))
@@ -1532,7 +1574,7 @@ def main():
             say(f"a fix without a test: {text}")
 
     tell_untested()
-    leave_out(plan, o.skip)
+    take_green(tree, leave_out(plan, o.skip), o.green)
     if plan.pin or o.after:  # the landing before may hold a pin
         landing.runtime = runtime(main_checkout, landing.head())
     elif o.push:
@@ -1569,7 +1611,7 @@ def main():
             rebase(tree, now, before, "the landing", after)
             after = None
             came = Plan(tree, before, landing.head())
-            base, plan = now, leave_out(Plan(tree, now, landing.head()), o.skip)
+            base, plan = now, take_green(tree, leave_out(Plan(tree, now, landing.head()), o.skip), o.green)
             landing.base = base
             refuse_skip(tree, plan)
             only = [name for name in plan.legs if name in came.legs or (checked and LEGS[name].cheap)]

@@ -467,6 +467,50 @@ class Ctl(Origin):
         self.assertEqual((asked[0].count("cargo nextest run"), asked[0].count(" -E ")), (3, 0))
 
 
+class GreenElsewhere(FixBranch):
+    """The leg that a job of a lane's own ran, which potluck stands in for here."""
+
+    def setUp(self):
+        super().setUp()
+        self.commit("a change", {CTL: "// changed\n"})
+        self.state, self.record, self.log, run = "succeeded", None, "", subprocess.run
+
+        def potluck(command, *words, **more):
+            if command[0] != "potluck":
+                return run(command, *words, **more)
+            ended = [{"id": "n-123456", "spec": {"repo": {"commit": self.record}}}] if self.record else []
+            said = {"status": json.dumps({"recent": ended}), "logs": self.log, "why": f"job n-123456 {self.state}\n"}
+            return subprocess.CompletedProcess(command, 0, said[command[1]], "")
+
+        patch = mock.patch.object(land.subprocess, "run", potluck)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_one_that_ran_the_files_that_land_is_taken(self):
+        self.record = self.git("rev-parse", "fix")
+        self.move_library()
+        self.assertEqual(self.land("--green", "ctl-tests=n-123456", "fix"), 0)
+        self.assertEqual(self.runs, [["ctl-lints"]])
+        self.record, self.log = None, f"COMMIT {self.git('rev-parse', 'fix')}\n"
+        self.assertEqual(self.land("--green", "ctl-tests=n-123456", "fix"), 0)
+
+    def move_library(self):
+        self.git("checkout", "-q", "-b", "other", "origin/development")
+        self.commit("another landing", {LIBRARY: "// other\n"})
+        self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
+
+    def test_one_of_another_commit_a_red_one_and_one_that_tells_nothing_are_refused(self):
+        self.record = self.git("rev-parse", "origin/development")
+        self.assertIn(f"{CTL} is not what lands", self.refused("--green", "ctl-tests=n-123456", "fix"))
+        self.record = None
+        self.assertIn("which commit it ran", self.refused("--green", "ctl-tests=n-123456", "fix"))
+        self.record, self.state = self.git("rev-parse", "fix"), "failed"
+        self.assertIn("not that it succeeded", self.refused("--green", "ctl-tests=n-123456", "fix"))
+
+    def test_a_skip_names_no_job(self):
+        self.assertIn("--green LEG=JOB", self.refused("--skip", "ctl-tests=green in 123456", "fix"))
+
+
 class GreenAlready(Origin):
     """The legs that a call takes from one before it."""
 
