@@ -1955,10 +1955,10 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// A lock past its deadline, here one far shorter than a 4K encode,
-    /// fails its picture as stalled, and each later call at once; the
-    /// session, once dropped, is kept until its lock thread has finished and
-    /// destroyed it (`nvenc::locks`).
+    /// A lock past its deadline fails its picture as stalled, and each later
+    /// call at once. Once dropped, the session is kept until its lock thread
+    /// has finished and destroyed it (`nvenc::locks`). Hold the lock answer
+    /// past the deadline even on hosts that wake a short timed wait late.
     #[test]
     #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
     fn a_lock_past_its_deadline_stalls_the_session_until_nvenc_is_done() -> Result<(), Error> {
@@ -1969,6 +1969,7 @@ pub(crate) mod tests {
 
         use crate::nvidia::cuda::GpuSelector;
         use crate::nvidia::wait::tests::{KEPT_EVER, WAIT, within_5_s};
+        use crate::video_delay::{self, Point, Schedule};
 
         let gpu = Arc::new(Gpu::open(&GpuSelector::First)?);
         let params = EncodeParams {
@@ -1988,6 +1989,8 @@ pub(crate) mod tests {
             })
         };
         assert_eq!(encode(&mut encoder, 0)??.index, 0);
+        let slow = Schedule::new().with(Point::EncodeWait, 0, Duration::from_millis(250));
+        let _slow = video_delay::install(slow, Arc::clone(crate::nvidia::wait::runtime()));
         WAIT.set(Some(Duration::from_micros(100)));
         let kept = KEPT_EVER.load(Ordering::SeqCst);
         let late = encode(&mut encoder, 1)?;
