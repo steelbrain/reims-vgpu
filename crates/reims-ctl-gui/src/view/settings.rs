@@ -17,6 +17,7 @@ const MAIN: &[&str] = &[
     "resolution",
     "displays",
     "network",
+    "bridged",
     "wireless",
     "audio",
     "audio_input",

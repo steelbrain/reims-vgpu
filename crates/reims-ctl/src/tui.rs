@@ -3127,16 +3127,18 @@ impl App {
                  download of the release. Turn it on in the VM's edit form once macOS is set up.",
             )
             .tip(NETWORK_TIP),
-            Field::text(
-                "ssh_port",
-                "SSH port",
-                "",
-                "Optional: a port on 127.0.0.1 forwarded to the guest's SSH (Remote Login).",
-            )
-            .optional("none")
-            .tip(SSH_PORT_TIP)
-            .show_if("network", &["yes"]),
         ]);
+        fields.extend(bridged_field(false, self.host.os));
+        fields.extend([Field::text(
+            "ssh_port",
+            "SSH port",
+            "",
+            "Optional: a port on 127.0.0.1 forwarded to the guest's SSH (Remote Login).",
+        )
+        .optional("none")
+        .tip(SSH_PORT_TIP)
+        .hide_if("bridged", "yes")
+        .show_if("network", &["yes"])]);
         if crate::wireless::gives_wireless(profile, self.host.os) {
             fields.push(wireless_field(false, self.host.os));
         }
@@ -3341,6 +3343,9 @@ impl App {
                 "User-mode networking (NAT).",
             )
             .tip(NETWORK_TIP),
+        ]);
+        fields.extend(bridged_field(c.network.bridged, self.host.os));
+        fields.extend([
             Field::text(
                 "ssh_port",
                 "SSH port",
@@ -3352,6 +3357,7 @@ impl App {
             )
             .tip(SSH_PORT_TIP)
             .placeholder("none")
+            .hide_if("bridged", "yes")
             .show_if("network", &["yes"]),
             Field::text(
                 "forwards",
@@ -3363,6 +3369,7 @@ impl App {
                  network in, and udp: is for UDP.",
             )
             .placeholder("none")
+            .hide_if("bridged", "yes")
             .show_if("network", &["yes"]),
             Field::text(
                 "stop_timeout",
@@ -3661,8 +3668,14 @@ impl App {
                     .flatten()
                     .map(|n| format!("; {n}"))
                     .unwrap_or_default();
+                let bridge = (!was.config.network.is_bridged())
+                    .then(|| crate::bridge::notes(&vm, self.host))
+                    .into_iter()
+                    .flatten()
+                    .map(|n| format!("; {n}"))
+                    .collect::<String>();
                 self.say(
-                    &format!("{name}: saved{note}{webcam}{driver}{firewall}"),
+                    &format!("{name}: saved{note}{webcam}{driver}{firewall}{bridge}"),
                     Level::Ok,
                 );
                 self.reload()?;
@@ -3789,7 +3802,8 @@ impl App {
         }
         if f.is_shown("network") {
             s.network = f.toggle("network");
-            if s.network {
+            s.bridged = f.is_shown("bridged") && f.toggle("bridged");
+            if f.is_shown("ssh_port") {
                 s.ssh_port = ssh_port_field(f)?;
             }
         }
@@ -4526,6 +4540,19 @@ fn audio_stream_field(
     Field::choice(key, label, options, &current.to_string(), help).show_if("audio", &["on"])
 }
 
+/// Whether the VM is on the host's own network ([`crate::bridge`]), on a host whose VMs can be, and
+/// where a VM of such a host's came from there, to turn it off.
+fn bridged_field(on: bool, os: Os) -> Option<Field> {
+    let help = "The VM is on your network like another computer, with an address of its own: the \
+                others there find it and it finds them. It takes a network cable, not Wi-Fi, and \
+                reims-ctl bridge install, run once in a terminal. Off, it shares this computer's \
+                connection.";
+    (on || os == Os::Linux).then(|| {
+        (Field::toggle("bridged", "On your network", on, help).tip(help))
+            .show_if("network", &["yes"])
+    })
+}
+
 /// Whether the VM has the host's Wi-Fi and Bluetooth ([`crate::wireless`]).
 fn wireless_field(on: bool, os: Os) -> Field {
     let help = match os {
@@ -4864,6 +4891,9 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
         c.logs.level = f.text("log_level");
     }
     c.network.enabled = f.toggle("network");
+    if f.is_shown("bridged") {
+        c.network.bridged = f.toggle("bridged");
+    }
     if f.is_shown("ssh_port") {
         c.network.ssh_port = ssh_port_field(f)?;
     }
@@ -8154,10 +8184,17 @@ mod tests {
                 (got, want) => panic!("{typed}: {got:?}, not {want:?}"),
             }
         }
+        // Bridged, a VM has no forwards of this computer's ports.
         press(&mut app, [KeyCode::Up, KeyCode::Up]);
+        assert_eq!(form(&app).focused_key(), "bridged");
+        press(&mut app, [KeyCode::Char('y')]);
+        assert!(!form(&app).is_shown("forwards") && !form(&app).is_shown("ssh_port"));
+        assert_eq!(saved(&app).unwrap(), [smb, mdns], "kept while bridged");
+        press(&mut app, [KeyCode::Char('n')]);
+        press(&mut app, [KeyCode::Up]);
         assert_eq!(form(&app).focused_key(), "network");
         press(&mut app, [KeyCode::Char('n')]);
-        assert!(!form(&app).is_shown("forwards"));
+        assert!(!form(&app).is_shown("forwards") && !form(&app).is_shown("bridged"));
         assert_eq!(
             saved(&app).unwrap(),
             [smb, mdns],
@@ -8412,6 +8449,7 @@ mod tests {
                 "logs",
                 "log_level",
                 "network",
+                "bridged",
                 "ssh_port",
                 "forwards",
                 "stop_timeout",
@@ -8424,7 +8462,7 @@ mod tests {
                 "gpu" => gpu,
                 "audio" | "audio_input" | "audio_output" => audio,
                 "wireless" => wireless,
-                "webcam" => host.os == Os::Linux,
+                "webcam" | "bridged" => host.os == Os::Linux,
                 _ => true,
             });
             assert_eq!(keys, want.collect::<Vec<_>>(), "{host:?}");

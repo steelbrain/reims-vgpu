@@ -32,6 +32,7 @@ const MORE: &[&str] = &[
     "resolution",
     "refresh_rate",
     "network",
+    "bridged",
     "ssh_port",
     "wireless",
     "audio",
