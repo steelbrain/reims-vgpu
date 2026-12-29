@@ -230,7 +230,8 @@ jobs:
       # QEMU's threads with ptrace().
       # vmapple-virtio-blk-test is of the arm64 macOS guests' disk, arm-gtimer-test of their clock
       # where QEMU emulates the CPU, and vmapple-save-test of what a save and a stop keep of the
-      # machine, all on that QEMU too.
+      # machine, all on that QEMU too. Of migration-test, only the cases of a channel that ends early
+      # run.
       FORK_TESTS: >-
         unit/test-cutils unit/test-dsound-ring unit/test-audio-rate unit/test-start-reserve
         unit/test-audio-trim unit/test-whpx-mmio unit/test-reims-pointer unit/test-reims-keys
@@ -246,7 +247,7 @@ jobs:
         qtest/load-tsc-test qtest/ram-settle-test
         qtest/display-screendump-test qtest/pflash-cfi01-test qtest/bios-tables-test
         qtest/qos-test qtest/sync-write-test qtest/vmapple-virtio-blk-test
-        qtest/arm-gtimer-test qtest/vmapple-save-test
+        qtest/arm-gtimer-test qtest/vmapple-save-test qtest/migration-test
     steps:
       # vendor/qemu alone, at its gitlink, from the fork's public repository; none of QEMU's own
       # submodules.
@@ -362,13 +363,16 @@ jobs:
               qtest/vmapple-save-test)
                 QTEST_QEMU_BINARY=./qemu-system-aarch64 ;;
             esac
-            if [ "$t" = qtest/qos-test ]; then
-              for want in 'nvme/nvme-tests/.*' 'virtio-blk-pci-tests/stop-iothread'; do
-                n=${#cases[@]}
-                for c in $("./tests/$t" -l | sed -n "s,^# \\(/.*/$want\\)\$,\\1,p"); do cases+=(-p "$c"); done
-                [ ${#cases[@]} -gt "$n" ] || { echo "::error::$t lists no $want"; failed+=("$t"); continue 2; }
-              done
-            fi
+            wants=()
+            case "$t" in
+              qtest/qos-test) wants=('nvme/nvme-tests/.*' 'virtio-blk-pci-tests/stop-iothread') ;;
+              qtest/migration-test) wants=('multifd/unix/channel-cut/.*') ;;
+            esac
+            for want in "${wants[@]}"; do
+              n=${#cases[@]}
+              for c in $("./tests/$t" -l | sed -n "s,^# \\(/.*/$want\\)\$,\\1,p"); do cases+=(-p "$c"); done
+              [ ${#cases[@]} -gt "$n" ] || { echo "::error::$t lists no $want"; failed+=("$t"); continue 2; }
+            done
             for try in 1 2; do
               rc=0
               # The longest, qos-test, takes two minutes, on KVM or without it.
@@ -390,6 +394,9 @@ jobs:
               failed+=("$t")
             elif ! grep -E '^ok ' "$out" | grep -qv '# SKIP'; then
               echo "::error::$t ran none of its cases"
+              failed+=("$t")
+            elif [ "$(grep -c '^ok ' "$out")" -lt $((${#cases[@]} / 2)) ]; then
+              echo "::error::$t ran fewer cases than the $((${#cases[@]} / 2)) asked for"
               failed+=("$t")
             fi
             # audio-pipewire-test skips its cases and passes where it finds no pipewire binary on
