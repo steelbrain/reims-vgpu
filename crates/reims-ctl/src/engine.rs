@@ -325,12 +325,14 @@ pub fn known_with(profile: Profile, host: Host, macos: &str) -> Known {
 /// Whether an accelerator of the installed QEMU's own could run the arm64 VMs of a Windows `host` in
 /// TCG's place but for the Windows Hypervisor Platform, which it runs on and which is off or runs no
 /// hypervisor: Rootstock's words say to turn the feature on. Those on a Windows that is too old don't.
+#[cfg(any(windows, test))]
 pub fn wants_hypervisor_platform(host: Host) -> bool {
     let refused = installed(Profile::VmappleArm64, host).refused;
     host.os == Os::Windows && refused.iter().any(|(_, why)| why.contains(PLATFORM))
 }
 
 /// The Windows Hypervisor Platform, as Rootstock's words on turning it on have it, before its name.
+#[cfg(any(windows, test))]
 const PLATFORM: &str = "Windows feature";
 
 /// Whether the QEMU installed in `dir` can run arm64 VMs on Rootstock on `host` but for Rootstock's
