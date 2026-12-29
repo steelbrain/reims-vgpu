@@ -186,7 +186,7 @@ LEGS = {
     # person's computer, and three landings' lints there at once brought it to a load of 240.
     "lints-mac": Leg("linux", [Step("scripts/internal/mac-lints.sh library", 25, 6)], cheap=True),
     "ctl-lints": Leg("linux", [Step("scripts/internal/mac-lints.sh ctl", 25, 6)], cheap=True),
-    "ctl-tests": Leg("linux", [Step(CTL_TESTS, 30, 8)], cheap=True),
+    "ctl-tests": Leg("linux", [Step(CTL_TESTS, 30, 7)], cheap=True),
     "tests-mac": Leg("mac", [
         Step("scripts/internal/mac-tests.sh build", 40, 7),
         Step("scripts/internal/mac-tests.sh device", 20, 8, gpu=True),
