@@ -178,8 +178,10 @@ mod tests {
     /// The bound is a ratio of the host's own quickest sleep, with no fixed slack: a loaded host
     /// only takes more pairs to show its quickest wakes. A failure names both quickest times and
     /// how many of the host's sleeps ended under [`HOST_QUICK`], so that a host that never woke
-    /// soon reads apart from a slow pause. The test on virtual time above stays the structural pin
-    /// on every host, that a pause is a sleep and never a timed wait.
+    /// soon reads apart from a slow pause. Where not even the host's own sleeps ended under [`MS`],
+    /// as on a machine whose processors are all taken, a pause no slower than the bound's ratio
+    /// says nothing of a rounding, and the test says so, skipped. The test on virtual time above
+    /// stays the structural pin on every host, that a pause is a sleep and never a timed wait.
     #[test]
     fn a_poll_s_pause_lasts_under_a_millisecond_and_twice_the_hosts_own_sleep() {
         let platform = Arc::new(RtPlatform::new());
@@ -197,6 +199,13 @@ mod tests {
             if ours < MS && ours <= hosts.saturating_mul(PAUSE_RATIO) {
                 return;
             }
+        }
+        if hosts >= MS && ours <= hosts.saturating_mul(PAUSE_RATIO) {
+            eprintln!(
+                "skipped: the host's own sleep of {QUICK_POLL:?} took {hosts:?} at its quickest, so \
+                 a pause of {ours:?} may have been rounded up or not"
+            );
+            return;
         }
         panic!(
             "in {PAIRS} pairs, the quickest pause of {QUICK_POLL:?} took {ours:?} and the quickest \
