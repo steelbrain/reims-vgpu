@@ -4177,9 +4177,12 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 /// 10-bit 4:2:0, `'x422'` and `'xf22'`
 /// for 10-bit 4:2:2 and `'x444'` and `'xf44'` for 10-bit 4:4:4. Told of Apple2, an arm64 guest's
 /// WindowServer draws a layer over such a 10-bit surface, a frame of a ProRes film among them,
-/// through 505, 506 or 507, and leaves it black where the texture is nil. The matrix is the
-/// surface's `kIOSurfaceYCbCrMatrix`: `ITU_R_601_4`, `ITU_R_709_2` and `ITU_R_2020` are rt's
-/// BT.601, BT.709 and BT.2020. A `YCBCR8_420_2P` texture with no matrix reads as BT.601
+/// through 505, 506 or 507, and leaves it black where the texture is nil. Of an 8-bit surface it
+/// makes 500, 502 or 503, so `'422v'` and `'422f'` are 502 (measured on an Apple M3 Max under
+/// macOS 27.0.1: the textures `CARenderer` asks for, also where the device says Apple2 is its
+/// highest family). The matrix is the surface's `kIOSurfaceYCbCrMatrix`: `ITU_R_601_4`,
+/// `ITU_R_709_2` and `ITU_R_2020` are rt's BT.601, BT.709 and BT.2020. A `YCBCR8_420_2P` texture
+/// with no matrix reads as BT.601
 /// (docs/graphics-kext/dgpu-oracle.md, Q13). Measured on an Apple M4 Pro under macOS 27.2.1,
 /// three runs over each of `'420v'` and `'420f'` with varying luma and chroma, every texel of
 /// 32 x 16 read as with `ITU_R_601_4`, bit for bit. A `YCBCR8_444_2P` texture does too
@@ -4189,10 +4192,9 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 /// range (read from metal2vulkan's conformance suite at ce1d6ab05b: its Metal side gives a
 /// surface of BT.601 no matrix, as a surface with none reads as BT.601 on an Apple M3 Max under
 /// macOS 27.0.1, and its `'xf20'` cases, whose bound is above, sample such a surface).
-/// Textures of 506, 507, 526 and 527 do as well (measured on an Apple M3 Max: every texel of
-/// 192 x 64 random codes, by a read, bit for bit, 506 and 507 in both ranges, 526 and 527 in video
-/// range), and read a surface of `SMPTE_240M_1995` as one of BT.709; 502 and 522 are taken to
-/// do the same (not measured).
+/// Textures of 502, 506, 507, 522, 526 and 527 do as well, and read a surface of
+/// `SMPTE_240M_1995` as one of BT.709 (measured on an Apple M3 Max under macOS 27.0.1: every texel
+/// of 192 x 64 random codes, by a read, bit for bit, each in both ranges).
 /// `SMPTE_240M_1995` is rt's BT.709: Metal reads 500, 503 and 505 with it as with `ITU_R_709_2`,
 /// bit for bit, in both ranges (measured on an Apple M3 Max under macOS 27.0.1: every texel of
 /// 64 x 64 random codes, two patterns, by a read, a nearest sample and a linear one between
