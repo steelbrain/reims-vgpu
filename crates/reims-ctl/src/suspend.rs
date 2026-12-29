@@ -352,6 +352,7 @@ pub(crate) fn suspended_on(dir: &Path, files: &[PathBuf]) {
         version: RECORD_VERSION,
         suspended: String::new(),
         program: PathBuf::new(),
+        script: None,
         args: Vec::new(),
         tsc_frequency: 0,
         headless: true,
