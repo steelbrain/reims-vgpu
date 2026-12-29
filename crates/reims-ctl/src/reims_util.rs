@@ -47,7 +47,7 @@ use std::process::{Command, Stdio};
 
 pub const REPO: &str = "https://github.com/steelbrain/reims-util";
 /// The commit [`install`] installs.
-pub const REV: &str = "03cc8f5d2b0cadef7194bbbd1834c44615fff115";
+pub const REV: &str = "09b5153b8d358d58bf289a4e460ce1a48685c07d";
 
 /// The reims-util binary: `REIMS_CTL_UTIL`, else the one beside reims-ctl, where both are
 /// installed, else the first on PATH.
@@ -137,7 +137,7 @@ pub fn before_update_opencore(stale: Option<&str>) -> String {
     stale.map(|n| format!("{n}; then ")).unwrap_or_default()
 }
 
-/// `reims-util --version`: "reims-util 2026-12-25.03cc8f5", the version of the commit it was built
+/// `reims-util --version`: "reims-util 2026-12-29.09b5153", the version of the commit it was built
 /// from.
 pub fn version(bin: &Path) -> Option<String> {
     let o = ask(Command::new(bin).arg("--version")).ok()?;
@@ -735,9 +735,8 @@ pub(crate) fn end_with_parent(cmd: &mut Command) {
 }
 
 /// On Windows, gives reims-util the cache root reims-ctl's own cache is in, in the user's profile
-/// ([`crate::paths::cache_dir`]): reims-util keeps its downloads under `XDG_CACHE_HOME`, else
-/// under `HOME`'s `.cache`, and stops with "HOME is not set" where neither is, as in a
-/// PowerShell window; an MSYS2 or Git shell's `HOME` is not the profile.
+/// ([`crate::paths::cache_dir`]): reims-util keeps its downloads under `XDG_CACHE_HOME`, else in
+/// `%LOCALAPPDATA%\reims-util`, away from the rest of what reims-ctl caches.
 fn cache_where_reims_ctl_does(cmd: &mut Command) {
     #[cfg(windows)]
     if let Some(root) = crate::paths::cache_dir().parent() {
