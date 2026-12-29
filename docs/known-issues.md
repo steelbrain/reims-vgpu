@@ -789,14 +789,15 @@ We're testing a fix.
 On a Linux host with an Intel or AMD GPU, an app that uses the GPU to compute, and not only to draw,
 can hang in a VM, or show garbage or things in the wrong place, the same way each time. Some visual
 effects compute this way too. The cause is in some versions of Mesa, the host's graphics driver:
-26.2.0 to 26.2.7, and 26.3.0. They leave out some of the comparisons such a program makes, so it
+26.2.0 to 26.2.6, and 26.3.0. They leave out some of the comparisons such a program makes, so it
 goes on with wrong numbers. NVIDIA GPUs aren't affected.
 
 We found this with small test programs on an Intel GPU, and for AMD GPUs by reading the code that
 Mesa makes of them. Nobody has reported it from a real app yet.
 
-`vulkaninfo --summary` shows your version, in the line `driverInfo`. Update Mesa to 26.2.8, or to
-26.3.1 or newer, from your Linux distribution. Then shut the VM down and start it again.
+`vulkaninfo --summary` shows your version, in the line `driverInfo`. Update Mesa from your
+Linux distribution, to 26.2.7 or a newer 26.2 version, or to 26.3.1 or newer. Then shut the VM down
+and start it again.
 
 ## Some OpenGL games could run very slowly
 
