@@ -306,7 +306,10 @@ fn the_macos_that_is_picked_is_called_emulated_where_it_is() {
             let field = form.fields.iter().find(|f| f.key == "source").unwrap();
             form.note_of(field)
         };
-        (options.iter().filter_map(|(id, label)| Some((label.clone(), note(id)?)))).collect()
+        (options
+            .iter()
+            .filter_map(|(id, label)| Some((label.clone(), note(id)?))))
+        .collect()
     };
     assert_eq!(said(&desk), []);
     desk.app.ask_qemu(qemu);

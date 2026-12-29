@@ -5564,11 +5564,8 @@ struct IpswOffer {
 fn ipsw_offers(
     catalog: Option<&Result<Vec<reims_restore::catalog::Entry>, String>>,
 ) -> Vec<IpswOffer> {
-    let offer = |id: String, label: String, version: Option<String>| IpswOffer {
-        id,
-        label,
-        version,
-    };
+    let offer =
+        |id: String, label: String, version: Option<String>| IpswOffer { id, label, version };
     use reims_restore::{catalog, releases};
     let have = crate::ipsw::on_disk();
     let listed = catalog
