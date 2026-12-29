@@ -8121,6 +8121,11 @@ mod tests {
         n.forwards = vec![smb, mdns];
         let vm = row.vm.as_ref().unwrap().clone();
         let mut app = test_app(vec![row]);
+        // The one kind of host whose form can put a VM on the network.
+        app.host = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
         app.open_edit();
         assert_eq!(
             form(&app).text("forwards"),
