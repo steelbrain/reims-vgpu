@@ -473,12 +473,13 @@ class GreenElsewhere(FixBranch):
     def setUp(self):
         super().setUp()
         self.commit("a change", {CTL: "// changed\n"})
-        self.state, self.record, self.log, run = "succeeded", None, "", subprocess.run
+        self.state, self.record, self.log, self.carried, run = "succeeded", None, "", False, subprocess.run
 
         def potluck(command, *words, **more):
             if command[0] != "potluck":
                 return run(command, *words, **more)
-            ended = [{"id": "n-123456", "spec": {"repo": {"commit": self.record}}}] if self.record else []
+            repo = {"commit": "0" * 40, "carried": [{"commit": self.record}]} if self.carried else {"commit": self.record}
+            ended = [{"id": "n-123456", "spec": {"repo": repo}}] if self.record else []
             said = {"status": json.dumps({"recent": ended}), "logs": self.log, "why": f"job n-123456 {self.state}\n"}
             return subprocess.CompletedProcess(command, 0, said[command[1]], "")
 
@@ -491,7 +492,9 @@ class GreenElsewhere(FixBranch):
         self.move_library()
         self.assertEqual(self.land("--green", "ctl-tests=n-123456", "fix"), 0)
         self.assertEqual(self.runs, [["ctl-lints"]])
-        self.record, self.log = None, f"COMMIT {self.git('rev-parse', 'fix')}\n"
+        self.carried = True  # by a job of another repository, a lane's own scripts
+        self.assertEqual(self.land("--green", "ctl-tests=n-123456", "fix"), 0)
+        self.record, self.log = None, f"COMMIT {self.git('rev-parse', 'fix')} a change\n"
         self.assertEqual(self.land("--green", "ctl-tests=n-123456", "fix"), 0)
 
     def move_library(self):

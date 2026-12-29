@@ -1440,15 +1440,19 @@ def leave_out(plan, skips):
 JOB = re.compile(r"\b(?:[a-z0-9]+-)*\d{6,}\b")
 
 
-def commit_of(job):
-    """The commit that JOB ran, or None where neither potluck's list of the last jobs nor the job's log has it."""
+def commit_of(job, tree):
+    """The commit of TREE's repository that JOB ran, its own or one that it carried, or None where neither potluck's
+    list of the last jobs nor the job's log has it."""
     status = subprocess.run(["potluck", "status", "--json"], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
     with contextlib.suppress(ValueError, KeyError, TypeError):
         for ended in json.loads(status)["recent"]:
             if ended["id"] == job:
-                return ended["spec"]["repo"]["commit"]
+                repo = ended["spec"]["repo"]
+                for commit in (at["commit"] for at in [repo, *repo.get("carried", [])]):
+                    if git("cat-file", "-e", f"{commit}^{{commit}}", cwd=tree, check=False).returncode == 0:
+                        return commit
     said = subprocess.run(["potluck", "logs", job], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
-    found = re.search(r"^COMMIT ([0-9a-f]{40})$", said, re.M)
+    found = re.search(r"^COMMIT ([0-9a-f]{40})\b", said, re.M)
     return found and found[1]
 
 
@@ -1458,7 +1462,7 @@ def take_green(tree, plan, greens):
         why = subprocess.run(["potluck", "why", job], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
         if not re.match(rf"job {re.escape(job)} (?:is |was )?succeeded", why):
             stop(f"--green {leg}={job}: potluck says {(why.splitlines() or ['nothing of it'])[0]!r}, not that it succeeded")
-        ran = commit_of(job)
+        ran = commit_of(job, tree)
         if not ran:
             stop(f"--green {leg}={job}: neither potluck nor its log (`COMMIT <sha>`) says which commit it ran")
         other = git("diff", "--name-only", ran, "HEAD", "--", *plan.paths, cwd=tree).splitlines()
