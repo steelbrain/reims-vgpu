@@ -726,6 +726,11 @@ pub(crate) fn host_screen(id: SDL_DisplayID) -> Option<HostScreen> {
     // SAFETY: SDL's video runs on this thread; the mode is SDL's, valid until the display
     // changes, and read at once.
     let mode = SdlMode::of(unsafe { SDL_GetCurrentDisplayMode(id).as_ref() }?);
+    #[cfg(target_os = "windows")]
+    let mode = SdlMode {
+        hz: super::super::windows::current_rate(id, mode.pixels, mode.hz),
+        ..mode
+    };
     // SAFETY: as above.
     let content = unsafe { SDL_GetDisplayContentScale(id) };
     let scale = crate::sdl::units::pixels_per_point(mode.density, content);
