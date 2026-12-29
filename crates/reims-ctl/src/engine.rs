@@ -834,14 +834,18 @@ mod tests {
             let said = why_slow(ARM, LINUX).unwrap();
             assert!(said.starts_with(why), "{said}");
         }
-        let dir = |at: &str| {
-            let bin = env.root.join(at).join("bin");
-            std::fs::create_dir_all(&bin).unwrap();
-            let qemu = env.root.join(at).join("qemu-system-aarch64");
-            std::fs::rename(qemu, bin.join(ARM.qemu_binary())).unwrap();
-            lacks_monitor(LINUX, &env.root.join(at))
-        };
-        assert_eq!(["lost", "said", "own"].map(dir), [true, false, false]);
+        // Windows runs no stand-in by the name that an installed QEMU has there.
+        #[cfg(unix)]
+        {
+            let dir = |at: &str| {
+                let bin = env.root.join(at).join("bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                let qemu = env.root.join(at).join("qemu-system-aarch64");
+                std::fs::rename(qemu, bin.join(ARM.qemu_binary())).unwrap();
+                lacks_monitor(LINUX, &env.root.join(at))
+            };
+            assert_eq!(["lost", "said", "own"].map(dir), [true, false, false]);
+        }
         // Where there is nothing to ask, the host's accelerator is known at once.
         assert_eq!(
             known(Profile::Q35X86_64, LINUX).describe(Profile::Q35X86_64, LINUX),
