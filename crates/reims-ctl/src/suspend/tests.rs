@@ -77,18 +77,14 @@ pub(crate) fn leave_started_by(vm: &Vm, script: &str, args: &[String]) {
     write_record(&vm.dir.join(DIR).join(RECORD), &r).unwrap();
 }
 
-/// A copy of `sh` as `bin`'s QEMU, by its real path. A child makes it ([`crate::testenv::program`]).
+/// A copy of `sh` as `bin`'s QEMU, in the place of what is there, by its real path. A child makes it
+/// ([`crate::testenv::program`]).
 #[cfg(target_os = "linux")]
 pub(crate) fn sh_as_qemu(bin: &Path) -> PathBuf {
     let qemu = std::fs::canonicalize(bin).unwrap().join("qemu");
-    let mut cp = std::process::Command::new("cp");
-    assert!(
-        cp.args(["-L", "/bin/sh"])
-            .arg(&qemu)
-            .status()
-            .unwrap()
-            .success()
-    );
+    let mut install = std::process::Command::new("install");
+    install.args(["-m", "755", "/bin/sh"]).arg(&qemu);
+    assert!(install.status().unwrap().success());
     qemu
 }
 

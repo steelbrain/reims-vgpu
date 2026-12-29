@@ -7697,8 +7697,8 @@ mod tests {
             let mut tell = |line: &str| said.push(line.to_owned());
             let back = Runs::Back(&saved);
             let ran = run_qemu(&vm, host, &ctx, &inv, back, &none, &mut tell);
-            answers.join().unwrap();
             let (p, ..) = ran.unwrap();
+            answers.join().unwrap();
             let (as_saved, noted) = (saved.runs(p), crate::suspend::tests::noted_script(p));
             std::fs::remove_file(&pidfile).unwrap();
             assert!(as_saved, "{script}");
