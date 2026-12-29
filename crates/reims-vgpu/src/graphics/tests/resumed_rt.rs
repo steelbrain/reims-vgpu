@@ -1240,8 +1240,9 @@ fn on_vulkan_a_resumed_guest_s_kernel_gives_dispatches_the_same_pipelines() {
 /// On the Vulkan platform, an app's kernel gives indirect draws their pipelines by the numbers the
 /// app wrote into an argument buffer, over the ones the CPU gave them: a resumed VM's commands draw
 /// with those the kernel chose, and so do the ones it gives their pipelines again from the same
-/// bytes. Nothing is checked on a device that gives no address again, or that makes no such
-/// buffer.
+/// bytes. A command that names a pipeline the guest let go of draws nothing, and refuses the save;
+/// with the buffer gone the VM is suspended again. Nothing is checked on a device that gives no
+/// address again, or that makes no such buffer.
 #[test]
 fn on_vulkan_a_resumed_guest_s_kernel_gives_draws_the_same_pipelines() {
     let ram = unused_ram();
@@ -1268,4 +1269,18 @@ fn on_vulkan_a_resumed_guest_s_kernel_gives_draws_the_same_pipelines() {
         vm.gives_states(3);
         assert_eq!(vm.executed(0), given, "given again");
     }
+
+    vm.pipeline(ANOTHER, 2);
+    let another = vm.device.control.decoder().numbers_of(ANOTHER)[1];
+    vm.write(PRIVATE, HELD + 16, another.as_bytes());
+    vm.gives_states(3);
+    assert_eq!(vm.executed(0), given, "the new one in the second's place");
+    vm.send(object_destroy(ANOTHER));
+    vm.settled();
+    assert_eq!(vm.executed(0), rows([0, 255, 0, 255]), "gone");
+    let refused = saved(&vm.device).unwrap_err();
+    assert!(refused.why().contains("let go of"), "{}", refused.why());
+    vm.send(object_destroy(ICB));
+    vm.settled();
+    vm.resumed(&ram);
 }

@@ -40,7 +40,7 @@
 //!   it is tagged with (`super::fault`), and a load sets them again ([`keep_again`]) ahead of the
 //!   records' bytes, whose copy is of a command buffer committed after those calls and so replaces
 //!   what they wrote of the records. A command may hold a state its guest let go of, which nothing
-//!   makes again, or a dispatch the number of one, given by a kernel: that save is refused. Of a
+//!   makes again, or the number of one, given by a function: that save is refused. Of a
 //!   dispatch it is the pipeline state, the buffers' strides, the threadgroup memory lengths, the
 //!   imageblock's size, the barrier and the dispatch itself, of which rt keeps the threadgroup's
 //!   size and whether its grid ends in a partial one. A save is refused too where a kernel gave a
@@ -582,6 +582,11 @@ fn kept_of(
     live: &LiveStates<'_, RtPlatform>,
 ) -> Result<KeptCommands, String> {
     let state = record.render_pipeline_state.as_ref();
+    // A function gave it the number of a state that is gone. It draws nothing, but in the resumed VM
+    // another state could have the number.
+    if state.is_none() && record.render_pipeline_state_id != 0 {
+        return Err(let_go());
+    }
     let id = state_id(state.map(rt::RenderPipelineState::tag), |id| {
         (live.render)(id).is_some_and(|live| state.is_some_and(|state| live.rt().is(state)))
     })?;
