@@ -299,8 +299,7 @@ struct WithRadio {
     number: u64,
     /// The guest's number for it, where it waits for the outcome.
     id: Option<u32>,
-    /// The packet in it that goes out again where its node doesn't acknowledge it, and the slot of
-    /// the round in which the radio got it.
+    /// A packet the radio can give back for another try, and the slot in which it got it.
     packet: Option<(Waiting, usize)>,
     /// How long it keeps the air, about.
     lasts: u64,
@@ -768,7 +767,8 @@ impl End {
 
     /// The radio's word at `now` on the frame [`Send::number`] names: whether the node it was for
     /// acknowledged it, or, for a group's, whether it went out. A packet that its node didn't
-    /// acknowledge waits in its old place for one more try.
+    /// acknowledge waits in its old place for one more try. So does a multicast packet kept
+    /// for the first listener, but only if no copy went out.
     pub fn sent(&mut self, number: u64, heard: bool, now: u64) {
         let Some(at) = self.with_radio.iter().position(|w| w.number == number) else {
             return;
@@ -783,7 +783,9 @@ impl End {
         let Some((packet, slot)) = w.packet else {
             return;
         };
-        if let Some(tried) = self.tried.get_mut(slot) {
+        if !packet.to.is_group()
+            && let Some(tried) = self.tried.get_mut(slot)
+        {
             tried.add(Tried {
                 frames: 1,
                 unheard: u64::from(!heard),
@@ -880,7 +882,14 @@ impl End {
                 self.data_sent = count.wrapping_add(1);
                 let bytes = frame::write_data(w.to, self.address, count, packet);
                 let send = self.give(w.to, None, now, |_| bytes);
-                if send.one.is_some()
+                // With no listener, a radio that sends multicast as individual copies can
+                // report that nothing went out. Keep up to one batch for a first listener,
+                // leaving room for the guest's other traffic.
+                let keep = send.one.is_some()
+                    || w.tries == 0
+                        && self.held() <= MOST_WITH_RADIO
+                        && self.peers.any_here(now).is_none();
+                if keep
                     && let Some(given) = self.with_radio.last_mut()
                 {
                     (w.tries, w.tried) = (w.tries.saturating_add(1), now);
@@ -932,7 +941,8 @@ impl End {
             Due::From(time) => time <= now,
             Due::WithPeer => {
                 let here = if w.to.is_group() {
-                    self.peers.longest_stay(now, GUARD, Some(own))
+                    let alone = (w.tries == 0).then_some(own);
+                    self.peers.longest_stay(now, GUARD, alone)
                 } else {
                     self.peers.here(w.to, now)
                 };

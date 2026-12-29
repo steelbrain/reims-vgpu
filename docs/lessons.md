@@ -317,6 +317,9 @@ The other 10 were upkeep of the build and the releases.
   another peer joined. Advance the clock across that timeout without adding a
   peer. Where several peers are present, check that the one that stays longest
   has finished changing channels before choosing it over one already listening.
+  Check what the radio did with the packet, too. A service that sends multicast
+  as individual copies can have nobody to send to. Have it report that nothing
+  went out and bring a listener back before the original deadline.
 - Compare receive rates from the first discovery frame. On channel 6 a MacBook
   kept sending two-stream data to an AX200 with the retry bit set for about a
   minute after the receiver began advertising one stream. A later change took

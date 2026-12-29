@@ -87,6 +87,75 @@ fn a_silent_node_cannot_hold_up_multicast() {
 }
 
 #[test]
+fn multicast_that_never_went_out_gets_one_turn_with_a_listener() {
+    for stale in [false, true] {
+        let mut end = End::new(ME, ALL, 0);
+        if stale {
+            end.heard(&peer_says(Slots::ALL, 0, 0), 0, true, None);
+        }
+        let start = 5 * ROUND;
+        let packet = [0x60; 100];
+        end.packet(GROUP, &packet, start).unwrap();
+        let first = end.next_frame(start).unwrap();
+        assert_eq!(first.one, None);
+        // The service had no node to give a copy to.
+        end.sent(first.number, false, start);
+        assert!(end.next_frame(start).is_none());
+        assert!(end.next_frame(start + SLOT).is_none());
+        let now = start + 2 * SLOT;
+        end.heard(&peer_says(Slots(1 << 3), 0, now), now, true, None);
+        let open = now + SLOT + GUARD;
+        assert!(end.next_frame(open - 1).is_none());
+        let copy = end.next_frame(open).unwrap();
+        assert_eq!(copy.one, None);
+        assert!(copy.bytes.ends_with(&packet));
+        end.sent(copy.number, false, open);
+        assert_eq!(end.held(), 0);
+        assert!(end.tried().iter().all(|slot| slot.frames == 0));
+    }
+}
+
+#[test]
+fn multicast_that_went_out_or_had_a_listener_does_not_go_again() {
+    for known in [false, true] {
+        let mut end = End::new(ME, ALL, 0);
+        let here = peer_says(Slots::ALL, 0, GUARD);
+        if known {
+            end.heard(&here, GUARD, true, None);
+        }
+        end.packet(GROUP, &[0x60; 100], GUARD).unwrap();
+        let first = end.next_frame(GUARD).unwrap();
+        end.sent(first.number, !known, GUARD);
+        end.heard(&here, GUARD, true, None);
+        assert!(end.next_frame(GUARD).is_none());
+        assert_eq!(end.held(), 0);
+    }
+}
+
+#[test]
+fn multicast_waiting_for_a_listener_has_a_limit_and_its_original_deadline() {
+    let mut end = End::new(ME, ALL, 0);
+    for _ in 0..MOST_WAITING {
+        end.packet(GROUP, &[0x60; 100], 0).unwrap();
+        let frame = end.next_frame(0).unwrap();
+        end.sent(frame.number, false, 0);
+    }
+    assert_eq!(end.held(), MOST_WITH_RADIO);
+    end.packet(PEER, &[0x60; 100], 100).unwrap();
+    assert!(end.next_frame(DATA_WAITS).is_none());
+    assert_eq!(end.held(), 1);
+    assert_eq!(end.counts().late, MOST_WITH_RADIO as u64);
+
+    let mut end = End::new(ME, ALL, 0);
+    end.packet(GROUP, &[0x60; 100], 0).unwrap();
+    let first = end.next_frame(0).unwrap();
+    end.sent(first.number, false, SLOT);
+    end.heard(&peer_says(Slots::ALL, 0, DATA_WAITS), DATA_WAITS, true, None);
+    assert!(end.next_frame(DATA_WAITS).is_none());
+    assert_eq!(end.counts().late, 1);
+}
+
+#[test]
 fn a_group_waits_for_an_absent_node_until_it_falls_silent() {
     let mut end = End::new(ME, ALL, 0);
     let other = Address([2, 0, 0, 0, 0, 3]);
