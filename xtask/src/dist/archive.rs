@@ -52,13 +52,16 @@ pub fn nm_args(file: &Path) -> Vec<String> {
 /// one-letter type, past the lines that name an archive's member.
 pub fn defined_globals(nm: &str) -> Vec<String> {
     nm.lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let name = fields.next()?;
-            let kind = fields.next()?;
-            (kind.len() == 1).then(|| name.to_owned())
-        })
+        .filter_map(defined_global)
+        .map(str::to_owned)
         .collect()
+}
+
+/// Parse one POSIX nm symbol without allocating a string for it.
+pub(super) fn defined_global(line: &str) -> Option<&str> {
+    let mut fields = line.split_whitespace();
+    let name = fields.next()?;
+    (fields.next()?.len() == 1).then_some(name)
 }
 
 /// The C API's functions among `globals`, those `object` defines ([`defined_globals`]), in their
