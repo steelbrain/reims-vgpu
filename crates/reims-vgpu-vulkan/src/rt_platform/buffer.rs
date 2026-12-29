@@ -2186,7 +2186,7 @@ fn by_pointer(
     // Windows' kernel writes the first byte of each page back as it found it, so the guest, whose
     // memory it may be, is held meanwhile. Where it cannot be, the pages go to rt as a copy.
     #[cfg(windows)]
-    let _guest = match crate::guest_hold::hold_over_import(len) {
+    let guest = match crate::guest_hold::hold_over_import(len) {
         Ok(guest) => guest,
         Err(why) => {
             let how = (Kind::Merges, None);
@@ -2206,6 +2206,10 @@ fn by_pointer(
         // readable and writable (the device's region, the host's own).
         None => unsafe { (device.rt()).import_host_memory(at, len, Some(release)) },
     };
+    // The kernel has finished probing the pages. The fallback may allocate a copy
+    // and wait for memory, all of which the guest can run through.
+    #[cfg(windows)]
+    drop(guest);
     match imported {
         Ok((block, _)) => {
             crate::answer::count_measure(IMPORTS_POINTER);
@@ -9420,6 +9424,30 @@ mod tests {
                 })
                 .count()
         }
+    }
+
+    /// The host lets its guest run before the fallback for a refused pointer begins.
+    /// The refusal is counted on entry to the fallback, before it allocates the copy.
+    #[cfg(windows)]
+    #[test]
+    fn the_guest_runs_while_a_refused_pointer_is_copied_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let before = counted(IMPORTS_REFUSED);
+        let observed = Arc::new(AtomicU64::new(u64::MAX));
+        let at_release = Arc::clone(&observed);
+        let guest = crate::guest_hold::guest(Some(Arc::new(move |hold| {
+            if !hold {
+                at_release.store(counted(IMPORTS_REFUSED), Ordering::Release);
+            }
+            true
+        })));
+        let copy = over_a_copy(&device, false);
+        drop(guest);
+        assert_eq!(observed.load(Ordering::Acquire), before);
+        assert_eq!(counted(IMPORTS_REFUSED), before + 1);
+        assert_eq!(copy.buffer.contents(), copy.pages);
+        assert_eq!(read(copy.pages, 64), [0x11; 64]);
     }
 
     /// Off Linux, on the GPU the test holds: while the pages of a 1920 by 1080 picture are given to
