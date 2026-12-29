@@ -44,6 +44,7 @@ pub(crate) use wireless::{driver_refused, on_iwd};
 #[cfg(windows)]
 pub(crate) use resets::days_from_civil;
 
+use crate::first_boot;
 use crate::gpu::GpuInfo;
 use crate::host::{Host, Os};
 use crate::runtime;
@@ -211,6 +212,9 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
         let record = kernel::report(&resets::around(vm, running.is_some()));
         zip.add(&format!("{prefix}/display-resets.txt"), record.as_bytes())?;
     }
+    if running.is_some() {
+        keep_console(vm, COUNTS_WAIT);
+    }
     if let Ok(rd) = steps::read_dir(vm.logs_dir()) {
         let mut files: Vec<PathBuf> = rd
             .flatten()
@@ -238,6 +242,20 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
     crate::record::replace(&out, &zip.finish())
         .with_context(|| format!("write {}", out.display()))?;
     Ok(out)
+}
+
+/// Puts what the guest of the running `vm` wrote to its console into the VM's serial log, where a
+/// VM with logs off has it in QEMU's memory alone ([`first_boot::console_since`]): the report takes it
+/// from there, as the next one does, since QEMU gives it out once.
+fn keep_console(vm: &Vm, wait: Duration) {
+    let Some(said) = first_boot::console_since(vm, wait).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(vm.serial_log());
+    let _ = log.and_then(|mut f| f.write_all(said.as_bytes()));
 }
 
 /// What a report of `vm` holds that its user may not want to post, a sentence for after it is
@@ -1851,6 +1869,28 @@ mod tests {
             None
         );
         assert_eq!(library_build(""), None);
+    }
+
+    /// A running arm64 VM's console, which QEMU keeps in its memory with the VM's logs off, is in its
+    /// serial log from a report on; an x86-64 VM's QEMU isn't asked.
+    #[test]
+    fn a_console_in_qemus_memory_is_kept_for_a_report() {
+        let dir = crate::testenv::SocketDir::new("report-console");
+        let mut vm = crate::qemu::tests::arm64_vm();
+        vm.dir = dir.0.clone();
+        std::fs::create_dir_all(vm.logs_dir()).unwrap();
+        // "panic(cpu 0)\n" in base64.
+        let said = "{\"return\": \"cGFuaWMoY3B1IDApCg==\"}";
+        let _ = std::fs::remove_file(vm.qmp_socket_made());
+        let asked = fake_qmp(&vm.qmp_socket_made(), said, Instant::now()).asked;
+        std::fs::write(vm.serial_log(), "earlier\n").unwrap();
+        keep_console(&vm, ANSWERED);
+        let log = std::fs::read_to_string(vm.serial_log()).unwrap();
+        assert_eq!(log, "earlier\npanic(cpu 0)\n");
+        assert_eq!(asked.lock().unwrap()[0]["execute"], "ringbuf-read");
+        vm.config.profile = crate::host::Profile::Q35X86_64;
+        keep_console(&vm, ANSWERED);
+        assert_eq!(asked.lock().unwrap().len(), 1);
     }
 
     /// system.txt's head: reims-ctl's stamp, dirty or unknown as built, the library's build, and

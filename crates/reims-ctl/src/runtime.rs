@@ -2689,7 +2689,8 @@ fn prepare_run(vm: &Vm) -> Result<std::path::PathBuf> {
     }
     std::fs::create_dir_all(vm.logs_dir())?;
     rotate(&vm.qemu_log());
-    if vm.config.logs.enabled {
+    // With logs off a report writes an arm64 VM's there ([`crate::logs`]).
+    if vm.config.logs.enabled || vm.config.profile == Profile::VmappleArm64 {
         rotate(&vm.serial_log());
     }
     if let Some(d) = sock.parent().filter(|d| *d != vm.dir) {

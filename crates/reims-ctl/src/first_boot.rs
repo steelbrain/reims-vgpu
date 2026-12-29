@@ -31,7 +31,7 @@
 //!
 //! [`finish_eacs`]: reims_restore::pipeline::finish_eacs
 
-use crate::host::Host;
+use crate::host::{Host, Profile};
 use crate::paths;
 use crate::qmp;
 use crate::runtime::{self, StartExtras, Started};
@@ -134,9 +134,10 @@ fn unfinished(vm: &Vm, e: anyhow::Error) -> anyhow::Error {
 /// the first boot still to run) before [`wait`] stops starting the VM again.
 pub const EARLY_MAX: u32 = 3;
 
-/// The chardev of an emulated first boot's serial port ([`reads_console`]): a buffer of
-/// [`CONSOLE_SIZE`] bytes in QEMU's memory, which keeps the newest, and which QMP's
-/// `ringbuf-read` reads from where the last read ended ([`text`]).
+/// The chardev of an arm64 VM's serial port at an emulated first boot ([`reads_console`]), and at a
+/// later start with the VM's logs off ([`console_since`]): a buffer of [`CONSOLE_SIZE`] bytes in
+/// QEMU's memory, which keeps the newest, and which QMP's `ringbuf-read` reads from where the last
+/// read ended ([`text`]).
 pub const CONSOLE: &str = "console";
 
 /// [`CONSOLE`]'s bytes, a power of two, as QEMU asks: more than the kernel writes between two
@@ -350,13 +351,12 @@ fn end_or_crash(qmp: &mut qmp::Qmp, every: Duration) -> Result<Option<String>> {
     let mut console = Console::default();
     loop {
         std::thread::sleep(every);
-        let read = json!({ "device": CONSOLE, "size": CONSOLE_SIZE, "format": "base64" });
-        let read = qmp.execute("ringbuf-read", Some(read));
+        let read = read_console(qmp);
         if let Some(reason) = qmp.shut_down() {
             return Ok(Some(reason));
         }
         match read {
-            Ok(piece) if console.crash(&text(&piece)) => {
+            Ok(piece) if console.crash(&piece) => {
                 // A QEMU that ends before it answers was told all the same.
                 let _ = qmp.execute("quit", None);
                 return Ok(Some(CRASHED.into()));
@@ -366,6 +366,23 @@ fn end_or_crash(qmp: &mut qmp::Qmp, every: Duration) -> Result<Option<String>> {
             Err(_) => return qmp.shutdown_reason(),
         }
     }
+}
+
+/// QMP's read of [`CONSOLE`]'s whole buffer.
+fn read_console(qmp: &mut qmp::Qmp) -> Result<String> {
+    let read = json!({ "device": CONSOLE, "size": CONSOLE_SIZE, "format": "base64" });
+    Ok(text(&qmp.execute("ringbuf-read", Some(read))?))
+}
+
+/// What the running `vm`'s guest wrote to its console since the last read, where that goes to
+/// [`CONSOLE`], from a QEMU that answers each question within `wait`; None where it doesn't, and at a
+/// first boot, whose start reads it.
+pub fn console_since(vm: &Vm, wait: Duration) -> Option<String> {
+    if vm.config.profile != Profile::VmappleArm64 || left(vm) {
+        return None;
+    }
+    let mut qmp = qmp::Qmp::connect(&vm.qmp_socket(), wait).ok()?;
+    read_console(&mut qmp).ok()
 }
 
 /// What a read of the console in base64 holds, as text. QEMU's plain answer is a C string and ends

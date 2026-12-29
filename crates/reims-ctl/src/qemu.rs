@@ -1568,9 +1568,15 @@ fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     // At an arm64 VM's first boot the guest's kernel writes its console to the serial port
     // (crate::prebuilt), which goes nowhere: a report takes every log of the VM's
     // (crate::logs::bundle). Where the host's CPU doesn't run the VM it goes to a buffer in QEMU's
-    // memory, which the start reads for the crash that boot can meet there (crate::first_boot).
-    let first_boot = c.profile == Profile::VmappleArm64 && crate::first_boot::left(vm);
-    if first_boot && crate::first_boot::reads_console(vm, ctx.host) {
+    // memory, which the start reads for the crash that boot can meet there (crate::first_boot). With
+    // logs off, an arm64 VM's later starts have the buffer too, for a report (crate::logs).
+    let arm64 = c.profile == Profile::VmappleArm64;
+    let first_boot = arm64 && crate::first_boot::left(vm);
+    let buffer = match first_boot {
+        true => crate::first_boot::reads_console(vm, ctx.host),
+        false => arm64 && !c.logs.enabled,
+    };
+    if buffer {
         let (id, size) = (crate::first_boot::CONSOLE, crate::first_boot::CONSOLE_SIZE);
         push(&["-chardev", &format!("ringbuf,id={id},size={size}")]);
         push(&["-serial", &format!("chardev:{id}")]);
@@ -2049,8 +2055,10 @@ pub(crate) mod tests {
             "loader,file=/d/prebuilt/Config-0123456789abcdef.cpio,addr=0x120000000,force-raw=on",
             "-display",
             "none",
+            "-chardev",
+            "ringbuf,id=console,size=1048576",
             "-serial",
-            "none",
+            "chardev:console",
             "-msg",
             "timestamp=on",
             "-monitor",
