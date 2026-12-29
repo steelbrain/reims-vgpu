@@ -278,13 +278,43 @@ pub(crate) fn rt_instance(
 /// each in a directory of its own in it. `.cache` under `HOME` on Linux and macOS (`os/home.rs`), and none where `HOME` is not set; on Windows
 /// `reims-vgpu` in the user's local application data folder (`os/windows/app_data.rs`), which a
 /// process has whatever its environment, as a QEMU started outside MSYS2's shell has no `HOME`.
-/// In a test build, the directory `TESTS_CACHE_DIRECTORY` names where it is set.
+/// In a test build, the directory `TESTS_CACHE_DIRECTORY` names where it is set, and else, on a
+/// local copy of metal2vulkan, one of the test program's own (`local_copy_s_cache`).
 pub fn user_cache_directory() -> Option<PathBuf> {
     #[cfg(any(test, feature = "testkit"))]
     if let Some(dir) = std::env::var_os(TESTS_CACHE_DIRECTORY) {
         return Some(PathBuf::from(dir));
     }
+    #[cfg(any(test, feature = "testkit"))]
+    if let Some(dir) = local_copy_s_cache() {
+        return Some(dir);
+    }
     host_cache_directory()
+}
+
+/// The user cache directory of a test program built on a local copy of metal2vulkan
+/// (docs/development.md): beside the program, named for its build. The shader cache's key holds
+/// metal2vulkan's version, which a changed copy keeps, so in the directory every test shares the
+/// copy would read shaders of other code, and leave its own there. `None` on the pinned commit.
+#[cfg(any(test, feature = "testkit"))]
+fn local_copy_s_cache() -> Option<PathBuf> {
+    let lock = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock");
+    if !names_a_local_copy(&std::fs::read_to_string(lock).ok()?) {
+        return None;
+    }
+    let program = std::env::current_exe().ok()?;
+    let built = program.metadata().ok()?.modified().ok()?;
+    let built = built.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some(program.with_extension(format!("{built}.cache")))
+}
+
+/// Whether `lock`, a `Cargo.lock` as a build writes it, takes metal2vulkan's runtime from a
+/// directory: a package of a git repository has its `source`.
+#[cfg(any(test, feature = "testkit"))]
+fn names_a_local_copy(lock: &str) -> bool {
+    lock.split("[[package]]").any(|package| {
+        package.contains("name = \"metal2vulkan-runtime\"") && !package.contains("source = \"git+")
+    })
 }
 
 /// The library's cache directory, [`CACHE`] in the user's cache directory
@@ -342,6 +372,22 @@ pub struct GuestRamFile {
 pub(crate) mod tests {
     use super::*;
     use crate::core::platform::os::vm::HostVm as _;
+
+    /// A lock file with no git source for metal2vulkan's runtime names a local copy of it, whose
+    /// tests keep a cache of their own, and one with the pin's source doesn't.
+    #[test]
+    fn a_local_copy_of_the_runtime_is_told_by_the_lock_file() {
+        let lock = |source| {
+            format!(
+                "[[package]]\nname = \"log\"\n\n[[package]]\nname = \"metal2vulkan-runtime\"\n\
+                 version = \"0.2.0\"\n{source}dependencies = [\n \"ash\",\n]\n"
+            )
+        };
+        assert!(names_a_local_copy(&lock("")));
+        assert!(!names_a_local_copy(&lock(
+            "source = \"git+https://example.com/m?rev=1#1\"\n"
+        )));
+    }
 
     /// The tests' page is the host's
     #[test]

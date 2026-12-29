@@ -49,10 +49,11 @@ mod tests {
         let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA is set"));
         let lower = |path: &std::path::Path| path.to_string_lossy().to_lowercase();
         assert_eq!(lower(&dir), lower(&folder.join("reims-vgpu")));
-        assert_eq!(crate::os::user_cache_directory(), Some(dir.clone()));
+        let user = crate::os::local_copy_s_cache().unwrap_or(dir);
+        assert_eq!(crate::os::user_cache_directory(), Some(user.clone()));
         assert_eq!(
             crate::os::cache_directory(),
-            Some(dir.join("reims-vgpu-vulkan-tests"))
+            Some(user.join("reims-vgpu-vulkan-tests"))
         );
     }
 }

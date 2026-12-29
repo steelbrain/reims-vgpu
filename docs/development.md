@@ -784,6 +784,11 @@ uncommitted edits among them. `Cargo.lock` stays as committed, unless the checko
 dependencies differ from the pin's. `cargo xtask` runs its cargo steps on the pin, so a change that
 needs the newer metal2vulkan is checked and lands after the pin has moved.
 
+The shader cache's key holds metal2vulkan's `SEMANTICS_VERSION` and none of its code, so a changed
+copy that keeps the version reads shaders of the code before the change. The tests on a local copy
+therefore keep a cache beside each test program, new with each build; a QEMU linked with one takes
+the user's own (`~/.cache/reims-vgpu-rt`), so run it with `HOME` set to an empty directory.
+
 #### Building through kache
 
 [kache](https://github.com/kunobi-ninja/kache) is a compiler cache: run in front of rustc, it stores

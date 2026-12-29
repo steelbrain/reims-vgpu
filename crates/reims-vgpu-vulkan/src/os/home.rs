@@ -29,10 +29,11 @@ mod tests {
         );
         assert_eq!(in_home(None), None);
         let home = PathBuf::from(std::env::var_os("HOME").expect("HOME is set"));
-        assert_eq!(crate::os::user_cache_directory(), Some(home.join(".cache")));
+        let user = crate::os::local_copy_s_cache().unwrap_or(home.join(".cache"));
+        assert_eq!(crate::os::user_cache_directory(), Some(user.clone()));
         assert_eq!(
             crate::os::cache_directory(),
-            Some(home.join(".cache/reims-vgpu-vulkan-tests"))
+            Some(user.join("reims-vgpu-vulkan-tests"))
         );
     }
 }
