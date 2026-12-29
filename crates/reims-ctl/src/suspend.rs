@@ -1706,7 +1706,8 @@ fn option_value(arg: &str, key: &str) -> Option<(std::ops::Range<usize>, String)
 }
 
 /// The directory `from` and all it holds, at `to`: a file as a hard link where the file system
-/// makes one, else a copy.
+/// makes one, else a copy, and a relative symbolic link as one where it takes those, as FAT and
+/// exFAT do not, else what it leads to.
 fn link_tree(from: &Path, to: &Path) -> Result<()> {
     steps::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
@@ -1718,20 +1719,32 @@ fn link_tree(from: &Path, to: &Path) -> Result<()> {
             // Its own relative links hold in the copy; another is followed.
             let target = std::fs::read_link(&src)?;
             #[cfg(unix)]
-            if target.is_relative() {
-                std::os::unix::fs::symlink(&target, &dst)?;
+            if target.is_relative() && steps::symlink(&target, &dst).is_ok() {
                 continue;
             }
-            crate::copy::file(&src.with_file_name(target), &dst, &mut |_| {})?;
-        } else if steps::hard_link(&src, &dst).is_err() {
-            crate::copy::file(&src, &dst, &mut |_| {})?;
-            // As the link would have it, which tells the build from another ([`same_build`]).
-            if let Ok(changed) = e.metadata().and_then(|m| m.modified())
-                && let Ok(f) = std::fs::OpenOptions::new().write(true).open(&dst)
-            {
-                let _ = f.set_modified(changed);
+            let target = src.with_file_name(target);
+            if !target.is_dir() {
+                copy_as_changed(&target, &dst)?;
+            } else if steps::canonicalize(from)?.starts_with(steps::canonicalize(&target)?) {
+                bail!("{} leads to a folder it is in", crate::paths::tilde(&src));
+            } else {
+                link_tree(&target, &dst)?;
             }
+        } else if steps::hard_link(&src, &dst).is_err() {
+            copy_as_changed(&src, &dst)?;
         }
+    }
+    Ok(())
+}
+
+/// Copies the file `src` to `dst`, last changed when `src` was, as a hard link would have it, which
+/// tells the build from another ([`same_build`]).
+fn copy_as_changed(src: &Path, dst: &Path) -> Result<()> {
+    crate::copy::file(src, dst, &mut |_| {})?;
+    if let Ok(changed) = std::fs::metadata(src).and_then(|m| m.modified())
+        && let Ok(f) = std::fs::OpenOptions::new().write(true).open(dst)
+    {
+        let _ = f.set_modified(changed);
     }
     Ok(())
 }

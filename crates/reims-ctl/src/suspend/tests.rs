@@ -1539,6 +1539,68 @@ fn the_qemu_a_vm_ran_on_is_kept() {
     assert_eq!(again, (program, now));
 }
 
+/// A build with symbolic links in it, to a file and to a folder, is kept whole on a file system that
+/// takes none, each as what it leads to, last changed when that was; a link to a folder it is in,
+/// which has no end so, is refused
+#[test]
+#[cfg(unix)]
+fn a_build_s_links_are_kept_where_the_file_system_takes_none() {
+    let env = Env::new("suspend-links");
+    let build = env.root.join("build");
+    std::fs::create_dir_all(build.join("lib")).unwrap();
+    let lib = build.join("lib/libz.so.1");
+    std::fs::write(&lib, "z").unwrap();
+    let day = std::time::SystemTime::now() - Duration::from_secs(86400);
+    let f = std::fs::OpenOptions::new().write(true).open(&lib).unwrap();
+    f.set_modified(day).unwrap();
+    // The file system of CI's FAT disk takes none to begin with, and so has none in a build.
+    if !crate::testenv::links("libz.so.1", &build.join("lib/libz.so"))
+        || !crate::testenv::links("lib", &build.join("lib64"))
+    {
+        return;
+    }
+    let kept = |turn: &steps::Turn| {
+        let to = env.root.join("kept");
+        let _ = std::fs::remove_dir_all(&to);
+        turn.run(|| link_tree(&build, &to)).map(|()| to)
+    };
+    let mut refused = Vec::new();
+    steps::refused_in_turn(kept, |to, step| {
+        if !step.starts_with("symlink ") {
+            return;
+        }
+        let to = to.unwrap();
+        for name in [
+            "lib/libz.so.1",
+            "lib/libz.so",
+            "lib64/libz.so.1",
+            "lib64/libz.so",
+        ] {
+            assert_eq!(
+                std::fs::read(to.join(name)).unwrap(),
+                b"z",
+                "{step}: {name}"
+            );
+            assert!(same_build(&to.join(name), &lib), "{step}: {name}");
+        }
+        let link = |name| std::fs::read_link(to.join(name)).is_ok();
+        let links = (link("lib/libz.so"), link("lib64"));
+        assert_eq!(links, (step != "symlink libz.so", step != "symlink lib64"));
+        refused.push(step.to_owned());
+    });
+    refused.sort();
+    assert_eq!(refused, ["symlink lib64", "symlink libz.so"]);
+
+    assert!(crate::testenv::links("..", &build.join("lib/up")));
+    let mut said = Vec::new();
+    steps::refused_in_turn(kept, |to, step| {
+        if step == "symlink up" {
+            said.push(format!("{:#}", to.unwrap_err()));
+        }
+    });
+    assert!(said[0].ends_with("leads to a folder it is in"), "{said:?}");
+}
+
 /// An arm64 VM's firmware and the configuration that firmware reads lie outside QEMU's build, where
 /// an update puts others: both are kept with the QEMU, the command names them there, and a start
 /// refuses a state whose firmware is gone. No start holds them for files the guest writes

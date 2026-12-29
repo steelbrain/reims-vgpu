@@ -32,6 +32,14 @@ pub fn hard_link(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()>
     std::fs::hard_link(from, to)
 }
 
+/// [`std::os::unix::fs::symlink`], which FAT and exFAT refuse.
+#[cfg(unix)]
+pub fn symlink(to: impl AsRef<Path>, at: impl AsRef<Path>) -> io::Result<()> {
+    let at = at.as_ref();
+    step("symlink", at)?;
+    std::os::unix::fs::symlink(to, at)
+}
+
 /// [`std::fs::remove_file`].
 pub fn remove_file(file: impl AsRef<Path>) -> io::Result<()> {
     let file = file.as_ref();
