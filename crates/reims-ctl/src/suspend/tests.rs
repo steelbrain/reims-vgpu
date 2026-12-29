@@ -419,11 +419,11 @@ fn a_failed_save_whose_guest_does_not_run_on_says_the_way_on() {
     }
 }
 
-/// A QEMU that hangs holds a suspend for a minute at a step, not for as long as a save may take: only
-/// the save itself has that time.
+/// A QEMU that hangs holds a suspend for a minute at a step, or five as it stops the VM, not for as
+/// long as a save may take: only the save itself has that time.
 #[test]
 fn a_hung_qemu_has_the_long_wait_in_the_save_alone() {
-    assert!(STANDS_WAIT <= Duration::from_secs(60) && STANDS_WAIT < QMP_WAIT);
+    assert!(STANDS_WAIT <= Duration::from_secs(60) && STOP_WAIT <= Duration::from_secs(300));
     for (tag, refuses, waits) in [
         ("sus-hung-stop", "stop", STANDS_WAIT),
         ("sus-hung-save", "migrate", STANDS_WAIT),

@@ -127,10 +127,15 @@ const START_AGAIN: &str = "Shut macOS down in it once and start it again, then s
 /// writes or reads the GPU's memory, gigabytes of it on a slow disk.
 pub(crate) const QMP_WAIT: Duration = Duration::from_secs(900);
 
-/// How long QEMU has to answer a suspend outside the save itself. Its longest work there is `stop`,
-/// which writes out what the VM's disks still hold. One that takes longer hangs, as where one of the
-/// VM's CPUs stops answering it, and [`QMP_WAIT`] at each step would keep the suspend for an hour.
+/// How long QEMU has to answer a suspend outside the save itself, but for [`STOP_WAIT`]: it only
+/// looks something up there, or lets the guest go on. The device's own waits, for the GPU's work and
+/// the pipelines under way, are `migrate`'s, in the save. One that takes longer hangs, as where one of
+/// the VM's CPUs stops answering it, and [`QMP_WAIT`] at each step would keep the suspend for an hour.
 const STANDS_WAIT: Duration = Duration::from_secs(60);
+
+/// How long QEMU has to stop the VM for a save: it answers once the disks have ended the guest's
+/// writes and hold what the host kept of them in memory, which can be gigabytes, on a slow drive.
+const STOP_WAIT: Duration = Duration::from_secs(300);
 
 /// How often a save or a load asks QEMU how it stands.
 const LOOK: Duration = Duration::from_millis(100);
@@ -1216,7 +1221,7 @@ fn save(
     progress(SAVING);
     let part = vm.dir.join(PART);
     // Where `stop`'s answer is lost, the guest can stand still all the same.
-    let saved = (q.answers_within(STANDS_WAIT))
+    let saved = (q.answers_within(STOP_WAIT))
         .and_then(|()| q.execute("stop", None))
         .and_then(|_| q.answers_within(QMP_WAIT))
         .and_then(|()| save_stopped(q, vm, &part, record, progress, cancel));
