@@ -55,7 +55,8 @@ pub fn file_system_of(dir: &Path) -> Option<String> {
 /// clone where the file system makes one, else a full copy, which `progress` hears of first where
 /// it is long, with its size and why it is no reflink, and then how far it is. A full copy is
 /// refused before it writes anything where `dst`'s file system has less room than `src` has data
-/// ([`least_bytes`]), and one that fails leaves no `dst`. Either is on the disk once made: a record written after it
+/// ([`least_bytes`]), or than its whole length where it keeps no sparse files ([`HOLELESS`]), and one
+/// that fails leaves no `dst`. Either is on the disk once made: a record written after it
 /// and synced is not kept by a power cut that loses the copy's bytes, which ext4 and XFS else
 /// write up to half a minute later.
 pub fn file(src: &Path, dst: &Path, progress: &mut dyn FnMut(&str)) -> Result<()> {
@@ -103,11 +104,31 @@ fn copy(
         }
         clone(src, dst)
     };
-    let free = &reims_restore::pipeline::free_space;
-    copy_with(src, dst, long, &clone, free, progress, cancel)
+    copy_with(src, dst, long, &clone, &Room::of, progress, cancel)
 }
 
-/// [`copy`], making the reflink or clone with `clone` and reading the free space with `free`. Any
+/// The file systems that keep no sparse files, as each host names them ([`file_system_of`]), in
+/// small letters: a file takes its whole length there, whatever its holes.
+const HOLELESS: [&str; 7] = ["exfat", "vfat", "msdos", "fat32", "fat", "hfs", "hfsplus"];
+
+/// What a directory's file system has for a copy.
+struct Room {
+    free: u64,
+    /// Whether it keeps sparse files, as one that isn't known is taken to.
+    holes: bool,
+}
+
+impl Room {
+    fn of(dir: &Path) -> Result<Room> {
+        let fs = file_system(dir).unwrap_or_default().to_lowercase();
+        Ok(Room {
+            free: reims_restore::pipeline::free_space(dir)?,
+            holes: !HOLELESS.contains(&fs.as_str()),
+        })
+    }
+}
+
+/// [`copy`], making the reflink or clone with `clone` and reading what room there is with `room`. Any
 /// refusal of a reflink falls back to the full copy, whatever its error: the error only says why
 /// in what the copy tells.
 fn copy_with(
@@ -115,7 +136,7 @@ fn copy_with(
     dst: &Path,
     long: u64,
     clone: &dyn Fn(&Path, &Path) -> io::Result<()>,
-    free: &dyn Fn(&Path) -> Result<u64>,
+    room: &dyn Fn(&Path) -> Result<Room>,
     progress: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
 ) -> Result<()> {
@@ -125,13 +146,14 @@ fn copy_with(
     };
     let _ = steps::remove_file(dst);
     let dir = dst.parent().unwrap_or(dst);
-    let (mut need, room) = (data_bytes(src)?, free(dir)?);
-    if need > room
-        && let Some(least) = least_bytes(src, room, progress, cancel)?
+    let (mut need, room) = (data_bytes(src)?, room(dir)?);
+    if room.holes
+        && need > room.free
+        && let Some(least) = least_bytes(src, room.free, progress, cancel)?
     {
         need = least;
     }
-    fits(src, need, dir, room)?;
+    fits(src, need, std::fs::metadata(src)?.len(), dst, &room)?;
     let why = Why::of(&refused, src, dst);
     if need <= long {
         return copy_all(src, dst, &why.short(), need, &mut |_| {}, cancel);
@@ -193,16 +215,20 @@ fn stopped(name: &str) -> anyhow::Error {
     anyhow::anyhow!("the copy of {name} was stopped")
 }
 
-/// Refuses the copy of `src`, which holds `need` bytes of data, into `dir` with `free` bytes free,
-/// where they are too few.
-fn fits(src: &Path, need: u64, dir: &Path, free: u64) -> Result<()> {
-    if need > free {
+/// Refuses the copy to `dst` of the disk in `src`, `len` bytes long with `need` bytes of data, where
+/// `room` has too little for it.
+fn fits(src: &Path, need: u64, len: u64, dst: &Path, room: &Room) -> Result<()> {
+    let name = paths::file_name(src);
+    let free = size(room.free);
+    if !room.holes && len > room.free {
+        let whole = no_holes(dst, len);
+        anyhow::bail!("not enough space to copy {name}: {whole}, and it has {free} free");
+    }
+    if need > room.free {
         anyhow::bail!(
-            "not enough space to copy {}: it holds {} of data, and {} has {} free",
-            paths::file_name(src),
+            "not enough space to copy {name}: it holds {} of data, and {} has {free} free",
             size(need),
-            paths::tilde(dir),
-            size(free)
+            paths::tilde(dst.parent().unwrap_or(dst)),
         );
     }
     Ok(())
@@ -337,7 +363,7 @@ pub fn unpacked(
     let ranges = disk.ranges()?;
     let dir = dst.parent().unwrap_or(dst);
     let need = ranges.iter().map(|(a, b)| b - a).sum();
-    fits(src, need, dir, reims_restore::pipeline::free_space(dir)?)?;
+    fits(src, need, disk.len(), dst, &Room::of(dir)?)?;
     let from = steps::open(src).with_context(|| format!("open {}", src.display()))?;
     let what = paths::file_name(src);
     written(
@@ -702,7 +728,7 @@ mod tests {
             };
             let mut seen = Vec::new();
             let mut say = |s: &str| seen.push(s.to_string());
-            let (room, go) = (|_: &Path| Ok(u64::MAX), AtomicBool::new(false));
+            let (room, go) = (|_: &Path| Ok(roomy(u64::MAX)), AtomicBool::new(false));
             copy_with(&d.join("src"), &dst, 0, &refuse, &room, &mut say, &go).unwrap();
             assert_eq!(std::fs::read(&dst).unwrap(), bytes, "{i}");
             let said = seen.first().map(String::as_str).unwrap_or("");
@@ -743,7 +769,7 @@ mod tests {
                 Err(io::Error::from_raw_os_error(UNSUPPORTED[0]))
             };
             let cancel = AtomicBool::new(cancel);
-            let room = |_: &Path| Ok(room);
+            let room = |_: &Path| Ok(roomy(room));
             let src = d.join("src");
             copy_with(&src, &dst, LONG, &refuse, &room, &mut |_| {}, &cancel)
         };
@@ -764,6 +790,51 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// `free` bytes on a file system that keeps sparse files.
+    fn roomy(free: u64) -> Room {
+        Room { free, holes: true }
+    }
+
+    /// A copy to a file system that keeps no sparse files takes the disk's whole length there, so it
+    /// is refused at once where that doesn't fit, whatever holes or zeros the disk has: it reads
+    /// nothing and writes nothing before.
+    #[test]
+    fn a_copy_without_holes_is_refused_by_its_whole_length() {
+        let d = dir(&std::env::temp_dir(), "whole");
+        let bytes = sparse_file(&d.join("sparse"), 4 << 20);
+        std::fs::write(d.join("filled"), &bytes).unwrap();
+        let (dst, len) = (d.join("dst"), bytes.len() as u64);
+        for name in ["sparse", "filled"] {
+            let copied = |free: u64| {
+                let refuse = |_: &Path, _: &Path| Err(io::Error::from_raw_os_error(UNSUPPORTED[0]));
+                let room = |_: &Path| Ok(Room { free, holes: false });
+                let (mut said, go) = (Vec::new(), AtomicBool::new(false));
+                let mut say = |s: &str| said.push(s.to_owned());
+                let made = copy_with(&d.join(name), &dst, 0, &refuse, &room, &mut say, &go);
+                (made.map_err(|e| e.to_string()), said)
+            };
+            let (made, said) = copied(len - 1);
+            let e = made.unwrap_err();
+            let start = format!("not enough space to copy {name}: ");
+            assert!(e.starts_with(&start), "{e}");
+            assert!(e.contains(&no_holes(&dst, len)), "{e}");
+            assert_eq!(said, [""; 0]);
+            assert!(!dst.exists());
+            copied(len).0.unwrap();
+            assert_eq!(std::fs::read(&dst).unwrap(), bytes);
+            std::fs::remove_file(&dst).unwrap();
+        }
+        // What the hosts call the file systems of the drives VMs are carried on.
+        for fs in ["exFAT", "FAT32", "vfat", "exfat", "msdos"] {
+            assert!(HOLELESS.contains(&fs.to_lowercase().as_str()), "{fs}");
+        }
+        for fs in ["btrfs", "ext4", "xfs", "apfs", "NTFS", "ReFS", "tmpfs"] {
+            assert!(!HOLELESS.contains(&fs.to_lowercase().as_str()), "{fs}");
+        }
+        assert!(Room::of(&d).unwrap().free > 0);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     /// A disk whose holes are zeros in full, as a drive that keeps no sparse files leaves them, is
     /// copied where the rest of it fits, each line naming that size, and refused by its whole size
     /// where that doesn't fit either. It is read for its zeros only where there is no room for all
@@ -778,7 +849,7 @@ mod tests {
         let least = 75 * BLOCK as u64;
         let copied = |room: u64, cancel: bool| {
             let refuse = |_: &Path, _: &Path| Err(io::Error::from_raw_os_error(UNSUPPORTED[0]));
-            let (room, cancel) = (|_: &Path| Ok(room), AtomicBool::new(cancel));
+            let (room, cancel) = (|_: &Path| Ok(roomy(room)), AtomicBool::new(cancel));
             let mut said = Vec::new();
             let mut say = |s: &str| said.push(s.to_owned());
             let made = copy_with(&src, &dst, 0, &refuse, &room, &mut say, &cancel);
