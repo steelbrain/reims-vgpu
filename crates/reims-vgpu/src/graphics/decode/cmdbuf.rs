@@ -1594,8 +1594,8 @@ pub(super) fn op_bodies(mut ops: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
 /// `SURFACE_USE` ops name.
 struct Glance<'o> {
     ops: &'o [u8],
-    // The first through last SURFACE_USE, including any intervening ops.
-    // The cache and pending-block checks iterate this under shared locks.
+    /// The first `SURFACE_USE` op through the last, with whatever stands between them: what
+    /// [`Self::uses`] reads, which the surfaces' checks do with their locks held.
     surface_ops: &'o [u8],
     asks: bool,
     /// [`Take::wanted`].
@@ -11720,6 +11720,45 @@ pub(super) mod tests {
         assert_eq!(Glance::of(&ops).used_blocks().collect::<Vec<_>>(), [5, 7]);
     }
 
+    /// The surfaces' checks are asked about every use a scan of the whole stream finds, and in its
+    /// order, so that they refuse what they would refuse there: in each stream of up to five ops
+    /// drawn from uses, one cut short, other ops, and headers that end the walk.
+    #[test]
+    fn a_glance_finds_the_uses_a_scan_of_the_whole_stream_does() {
+        let used = |block_offset| RgfxOpSurfaceUse {
+            block_offset,
+            ..RgfxOpSurfaceUse::default()
+        };
+        let header = |len| {
+            let tag = RGFX_OP_SURFACE_USE;
+            (RgfxOpHeader { tag, flags: 0, len }).as_bytes().to_vec()
+        };
+        let pieces = [
+            op(RGFX_OP_SURFACE_USE, used(5).as_bytes()),
+            op(RGFX_OP_SURFACE_USE, used(7).as_bytes()),
+            op(RGFX_OP_SURFACE_USE, &[]),
+            op(RGFX_OP_ENCODER_END, &[]),
+            op(0x0fff, &op(RGFX_OP_SURFACE_USE, used(9).as_bytes())),
+            header(0),
+            header(RGFX_OP_BODY_OFFSET + 4),
+            header(1 << 20),
+        ];
+        let (mut streams, mut found) = (vec![Vec::new()], 0);
+        for _ in 0..5 {
+            let longer = |s: &Vec<u8>| pieces.each_ref().map(|piece| [&s[..], piece].concat());
+            streams = streams.iter().flat_map(longer).collect();
+            for ops in &streams {
+                let whole: Vec<_> = op_bodies(ops)
+                    .filter(|&(tag, _)| tag == RGFX_OP_SURFACE_USE)
+                    .filter_map(|(_, body)| read::<RgfxOpSurfaceUse>(body))
+                    .collect();
+                assert_eq!(Glance::of(ops).uses().collect::<Vec<_>>(), whole, "{ops:?}");
+                found += whole.len();
+            }
+        }
+        assert!(found > 0);
+    }
+
     /// What the answer on a doorbell's thread kept on queue 1, let go of; whether there was any.
     fn let_go_of_answer(dec: &GraphicsDecoder<FakePlatform>) -> bool {
         let counts = dec.queue_counts(1).unwrap();
@@ -11813,29 +11852,39 @@ pub(super) mod tests {
     }
 
     /// A buffer that uses a block whose `SURFACE_PAGES` the surface worker is still carrying out
-    /// is not answered on a doorbell's thread, with nothing taken, while another block's does not
-    /// hold it; once its block is settled it is
+    /// is not answered on a doorbell's thread, with nothing taken, wherever in its stream it uses
+    /// it, while another block's does not hold it; once its block is settled it is.
     #[test]
     fn a_buffer_using_a_block_still_being_made_is_not_answered_at_the_doorbell() {
         let (p, mut dec, posted) = posting(false);
         create_events(&p, &mut dec, 0);
         const BLOCK: u64 = 0x5_0000;
-        let used = RgfxOpSurfaceUse {
-            block_offset: BLOCK,
-            cpu_gen: 0,
-            flags: 0,
-            reserved_14: 0,
+        let used = |block_offset| {
+            let used = RgfxOpSurfaceUse {
+                block_offset,
+                ..RgfxOpSurfaceUse::default()
+            };
+            op(RGFX_OP_SURFACE_USE, used.as_bytes())
         };
-        let mut ops = op(RGFX_OP_SURFACE_USE, used.as_bytes());
-        ops.extend(render_ops());
-        ops.extend(op(RGFX_OP_SUBMITTED, &[]));
-        let message = command_buffer_message(180, 110, &ops);
+        let (block, settled) = (used(BLOCK), used(BLOCK + 0x2_0000));
+        let (draw, ask) = (render_ops(), op(RGFX_OP_SUBMITTED, &[]));
+        let message = command_buffer_message(180, 110, &[&block[..], &draw, &ask].concat());
         let settle = dec.begin_surface_pages(BLOCK);
-        assert!(
-            !answer(&dec, &message, &posted, true),
-            "its block is unsettled"
-        );
-        assert!(!let_go_of_answer(&dec), "nothing taken");
+        for ops in [
+            [&block[..], &draw, &draw],
+            [&draw, &block, &draw],
+            [&draw, &draw, &block],
+            [&settled, &block, &settled],
+            [&settled, &draw, &block],
+            [&block, &draw, &settled],
+        ] {
+            let message = command_buffer_message(180, 110, &[&ops.concat()[..], &ask].concat());
+            assert!(
+                !answer(&dec, &message, &posted, true),
+                "its block is unsettled"
+            );
+            assert!(!let_go_of_answer(&dec), "nothing taken");
+        }
         drop(settle);
         let other = dec.begin_surface_pages(BLOCK + 0x1_0000);
         assert!(answer(&dec, &message, &posted, true), "another block's");
