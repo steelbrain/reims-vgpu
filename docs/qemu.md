@@ -161,6 +161,10 @@ tests/qtest/qos-test --tap -k "${cases[@]}"
 QEMU ignores the close of the device's window meanwhile has no test: the close
 comes from the library, which opens a window for it.
 
+`qtest/migration-test`'s `multifd/unix/channel-cut` cases hold that a load whose
+channel ends early fails, where upstream's waits for that channel for ever, in
+the main loop's thread (`multifd_recv_sync_main`, `migration/multifd.c`).
+
 ## The reims-graphics device
 
 `reims-graphics-pci` is the device of the library's own guest driver for
@@ -516,6 +520,11 @@ is its transport:
   file, takes a USB device out or pauses the guest. Each refusal's reason is
   the migration's error (`error-desc` of `query-migrate`), at every ask; the
   library's `snapshot refused` log line comes once a process for each kind.
+- **The guest's RAM over several channels.** The `snapshot-channels` property is
+  true where a save may go over QEMU's `multifd` channels, as a load in this QEMU
+  ends where a channel ends early. reims-ctl uses them only on a QEMU that has the
+  property ([architecture.md](architecture.md), section 15.5). The device's own
+  state goes over the first stream, which no channel shares.
 - **A shutdown asked for while a migration runs waits for its end**
   (`shutdown_waits_for_save`, `system/runstate.c`): a signal, or a window's close
   that crossed the save's start, would otherwise end QEMU and drop the save.
@@ -2640,6 +2649,16 @@ other jobs meanwhile: its load is the 1-minute average as each began.
   91 % and 89 to 90 % with Safari; the rest went as one repeated byte. So a
   state grows with the guest's RAM. On the disk it takes 39 to 44 % of what
   QEMU sent.
+- **Eight channels shorten the start, not the suspend.** The table's states went
+  over one stream. **Measured** (2026-12-29), the same guest with 8 GiB and
+  Safari on the same host, its load 2 to 8, each state read from the disk: four
+  pairs of a suspend and a start by reims-ctl before and after it used channels,
+  in turn, each timed from the command to its end. The start took 3.85 to 4.24 s
+  over one stream, median 4.09 s, and 2.60 to 2.75 s over eight channels, median
+  2.69 s. The suspend took 3.22 to 4.45 s, median 3.43 s, and 3.49 to 4.02 s,
+  median 3.82 s. Over channels QEMU's migration thread used 0.6 s of CPU time in
+  a suspend, down from 2.5 to 3.0 s; each channel is packed by one thread, where
+  the one stream is packed by one a CPU thread of the host.
 - **Every driver loaded costs a start more than the graphics device does.**
   Where a VM's settings name its GPU without the driver's manifest, the loader
   starts each driver installed on the host. With NVIDIA's there and no such

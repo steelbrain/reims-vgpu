@@ -61,6 +61,9 @@ scripts/internal/           what developing the project runs
   tidy_disk.py              removes what landings and lanes leave on the disk,
                             and says what is ours; land.py runs it after a
                             push (tidy_disk_test.py is its test, as land.py's)
+  keep_qemu.py              keeps the commits of QEMU that branches name and
+                            only a lane's clone has; tidy_disk.py runs it
+                            (keep_qemu_test.py is its test, as land.py's)
   rootstock_pin.py          moves the release of Rootstock that installs take
                             to its newest, once a day at most
                             (rootstock_pin_test.py is its test, as land.py's)
@@ -797,7 +800,8 @@ root before each cargo command:
 ```
 
 which, where `kache` is on the PATH, sets `RUSTC_WRAPPER=kache`, `KACHE_LOCAL_ONLY=1` and
-`KACHE_BUILD_SCRIPT_HERMETIC=1`, and leaves the build incremental (it unsets `CARGO_INCREMENTAL`).
+`KACHE_BUILD_SCRIPT_HERMETIC=1` (0 for `cargo check`, `clippy` and `doc`, below), and leaves the build
+incremental (it unsets `CARGO_INCREMENTAL`).
 `cargo xtask check` and `make` run their cargo steps in the environment they are started in.
 
 Builds are incremental, and kache keeps their incremental state (`adaptive_incremental` and
@@ -837,6 +841,16 @@ run kache cannot share (one that fails, writes outside its `OUT_DIR` or declares
 in the target directory, as without it. kache's gc removes a run no target directory has linked to
 for a week; removing the store leaves the links dangling, so remove the target directories built
 through it with it.
+
+`cargo check`, `clippy` and `doc` share no build script's directory: `dev-env.sh` makes `cargo` a
+function of the shell that turns the switch off for them, and `cargo xtask check` and the Makefile
+turn it off for theirs. With it on, kache 2.6.0 refuses a crate now and then, in a new target
+directory most of all: "the existing OUT_DIR for ash links to a sealed build-script run". It shares a
+script's directory only with a crate whose dependencies hold no macro. Its proof of that has each
+library's times in it, and Cargo sets those again of a library it only checked, once kache has ended.
+A crate that starts after that counts as one with a macro. The same command then fails again in that
+target directory; `cargo clean -p CRATE` mends it, as a new target directory does. A build that meets
+it (`nice cargo clippy` goes past the function) is mended so too.
 
 With kache 2.6.0 a new worktree often builds SDL and jemalloc again all the same: it shares their
 runs only while each compile of them can show that no dependency runs a macro, and one that cannot

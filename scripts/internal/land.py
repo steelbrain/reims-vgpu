@@ -85,7 +85,8 @@ h264-check.sh and hevc-check.sh; and mac. linux and lints need a machine named. 
 Linux GPUs' tests leave that kind out and say so, and the Mac's legs go to any. Every job goes through
 dispatch.sh, which sends none to a machine of land.never: that names those that take no job of ours, or `none`.
 A leg waits where dispatch.sh refuses it, as the machine takes one job of ours at a time (land.onejob), or a
-number of those without a card (land.atmost). land.cpus names the CPUs that a job may have on a machine.
+number of those without a card (land.atmost). Where that number is 0, only legs with a card go there. land.cpus
+names the CPUs that a job may have on a machine.
 land.macdriver "DIRECTORY@COMMIT" is a repository to carry to the Mac with KosmicKrisp in it
 (scripts/internal/mac-tests.sh), where Homebrew's mesa is not installed. land.streams is a directory every
 Linux machine has, where the conformance suite keeps its streams between runs
@@ -204,7 +205,7 @@ RULES = [(re.compile(pattern), legs) for pattern, legs in (
     # The records of the prebuilt ROM and kext sets, which prove that they build, and README.md.
     (r"^(guest/|firmware/|README\.md$)", ("lints",)),
     # This script and those beside it, whose tests xtask's run.
-    (r"^scripts/internal/(land|dispatch|without-card|tidy_disk|dev[-_]env|mini[-_]base|test[-_]archive|windows[-_](gpu|tests))", ("lints",)),
+    (r"^scripts/internal/(land|dispatch|without-card|tidy_disk|keep_qemu|dev[-_]env|mini[-_]base|test[-_]archive|windows[-_](gpu|tests))", ("lints",)),
 )]
 # Paths that ask for no leg by themselves. A path neither here nor in a rule takes every library leg.
 NONE = re.compile(r"^(docs/|os/|assets/|scripts/|\.github/|LICENSES?|vendor/qemu$|\.git[a-z]+$|[^/]+\.md$"
@@ -571,10 +572,23 @@ def free(words, ram, nodes):
     return not any(want.get("gpu") == g["alias"] or g["id"].startswith(want.get("gpu", "-")) for g in busy)
 
 
+def machines_named(kind, repo):
+    """The words of each machine that git's configuration names for KIND, but for a leg that holds no card, those
+    that take only jobs with one (land.atmost of 0): dispatch.sh would refuse it there, however long it waited.
+    All of them where that leaves none, so that its refusal is the leg's."""
+    def values(name):
+        return [v.split() for v in git("config", "--get-all", name, cwd=repo, check=False).stdout.splitlines()]
+
+    cards_alone = {f"node={v[0]}".lower() for v in values("land.atmost") if v[1:] == ["0"]}
+    machines = values(f"land.{kind}")
+    return [m for m in machines if any(w.startswith("gpu=") for w in m)
+            or not cards_alone & {w.lower() for w in m}] or machines
+
+
 def machines_of(kind, repo):
     """The words of each machine that git's configuration names for KIND, but one that a job as urgent as a
     landing's has to itself or waits for so."""
-    choices = [v.split() for v in git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).stdout.splitlines()]
+    choices = machines_named(kind, repo)
     status = subprocess.run(["potluck", "status", "--json"], capture_output=True, text=True).stdout
     try:
         status = json.loads(status)
@@ -600,7 +614,7 @@ def place(kind, ram, repo, workspace=None, full=()):
     """(the words of a machine of KIND, whether it has RAM GiB and its GPU free now): the one WORKSPACE is
     on, where a step before made one; else, but for those FULL where there is another, of those git's configuration names the first with room, else, of
     those that no job has to itself or waits for so, the one whose queue asks for the least; else any."""
-    choices = [v.split() for v in git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).stdout.splitlines()]
+    choices = machines_named(kind, repo)
     if workspace:  # NODE-wNUMBER
         choices = [c for c in choices if f"node={workspace.rpartition('-w')[0]}" in c]
     choices = [c for c in choices if c not in full] or choices
@@ -659,7 +673,7 @@ def archive_line(leg, repo, cards=(), repeat=None, folded=()):
     """(the call of test-archive.sh for LEG, the kinds that no machine is named for). It is given every machine
     of a kind, but where CARDS (--card) names one, that with room now first. The legs FOLDED run with it."""
     def machines(kind, ram, form):
-        choices = [v.split() for v in git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).stdout.splitlines()]
+        choices = machines_named(kind, repo)
         first = place(kind, ram, repo)[0]
         named = [dict(w.split("=", 1) for w in c if "=" in w) for c in sorted(choices, key=lambda c: c != first)]
         return ",".join(form.format(**c) for c in named if "node" in c and ("gpu" in c or "gpu" not in form))

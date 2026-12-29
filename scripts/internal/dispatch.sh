@@ -55,7 +55,8 @@
 #   git config --add land.atmost "NAME N"
 #
 # What land.onejob counts and lets through holds here too, but for the jobs with a card: they are neither
-# counted nor refused.
+# counted nor refused. With 0 the machine takes jobs with a card alone, and refuses any other, a small one or
+# one in a workspace there among them: a job that makes ready for a card's run holds the card as well.
 #
 # Potluck's --cpu is a weight: a job takes every CPU that is idle. On a Linux machine that a full load
 # overheats, a job of ours runs on some of its CPUs alone, and whatever it starts sees no others. One value
@@ -167,8 +168,10 @@ for node in "${nodes[@]}"; do
   most=$(git config --get-all land.atmost | while read -r name number; do
     [ "$(tr '[:upper:]' '[:lower:]' <<< "$name")" != "$(tr '[:upper:]' '[:lower:]' <<< "$node")" ] || echo "${number:-none}"
   done | tail -1)
-  [[ $most =~ ^([1-9][0-9]*)?$ ]] || refuse "land.atmost gives $node no number of jobs: $most"
+  [[ $most =~ ^(0|[1-9][0-9]*)?$ ]] || refuse "land.atmost gives $node no number of jobs: $most"
   [ -z "${gpus[*]-}$exclusive" ] || most=
+  [ "$most" != 0 ] || refuse "$node takes no job of ours without a card (land.atmost). Send yours to another" \
+    "machine, or, where it makes ready for a run on a card there, have it hold that card (--gpu)"
   [ -n "$one$most" ] || continue
   said=$(there "$node" "$one" "$most") || refuse "potluck did not say which jobs $node has"
   if [ -z "$said" ]; then

@@ -300,7 +300,10 @@ where core may use `unsafe` and which lints it denies.
     have no line, as a few are late in nearly every minute a guest draws in,
     and nothing is said of a guest that rests or a window that is not
     visible. So a guest that draws unevenly is told from a picture that
-    stood.
+    stood. On Linux with an Intel CPU such a line also has how long the CPU
+    was throttled for heat, where it was: `..., with the CPU throttled for
+    heat for 12300 ms, late by ...`. It is the kernel's count, which takes
+    in a spell of throttling as the spell ends.
 
     The same look writes the compute pipelines the guest's dispatches waited
     5 ms or more for, the eight worst and how many more

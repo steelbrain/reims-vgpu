@@ -37,6 +37,10 @@ fn packed(env: &Env, stream: &[u8]) -> PathBuf {
 fn unpacked(file: &Path) -> (Vec<u8>, Result<(), Broken>) {
     let mut out = Vec::new();
     let answer = unpack(&File::open(file).unwrap(), &mut out, &GO);
+    let mut alone = Vec::new();
+    let same = unpack_alone(&File::open(file).unwrap(), &mut alone, &GO);
+    assert!(alone == out, "one thread gives out the same");
+    assert_eq!(format!("{same:?}"), format!("{answer:?}"));
     (out, answer)
 }
 
@@ -56,6 +60,29 @@ fn a_packed_state_comes_back_byte_for_byte() {
         assert!(one == stream, "{bytes} bytes as one stream");
         let len = std::fs::metadata(&file).unwrap().len() as usize;
         assert!(bytes < PIECE || len < bytes / 2, "{bytes} bytes in {len}");
+    }
+}
+
+/// One thread alone writes the same file as all of them do, and reads it back the same.
+#[test]
+fn a_stream_packed_alone_is_the_same() {
+    let env = Env::new("packed-alone");
+    for bytes in [0, 1, PIECE, PIECE * 5 + 4097] {
+        let stream = memory(bytes);
+        let by_all = std::fs::read(packed(&env, &stream)).unwrap();
+        let (at, written) = (env.root.join("alone"), AtomicU64::new(5));
+        pack_alone(
+            &mut &*stream,
+            &mut File::create(&at).unwrap(),
+            &written,
+            &GO,
+        )
+        .unwrap();
+        assert!(std::fs::read(&at).unwrap() == by_all, "{bytes} bytes");
+        assert_eq!(written.into_inner(), 5 + by_all.len() as u64);
+        let mut out = Vec::new();
+        unpack_alone(&File::open(&at).unwrap(), &mut out, &GO).unwrap();
+        assert!(out == stream, "{bytes} bytes");
     }
 }
 

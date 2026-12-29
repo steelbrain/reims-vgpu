@@ -153,8 +153,20 @@ class Dispatch(unittest.TestCase):
         self.has(node="plain", more=[{"gpus": ["10de:1e87"]}, {"exclusive": True}, {"ram_mib": 180}])
         self.sent(*build)
 
+    def test_a_machine_of_none_takes_jobs_with_a_card_alone(self):
+        """A laptop that overheats was sent lints while other machines had room (12-29)."""
+        self.git("config", "--add", "land.atmost", "Plain 0")
+        for words in (["--on", "node=plain", "--ram", "8"], ["--on", "node=plain", "--ram", "512M"],
+                      ["--workspace", "plain-w3"]):
+            said = self.refused(*words, "--", "true")
+            self.assertIn("plain takes no job of ours without a card (land.atmost). Send yours to another machine", said)
+            self.assertEqual(said.count("\n"), 1)
+        for words in (["--on", "node=plain", "--gpu", "any"], ["--on", "node=plain", "--exclusive"],
+                      ["--on", "node=desk", "--ram", "8"]):
+            self.sent(*words, "--", "true")
+
     def test_a_number_of_jobs_is_a_number(self):
-        for value in ("plain", "plain 0", "plain two"):
+        for value in ("plain", "plain 00", "plain two"):
             self.git("config", "--replace-all", "land.atmost", value)
             self.assertIn("land.atmost gives plain no number", self.refused("--on", "node=plain", "--", "true"))
 

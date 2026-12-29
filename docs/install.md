@@ -24,7 +24,8 @@ arm64 macOS 14 to 27 runs on QEMU too, with Ambrosia, our own arm64 firmware, an
 GPU. On an Apple silicon Mac it runs under HVF, macOS's hypervisor, and on arm64 Linux under KVM. An
 x86-64 Linux host runs arm64 VMs as well. If its QEMU has
 [Rootstock](https://github.com/steelbrain/rootstock), which translates arm64 programs for an x86-64
-CPU, it runs macOS 26 and 27. Of the prebuilt releases, the nightlies from 30 December 2026 and the
+CPU, it runs macOS 14, 15, 26 and 27. We've tried 14.6.1 and 15.6.1 on it on one kind of CPU, an AMD
+Zen 4, and on no Intel CPU yet. Of the prebuilt releases, the nightlies from 30 December 2026 and the
 weekly ones from 4 January 2027 have Rootstock; for a nightly, end the install command below with
 `| sh -s -- --channel nightly`, or run `reims-ctl update --channel nightly` if you have reims-ctl.
 Rootstock tests a CPU that nobody has tried yet before it runs on it, and `reims-ctl doctor` gives

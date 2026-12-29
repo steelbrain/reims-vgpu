@@ -757,6 +757,7 @@ class Behind(Origin):
 class Scripts(Origin):
     def test_a_landings_own_scripts_ask_for_the_lints_whose_xtask_runs_their_tests(self):
         for name in ("land.py", "land_test.py", "dispatch.sh", "without-card.sh", "tidy_disk.py", "tidy_disk_test.py",
+                     "keep_qemu.py", "keep_qemu_test.py",
                      "dev-env.sh", "dev_env_test.py", "mini-base.sh", "mini_base_test.py", "windows-tests.sh",
                      "windows_tests_test.py", "windows-gpu-job.sh", "test-archive.sh", "test_archive_test.py"):
             with self.subTest(name):
@@ -798,6 +799,21 @@ class Place(Origin):
         place = lambda *full: self.asked([0, 0, 0], [], lambda: land.place("linux", 8, self.main, full=full))[0]
         self.assertEqual(place(["node=n0"]), ["node=n1"])
         self.assertEqual(place(*([f"node=n{n}"] for n in range(3))), ["node=n0"])
+
+    def test_one_that_takes_only_jobs_with_a_card_is_never_asked_for_another(self):
+        self.git("config", "--add", "land.nvidia", "node=n0 gpu=10de:1e87")
+        place = lambda kind: self.asked([0, 0, 0], [], lambda: land.place(kind, 8, self.main))[0]
+        self.git("config", "--add", "land.atmost", "N0 1")
+        self.assertEqual(place("linux"), ["node=n0"])
+        self.git("config", "--replace-all", "land.atmost", "N0 0")
+        self.assertEqual(place("linux"), ["node=n1"])
+        self.assertEqual(self.asked([0, 0, 0], [], lambda: land.machines_of("linux", self.main)), [["node=n1"], ["node=n2"]])
+        self.assertEqual(place("nvidia"), ["node=n0", "gpu=10de:1e87"])
+        line, _ = self.asked([0, 0, 0], [], lambda: land.archive_line(land.LEGS["video-nvidia"], self.main))
+        self.assertEqual(line[1:4], ["--build-on", "n1,n2", "10de:1e87/n0"])
+        # Where it is the only one, dispatch.sh's refusal is the leg's.
+        self.git("config", "--add", "land.lints", "node=n0")
+        self.assertEqual(place("lints"), ["node=n0"])
 
     def test_where_all_are_full_the_shortest_queue_takes_it(self):
         # A lane's jobs, of a lower priority, start behind the landing's.

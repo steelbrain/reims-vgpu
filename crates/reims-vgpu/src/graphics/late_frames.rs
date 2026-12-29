@@ -73,7 +73,9 @@
 //! frames are [`SMALL_LEAST`] or more and one in [`SMALL_SHARE`] or more of those shown, which a
 //! person may see as an uneven picture: a few are in nearly every minute a guest draws in, and
 //! have no line. The counts line has them all. So a log tells a guest that draws unevenly from a
-//! picture that stood, and when each did. A frame a second of a window that is not visible brings
+//! picture that stood, and when each did. Where the host's CPU was throttled for heat meanwhile and
+//! the OS says so (`reims_vgpu_vulkan::os::throttled_for_heat_ms`), the line says for how long; that
+//! alone brings no line. A frame a second of a window that is not visible brings
 //! no line, though a line written for others counts it.
 //!
 //! **What it keeps** is bounded: the last [`KEPT`] late frames of a display, and the counts. A
@@ -306,6 +308,8 @@ struct Minute {
     late: [[u64; 2]; 3],
     /// Those of them in a run held up the same way ([`HELD`]), but its first.
     held: u64,
+    /// How many milliseconds the host's CPU was throttled for heat, 0 where nothing says so.
+    throttled: u64,
 }
 
 impl Minute {
@@ -562,8 +566,12 @@ impl Record {
             return None;
         }
         let mut out = format!(
-            "reims-vgpu: display {display} showed {} frames in the last minute, {}",
+            "reims-vgpu: display {display} showed {} frames in the last minute, {}{}",
             minute.shown,
+            match minute.throttled {
+                0 => String::new(),
+                ms => format!("with the CPU throttled for heat for {ms} ms, "),
+            },
             minute.words()
         );
         if long.is_empty() {
@@ -867,8 +875,12 @@ fn displays() -> Vec<Arc<LateFrames>> {
 /// Writes the line of each display's late frames since the look before (the module doc), at the
 /// look of the counts' thread, once a minute, and as the host is about to end.
 pub(crate) fn look() {
+    let throttled = reims_vgpu_vulkan::os::throttled_for_heat_ms();
     for display in displays() {
-        let line = (display.record.lock()).minute_line(display.display, rt::host_time());
+        let mut record = display.record.lock();
+        record.minute.throttled = throttled;
+        let line = record.minute_line(display.display, rt::host_time());
+        drop(record);
         if let Some(line) = line {
             reims_vgpu_vulkan::core::logging::write_stderr(&line);
         }
@@ -1287,6 +1299,28 @@ mod tests {
                      them 50 ms or more late, by the seconds before this line: ";
         assert!(line.starts_with(began), "{line}");
         assert_eq!(record.late.iter().sum::<u64>(), 19);
+    }
+
+    /// A minute's line says how long the CPU was throttled for heat, where it was, and that alone
+    /// brings no line
+    #[test]
+    fn a_look_says_how_long_the_cpu_was_throttled() {
+        let mut record = record(HZ60, HZ60);
+        let mut at = steady(&mut record, HZ60, HZ60, 30);
+        record.minute.throttled = 12_300;
+        assert_eq!(record.minute_line(0, at), None, "no late frame");
+        for throttled in [12_300, 0] {
+            at = late_by(&mut record, at, 5 * HZ60, false);
+            record.minute.throttled = throttled;
+            let line = record.minute_line(0, at).expect("one was 50 ms late");
+            let words = match throttled {
+                0 => "in the last minute, late by one refresh: ",
+                _ => {
+                    "in the last minute, with the CPU throttled for heat for 12300 ms, late by one "
+                }
+            };
+            assert!(line.contains(words), "{line}");
+        }
     }
 
     /// A frame is late by the refreshes nearest to what it came past the pace, one at the least

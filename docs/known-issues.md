@@ -430,10 +430,11 @@ microphone.
 
 ## An emulated Apple silicon VM has no sound
 
-Where QEMU emulates its CPU, as on Windows and for macOS 14 and 15 on x86-64 Linux, an Apple silicon
-VM has neither a speaker nor a microphone. On Rootstock and on an arm64 Linux host it has both, and
-we haven't tried to record there. Prebuilt releases before the nightly of 30 December 2026 and the
-weekly one of 4 January 2027 have no Rootstock, and emulate macOS 26 and 27 on x86-64 Linux too.
+Where QEMU emulates its CPU, as on Windows, and on x86-64 Linux where Rootstock doesn't run it, an
+Apple silicon VM has neither a speaker nor a microphone. On Rootstock and on an arm64 Linux host it
+has both, and we haven't tried to record there. Prebuilt releases before the nightly of 30 December
+2026 and the weekly one of 4 January 2027 have no Rootstock, and emulate every version on x86-64
+Linux too.
 `reims-ctl show` says what a VM has.
 
 ## An Apple silicon VM has no pointer authentication on an x86-64 host
@@ -1050,8 +1051,8 @@ switch to another window and back meanwhile.
 
 ## A very fast mouse can turn a game's camera further in an emulated VM
 
-When a game holds the pointer in a VM whose CPU QEMU emulates, such as a macOS 15 Apple silicon VM on
-an x86-64 host, macOS gets a very fast mouse's movement in at most about 250 steps a second. macOS moves the
+When a game holds the pointer in a VM whose CPU QEMU emulates, such as an Apple silicon VM on
+Windows, macOS gets a very fast mouse's movement in at most about 250 steps a second. macOS moves the
 pointer further for a larger step, so with a mouse that reports 1000 times a second the camera may
 turn up to about twice as far for the same movement. Without this, clicks in a game reached our test VM
 up to 18 seconds late. If the camera turns too far, lower the mouse sensitivity in the game.

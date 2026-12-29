@@ -8,6 +8,12 @@
 //! QEMU writes and reads the stream on a Unix socket: it knows nothing of the pieces, and the kept
 //! QEMU of an earlier suspend loads a state packed now.
 //!
+//! One thread of QEMU's carries a stream, and is slower than the cores that pack it. So QEMU gives
+//! the guest's memory over several channels beside its first stream where it can (its migration's
+//! `multifd`), each a stream in a file of its own. Such a stream is packed and unpacked by the one
+//! thread that reads or writes it ([`pack_alone`], [`unpack_alone`]), as there is one for each: none
+//! waits for another's, and it holds one piece.
+//!
 //! A piece that does not match its checksum, and a file that was cut short, are never given to
 //! QEMU as they are: what QEMU has by then does not load, and its guest never runs.
 
@@ -157,19 +163,7 @@ fn read_pieces(
         )]
         let mut piece = spares.recv().context("no thread packs any more")?;
         piece.resize(PIECE, 0);
-        let mut have = 0;
-        while have < PIECE {
-            match from.read(&mut piece[have..]) {
-                Ok(0) => break,
-                Ok(n) => have += n,
-                Err(e) if passes(&e) => {
-                    if stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                }
-                Err(e) => return Err(e).context("read the state QEMU writes"),
-            }
-        }
+        let have = fill(from, &mut piece, stop)?;
         piece.truncate(have);
         bytes += have as u64;
         if have > 0 && read.send((index, piece)).is_err() {
@@ -180,6 +174,49 @@ fn read_pieces(
         }
     }
     Ok(bytes)
+}
+
+/// Reads `from` until `piece` is full, or to its end, or until `stop` as a read times out: how much
+/// of it there is.
+fn fill(from: &mut dyn Read, piece: &mut [u8], stop: &AtomicBool) -> Result<usize> {
+    let mut have = 0;
+    while have < piece.len() {
+        match from.read(&mut piece[have..]) {
+            Ok(0) => break,
+            Ok(n) => have += n,
+            Err(e) if passes(&e) => {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+            Err(e) => return Err(e).context("read the state QEMU writes"),
+        }
+    }
+    Ok(have)
+}
+
+/// [`pack`] on this thread alone, a piece at a time: for one of several streams.
+pub fn pack_alone(
+    from: &mut dyn Read,
+    to: &mut File,
+    written: &AtomicU64,
+    stop: &AtomicBool,
+) -> Result<()> {
+    let unpacked = |e: std::io::Error| Unpacked(e.to_string());
+    let mut pack = zstd_packer().map_err(unpacked)?;
+    let mut out = Frames::new(to, written);
+    let mut piece = vec![0; PIECE];
+    for index in 0.. {
+        let have = fill(from, &mut piece, stop)?;
+        if have > 0 {
+            let frame = pack(index, &piece[..have]).map_err(unpacked)?;
+            out.put(have as u32, &frame)?;
+        }
+        if have < PIECE {
+            break;
+        }
+    }
+    out.end().map(drop)
 }
 
 /// Whether a read or write of a socket that failed with `e` is to be tried again: its timeout
@@ -218,38 +255,76 @@ fn pack_pieces(
 /// Writes the frames to `to` in their pieces' order, and the table after them, and answers how much
 /// of the stream they hold.
 fn write_frames(packs: Receiver<Packed>, to: &mut File, written: &AtomicU64) -> Result<u64> {
-    let (mut table, mut early, mut held) = (Vec::new(), BTreeMap::new(), 0);
-    let (mut frames, mut at, mut asked) = (0, 0u64, 0u64);
+    let (mut out, mut early, mut wanted) = (Frames::new(to, written), BTreeMap::new(), 0);
     for (index, bytes, frame) in packs {
         let frame = frame.map_err(|e| Unpacked(e.to_string()))?;
         early.insert(index, (bytes, frame));
-        while let Some((bytes, frame)) = early.remove(&frames) {
-            to.write_all(&frame).map_err(Unwritten)?;
-            table.extend((frame.len() as u32).to_le_bytes());
-            table.extend(bytes.to_le_bytes());
-            frames += 1;
-            held += u64::from(bytes);
-            at += frame.len() as u64;
-            written.store(at, Ordering::Relaxed);
-            if at - asked >= WRITE_BACK {
-                crate::os::begin_write_back(to, asked, at - asked);
-                asked = at;
-            }
+        while let Some((bytes, frame)) = early.remove(&wanted) {
+            out.put(bytes, &frame)?;
+            wanted += 1;
         }
     }
     if !early.is_empty() {
         bail!(Unpacked("a piece of it is missing".to_string()));
     }
-    let mut end = Vec::with_capacity(table.len() + (HEAD + FOOT) as usize);
-    end.extend(TABLE.to_le_bytes());
-    end.extend((table.len() as u32 + FOOT as u32).to_le_bytes());
-    end.append(&mut table);
-    end.extend((frames as u32).to_le_bytes());
-    end.push(0);
-    end.extend(TABLE_END.to_le_bytes());
-    to.write_all(&end).map_err(Unwritten)?;
-    written.store(at + end.len() as u64, Ordering::Relaxed);
-    Ok(held)
+    out.end()
+}
+
+/// A stream's file as it is written: its frames one after another, and the table at its end.
+struct Frames<'a> {
+    to: &'a mut File,
+    /// What all the files of the state hold.
+    written: &'a AtomicU64,
+    table: Vec<u8>,
+    /// How much of the stream the frames hold.
+    held: u64,
+    /// Where the next frame goes, and up to where the kernel was asked to write the file out.
+    at: u64,
+    asked: u64,
+}
+
+impl Frames<'_> {
+    fn new<'a>(to: &'a mut File, written: &'a AtomicU64) -> Frames<'a> {
+        Frames {
+            to,
+            written,
+            table: Vec::new(),
+            held: 0,
+            at: 0,
+            asked: 0,
+        }
+    }
+
+    /// Writes the next frame, which holds `bytes` of the stream.
+    fn put(&mut self, bytes: u32, frame: &[u8]) -> Result<()> {
+        self.to.write_all(frame).map_err(Unwritten)?;
+        self.table.extend((frame.len() as u32).to_le_bytes());
+        self.table.extend(bytes.to_le_bytes());
+        self.held += u64::from(bytes);
+        self.at += frame.len() as u64;
+        self.written
+            .fetch_add(frame.len() as u64, Ordering::Relaxed);
+        if self.at - self.asked >= WRITE_BACK {
+            crate::os::begin_write_back(self.to, self.asked, self.at - self.asked);
+            self.asked = self.at;
+        }
+        Ok(())
+    }
+
+    /// Writes the table, and answers how much of the stream the frames hold.
+    fn end(self) -> Result<u64> {
+        let frames = self.table.len() / ENTRY;
+        let mut end = Vec::with_capacity(self.table.len() + (HEAD + FOOT) as usize);
+        end.extend(TABLE.to_le_bytes());
+        end.extend((self.table.len() as u32 + FOOT as u32).to_le_bytes());
+        end.extend(self.table);
+        end.extend((frames as u32).to_le_bytes());
+        end.push(0);
+        end.extend(TABLE_END.to_le_bytes());
+        self.to.write_all(&end).map_err(Unwritten)?;
+        self.written.fetch_add(end.len() as u64, Ordering::Relaxed);
+        Ok(self.held)
+    }
 }
 
 /// Why a state is not given to QEMU, or not whole.
@@ -331,7 +406,7 @@ pub fn check(file: &Path) -> Result<()> {
 }
 
 /// Writes the stream packed in `file` to `to`, each piece once it matches its checksum. `stop` ends
-/// it where `to`'s writes time out ([`LOOK`]).
+/// it at the next piece, or where `to`'s writes time out ([`LOOK`]).
 pub fn unpack(file: &File, to: &mut dyn Write, stop: &AtomicBool) -> Result<(), Broken> {
     let frames = &frames(file)?;
     let threads = threads().min(frames.len().max(1));
@@ -372,6 +447,17 @@ pub fn unpack(file: &File, to: &mut dyn Write, stop: &AtomicBool) -> Result<(), 
     })
 }
 
+/// [`unpack`] on this thread alone, a piece at a time: for one of several streams.
+pub fn unpack_alone(file: &File, to: &mut dyn Write, stop: &AtomicBool) -> Result<(), Broken> {
+    let mut zstd = zstd::bulk::Decompressor::new().map_err(Broken::Unread)?;
+    let (mut packed, mut piece) = (Vec::new(), Vec::with_capacity(PIECE));
+    for (index, frame) in frames(file)?.iter().enumerate() {
+        unpack_frame(file, index, frame, &mut zstd, &mut packed, &mut piece)?;
+        write_piece(to, &piece, stop)?;
+    }
+    Ok(())
+}
+
 /// Unpacks the frames that `next` gives, until there are no more or none is taken.
 fn unpack_frames(
     file: &File,
@@ -379,7 +465,6 @@ fn unpack_frames(
     next: &Mutex<(Receiver<Vec<u8>>, usize)>,
     unpacked: &SyncSender<(usize, Result<Vec<u8>, Broken>)>,
 ) {
-    use crate::os::FileExt;
     let Ok(mut zstd) = zstd::bulk::Decompressor::new() else {
         return;
     };
@@ -395,27 +480,51 @@ fn unpack_frames(
             next.1 += 1;
             (next.1 - 1, piece)
         };
-        let frame = &frames[index];
-        packed.resize(frame.len, 0);
-        piece.clear();
-        let read = file.read_exact_at(&mut packed, frame.at);
-        let answer = match read.map(|()| zstd.decompress_to_buffer(&packed, &mut piece)) {
-            Err(e) => Err(Broken::Unread(e)),
-            Ok(Ok(n)) if n == frame.bytes => Ok(piece),
-            Ok(Ok(n)) => Err(Broken::Damaged(format!(
-                "piece {index} has {n} bytes, not {}",
-                frame.bytes
-            ))),
-            Ok(Err(e)) => Err(Broken::Damaged(format!("piece {index}: {e}"))),
-        };
+        let answer = unpack_frame(
+            file,
+            index,
+            &frames[index],
+            &mut zstd,
+            &mut packed,
+            &mut piece,
+        );
+        let answer = answer.map(|()| piece);
         if unpacked.send((index, answer)).is_err() {
             return;
         }
     }
 }
 
+/// Unpacks frame `index`, which `file` holds as `frame`, into `piece`, in the place of what is there,
+/// by way of `packed`.
+fn unpack_frame(
+    file: &File,
+    index: usize,
+    frame: &Frame,
+    zstd: &mut zstd::bulk::Decompressor,
+    packed: &mut Vec<u8>,
+    piece: &mut Vec<u8>,
+) -> Result<(), Broken> {
+    use crate::os::FileExt;
+    packed.resize(frame.len, 0);
+    piece.clear();
+    file.read_exact_at(packed, frame.at)
+        .map_err(Broken::Unread)?;
+    match zstd.decompress_to_buffer(packed, piece) {
+        Ok(n) if n == frame.bytes => Ok(()),
+        Ok(n) => Err(Broken::Damaged(format!(
+            "piece {index} has {n} bytes, not {}",
+            frame.bytes
+        ))),
+        Err(e) => Err(Broken::Damaged(format!("piece {index}: {e}"))),
+    }
+}
+
 /// Writes `piece` whole to `to`, QEMU's socket.
 fn write_piece(to: &mut dyn Write, mut piece: &[u8], stop: &AtomicBool) -> Result<(), Broken> {
+    if stop.load(Ordering::SeqCst) {
+        return Err(Broken::Left);
+    }
     while !piece.is_empty() {
         match to.write(piece) {
             Ok(0) => return Err(Broken::Left),
