@@ -175,5 +175,27 @@ class Copied(unittest.TestCase):
         self.assertFalse(copied)
 
 
+@unittest.skipIf(sys.platform == "win32", "a landing's tests are not sent from Windows")
+class Skipped(unittest.TestCase):
+    """What the tests that passed say is left out, but for what they did not check."""
+
+    def told(self, *lines):
+        body = re.search(r"^said_skipped\(\) \{\n.*?^\}\n", (HERE / "test-archive.sh").read_text(), re.M | re.S).group()
+        out = subprocess.run(["bash", "-c", body + "said_skipped"], input="\n".join(lines) + "\n", capture_output=True,
+                             text=True, check=True).stdout
+        first, *reasons = [line for line in out.splitlines() if line.startswith("test-archive: ")]
+        return [first, *sorted(reasons)]
+
+    def test_a_pass_that_says_it_checked_nothing_is_counted_with_its_reason(self):
+        self.assertEqual(self.told(
+            "        PASS [   0.1s] (1/4) a one", "    skipped: no GPU",
+            "        PASS [   0.1s] (2/4) a two", "    no dma-buf made here: skipped",
+            "        PASS [   0.1s] (3/4) a three", "    the device gives no address again; unchecked",
+            "        PASS [   0.1s] (4/4) a a_size_is_never_taken_unchecked", "    done"),
+            ["test-archive: 3 of the tests that passed skipped themselves", "test-archive: skipped by 1: no GPU",
+             "test-archive: skipped by 1: no dma-buf made here",
+             "test-archive: skipped by 1: the device gives no address again"])
+
+
 if __name__ == "__main__":
     unittest.main()

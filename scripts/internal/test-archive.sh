@@ -15,9 +15,9 @@
 # there is one: what fails in some runs alone passes a suite that runs once. The ignored tests of FILTER
 # run after the tests on each card of VENDOR (10de), in the same job. It runs from a clean
 # checkout, at its HEAD, prints each card's result and fails where the build or a card's tests did.
-# A test that lacks what it needs on a card says `skipped: ` and why, and passes: the result has how
-# many did, and the reasons. One whose process died by a signal is named with it, and with the kernel's
-# last lines on such deaths since the tests began.
+# A test that lacks what it needs on a card says so (`skipped: WHY`, `WHY: skipped`, `WHY; unchecked`)
+# and passes: the result has how many did, and the reasons. One whose process died by a signal is
+# named with it, and with the kernel's last lines on such deaths since the tests began.
 #
 # The archive goes from the build to the runs over network storage every Linux node mounts at the
 # same path. Git's configuration names a directory for the archives alone there:
@@ -95,8 +95,8 @@ said_skipped() {
     /^(────| +Summary \[)/ { passed = 0 }
     /^ +(SIG[A-Z]+|ABORT) \[/ { died[$1 ": " $(NF - 1) " " $NF] }
     !passed { print; fflush() }
-    passed && (/^ +skipped: / || /: skipped$/) {
-      sub(/^ +(skipped: )?/, ""); sub(/: skipped$/, "")
+    passed && (/^ +skipped: / || /: skipped$/ || /[:;] unchecked/) {
+      sub(/^ +(skipped: )?/, ""); sub(/: skipped$/, ""); sub(/[:;] unchecked$/, "")
       reasons[$0]++
       if (last != test) { tests++; last = test }
     }
