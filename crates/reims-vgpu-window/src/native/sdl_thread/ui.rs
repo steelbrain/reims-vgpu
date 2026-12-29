@@ -1644,13 +1644,18 @@ pub(in crate::native) mod tests {
 
     /// Waits for `so`, up to 5 s; `what` names it where it does not come.
     pub(in crate::native) fn until(what: &str, so: impl Fn() -> bool) {
+        until_or(|| what.into(), so);
+    }
+
+    /// As [`until`], with what is told where it does not come taken only then.
+    fn until_or(told: impl Fn() -> String, so: impl Fn() -> bool) {
         for _ in 0..5000 {
             if so() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        panic!("not within 5 s: {what}");
+        panic!("not within 5 s: {}", told());
     }
 
     /// A titled window is on the screen it opens for from its opening, though SDL says nothing of
@@ -2048,7 +2053,14 @@ pub(in crate::native) mod tests {
             until("it shows", || FRAMES.load(Ordering::SeqCst) == 1);
             // The guest's last draw for now, which finds the surface gone.
             window.surface().request_draw();
-            until("it shows again", || FRAMES.load(Ordering::SeqCst) == 2);
+            until_or(
+                || {
+                    let asked = sink.0.load(Ordering::SeqCst);
+                    let visible = window.surface().is_visible();
+                    format!("it shows again; presenters asked for: {asked}, visible: {visible}")
+                },
+                || FRAMES.load(Ordering::SeqCst) == 2,
+            );
             assert_eq!(sink.0.load(Ordering::SeqCst), 6, "the presenters asked for");
             // SAFETY: the C library's exit, which never returns.
             unsafe { exit(0) }
