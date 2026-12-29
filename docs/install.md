@@ -13,8 +13,8 @@ macOS 27 to its desktop on a Windows host with a Radeon 780M; we haven't run it 
 On Linux, a VM on our virtual GPU needs Linux 7.2 or later. Before 7.2, the kernel hands an AMD
 GPU the wrong pages of the guest's memory, which can overwrite it. `reims-ctl` won't start one on
 an older kernel, and `reims-ctl doctor` shows the kernel it found. If your computer sometimes runs
-short of memory and swaps, Linux 7.3.9 or later is safer: an older one can, rarely, lose what a
-program writes to its memory at that moment.
+short of memory and swaps, we advise Linux 7.3.9 or later. Reading the source of older ones, we
+found a way to lose what a program writes at that moment; we have not seen it happen.
 
 If your host's CPU gives VMs no AES instructions (AES-NI turned off in its firmware settings, or a
 host that is itself a VM), macOS does its encryption in software and uses more CPU; `reims-ctl`

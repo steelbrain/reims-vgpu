@@ -699,13 +699,19 @@ Linux 7.3.1 in small VMs, with khugepaged's scan at its fastest:
   host (49 million rounds) and two on the AMD one (164 and 186 million);
 - a vCPU's writes: none lost, in any run.
 
-Which fault took the writes is not proven. The fourth fits best, by the
-sources: it needs swapping, takes many pages of one block at one time, and
-spares a vCPU's writes, as KVM's mappings of a page go at once and only a
-process's own are flushed later. Without the guard below, guest memory that
-QEMU writes itself, such as what a disk read brings, could turn old again on a
-host that swaps. These are stress loops, and say nothing of how often it
-happens in use. No loss in a macOS VM is traced to it.
+The small VM lost the process's writes itself, by none of the four faults. A
+VM's kernel leaves the TLB flush of a vCPU that is put off to KVM
+(`kvm-pv-tlb-flush`), and here the vCPU had run a VM of its own. **Measured** on
+Linux 7.3.1, on one Intel CPU: 10 losses in 97,908 merges with both; none in
+116,087 with that flush off, where 12 were expected; and none in 87,590 with no
+inner VM, where 9 were. A computer that isn't itself a VM was not seen to lose a
+write.
+
+So our runs show the first two of the four faults. The other two are read from
+the sources and seen in no run. By them, the fourth would need a host that
+swaps, and guest memory that QEMU writes itself, such as what a disk read
+brings, could turn old again. These are stress loops, and say nothing of how
+often it happens in use. No loss in a macOS VM is traced to any of it.
 
 The RAM, the region and the displays' scanouts take `MADV_NOHUGEPAGE`,
 which refuses khugepaged whatever `shmem_enabled` says (without either advice
