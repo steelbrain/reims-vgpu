@@ -94,15 +94,17 @@ On an x86-64 Windows PC, Rootstock is a trial, and needs the Windows Hypervisor 
 `reims-ctl doctor` says whether that is on and whether Rootstock runs on your CPU. If it doesn't, the VM
 is emulated, and a start says why. A VM on Rootstock takes more memory there than its RAM: up to twice
 its RAM and 1 GB more, of what Windows can give with its page file. A start warns you when Windows has
-less left. If the VM then doesn't start, close programs or give it less memory. Each start on Windows
-translates macOS anew, as Rootstock keeps nothing there yet, and the VM can't be suspended.
+less left. If the VM then doesn't start, close programs or give it less memory. Such a VM can't be
+suspended.
 
-On Linux, Rootstock keeps what it translates of macOS in the VM's folder, in a file named `translated-code`,
+Rootstock keeps what it translates of macOS in the VM's folder, in a file named `translated-code`,
 for the next starts. The file grows to 64 GiB at most, or to a tenth of what your disk has free as
 the VM starts, if that is less. Once it is full, the oldest part makes room for the new. `ls -l`
-shows that limit as its size, and `du -h` the space it takes: 850 MB after two starts of a macOS
+shows that limit as its size, and `du -h` the space it takes (on Windows, "Size on disk" in the
+file's Properties): 850 MB after two starts of a macOS
 26.6.2 VM. It is in no snapshot or bug report, needs no clearing after a macOS update, and goes when
-you delete the VM with its files. You can delete it while the VM is shut down, not suspended; the next
+you delete the VM with its files. A copy of the folder made on Windows can take the file's whole size,
+so leave it out. You can delete it while the VM is shut down, not suspended; the next
 start then translates everything again.
 
 ### From a VM you have in UTM

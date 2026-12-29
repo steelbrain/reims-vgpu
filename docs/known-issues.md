@@ -466,9 +466,8 @@ an 8th-generation Intel Core CPU and its built-in graphics, with macOS 27.3. We 
 does on an AMD CPU, or with an AMD or NVIDIA GPU. If a VM doesn't start or stops there, we'd like to
 see its bug report (`reims-ctl report`).
 
-It needs the Windows Hypervisor Platform, which `reims-ctl doctor` checks. It keeps no translated code
-between starts, needs more memory than on Linux ([Using reims-ctl](using-reims-ctl.md#an-apple-silicon-vm)), and its VMs
-can't be suspended.
+It needs the Windows Hypervisor Platform, which `reims-ctl doctor` checks. It also needs
+[more memory](using-reims-ctl.md#an-apple-silicon-vm) than on Linux, and its VMs can't be suspended.
 
 ## An Apple silicon VM has no pointer authentication on an x86-64 host
 

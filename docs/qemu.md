@@ -4177,8 +4177,8 @@ answers with a sentence and its exit status: 0 where it can, 1 where it can't, 2
 where nobody has tried that macOS). Where it can, the VM runs on
 `-accel rootstock,store=FILE`, FILE being `translated-code` in the VM's directory,
 and otherwise on TCG, and the start says why (`crates/reims-ctl/src/engine.rs`).
-On Windows Rootstock runs the guest's CPUs on the Windows Hypervisor Platform. It has no
-`store=` there yet, and can't save a VM. Windows commits the guest's RAM and
+On Windows Rootstock runs the guest's CPUs on the Windows Hypervisor Platform, and can't
+save a VM. Windows commits the guest's RAM and
 Rootstock's own memory as QEMU starts, up to 4,064 MiB of it: a VM of 6 GiB with
 macOS 27.3 committed 12.4 GiB at most, 8.7 of it in RAM (measured).
 KVM runs the guest on the host's CPU, which needs pointer authentication
