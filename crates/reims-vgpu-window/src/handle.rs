@@ -305,8 +305,6 @@ pub struct Window {
     open_posted: AtomicBool,
     /// A cursor refresh is posted to the UI thread and has not run yet.
     cursor_posted: AtomicBool,
-    /// How many frames the window was asked to draw ([`Window::new_frame`]).
-    frames_asked: AtomicU64,
     /// Set at the window's first frame presented ([`Window::shown`]).
     shown: AtomicBool,
     /// The display's next frame has waited for some seconds ([`Window::await_frame`]).
@@ -359,7 +357,6 @@ impl Window {
             attached: AtomicBool::new(false),
             open_posted: AtomicBool::new(false),
             cursor_posted: AtomicBool::new(false),
-            frames_asked: AtomicU64::new(0),
             shown: AtomicBool::new(false),
             awaits_frame: AtomicBool::new(false),
             gone: AtomicBool::new(false),
@@ -408,8 +405,7 @@ impl Window {
 
     /// The guest presented a frame: the window draws it.
     pub fn new_frame(&self) {
-        self.frames_asked.fetch_add(1, Ordering::Relaxed);
-        self.surface.request_draw();
+        self.surface.request_frame();
     }
 
     /// The window's presenter is to look now ([`crate::Presenter::look`]), whether or not the
@@ -422,7 +418,21 @@ impl Window {
     /// How many frames the window was asked to draw ([`Window::new_frame`]) since it was made,
     /// whether it drew each or took several in one draw.
     pub fn frames_asked(&self) -> u64 {
-        self.frames_asked.load(Ordering::Relaxed)
+        self.surface.frames()
+    }
+
+    /// How many of the frames asked for no draw showed yet, for the tests of a presenter: past 0,
+    /// the render thread draws again.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn frames_due(&self) -> u64 {
+        self.surface.frames_due()
+    }
+
+    /// The draw under way shows the display as it was once `frames` were asked for
+    /// ([`Window::frames_asked`], read before the draw read what the display shows): the window
+    /// draws no more for them. On its render thread.
+    pub fn frames_drawn(&self, frames: u64) {
+        self.surface.frames_drawn(frames);
     }
 
     /// Whether the window presented its first frame: from then on it shows the display, where a

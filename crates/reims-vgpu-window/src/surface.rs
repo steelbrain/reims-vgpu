@@ -47,8 +47,13 @@ struct SurfaceState<T> {
     visible: bool,
     /// It was hidden since the last draw.
     hidden: bool,
-    /// Something new to show: a frame, a layout, the window showing again, the overlay.
+    /// Something new to show, but the display's frames: a layout, the window showing again, the
+    /// overlay.
     dirty: bool,
+    /// How many frames of the display's the window was asked for, and through which of them its
+    /// draws showed ([`Surface::frames_drawn`]).
+    frames: u64,
+    drawn: u64,
     /// A change of the guest's cursor where the window draws it, drawn at most once a
     /// [`SurfaceState::refresh`] (`crate::pace`).
     cursor: CursorPace,
@@ -75,6 +80,8 @@ impl<T> Default for SurfaceState<T> {
             visible: false,
             hidden: false,
             dirty: false,
+            frames: 0,
+            drawn: 0,
             cursor: CursorPace::default(),
             refresh: DEFAULT_REFRESH,
             closed: false,
@@ -111,13 +118,15 @@ impl<T: Target> SurfaceState<T> {
     /// the target, which the render thread keeps from its first draw on.
     fn take(&mut self, want_target: bool) -> Option<Work<T>> {
         let now = now();
-        if !((self.dirty || self.cursor.is_due(now, self.refresh)) && self.visible) {
+        let new = self.dirty || self.drawn < self.frames;
+        if !((new || self.cursor.is_due(now, self.refresh)) && self.visible) {
             return None;
         }
         let (Some(target), Some(layout)) = (&self.target, self.layout) else {
             return None;
         };
         self.dirty = false;
+        self.drawn = self.frames;
         self.cursor.drawn(now);
         Some(Work {
             target: want_target.then(|| target.clone()),
@@ -211,9 +220,34 @@ impl<T: Target> Surface<T> {
         self.state.lock().visible
     }
 
-    /// The guest presented a frame: it is drawn.
+    /// The window has something new to show that is no frame of the display's: it is drawn.
     pub(crate) fn request_draw(&self) {
         self.update(|s| s.dirty = true);
+    }
+
+    /// The display has a frame: it is drawn, unless a draw under way shows it
+    /// ([`Surface::frames_drawn`]).
+    pub(crate) fn request_frame(&self) {
+        self.update(|s| s.frames += 1);
+    }
+
+    /// How many frames were asked for ([`Surface::request_frame`]).
+    pub(crate) fn frames(&self) -> u64 {
+        self.state.lock().frames
+    }
+
+    /// How many frames asked for no draw showed yet ([`crate::Window::frames_due`]).
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn frames_due(&self) -> u64 {
+        let state = self.state.lock();
+        state.frames.saturating_sub(state.drawn)
+    }
+
+    /// The draw under way showed what the display had once `frames` were asked for: they ask for no
+    /// draw after it.
+    pub(crate) fn frames_drawn(&self, frames: u64) {
+        let mut state = self.state.lock();
+        state.drawn = state.drawn.max(frames);
     }
 
     /// The presenter is to look now, whether or not the window draws ([`crate::Window::look_now`]):
@@ -723,6 +757,34 @@ mod tests {
             ),
             "a draw first"
         );
+    }
+
+    /// A frame asked for while a draw is under way that shows it asks for no draw after that one; a
+    /// frame asked for past what the draw showed does, and so does a draw asked for something else
+    #[test]
+    fn a_frame_the_draw_under_way_shows_is_drawn_once() {
+        let surface = drawn_with(a_layout());
+        let taken = || surface.state.lock().take(false).is_some();
+        surface.request_frame();
+        assert!(taken());
+        surface.request_frame();
+        surface.frames_drawn(surface.frames());
+        assert!(!taken(), "drawn twice");
+
+        surface.request_frame();
+        assert!(taken());
+        let shows = surface.frames();
+        surface.request_frame();
+        surface.frames_drawn(shows);
+        assert!(taken(), "a frame past the draw was lost");
+
+        surface.request_frame();
+        assert!(taken());
+        surface.request_frame();
+        surface.request_draw();
+        surface.frames_drawn(surface.frames());
+        assert!(taken(), "the other change was lost");
+        assert!(!taken());
     }
 
     /// A look asked with no draw ([`Surface::request_look`]) comes at once, with no deadline of the
