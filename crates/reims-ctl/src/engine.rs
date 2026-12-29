@@ -1,9 +1,13 @@
-//! An accelerator of a QEMU's own that runs arm64 VMs on an x86-64 host.
+//! What runs a VM's CPU, and all that follows from it. The host's accelerator does
+//! ([`Profile::accel`]), but for an arm64 VM on an x86-64 host. No other file asks whether that is
+//! TCG: each asks here for what it needs to know, the arguments for QEMU ([`args`]), whether the CPU
+//! is emulated ([`emulated`]), the memory it takes beside the guest's ([`beside_ram_mib`]), whether
+//! such a VM can be suspended ([`suspends`]).
 //!
 //! KVM, HVF and WHPX run a guest on the host's own CPU, so they run no arm64 guest on an x86-64
-//! host, whatever QEMU lists. There a VM's CPU is emulated by TCG, which is several times slower
-//! ([`Profile::accel`]). A QEMU that `REIMS_CTL_QEMU` names can have an accelerator made for this
-//! pair, which QEMU itself has not. So a start asks the QEMU it is about to run what accelerators
+//! host, whatever QEMU lists. There a VM's CPU is emulated by TCG, which is several times slower.
+//! A QEMU that `REIMS_CTL_QEMU` names can have an accelerator made for this pair, which QEMU itself
+//! has not. So on the hosts of [`OWN_ON`] a start asks the QEMU it is about to run what accelerators
 //! it lists (`-accel help`). A name that is none of QEMU's own ([`QEMUS`]) counts once it has
 //! worked: QEMU, given no machine and that accelerator, answers and ends well ([`tried`]). The VM
 //! then runs with it alone, with TCG nowhere behind it, so what is said of the VM, and the sound
@@ -13,7 +17,7 @@
 //! run with it, the VM runs on TCG, as if nothing had been asked.
 
 use crate::ask;
-use crate::host::{Host, Profile};
+use crate::host::{Arch, Host, Os, Profile};
 use crate::vm::Vm;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +30,13 @@ use std::time::{Duration, SystemTime};
 const QEMUS: [&str; 9] = [
     "hvf", "kvm", "mshv", "nitro", "nvmm", "qtest", "tcg", "whpx", "xen",
 ];
+
+/// The hosts where an accelerator of the QEMU's own may run an arm64 VM in TCG's place. None has run
+/// a guest on Windows yet, so there QEMU isn't asked, whatever it lists: a row here lets a host in.
+const OWN_ON: [(Os, Arch); 1] = [(Os::Linux, Arch::X86_64)];
+
+/// What QEMU keeps of the code TCG translates for a VM, at most (its default `tb-size`).
+const TRANSLATED_MIB: u64 = 1024;
 
 /// How long QEMU has for each of its answers. Past it the VM runs on TCG.
 const LIMIT: Duration = Duration::from_secs(5);
@@ -59,9 +70,57 @@ fn kept(qemu: &Path) -> Option<Found> {
     found.as_ref()?.get(&binary(qemu)).cloned()
 }
 
-/// Whether TCG runs `profile`'s VMs on `host` unless QEMU has an accelerator of its own for them.
-fn asks(profile: Profile, host: Host) -> bool {
+/// Whether the host's own CPU can't run `profile`'s VMs on `host`, as an arm64 one on an x86-64 host:
+/// TCG does, or an accelerator of the QEMU's own.
+pub fn foreign(profile: Profile, host: Host) -> bool {
     profile.accel(host) == "tcg"
+}
+
+/// Whether an accelerator of the QEMU's own may run `profile`'s VMs on `host` in TCG's place.
+fn asks(profile: Profile, host: Host) -> bool {
+    foreign(profile, host) && OWN_ON.contains(&(host.os, host.arch))
+}
+
+/// QEMU's arguments for the accelerator and the CPU of a VM of `profile` on `host`, run by the
+/// accelerator `engine` of QEMU's own or by none. An arm64 guest runs with the GIC in the kernel on
+/// HVF, and on TCG a thread for each vCPU; these are the options Ambrosia's boot check runs it with
+/// (firmware/ambrosia/check-boot.sh).
+///
+/// The CPU is the machine's own but under TCG: under HVF and KVM the host's, which signs pointers
+/// itself, and an accelerator of QEMU's own brings the one it runs the guest on. An x86-64 host has
+/// no pointer authentication, and working out each signature takes a tenth of the vCPUs' time, so
+/// under TCG the VM's CPU signs with nothing: the guest runs as it does on an arm64 host, and a
+/// forged pointer is not caught. On an arm64 host pointers are signed whatever runs the VM.
+pub fn args<'a>(profile: Profile, host: Host, engine: Option<&'a str>) -> Vec<&'a str> {
+    if let Some(engine) = engine {
+        return vec!["-accel", engine];
+    }
+    match (profile, profile.accel(host)) {
+        (Profile::VmappleArm64, "hvf") => vec!["-accel", "hvf,kernel-irqchip=on"],
+        (Profile::VmappleArm64, "tcg") => {
+            vec!["-accel", "tcg,thread=multi", "-cpu", "max,pauth-null=on"]
+        }
+        (_, accel) => vec!["-accel", accel],
+    }
+}
+
+/// The memory that what runs a VM of `profile` on `host` takes beside the guest's, at most, in MiB:
+/// what TCG translates.
+pub fn beside_ram_mib(profile: Profile, host: Host) -> u64 {
+    if foreign(profile, host) {
+        TRANSLATED_MIB
+    } else {
+        0
+    }
+}
+
+/// Whether what runs the CPU of a VM of `profile` on `host` can save it: KVM an x86-64 VM's, and TCG
+/// an arm64 one's.
+pub fn suspends(profile: Profile, host: Host) -> bool {
+    match profile {
+        Profile::Q35X86_64 => profile.accel(host) == "kvm",
+        Profile::VmappleArm64 => foreign(profile, host),
+    }
 }
 
 /// What `qemu` has for a VM of `profile` on `host`, asked once by a process.
@@ -112,7 +171,7 @@ pub fn of(vm: &Vm, host: Host) -> Option<String> {
 /// Whether a VM of `profile` on `host`, run by the accelerator `engine` of QEMU's own or by none,
 /// has its CPU emulated.
 pub fn emulated(profile: Profile, host: Host, engine: Option<&str>) -> bool {
-    engine.is_none() && asks(profile, host)
+    engine.is_none() && foreign(profile, host)
 }
 
 /// What a start, and doctor, say where QEMU lists an accelerator it can't run with here.
@@ -124,11 +183,11 @@ pub fn refused_note(found: &Found) -> Option<String> {
     ))
 }
 
-/// What a report says of what runs `vm`, where its QEMU could have an accelerator of its own for it:
-/// which does now, and what became of those the installed QEMU lists.
+/// What a report says of what runs `vm`, where the host's own CPU doesn't: which does now, and what
+/// became of the accelerators of its own that the installed QEMU lists.
 pub fn report(vm: &Vm, host: Host) -> Option<String> {
     let profile = vm.config.profile;
-    if !asks(profile, host) {
+    if !foreign(profile, host) {
         return None;
     }
     let found = installed(profile, host);
@@ -219,7 +278,6 @@ fn why(said: &str, name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::{Arch, Os};
     use crate::testenv::{Env, program};
 
     const LINUX: Host = Host {
@@ -257,6 +315,83 @@ mod tests {
     fn arm64(env: &Env, at: &str, names: &str, trial: &str) -> Found {
         let qemu = stand_in(env, at, names, trial);
         found(Profile::VmappleArm64, LINUX, &qemu)
+    }
+
+    /// Every x86-64 host runs an arm64 VM on TCG, and only those of [`OWN_ON`] ask QEMU for another:
+    /// on Windows one that QEMU lists is not even tried.
+    #[test]
+    fn only_a_host_that_was_let_in_asks() {
+        let env = Env::new("engine-hosts");
+        let qemu = stand_in(&env, "q", "swift\\n", RUNS);
+        let windows = Host {
+            os: Os::Windows,
+            ..LINUX
+        };
+        let arm = Profile::VmappleArm64;
+        assert_eq!(found(arm, windows, &qemu), Found::default());
+        assert_eq!(asked(&env, "q"), 0);
+        assert_eq!(found(arm, LINUX, &qemu).name.as_deref(), Some("swift"));
+        for host in [LINUX, windows] {
+            assert!(foreign(arm, host) && emulated(arm, host, None) && suspends(arm, host));
+            assert_eq!(beside_ram_mib(arm, host), TRANSLATED_MIB);
+        }
+    }
+
+    /// What QEMU is told to run a VM's CPU with, on each host.
+    #[test]
+    fn each_host_has_its_accelerator_and_cpu() {
+        let on = |os, arch| Host { os, arch };
+        let (arm, x86) = (Profile::VmappleArm64, Profile::Q35X86_64);
+        let tcg = ["-accel", "tcg,thread=multi", "-cpu", "max,pauth-null=on"];
+        let windows = on(Os::Windows, Arch::X86_64);
+        for host in [LINUX, windows] {
+            assert_eq!(args(arm, host, None), tcg);
+            assert_eq!(args(arm, host, Some("swift")), ["-accel", "swift"]);
+        }
+        let mac = args(arm, on(Os::Mac, Arch::Aarch64), None);
+        assert_eq!(mac, ["-accel", "hvf,kernel-irqchip=on"]);
+        let arm_linux = args(arm, on(Os::Linux, Arch::Aarch64), None);
+        assert_eq!(arm_linux, ["-accel", "kvm"]);
+        // Pointer authentication is the host's on every arm64 host.
+        for os in [Os::Mac, Os::Linux, Os::Windows, Os::Other] {
+            assert!(
+                !args(arm, on(os, Arch::Aarch64), None).contains(&"-cpu"),
+                "{os:?}"
+            );
+        }
+        assert_eq!(args(x86, LINUX, None), ["-accel", "kvm"]);
+        assert_eq!(args(x86, windows, None), ["-accel", "whpx"]);
+    }
+
+    /// No other file of reims-ctl's asks whether TCG runs a VM, but the one that names each host's
+    /// accelerator ([`Profile::accel`]): what follows from it is decided here, so that another host
+    /// is let in here alone.
+    #[test]
+    fn what_follows_from_tcg_is_decided_here_alone() {
+        fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    sources(&p, found);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    found.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        sources(&src, &mut files);
+        assert!(files.len() > 50, "{}", files.len());
+        let mut names = Vec::new();
+        for f in files.iter().filter(|f| !f.ends_with("tests.rs")) {
+            let text = std::fs::read_to_string(f).unwrap();
+            let code = text.split("\nmod tests {").next().unwrap_or_default();
+            let of = code.lines().filter(|l| l.contains("\"tcg\""));
+            let f = f.strip_prefix(&src).unwrap().display().to_string();
+            names.extend(of.map(|l| format!("{f}: {}", l.trim())));
+        }
+        names.retain(|n| !n.starts_with("engine.rs: "));
+        assert_eq!(names, ["host.rs: (Profile::VmappleArm64, ..) => \"tcg\","]);
     }
 
     /// None of QEMU's own accelerators runs an arm64 VM on an x86-64 host, KVM neither, so none of

@@ -80,10 +80,10 @@ pub const FINISHED: &str =
 
 /// Whether the wait on `vm`'s first boot on `host` also reads the guest's console, for the crash of
 /// the module's comment: where the host's own CPU doesn't run the VM, as an arm64 one on an x86-64
-/// host ([`crate::host::Profile::accel`]), whether QEMU emulates it there or has an accelerator
+/// host ([`crate::engine::foreign`]), whether QEMU emulates it there or has an accelerator
 /// of its own for it ([`crate::engine`]).
 pub fn reads_console(vm: &Vm, host: Host) -> bool {
-    vm.config.profile.accel(host) == "tcg"
+    crate::engine::foreign(vm.config.profile, host)
 }
 
 /// What a start says once the VM is finished, as macOS is about to ask whether it may update

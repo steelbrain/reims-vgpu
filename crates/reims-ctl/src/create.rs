@@ -743,14 +743,12 @@ fn default_memory_of(host_mib: u64) -> u64 {
 /// the VM runs.
 const LEAVE_MIB: u64 = 16 << 10;
 
-/// What QEMU keeps of the code it translates for an emulated VM, at most (its default `tb-size`).
-const TRANSLATED_MIB: u64 = 1024;
-
-/// What `memory_mib` for a VM leaves of a computer's `host_mib`, where that is too little. `emulated`
-/// is a VM that QEMU emulates. What a new VM gets by itself never is, whatever the computer has.
-fn memory_left_of(memory_mib: u64, host_mib: u64, emulated: bool) -> Option<u64> {
+/// What `memory_mib` for a VM leaves of a computer's `host_mib`, where that is too little, with
+/// `beside_mib` more taken by what runs it ([`crate::engine::beside_ram_mib`]). What a new VM gets by
+/// itself never is, whatever the computer has.
+fn memory_left_of(memory_mib: u64, host_mib: u64, beside_mib: u64) -> Option<u64> {
     let left = host_mib.saturating_sub(memory_mib);
-    let leave = LEAVE_MIB + if emulated { TRANSLATED_MIB } else { 0 };
+    let leave = LEAVE_MIB + beside_mib;
     (memory_mib > default_memory_of(host_mib) && left < leave).then_some(left)
 }
 
@@ -758,8 +756,8 @@ fn memory_left_of(memory_mib: u64, host_mib: u64, emulated: bool) -> Option<u64>
 /// is too little ([`memory_left_of`]). It goes by the memory that is installed, not by what is free
 /// now, which a start looks at ([`crate::runtime::short_host_note`]).
 fn memory_left(memory_mib: u64, profile: Profile) -> Option<String> {
-    let emulated = profile.accel(Host::current()) == "tcg";
-    let left = memory_left_of(memory_mib, host_memory_mib(), emulated)?;
+    let beside = crate::engine::beside_ram_mib(profile, Host::current());
+    let left = memory_left_of(memory_mib, host_memory_mib(), beside)?;
     Some(match left / 1024 {
         0 => "nothing".into(),
         gb => format!("{gb} GB"),
@@ -3487,11 +3485,8 @@ pub(crate) mod tests {
         let gib = |n: u64| n << 10;
         for n in 4..=512 {
             let host = gib(n) - 700;
-            for emulated in [false, true] {
-                assert_eq!(
-                    memory_left_of(default_memory_of(host), host, emulated),
-                    None
-                );
+            for beside in [0, 1024] {
+                assert_eq!(memory_left_of(default_memory_of(host), host, beside), None);
             }
         }
         // The computer's memory as its system counts it, the VM's, and what is said to be left.
@@ -3513,11 +3508,11 @@ pub(crate) mod tests {
             (gib(128), 96, None),
             (gib(128), 120, Some(8)),
         ] {
-            let said = memory_left_of(gib(vm), host, false).map(|m| m / 1024);
+            let said = memory_left_of(gib(vm), host, 0).map(|m| m / 1024);
             assert_eq!(said, left, "{vm} GB of {host} MiB");
         }
-        assert_eq!(memory_left_of(gib(48), gib(64), true), Some(gib(16)));
-        assert_eq!(memory_left_of(gib(47), gib(64), true), None);
+        assert_eq!(memory_left_of(gib(48), gib(64), 1024), Some(gib(16)));
+        assert_eq!(memory_left_of(gib(47), gib(64), 1024), None);
     }
 
     /// The line a create, a `set` and a start say, and the form's few words.

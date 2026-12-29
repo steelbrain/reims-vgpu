@@ -4110,7 +4110,7 @@ speed is not measured by us.
 An x86-64 CPU has no pointer authentication, and macOS's arm64e code signs or
 checks a pointer in almost every function. Under TCG each of those was a call
 into QEMU and a hash. So reims-ctl gives an emulated VM `-cpu
-max,pauth-null=on` (`Profile::emulated_cpu`), a property of vendor/qemu's
+max,pauth-null=on` (`engine::args`), a property of vendor/qemu's
 arm64 CPUs under TCG: a signed pointer is the pointer itself, and a check
 leaves it as it is. The guest reads the same ID registers, `XPAC` still
 clears a code's bits, and `PACGA` still computes its code, which macOS's

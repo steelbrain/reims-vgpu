@@ -809,14 +809,16 @@ fn not_running(vm: &Vm, status: &str) -> String {
 /// an x86-64 VM is saved with KVM, and an arm64 one where QEMU emulates its CPU.
 fn unsaved_cpu(vm: &Vm, host: Host) -> Option<&'static str> {
     let profile = vm.config.profile;
-    match (profile, profile.accel(host)) {
-        (Profile::Q35X86_64, "kvm") | (Profile::VmappleArm64, "tcg") => None,
-        (Profile::Q35X86_64, _) => Some("runs without KVM, which a suspend needs"),
-        (Profile::VmappleArm64, _) => Some(
-            "runs on this computer's own arm64 CPU, and in this version an arm64 VM can be \
-             suspended only on an x86-64 computer, which emulates its CPU",
-        ),
+    if crate::engine::suspends(profile, host) {
+        return None;
     }
+    Some(match profile {
+        Profile::Q35X86_64 => "runs without KVM, which a suspend needs",
+        Profile::VmappleArm64 => {
+            "runs on this computer's own arm64 CPU, and in this version an arm64 VM can be \
+             suspended only on an x86-64 computer, which emulates its CPU"
+        }
+    })
 }
 
 /// Refuses a VM this version does not suspend.
