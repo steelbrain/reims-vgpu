@@ -51,6 +51,15 @@
 //!   1080p or 4K surface's copy 0.4 to 5 ms at the median and up to 17 ms (**measured** on Windows
 //!   on a UHD 630, without the guest's own round trip). Each is counted with its time
 //!   ([`BLOCK_IMPORTS`]), and so are the objects the guest asks about ([`ASKED`]).
+//!
+//! **Before a guest can write.** On Windows a fresh region has a brief exception to the
+//! constraint on importing a stretch. Only its device constructor has the mapping. It can
+//! import a bounded number of stretches in the context allocation area once, before the
+//! mapping is published. These are device-owned, never replicated and never replenished.
+//! Every use still needs the caller's live grant. A block must fit in one such stretch in
+//! full. A missing stretch, a crossing block and a read-only request keep the usual path.
+//! A reset drains the guest's work as before. The initial mapping and its imports stay
+//! together until device teardown. No replay-capable device takes this path.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
@@ -137,6 +146,8 @@ pub(super) struct Stretches<P: Platform> {
     /// The buffer over the whole of each stretch, which holds its import, by its offset in the
     /// region.
     live: BTreeMap<u64, Weak<P::Buffer>>,
+    /// Direct imports made before the region was published. Keys are whole stretch offsets.
+    prepared: BTreeMap<u64, Arc<P::Buffer>>,
     /// The blocks, each until no one holds it.
     blocks: Vec<Imported<P>>,
 }
@@ -146,6 +157,7 @@ impl<P: Platform> Default for Stretches<P> {
         Stretches {
             imports: None,
             live: BTreeMap::new(),
+            prepared: BTreeMap::new(),
             blocks: Vec::new(),
         }
     }
@@ -180,6 +192,50 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.shared.region_stretches.lock().imports = Some((imports, unit));
     }
 
+    /// Import at most 16 MiB once, while the device constructor still has the region to
+    /// itself. A driver's writes to the first byte of each page cannot race a guest write
+    /// here. Memory is bounded even when the full region is large. Refusal costs no retry
+    /// until a real request for an individual block.
+    pub(in crate::graphics) fn prepare_region_imports(&self, device: &P::Device) {
+        const COUNT: u64 = 4;
+        let imports = {
+            let state = self.shared.region_stretches.lock();
+            let Some((imports, Unit::Block)) = &state.imports else {
+                return;
+            };
+            if !state.prepared.is_empty() || !state.blocks.is_empty() {
+                return;
+            }
+            Arc::clone(imports)
+        };
+        let clock = self.platform.clock();
+        for i in 0..COUNT {
+            let first = RGFX_CONTEXT_ALLOCATIONS_OFFSET + i * STRETCH;
+            if first + STRETCH > self.region.size() || self.region.any_held_in(first, STRETCH) {
+                break;
+            }
+            let start = clock.now_mono();
+            let made = self.import_region(&imports, device, (first, STRETCH));
+            let took = clock.now_mono().saturating_duration_since(start);
+            static PREPARED: Timed = Timed::new(
+                "region-prepare-attempts",
+                "region-prepare-ns",
+                "region-prepare-max-ns",
+            );
+            PREPARED.took(u64::try_from(took.as_nanos()).unwrap_or(u64::MAX));
+            // A private copy would need synchronization over unrelated live blocks.
+            let Some(buffer) = made.filter(|b| b.escaped_copy().is_none() && b.gpu_address() != 0)
+            else {
+                break;
+            };
+            self.shared
+                .region_stretches
+                .lock()
+                .prepared
+                .insert(first, buffer);
+        }
+    }
+
     /// Where what `over` is, made with `options` over the `span` of the region, its offset and
     /// length, which the caller checked lies in a block of the sender's, lies in the import of its
     /// stretch or block, made on `device` where there is none; `None` where it is to have an import
@@ -209,6 +265,20 @@ impl<P: Platform> GraphicsDecoder<P> {
         let again = made_again::import_asked();
         if again.is_some_and(|import| import.len != whole.1) {
             return Ok(None);
+        }
+        // Only the complete, granted block can use a prepared stretch. Never derive
+        // eligibility from the length of a subview or extend a prepared span here.
+        if unit == Unit::Block
+            && again.is_none()
+            && !stretches.prepared.is_empty()
+            && let Some((first, STRETCH)) = stretch_of(self.region.size(), whole)
+            && let Some(buffer) = stretches.prepared.get(&first)
+        {
+            reims_vgpu_vulkan::answer::count_measure("region-prepared-hits");
+            return Ok(Some(Placed {
+                at: (over != Over::CpuCopy).then(|| buffer.gpu_address() + (span.0 - first)),
+                _whole: Arc::clone(buffer),
+            }));
         }
         let live = match unit {
             Unit::Stretch => (stretches.live.get(&whole.0).and_then(Weak::upgrade))
@@ -367,6 +437,108 @@ mod tests {
 
         use super::super::{GraphicsDecoder, Unit};
         use crate::platform::ApiPlatform as _;
+
+        /// A device's initial mapping lives through block reuse, but confers no grant.
+        /// Refused or crossing blocks still take an import limited to their own pages.
+        #[cfg(windows)]
+        #[test]
+        fn on_vulkan_the_first_region_imports_serve_whole_grants_only() {
+            use super::super::{Over, READ_ONLY_OPTION, STRETCH};
+            use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+            let _pool = reims_vgpu_vulkan::core::work::Pool::here();
+            let platform = RtPlatform::process();
+            let device = platform.metal_device(None).unwrap();
+            let size = BLOCK + 5 * STRETCH + RGFX_CURSOR_SPAN;
+            let region = Arc::new(crate::platform::test_region(&*platform, size as usize));
+            let dec = GraphicsDecoder::new(Arc::clone(&platform), Arc::clone(&region));
+            dec.set_region_imports(platform.view_imports().unwrap(), Unit::Block);
+            dec.prepare_region_imports(&device);
+            let first = {
+                let held = dec.shared.region_stretches.lock();
+                assert_eq!(held.prepared.len(), 4);
+                Arc::clone(&held.prepared[&BLOCK])
+            };
+            let buffer = Over::Buffer;
+            const SMALL: u64 = 65536;
+            let span = (BLOCK + SMALL, SMALL);
+            let over = |span, kind, opts| dec.region_import(&device, span, kind, opts).unwrap();
+            assert!(over(span, buffer, 0).is_none());
+            for context in [1, 2] {
+                region.grant(context, span.0, span.1);
+                assert!(over(span, buffer, u64::from(READ_ONLY_OPTION)).is_none());
+                let (writes, lost) =
+                    written_during(&region, &[SMALL, SMALL + 4096, 3 * SMALL], || {
+                        for _ in 0..40 {
+                            for kind in [buffer, Over::Heap, Over::CpuCopy] {
+                                let got = over((span.0 + 4096, 4096), kind, 0).unwrap();
+                                assert!(Arc::ptr_eq(&got._whole, &first));
+                                assert_eq!(
+                                    got.at,
+                                    (kind != Over::CpuCopy)
+                                        .then(|| first.gpu_address() + SMALL + 4096)
+                                );
+                            }
+                        }
+                    });
+                assert!(writes > 0);
+                assert_eq!(lost, 0);
+                assert!(dec.shared.region_stretches.lock().blocks.is_empty());
+                assert_eq!(region.revoke(span.0), [context]);
+                dec.region_block_released(span.0);
+                assert!(over(span, buffer, 0).is_none());
+            }
+            for at in [BLOCK + STRETCH - SMALL, BLOCK + 4 * STRETCH] {
+                region.grant(3, at, 2 * SMALL);
+                // The view itself would fit. The underlying grant may cross a boundary.
+                let given = over((at, 4096), buffer, 0).unwrap();
+                assert!(!Arc::ptr_eq(&given._whole, &first));
+                assert_eq!(given._whole.length(), 2 * SMALL);
+                drop(given);
+                assert_eq!(region.revoke(at), [3]);
+                dec.region_block_released(at);
+                assert!(dec.shared.region_stretches.lock().blocks.is_empty());
+            }
+        }
+
+        /// An unavailable preparation does not turn into a later broad import.
+        #[cfg(windows)]
+        #[test]
+        fn on_vulkan_a_refused_region_preparation_falls_back_to_the_exact_block() {
+            use super::super::{Over, STRETCH};
+            use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+            use std::sync::atomic::AtomicUsize;
+            let _pool = reims_vgpu_vulkan::core::work::Pool::here();
+            let platform = RtPlatform::process();
+            let device = platform.metal_device(None).unwrap();
+            let region = Arc::new(crate::platform::test_region(
+                &*platform,
+                (BLOCK + 5 * STRETCH + RGFX_CURSOR_SPAN) as usize,
+            ));
+            let dec = GraphicsDecoder::new(Arc::clone(&platform), Arc::clone(&region));
+            let calls = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&calls);
+            let imports = platform.view_imports().unwrap();
+            dec.set_region_imports(
+                Arc::new(move |d, ptr, len, access, then| {
+                    if count.fetch_add(1, Ordering::Relaxed) == 0 {
+                        assert_eq!(len, STRETCH);
+                        return None;
+                    }
+                    assert_eq!(len, 65536);
+                    imports(d, ptr, len, access, then)
+                }),
+                Unit::Block,
+            );
+            dec.prepare_region_imports(&device);
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            region.grant(1, BLOCK, 65536);
+            let held = dec
+                .region_import(&device, (BLOCK, 4096), Over::Buffer, 0)
+                .unwrap()
+                .unwrap();
+            assert_eq!(held._whole.length(), 65536);
+            assert_eq!(calls.load(Ordering::Relaxed), 2);
+        }
 
         /// The kext's block, and its size.
         const BLOCK: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
