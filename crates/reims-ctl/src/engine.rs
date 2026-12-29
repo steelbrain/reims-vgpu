@@ -872,7 +872,10 @@ mod tests {
             env.set("REIMS_CTL_QEMU", &cannot);
             assert_eq!(for_vm(&vm, LINUX, &cannot).name, None, "{case}");
             let said = note(&vm, LINUX).unwrap();
-            assert!(said.ends_with("not on swift: no /dev/kvm"), "{case}: {said}");
+            assert!(
+                said.ends_with("not on swift: no /dev/kvm"),
+                "{case}: {said}"
+            );
 
             env.set("REIMS_CTL_QEMU", &qemu);
             std::fs::create_dir_all(vm.dir.join("suspended")).unwrap();
