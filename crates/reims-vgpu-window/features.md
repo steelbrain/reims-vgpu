@@ -456,6 +456,8 @@ Unset or unparsable values give the defaults below.
   told last, so the guest is told nothing and keeps a rate chosen in its
   Displays settings; once a screen is back the window follows it again.
   `test: screens::a_screen_runs_at_its_current_mode_s_rate`,
+  `test: native::windows::the_active_mode_corrects_a_different_rate_in_both_directions`,
+  `test: native::windows::a_missing_active_rate_or_a_changed_size_keeps_the_sdl_rate`,
   `test: native::sdl_thread::ui::a_window_keeps_its_screen_and_layout_while_the_host_has_none`,
   `test: handle::a_window_is_on_the_screen_its_os_last_told`,
   `test: native::sdl_thread::ui::a_titled_window_opens_on_the_screen_its_display_is_told`,

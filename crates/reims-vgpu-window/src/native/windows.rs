@@ -114,7 +114,8 @@
 //!   (`EnumDisplaySettingsW`), not read from SDL's list of the screen's modes, which SDL makes from
 //!   the same call and a search of DXGI's for each mode (`IDXGIOutput::FindClosestMatchingMode`,
 //!   read from SDL 3.4.22's code, `WIN_GetDisplayModes`) and drops at each change of a screen.
-//!   Windows gives whole rates, and SDL's start has the screen's own rate from DXGI.
+//!   Windows gives whole rates. For the current mode we keep the fraction from SDL when
+//!   the two agree. DXGI's closest match may be a different size at a different rate.
 //! - **A restart, shutdown or sign-out of Windows** ([`hold_session`]) would end the process, and
 //!   with it cut the guest's power, with nobody asked. Windows asks each window first
 //!   (`WM_QUERYENDSESSION`), and SDL leaves the message to Windows' own handler, which agrees
@@ -159,7 +160,8 @@ use windows_sys::Win32::Foundation::{
     FALSE, HWND, LPARAM, LRESULT, RECT, RPC_E_CHANGED_MODE, S_FALSE, S_OK, TRUE, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    DEVMODEW, EnumDisplaySettingsW, GetMonitorInfoW, MONITORINFOEXW,
+    DEVMODEW, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS,
+    EnumDisplaySettingsW, GetMonitorInfoW, MONITORINFOEXW,
 };
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -267,9 +269,8 @@ pub(super) unsafe fn handle_of(window: *mut SDL_Window) -> *mut c_void {
     }
 }
 
-/// The refresh rates in Hz, highest first, of the modes Windows lists of SDL's display `id` at
-/// `pixels` (the module doc), whose own rate is `own_hz`, that rate among them.
-pub(super) fn listed_rates(id: SDL_DisplayID, pixels: (u32, u32), own_hz: f64) -> Vec<f64> {
+/// The name Windows uses for SDL's monitor on the UI thread.
+fn display_name(id: SDL_DisplayID) -> Option<[u16; 32]> {
     // SAFETY: SDL's video runs on this thread, the UI thread; the property is the monitor's
     // handle, or null.
     let monitor = unsafe {
@@ -284,18 +285,49 @@ pub(super) fn listed_rates(id: SDL_DisplayID, pixels: (u32, u32), own_hz: f64) -
     // SAFETY: `info` says its size, that of the structure with the device's name; a handle that is
     // no monitor's is refused.
     let named = unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()) } != FALSE;
+    named.then_some(info.szDevice)
+}
+
+/// Reads one mode by number, or the active settings for this particular monitor.
+fn display_mode(name: &[u16; 32], index: u32) -> Option<DEVMODEW> {
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: the name from GetMonitorInfoW is NUL-terminated. The writable
+    // mode gives its size and neither pointer is retained.
+    let listed = unsafe { EnumDisplaySettingsW(name.as_ptr(), index, &mut mode) };
+    (listed != FALSE).then_some(mode)
+}
+
+/// SDL 3.4.22's WIN_GetRefreshRate uses DXGI's closest match. That match can
+/// have different pixels, even for the current mode. Check only when taking a
+/// screen snapshot, on the UI thread, without listing the monitor's modes.
+pub(super) fn current_rate(id: SDL_DisplayID, pixels: (u32, u32), sdl: f64) -> f64 {
+    display_name(id)
+        .and_then(|name| display_mode(&name, ENUM_CURRENT_SETTINGS))
+        .map_or(sdl, |mode| active_rate(&mode, pixels, sdl))
+}
+
+/// A size mismatch can be a mode change in progress. Leave it to the next
+/// snapshot. Preserve the more precise rate when it fits the whole rate.
+fn active_rate(mode: &DEVMODEW, pixels: (u32, u32), sdl: f64) -> f64 {
+    let required = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+    if mode.dmFields & required != required || (mode.dmPelsWidth, mode.dmPelsHeight) != pixels {
+        return sdl;
+    }
+    let hz = rate_of(mode.dmDisplayFrequency, sdl);
+    if crate::screens::is_rate(hz) { hz } else { sdl }
+}
+
+/// The refresh rates in Hz, highest first, of the modes Windows lists of SDL's display `id` at
+/// `pixels` (the module doc), whose own rate is `own_hz`, that rate among them.
+pub(super) fn listed_rates(id: SDL_DisplayID, pixels: (u32, u32), own_hz: f64) -> Vec<f64> {
+    let name = display_name(id);
     let modes = (0..).map_while(|index| {
-        let mut mode = DEVMODEW {
-            dmSize: size_of::<DEVMODEW>() as u16,
-            ..Default::default()
-        };
-        // SAFETY: the monitor's device name, NUL-terminated, and a mode to fill of the size it
-        // says.
-        let listed = unsafe { EnumDisplaySettingsW(info.szDevice.as_ptr(), index, &mut mode) };
-        (named && listed != FALSE).then(|| {
-            let size = (mode.dmPelsWidth, mode.dmPelsHeight);
-            (size, rate_of(mode.dmDisplayFrequency, own_hz))
-        })
+        let mode = display_mode(name.as_ref()?, index)?;
+        let size = (mode.dmPelsWidth, mode.dmPelsHeight);
+        Some((size, rate_of(mode.dmDisplayFrequency, own_hz)))
     });
     screen_rates(pixels, [(pixels, own_hz)].into_iter().chain(modes))
 }
@@ -1112,6 +1144,46 @@ mod tests {
         };
         assert!(!hwnd.is_null(), "no window");
         hwnd
+    }
+
+    /// A DXGI match at another resolution must neither cap a fast screen
+    /// nor let a slower one offer a rate it is not running at.
+    #[test]
+    fn the_active_mode_corrects_a_different_rate_in_both_directions() {
+        let size = (3840, 2160);
+        let mut mode = DEVMODEW {
+            dmFields: DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY,
+            dmPelsWidth: size.0,
+            dmPelsHeight: size.1,
+            dmDisplayFrequency: 160,
+            ..Default::default()
+        };
+        assert_eq!(active_rate(&mode, size, 59.987), 160.0);
+        mode.dmDisplayFrequency = 60;
+        assert_eq!(active_rate(&mode, size, 160.0), 60.0);
+        assert_eq!(active_rate(&mode, size, 59.94), 59.94);
+        mode.dmDisplayFrequency = 143;
+        assert_eq!(active_rate(&mode, size, 143.86), 143.86);
+    }
+
+    /// Ignore a partial or obsolete snapshot and the hardware default.
+    #[test]
+    fn a_missing_active_rate_or_a_changed_size_keeps_the_sdl_rate() {
+        let mut mode = DEVMODEW {
+            dmFields: DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY,
+            dmPelsWidth: 1920,
+            dmPelsHeight: 1080,
+            dmDisplayFrequency: 60,
+            ..Default::default()
+        };
+        assert_eq!(active_rate(&mode, (3840, 2160), 120.0), 120.0);
+        for value in [0, 1] {
+            mode.dmDisplayFrequency = value;
+            assert_eq!(active_rate(&mode, (1920, 1080), 120.0), 120.0);
+        }
+        mode.dmDisplayFrequency = 60;
+        mode.dmFields &= !DM_DISPLAYFREQUENCY;
+        assert_eq!(active_rate(&mode, (1920, 1080), 120.0), 120.0);
     }
 
     /// Windows' whole rate of a mode is the screen's own where it is that without its fraction,
