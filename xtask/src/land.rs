@@ -59,7 +59,8 @@ fn passes(name: &str) -> io::Result<()> {
     let ran = Command::new("python3").arg("-I").arg(test).output()?;
     assert!(
         ran.status.success(),
-        "{}",
+        "{}{}",
+        String::from_utf8_lossy(&ran.stdout),
         String::from_utf8_lossy(&ran.stderr)
     );
     Ok(())
