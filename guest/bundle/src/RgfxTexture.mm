@@ -19,6 +19,7 @@
 #include <memory>
 
 #include "RgfxManagedLayout.hpp"
+#include "RgfxMpsCaller.hpp"
 #include "RgfxRegion.hpp"
 #include "RgfxSerializer.hpp" // RgfxSerializer, RgfxTextureDescriptor (wire)
 #include "../../kext/src/RgfxUserClientABI.hpp" // kRgfxKextFeatureSharedTextures
@@ -1873,7 +1874,20 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 // --- MTLTexture shape (from the stored descriptor) ---------------------------
 
 RGFX_ANSWERS(MTLTextureType, textureType, static_cast<MTLTextureType>(_desc.texture_type))
-RGFX_ANSWERS(MTLPixelFormat, pixelFormat, static_cast<MTLPixelFormat>(_desc.pixel_format))
+// Metal's table of formats has BGRA10_XR and BGR10_XR for Apple families alone, which the device does
+// not answer, so MPS ends the process at a texture of one. In an arm64 guest, whose apps draw in
+// them, it alone gets another format for them, which it can use: it reads and writes a texture on the
+// GPU, which converts the values.
+- (MTLPixelFormat)pixelFormat
+{
+	const auto format = static_cast<MTLPixelFormat>(_desc.pixel_format);
+#if defined(__arm64__)
+	if ((format == MTLPixelFormatBGRA10_XR || format == MTLPixelFormatBGR10_XR) &&
+	    rgfxCalledByMps(__builtin_return_address(0)))
+		return MTLPixelFormatRGBA16Float;
+#endif
+	return format;
+}
 RGFX_ANSWERS(NSUInteger, width, _desc.width)
 RGFX_ANSWERS(NSUInteger, height, _desc.height)
 RGFX_ANSWERS(NSUInteger, depth, _desc.depth)

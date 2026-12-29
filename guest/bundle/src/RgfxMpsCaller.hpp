@@ -1,6 +1,7 @@
 /*
  * RgfxMpsCaller: whether code of Metal Performance Shaders calls the device, by the image of
- * the caller's return address. The device's `name` alone asks it (RgfxMetalDevice.mm).
+ * the caller's return address. The device's `name` asks it (RgfxMetalDevice.mm), and a texture's
+ * `pixelFormat` (RgfxTexture.mm).
  *
  * Why it asks: MPS takes the width of a GPU's SIMD groups from the device's name. Where the
  * device answers no Apple GPU family, a name that holds "AMD" is a GPU of 64 lanes to it, one

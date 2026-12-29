@@ -845,7 +845,8 @@ supportsExplicitVisibilityGroups base %base-spi
 supportsExtendedIndirectRenderCommand base %base-spi
 supportsExtendedSamplerLODBiasRange base %base-spi
 supportsExtendedVertexFormats base %spi-unverified
-supportsExtendedXR10Formats base %base-spi
+@x86_64 supportsExtendedXR10Formats base %base-spi
+@arm64 supportsExtendedXR10Formats metal YES, as Apple's GPUs answer (unmeasured): CoreAnimation ends a process whose layer takes such a format where it is NO, and Photos gives its layer one on a Display P3 screen without asking (measured: macOS 27.3.1)
 supportsExtendedYUVFormats base %base-spi
 supportsFP32TessFactors base %base-spi
 supportsFP8 base %base-spi
