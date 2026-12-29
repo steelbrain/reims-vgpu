@@ -7668,7 +7668,8 @@ mod tests {
         {
             let mut vm = two_on_one_disk(&env).remove(0);
             vm.config.name = format!("by-script-{at}-{}", std::process::id());
-            let ran = ["-c", RUNS_WITH_ITS_PID_FILE, vm.pidfile().to_str().unwrap()];
+            let pidfile = vm.pidfile();
+            let ran = ["-c", RUNS_WITH_ITS_PID_FILE, pidfile.to_str().unwrap()];
             crate::suspend::tests::leave_started_by(&vm, &script, &ran.map(String::from));
             let saved = crate::suspend::open(&vm).unwrap();
             let host = Host::current();
@@ -7699,7 +7700,7 @@ mod tests {
             answers.join().unwrap();
             let (p, ..) = ran.unwrap();
             let (as_saved, noted) = (saved.runs(p), crate::suspend::tests::noted_script(p));
-            std::fs::remove_file(vm.pidfile()).unwrap();
+            std::fs::remove_file(&pidfile).unwrap();
             assert!(as_saved, "{script}");
             assert_eq!(noted.as_deref(), by_script.then_some("start"), "{script}");
             let fell_back = said.iter().any(|l| l.ends_with("once more without it"));
