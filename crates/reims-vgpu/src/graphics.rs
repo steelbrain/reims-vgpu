@@ -1408,17 +1408,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             if private_blocks.replays() {
                 decoder.keep_records();
                 vt.keep_for_save();
-            } else if cfg!(windows)
-                && P::PINS_IN_BLOCKS
-                && P::is_process(&platform)
-                && !config.loads_snapshot
-                && !reims_vgpu_vulkan::recorder::on()
-                && reims_vgpu_vulkan::os::free_memory_beside_guest().is_some_and(|free| {
-                    free > reims_vgpu_vulkan::os::kept_for_host(host) + (16 << 20)
-                })
-            {
-                // A fresh region still private to this constructor. Never on a platform that
-                // saves GPU addresses, nor where restoring a VM may need its old imports.
+            } else if !config.loads_snapshot {
+                // No one else has the region yet (`decode::region_stretch`, "Ahead of the guest").
                 decoder.prepare_region_imports(&gpu_device);
             }
             let control = Arc::new(GraphicsControl {
