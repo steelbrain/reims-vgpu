@@ -4332,6 +4332,30 @@ so the guest's clock is right, but its waits have aged by the sleep. TCG on a Ma
 is the same, and on Windows where the performance counter counts the sleep. (Read
 from the code: no host was put to sleep for it.)
 
+### arm64 guests: held still under HVF
+
+On a Mac QEMU stops the guest's vCPUs while the library lays a texture over an
+app's memory ([api.md](api.md), "Holding the guest"), by the gate before
+`hv_vcpu_run` (`target/arm/hvf/hvf.c`). **Measured** on 2026-12-29 on an M3 Max,
+macOS 27.3 with 4 vCPUs: a program made textures over new memory of 8 MiB, one
+after the other, while four threads added to words of it.
+
+| the guest | textures | additions lost without holds | with them |
+|---|---|---|---|
+| quiet | 200 | 755,329 | 0 |
+| four busy loops beside it | 200 | 259,755 | 0 |
+| six pauses of the VM meanwhile | 400 | not run | 0 |
+| after a restart in the middle of a run | 100 | not run | 0 |
+
+Each texture took one hold, 1.3 ms on average and 2.2 ms at most. The second
+with the most had 41, together 55 ms. None was refused and none ran out.
+
+In ordinary use there was no hold at all: none in macOS's start, in two minutes
+at the desktop, while a window was dragged about, or while a page moved 36
+canvases that it drew anew each frame. Two runs of 12 s each gave the same frames
+with holds and without: 60.0 a second in the drag, and on the page 55 of the
+window's and 33 to 36 of its own.
+
 ### arm64 guests: a fast mouse
 
 A mouse that reports 1000 times a second gives the guest as many moves, and

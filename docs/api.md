@@ -468,14 +468,15 @@ The holds, their time and the longest are counted (`guest-holds`, `guest-held-us
 `guest-held-most-a-second-us` for the second with the most;
 `crates/reims-vgpu-vulkan/src/guest_hold.rs`).
 
-On a host that gives no `guest_hold` (QEMU under KVM and TCG, and for now on a Mac) the guest runs
-on, and each such step is counted, the first with a line in the log (`guest-not-held`). Where one
-answers false for 300 ms (`guest-holds-refused`), an import on Windows is a copy instead, which
-writes nothing back; a texture is laid over memory already imported with the guest running, counted as above. QEMU lets the
-guest run on where a vCPU waited too long for a hold's end, 5 s for an x86-64 guest, and its answer
-at that end says so: a write may be lost by then, which nothing can find afterwards, and it is
-counted and logged (`guest-holds-ran-out`). On Linux the import itself writes nothing back, and
-memory that goes to the GPU as a dma-buf has nothing written back by the texture's make either.
+On a host that gives no `guest_hold` (QEMU under KVM and TCG) the guest runs on, and each such step
+is counted, the first with a line in the log (`guest-not-held`). Where one answers false for 300 ms
+(`guest-holds-refused`), an import on Windows is a copy instead, which writes nothing back; a
+texture is laid over memory already imported with the guest running, counted as above. QEMU lets the
+guest run on where a vCPU waited too long for a hold's end, 5 s for an x86-64 guest and 90 ms on a
+Mac, and its answer at that end says so: a write may be lost by then, which nothing can find
+afterwards, and it is counted and logged (`guest-holds-ran-out`). On Linux the import itself writes
+nothing back, and memory that goes to the GPU as a dma-buf has nothing written back by the texture's
+make either.
 
 ## 2. The C header
 
