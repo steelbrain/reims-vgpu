@@ -3631,7 +3631,7 @@ fn script_failed(saved: &crate::suspend::Saved, came: &CameUp) -> bool {
 
 /// Runs `inv`, a QEMU command of `vm`'s, and waits until it answers QMP: its pid, and what the
 /// start says of how it was launched ([`launch_note`]), of the memory it leaves the host
-/// ([`short_host_note`]) and of sound nobody hears ([`qemu::unheard_note`]). A start Windows refused the VM's RAM runs once more after a wait
+/// ([`short_host_note`], [`commit_note`]) and of sound nobody hears ([`qemu::unheard_note`]). A start Windows refused the VM's RAM runs once more after a wait
 /// ([`retry_after`]), and one that did not load every Vulkan driver, on which the library opened no
 /// GPU, once more with every driver ([`every_driver_after`]). A VM brought back whose script did not
 /// run its QEMU as it ran ([`script_failed`]) is started once more by QEMU itself. Where another
@@ -3669,8 +3669,11 @@ fn run_qemu(
     let ram = vm.config.memory_mib;
     let engine = crate::engine::of_args(&inv.args);
     let beside = crate::engine::beside_ram_mib(vm.config.profile, host, engine.as_deref());
-    let short = free
-        .and_then(|free| short_host_note(vm.name(), ram, beside, free, saved))
+    let commits = crate::engine::commits_mib(ram, vm.config.profile, host, engine.as_deref());
+    let short = commits
+        .zip(crate::os::memory_room_mib())
+        .and_then(|(takes, room)| commit_note(vm.name(), takes, room, saved))
+        .or_else(|| short_host_note(vm.name(), ram, beside, free?, saved))
         .or_else(|| {
             // A suspended VM's RAM can't change, and its start before the suspend said so.
             let note = crate::create::memory_note(ram, vm.config.profile).filter(|_| !saved)?;
@@ -4831,15 +4834,36 @@ pub fn short_host_note(
         0 => format!("takes {ram}, and this host has {} free", gib(free_mib)),
         _ => format!("takes {ram}, which leaves this host {} free", gib(left)),
     };
-    let less = if saved {
+    Some(format!(
+        "{name} {short}, so the whole computer may become slow or stop responding: close programs, \
+         {}",
+        or_less(name, saved)
+    ))
+}
+
+/// How a VM's RAM is made less, as the notes on a host's memory say it after "close programs".
+fn or_less(name: &str, saved: bool) -> String {
+    if saved {
         String::from("as its RAM can't change while it is suspended")
     } else {
         format!("or give the VM less with reims-ctl set {name} --memory SIZE")
-    };
-    Some(format!(
-        "{name} {short}, so the whole computer may become slow or stop responding: close programs, \
-         {less}"
-    ))
+    }
+}
+
+/// What a start says where the VM may commit up to `takes_mib` on Windows
+/// ([`crate::engine::commits_mib`]), more than Windows can commit now, `room_mib`
+/// ([`crate::os::memory_room_mib`]), and what to do. The VM is started all the same: QEMU ends at once
+/// where Windows gives it too little to begin with, and says so ([`ram_refused`]).
+pub fn commit_note(name: &str, takes_mib: u64, room_mib: u64, saved: bool) -> Option<String> {
+    (room_mib < takes_mib).then(|| {
+        format!(
+            "{name} may take up to {} of memory, and Windows has {} left to give, its page file \
+             included, so the VM may not start, or may run out of memory later: close programs, {}",
+            gib(takes_mib),
+            gib(room_mib),
+            or_less(name, saved)
+        )
+    })
 }
 
 /// What a start adds where QEMU ended for want of host memory for the VM's RAM, `how`
@@ -6879,6 +6903,23 @@ mod tests {
         let note = short_host_note("mac", 8192, 0, 9728, true).unwrap();
         let end = ": close programs, as its RAM can't change while it is suspended";
         assert!(note.ends_with(end), "{note}");
+    }
+
+    /// A start on Windows of a VM that may commit more than Windows has left says both, and what
+    /// helps; one with room enough says nothing.
+    #[test]
+    fn a_start_that_windows_may_have_no_memory_for_says_so() {
+        assert_eq!(commit_note("mac", 13312, 13312, false), None);
+        assert_eq!(
+            commit_note("mac", 13312, 9728, false).as_deref(),
+            Some(
+                "mac may take up to 13 GB of memory, and Windows has 9.5 GB left to give, its page \
+                 file included, so the VM may not start, or may run out of memory later: close \
+                 programs, or give the VM less with reims-ctl set mac --memory SIZE"
+            )
+        );
+        let note = commit_note("mac", 13312, 9728, true).unwrap();
+        assert!(note.ends_with("as its RAM can't change while it is suspended"));
     }
 
     /// This host says what it can give, and no more than its RAM.

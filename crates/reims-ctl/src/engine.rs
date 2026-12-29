@@ -167,6 +167,20 @@ pub fn beside_ram_mib(profile: Profile, host: Host, engine: Option<&str>) -> u64
     }
 }
 
+/// What QEMU commits at most, in MiB, of what Windows can commit ([`crate::os::memory_room_mib`]), for a
+/// VM of `profile` with `memory_mib` of RAM on a Windows `host` that runs it on the accelerator
+/// `engine` of QEMU's own; None elsewhere. A VM of 6 GiB with macOS 27.3 committed 12.4 GiB
+/// (measured), 4 of them Rootstock's.
+pub fn commits_mib(
+    memory_mib: u64,
+    profile: Profile,
+    host: Host,
+    engine: Option<&str>,
+) -> Option<u64> {
+    (host.os == Os::Windows && foreign(profile, host) && engine.is_some())
+        .then_some(2 * memory_mib + 1024)
+}
+
 /// Whether what runs the CPU of a VM of `profile` on `host` can save it: KVM an x86-64 VM's, and an
 /// arm64 one's what runs it on an x86-64 host.
 pub fn suspends(profile: Profile, host: Host) -> bool {
@@ -621,6 +635,10 @@ mod tests {
             assert_eq!(beside_ram_mib(ARM, host, Some("swift")), 4096);
             assert_eq!(beside_ram_mib(Profile::Q35X86_64, host, None), 0);
         }
+        assert_eq!(commits_mib(6144, ARM, WINDOWS, Some("swift")), Some(13312));
+        assert_eq!(commits_mib(6144, ARM, WINDOWS, None), None);
+        assert_eq!(commits_mib(6144, ARM, LINUX, Some("swift")), None);
+        assert_eq!(commits_mib(6144, Profile::Q35X86_64, WINDOWS, None), None);
     }
 
     /// What QEMU is told to run a VM's CPU with, on each host.
