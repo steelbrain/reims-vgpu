@@ -877,7 +877,10 @@ mod tests {
         let port = ("ucsi-source-psy-1", &usb_c[..]);
         assert_eq!(told(&[("AC", &unused), port]), "plugged in");
         assert_eq!(told(&[port, ("BAT0", &plain("Unknown"))]), "plugged in");
-        assert_eq!(told(&[("AC", &used), ("hidpp_battery_0", &mouse)]), "plugged in");
+        assert_eq!(
+            told(&[("AC", &used), ("hidpp_battery_0", &mouse)]),
+            "plugged in"
+        );
         for none in [
             &[("hidpp_battery_0", &mouse[..])][..],
             &[("AC", &unused[..])],
