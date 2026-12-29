@@ -156,7 +156,7 @@ fn least_bytes(
     let from = steps::open(src).with_context(fail)?;
     let ranges = data_ranges(&from, from.metadata().with_context(fail)?.len());
     let total: u64 = ranges.iter().map(|(a, b)| b - a).sum();
-    let (mut buf, mut read, mut least) = (vec![0u8; 1 << 20], 0, 0);
+    let (mut buf, mut read, mut least) = (vec![0u8; 1 << 20], 0u64, 0u64);
     let mut shown = Paced::default();
     for (start, end) in ranges {
         let mut at = start;
@@ -173,7 +173,7 @@ fn least_bytes(
                 ));
             }
             let n = ((end - at) as usize).min(buf.len());
-            from.read_exact_at(at, &mut buf[..n]).with_context(fail)?;
+            ReadAt::read_exact_at(&from, at, &mut buf[..n]).with_context(fail)?;
             if !zeros(&buf[..n]) {
                 let held = buf[..n].chunks(BLOCK).filter(|b| !zeros(b));
                 least += held.map(|b| b.len() as u64).sum::<u64>();
@@ -319,7 +319,9 @@ fn copy_all(
     let len = from.metadata().with_context(fail)?.len();
     let ranges = data_ranges(&from, len);
     let what = format!("{} in full ({why})", paths::file_name(src));
-    written(src, &from, &from, &ranges, &what, data, dst, progress, cancel)
+    written(
+        src, &from, &from, &ranges, &what, data, dst, progress, cancel,
+    )
 }
 
 /// Makes `dst`, a file that does not exist yet, the disk `disk` that the ASIF image `src` holds,
@@ -338,7 +340,9 @@ pub fn unpacked(
     fits(src, need, dir, reims_restore::pipeline::free_space(dir)?)?;
     let from = steps::open(src).with_context(|| format!("open {}", src.display()))?;
     let what = paths::file_name(src);
-    written(src, &from, disk, &ranges, &what, need, dst, progress, cancel)
+    written(
+        src, &from, disk, &ranges, &what, need, dst, progress, cancel,
+    )
 }
 
 /// Makes `dst` a file with what `disk` has, the disk in the image `src`, `from`, whose `ranges` hold
@@ -793,7 +797,10 @@ mod tests {
         let (made, _) = copied(least - 1, false);
         let e = made.unwrap_err();
         assert!(e.contains(&format!("it holds {whole} of data")), "{e}");
-        assert_eq!(copied(least, true).0.unwrap_err(), "the copy of src was stopped");
+        assert_eq!(
+            copied(least, true).0.unwrap_err(),
+            "the copy of src was stopped"
+        );
         assert!(!dst.exists());
 
         let (made, said) = copied(bytes.len() as u64, false);
