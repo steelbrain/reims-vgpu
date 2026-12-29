@@ -65,6 +65,15 @@ impl Held {
 }
 
 impl Frame {
+    /// Time to send an action frame, including all the radio's elements.
+    pub(crate) fn action_time(one: bool, len: usize) -> u64 {
+        if one {
+            airtime(len)
+        } else {
+            airtime_for_all(len)
+        }
+    }
+
     /// Whom it is for.
     pub fn to(&self) -> Address {
         let to = self.bytes.get(4..10).and_then(|to| to.try_into().ok());
@@ -103,11 +112,7 @@ impl Pace {
     pub fn given(&mut self, mut frame: Frame, takes: bool, kbits: u32, now: u64) -> Turn {
         let len = frame.bytes.len();
         if Frame::acts(&frame.bytes) {
-            frame.lasts = if frame.one {
-                airtime(len)
-            } else {
-                airtime_for_all(len)
-            };
+            frame.lasts = Frame::action_time(frame.one, len);
             return if takes && self.share.take_ahead(frame.lasts, now) {
                 Turn::Now(frame)
             } else {

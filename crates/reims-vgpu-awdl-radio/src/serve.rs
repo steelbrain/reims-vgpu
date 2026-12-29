@@ -11,6 +11,13 @@
 //! offer on the way to the radio. The guest reads its capabilities once and
 //! can later use a different channel without starting again.
 //!
+//! On primary 149 with the same card connected at 80 MHz, the direct
+//! link's group owner stayed at 20 MHz. With class 128 in both sequences
+//! and VHT MCS 0 through 7 offered on two streams, the card received
+//! 71,486 of 72,662 unicast data frames at VHT MCS 7 on two streams
+//! at 80 MHz during three 32 MB AirDrop uploads (**measured**). The
+//! station supplies the width. Check it again before each offer.
+//!
 //! # What may happen during each step with a card
 //!
 //! A join is any sign of one on the card, and so are events that the kernel lost during a try. A dump
@@ -2220,26 +2227,37 @@ impl Service {
             number,
             one,
             mut bytes,
-            lasts,
+            mut lasts,
             ..
         } = frame;
         let now = self.now();
         let Some(used) = &mut self.radio else {
             return Some(false);
         };
-        // Start with the first announcement. A switch during a transfer
-        // left retries high for a minute. Keep both streams available
-        // when the radio can follow a peer to 5 GHz.
-        if Frame::acts(&bytes)
-            && used.radio.at() == (6, 2437)
-            && used.seat.as_ref().is_some_and(|s| s.driver == shown::AX200)
-            && used
-                .may
-                .iter()
-                .chain(&used.planned)
-                .all(|p| *p == (6, 2437))
-        {
-            frame::offer_one_stream(&mut bytes);
+        // Use the host's current channel after the last check for a join.
+        if Frame::acts(&bytes) && used.seat.as_ref().is_some_and(|s| s.driver == shown::AX200) {
+            let at = used.radio.at();
+            // Start with the first announcement. A switch during a transfer
+            // left retries high for a minute. Keep both streams available
+            // when the radio can follow a peer to 5 GHz.
+            if at == (6, 2437) && used.may.iter().chain(&used.planned).all(|p| *p == at) {
+                frame::offer_one_stream(&mut bytes);
+            } else if at == (149, 5745)
+                && let Some(vht) = card::eighty(&used.card, &self.there)
+                && let Some(wide) = frame::offer_eighty(&bytes, vht)
+                && wide.len() <= kernel::ACTION_LIMIT
+            {
+                // Replace the original charge with one for the whole
+                // frame. Charging the extra bytes separately rounds twice.
+                let share = &mut used.radio.pace.share;
+                share.settle(lasts, 0, now);
+                lasts = Frame::action_time(one, wide.len());
+                if !share.take_ahead(lasts, now) {
+                    self.crowded();
+                    return Some(false);
+                }
+                bytes = wide;
+            }
         }
         let InUse {
             radio,
@@ -3064,6 +3082,108 @@ mod tests {
             Some(true)
         );
         assert_eq!(sent(&mut service), action(255));
+    }
+
+    #[test]
+    fn the_ax200_advertises_eighty_only_while_the_station_covers_it() {
+        use reims_vgpu_awdl::clock::Clock;
+        use shown::Width::{Eighty, Twenty};
+
+        let (mut service, _guest, card) = service();
+        let mut used = in_use();
+        let parts = [5745, 5765, 5785, 5805];
+        let mut cards = vec![Card::made_up(2, &parts)];
+        cards[0].number = 7;
+        let band = Attributes::default()
+            .with(3, &[&[255, 255][..], &[0; 14]].concat())
+            .with(4, &0x19ef_u16.to_ne_bytes())
+            .with(7, &[250, 255, 0, 0, 250, 255, 0, 0])
+            .number(8, 0x01b0);
+        let bands = Attributes::default().nest(1, &band);
+        Card::take(
+            &mut cards,
+            Attributes::default().number(1, 7).nest(22, &bands).bytes(),
+        );
+        used.card = cards.remove(0);
+        *used.radio.card() = used.card.clone();
+        used.radio.takes_all(|_| {});
+        assert_eq!(
+            used.radio.go((149, 5745), 0, || false).0.unwrap(),
+            Some(true)
+        );
+        service.radio = Some(used);
+        let mut station = connected().remove(2);
+        station.on = vec![5745];
+        station.parts = parts.map(|mhz| (5745, mhz)).to_vec();
+        station.width = Eighty(5775);
+        service.there = vec![station.clone()];
+
+        let sequence = Sequence::one(149, Slots::ALL);
+        let mut body = begin_body(frame::FULL);
+        element::add(&mut body, element::TIMERS, &Clock::timers(149, &sequence));
+        let mut standalone = sequence.bytes();
+        standalone.extend([0; 3]);
+        element::add(&mut body, element::SEQUENCE, &standalone);
+        let mut ht = [0; 20];
+        ht[..7].copy_from_slice(&[45, 18, 0xad, 1, 0, 255, 255]);
+        element::add(&mut body, element::HT, &ht);
+        let ordinary = write_action(Address::ALL, OWN, &body);
+        let transmit = |s: &mut Service, bytes: &[u8]| {
+            let frame = Frame {
+                number: 1,
+                one: false,
+                bytes: bytes.to_vec(),
+                lasts: 0,
+                waited: Waited::default(),
+            };
+            assert_eq!(s.send(frame), Some(true));
+            let mut buf = [0; packet::LONGEST];
+            let n = card.recv(&mut buf).unwrap();
+            radiotap::read(&buf[..n]).unwrap().frame.to_vec()
+        };
+        let sent = |s: &mut Service| transmit(s, &ordinary);
+        assert_eq!(sent(&mut service), ordinary);
+        service.radio.as_mut().unwrap().seat = Some(Seat::made_up("iwlmvm"));
+        assert_eq!(sent(&mut service), ordinary);
+        service.radio.as_mut().unwrap().seat = Some(Seat::made_up(shown::AX200));
+        let wide = sent(&mut service);
+        let frame::Is::Action(action) = frame::read(&wide).unwrap().is else {
+            panic!()
+        };
+        let vht = element::first(&action.elements, element::VHT);
+        assert_eq!(
+            vht.map(|e| e.value),
+            Some(&[191, 12, 0xb0, 1, 0, 0, 240, 255, 0, 0, 240, 255, 0, 0][..])
+        );
+        let slots = element::first(&action.elements, element::SEQUENCE).unwrap();
+        assert_eq!(slots.value[6..6 + 2 * SLOTS], [149, 128].repeat(SLOTS));
+        assert_eq!(slots.value[6 + 2 * SLOTS..], [0; 3]);
+        let ht = element::first(&action.elements, element::HT).unwrap();
+        assert_eq!(ht.value[2], 0xef);
+        service.there[0].width = Twenty;
+        assert_eq!(sent(&mut service), ordinary);
+        service.there.clear();
+        assert_eq!(sent(&mut service), ordinary);
+        service.there.push(station);
+        // Keep the clock at zero. A longer announcement costs precisely
+        // as much as any other frame of its new length.
+        service.start = after(Duration::from_secs(60));
+        service.radio.as_mut().unwrap().radio.pace = Default::default();
+        assert_eq!(sent(&mut service), wide);
+        let paid = service.radio.as_ref().unwrap().radio.pace.share;
+        let mut expected = crate::gate::Share::default();
+        expected.is_alone(true);
+        assert!(expected.take_ahead(crate::gate::airtime_for_all(wide.len()), 0));
+        assert_eq!(paid.wait(100_000, 0), expected.wait(100_000, 0));
+
+        // At the smaller listener MTU the offer fits exactly. One more
+        // padding byte must leave a valid, shorter announcement intact.
+        let mut long = ordinary;
+        let fill = kernel::ACTION_LIMIT - wide.len() - 3;
+        element::add(&mut long, 99, &vec![0; fill]);
+        assert_eq!(transmit(&mut service, &long).len(), kernel::ACTION_LIMIT);
+        long.push(0);
+        assert_eq!(transmit(&mut service, &long), long);
     }
 
     #[test]

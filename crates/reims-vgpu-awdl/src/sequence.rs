@@ -168,6 +168,22 @@ impl Sequence {
         first != 0 && self.on(first) == Slots::ALL
     }
 
+    /// Use global operating class 128 for an 80 MHz channel with primary
+    /// 149. Only convert a 20 MHz sequence confined to that primary.
+    pub(crate) fn eighty(mut self) -> Option<Sequence> {
+        if self.form != Form::Classed || self.empty() {
+            return None;
+        }
+        for slot in &mut self.entries {
+            match (slot.channel, slot.other) {
+                (0, 0) => {}
+                (149, 124) => slot.other = 128,
+                _ => return None,
+            }
+        }
+        Some(self)
+    }
+
     /// The same sequence as a radio serves it that stays on `channel` and is there in `slots`: that
     /// channel in those slots, as this sequence writes it where it does, and none in the others. A
     /// peer sends into every slot it believes both are on, so a slot named and not served loses

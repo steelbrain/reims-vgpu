@@ -330,6 +330,16 @@ The other 10 were upkeep of the build and the releases.
   the 20 MHz primary at 5745 MHz and the host kept all 80 MHz (**measured**).
   A station on 5765 MHz can report the same center. It has a different primary and
   may need the radio to divide its time. Check again when the host changes networks.
+- Check the channel width on the incoming data. After we advertised
+  802.11ac alone, 23,540 of 23,705 frames still arrived at HT MCS 15 on
+  20 MHz. With a 20 MHz group owner beside the host's 80 MHz station and class
+  128 in both the timers and the separate channel sequence, the AX200
+  received 80 MHz data from the MacBook (**measured**). Read the station's
+  width again before making the offer. It can narrow on the same primary.
+  Compare whole files and count retries too. In one trial offering up to VHT
+  MCS 9, 15% of large frames arrived with the retry bit set. In two trials
+  offering up to MCS 7 it was under 2%. Those counts omit anything the
+  receiver missed.
 - Measure the cost of listening on an established connection. On that 80 MHz network
   the host downloaded at 157 Mbit/s just after joining with the link up and 290 Mbit/s
   after the link closed. On one connection with no VM, the medians of twelve 32 MiB

@@ -65,7 +65,7 @@ pub struct Card {
     hears: [Hears; 2],
 }
 
-/// The bodies of the two capabilities elements for a link that is 20 MHz wide.
+/// The two capability elements, restricted to features this link can use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Hears {
     ht: [u8; 26],
@@ -73,12 +73,45 @@ struct Hears {
 }
 
 impl Hears {
-    /// The bits of 802.11n that say what a radio hears in 20 MHz: LDPC, saving no power, the
-    /// short preamble and guard interval, and STBC. A wider channel is none of the link's, and the
-    /// kernel answers no request for a block's acknowledgement on a network that is not its own.
+    /// The bits of 802.11n for 20 MHz. The kernel answers no request
+    /// for a block's acknowledgement on a network other than its own.
     const HT: u16 = 0x83bd;
-    /// And of 802.11ac: LDPC and STBC.
+    /// And of 802.11ac, LDPC and STBC.
     const VHT: u32 = 0x0790;
+    /// Support for 40 MHz and its short guard interval.
+    const HT40: u8 = 0x42;
+    /// The short guard interval at 80 MHz.
+    const SGI80: u8 = 0x20;
+
+    /// Only the service can tell if the connection is still wide at the
+    /// time a frame goes out. The guest gets the 20 MHz capabilities.
+    fn twenty(mut self) -> Hears {
+        self.ht[0] &= !Self::HT40;
+        self.vht[0] &= !Self::SGI80;
+        self
+    }
+
+    /// The offer on the wide channel. Require two streams and the short
+    /// guard intervals in both the HT and the VHT capabilities.
+    fn eighty(&self) -> Option<[u8; 12]> {
+        let [ht, _, _, first, second, ..] = self.ht;
+        let [bits, b, c, d, rx, rx_high, _, _, tx, tx_high, _, _] = self.vht;
+        // Each stream has a two-bit entry. Three means unavailable.
+        let two = |low: u8, high: u8| {
+            high == 0xff && low & 0xf0 == 0xf0 && low & 3 != 3 && low & 12 != 12
+        };
+        if ht & Self::HT40 != Self::HT40
+            || (first, second) != (255, 255)
+            || bits & Self::SGI80 == 0
+            || !two(rx, rx_high)
+            || !two(tx, tx_high)
+        {
+            return None;
+        }
+        // Each of the first two streams takes MCS 0 through 7. Leave
+        // the optional highest rates unspecified.
+        Some([bits, b, c, d, 0xf0, 0xff, 0, 0, 0xf0, 0xff, 0, 0])
+    }
 
     /// What is heard on both bands alike.
     fn and(&self, other: &Hears) -> Hears {
@@ -101,10 +134,13 @@ impl Hears {
                     *wide &= !1;
                 }
             }
-            (4, [x, y]) => [*a, *b] = (u16::from_ne_bytes([*x, *y]) & Hears::HT).to_le_bytes(),
+            (4, [x, y]) => {
+                let mask = Self::HT | u16::from(Self::HT40);
+                [*a, *b] = (u16::from_ne_bytes([*x, *y]) & mask).to_le_bytes();
+            }
             (7, value) if value.len() == vht.len() => vht.copy_from_slice(value),
             (8, value) => {
-                let bits = number(value).unwrap_or(0) & Hears::VHT;
+                let bits = number(value).unwrap_or(0) & (Self::VHT | u32::from(Self::SGI80));
                 [*c, *d, *e, *f] = bits.to_le_bytes();
             }
             _ => {}
@@ -457,6 +493,29 @@ pub fn carries(card: &Card, interfaces: &[Interface], mhz: u32) -> bool {
         })
 }
 
+/// What the receiver can advertise on 149 while a single station keeps
+/// all four parts of the 80 MHz channel open. Check the live interfaces
+/// on every offer. The station can narrow without changing its primary.
+pub(crate) fn eighty(card: &Card, interfaces: &[Interface]) -> Option<[u8; 12]> {
+    let mut active = interfaces
+        .iter()
+        .filter(|i| i.card == card.number && i.kind != LISTENER && !i.on.is_empty());
+    let station = active.next()?;
+    let parts = [5745, 5765, 5785, 5805].map(|part| (5745, part));
+    if active.next().is_some()
+        || station.kind != STATION
+        || station.on != [5745]
+        || station.width != Width::Eighty(5775)
+        || station.parts != parts
+        || !carries(card, interfaces, 5745)
+    {
+        return None;
+    }
+
+    let [_, fast] = card.hears;
+    fast.eighty()
+}
+
 /// The channel on which `card` may begin to send, and still sends nothing of the link's, as one of
 /// its other `interfaces` is there on a wider one ([`carries`]): the host's own connection's, where
 /// the link would be on it else, or a meeting channel.
@@ -676,7 +735,8 @@ pub fn plan(card: &Card, interfaces: &[Interface]) -> Plan {
         (_, true) => slow,
         (true, false) => slow.and(&fast),
         (false, false) => fast,
-    };
+    }
+    .twenty();
     Plan {
         channels: if solo {
             Channels(channels.0 | Channels::SOLO.0)
@@ -839,6 +899,64 @@ mod tests {
             .number(159, kind);
         let message = (centers.iter().zip(160..)).fold(message, |a, (c, n)| a.number(n, *c));
         Interface::read(message.bytes()).unwrap()
+    }
+
+    #[test]
+    fn an_eighty_mhz_offer_needs_the_whole_channel_and_both_streams() {
+        let all = [5745, 5765, 5785, 5805];
+        let station = wide(3, 5745, &[5775]);
+        let mut card = Card::made_up(2, &all);
+        card.number = station.card;
+        let mut fast = Hears::default();
+        fast.ht[..5].copy_from_slice(&[0xef, 1, 0, 255, 255]);
+        fast.vht = [0xb0, 1, 0, 0, 250, 255, 1, 0, 245, 255, 2, 0];
+        card.hears[1] = fast;
+        let here = std::slice::from_ref(&station);
+        let offer = [0xb0, 1, 0, 0, 240, 255, 0, 0, 240, 255, 0, 0];
+        assert_eq!(eighty(&card, here), Some(offer));
+        assert_eq!(eighty(&card, &[]), None);
+        assert_eq!(eighty(&card, &[station.clone(), station.clone()]), None);
+        for mhz in all {
+            let mut denied = card.clone();
+            denied.no_eighty.push(mhz);
+            assert_eq!(eighty(&denied, here), None);
+            denied.no_eighty.clear();
+            denied.free.retain(|n| *n != mhz);
+            assert_eq!(eighty(&denied, here), None);
+        }
+        for other in [
+            wide(1, 5745, &[5745]),
+            wide(3, 5765, &[5775]),
+            wide(3, 5745, &[5795]),
+            wide(5, 5745, &[5815]),
+            Interface {
+                kind: GROUP_OWNER,
+                ..station.clone()
+            },
+            Interface {
+                parts: Vec::new(),
+                ..station.clone()
+            },
+        ] {
+            assert_eq!(eighty(&card, &[other]), None);
+        }
+        for (at, mask) in [(0, 2), (0, 64), (3, 1), (4, 1)] {
+            let mut one = card.clone();
+            one.hears[1].ht[at] &= !mask;
+            assert_eq!(eighty(&one, here), None);
+        }
+        for (at, mask) in [(0, 0x20), (5, 1), (9, 1)] {
+            let mut other = card.clone();
+            other.hears[1].vht[at] &= !mask;
+            assert_eq!(eighty(&other, here), None);
+        }
+        for at in [4, 8] {
+            for mcs in [0xff, 0xfc, 0xf3, 0xe0] {
+                let mut one = card.clone();
+                one.hears[1].vht[at] = mcs;
+                assert_eq!(eighty(&one, here), None);
+            }
+        }
     }
 
     #[test]

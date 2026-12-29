@@ -156,19 +156,24 @@ the VM has it, and if not, why.
 
 **On Linux, an Intel AX200 with `iwlmvm` can share one connection on channel 6
 (2.4 GHz) at 20 MHz or channel 149 (5 GHz) at 20 or 80 MHz.** Leave the computer
-connected. For an 80 MHz network, 149 must be the primary channel. The computer
-keeps the full width and the VM's direct link uses the 20 MHz primary. The card
+connected. For an 80 MHz network, 149 must be the primary channel. The card
 must allow transmission on channels 149, 153, 157 and 161. Check the connected
 interface in `iw dev` on the host. Look for `channel 149 (5745 MHz)` and, at
 80 MHz, `center1: 5775 MHz`. Starting a VM never moves the host to a faster channel.
+
+While the computer stays connected at 80 MHz, the AX200 can receive AirDrop
+files across that width. The direct link's own interface still shows 20 MHz.
+The sharing service advertises the wider channel to the sender only when
+the card supports two streams and short guard intervals at 40 and 80 MHz.
 
 When the direct link has to stay on channel 6, the service asks the other
 device to send to the AX200 on one spatial stream. It leaves rate selection
 for the host's own Wi-Fi connection alone. Other cards and links that can
 move to 5 GHz keep their usual settings.
 
-A MacBook sent 32 MB files by AirDrop to a macOS 26.7.2 VM. The host's connection
-and the AirDrop link shared the real card. The guest saw a simulated Wi-Fi network.
+A MacBook sent 32 MB files (32,000,000 bytes each) by AirDrop to a macOS 26.7.2
+VM. The host's connection and the AirDrop link shared the real card. The guest
+saw a simulated Wi-Fi network.
 These are the upload times of files with matching checksums, excluding discovery
 and pairing. The time the other device spends on the same channel can vary.
 
@@ -176,7 +181,7 @@ and pairing. The time the other device spends on the same channel can vary.
 |---|---:|---:|---:|
 | Channel 6 at 20 MHz | 3 | 40.9–45.9 s | 5.6–6.3 Mbit/s |
 | Channel 149 at 20 MHz | 5 | 11.6–16.1 s | 15.9–22.1 Mbit/s |
-| Channel 149 at 80 MHz | 3 | 12.2–15.3 s | 16.7–21.0 Mbit/s |
+| Channel 149 at 80 MHz | 6 | 7.8–10.9 s | 23.4–32.7 Mbit/s |
 
 On channel 6 the median upload took 44.1 seconds. From the offer through the
 checksum, each file took 48 to 59 seconds. The MacBook advertised about 5 of
@@ -195,16 +200,21 @@ all 18,747 ping replies over three sessions. A download on the host can slow
 down while you use AirDrop. In one session it went from 113 Mbit/s before the
 VM started to 51 Mbit/s during the upload. In another it went from 91 to 98 Mbit/s.
 
-On the 80 MHz network the three uploads used 20 MHz frames. The median upload
-took 14.3 seconds. From the offer through the checksum, each file took 21 to
-26 seconds. The host received all 5,923 ping replies. Its longest gap was 727 ms
-during guest setup, before the direct link opened. Short downloads on the host
-ran at 355 Mbit/s before the VM started, 303 Mbit/s during the first upload
-and 366 Mbit/s just after the VM stopped. Each figure is the median of three
-4 MiB downloads. With the VM idle, longer downloads measured 375 Mbit/s before
-opening AirDrop and 372 Mbit/s with AirDrop open.
+On the 80 MHz network we compared two ways of receiving 32 MB files.
+With the AX200 using only the 20 MHz primary for AirDrop, the median upload
+took 11.5 seconds. With 80 MHz frames it took 8.8 seconds. We used two VM
+starts per setting, three files per start, with 80 MHz first and last.
+The VM used a simulated Bluetooth adapter. Host load and the time to find
+the VM and accept the file varied. From opening the picker through checking
+the file, the median was 26.6 seconds at 20 MHz and 29.7 seconds at 80 MHz.
 
-We haven't tested AirDrop from the VM to a MacBook.
+With 80 MHz frames the host received all 12,531 ping replies. We measured
+downloads on the host before opening AirDrop and again with it open and
+idle. The rate rose from 332 to 366 Mbit/s in one session and fell from
+293 to 253 Mbit/s in the other. Each figure is the median of three 4 MiB
+downloads. We didn't measure the host's download speed during those uploads.
+
+We haven't verified a file sent by AirDrop from the VM to a MacBook.
 
 In a separate test on channel 6, a program sent 32 MB over TCP on the direct link in 218 seconds
 from the VM to the MacBook and 211 seconds the other way. Both copies matched the

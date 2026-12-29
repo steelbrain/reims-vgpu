@@ -69,6 +69,9 @@ const ETHERNET: u32 = 14;
 /// and the link's own before it.
 const LONGEST: u32 = 1500 + BEFORE;
 const BEFORE: u32 = 10 + 24 + 16;
+/// An action frame up to this length fits both listener MTUs even
+/// with the longest radiotap header (two antennas for a group).
+pub(crate) const ACTION_LIMIT: usize = LONGEST as usize - 17;
 /// Route messages that give an interface a queue of traffic control's and that a filter
 /// (RTM_NEWQDISC, RTM_NEWTFILTER), and the flags by which nothing there is changed for them
 /// (NLM_F_CREATE, NLM_F_EXCL).
@@ -877,6 +880,9 @@ mod tests {
         let two = Address([2, 0, 0, 0, 0, 2]);
         let sent = crate::radiotap::for_one(&write_data(one, two, 0, &packet));
         assert_eq!(u32::try_from(sent.len()), Ok(LONGEST));
+        let group = crate::radiotap::for_all(&[0; ACTION_LIMIT], 3, 5745);
+        assert_eq!(u32::try_from(group.len()), Ok(LONGEST));
+        assert!(crate::radiotap::for_one(&[0; ACTION_LIMIT]).len() <= group.len());
         assert!(MTUS.into_iter().all(|mtu| mtu + ETHERNET >= LONGEST));
         // What an interface starts with is too little.
         const { assert!(1500 + ETHERNET < LONGEST) };

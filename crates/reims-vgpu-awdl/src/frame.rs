@@ -166,36 +166,100 @@ pub fn read(bytes: &[u8]) -> Result<Frame<'_>, Refused> {
     })
 }
 
+/// The receive mask of two streams with HT MCS 0 through 15.
+const TWO_STREAMS: [u8; 10] = [255, 255, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// The one element of this kind, if there is exactly one.
+fn only<'a>(elements: &[Element<'a>], kind: u8) -> Option<Element<'a>> {
+    let mut found = elements.iter().filter(|e| e.kind == kind);
+    let first = *found.next()?;
+    found.next().is_none().then_some(first)
+}
+
+/// The two-stream 802.11n offer the radio can adapt to its channel.
+/// Leave existing 802.11ac offers and other formats alone.
+fn two_streams(bytes: &[u8]) -> Option<(Action<'_>, Element<'_>)> {
+    if !bytes.starts_with(&[0xd0, 0]) {
+        return None;
+    }
+    let Is::Action(action) = read(bytes).ok()?.is else {
+        return None;
+    };
+    let ht = only(&action.elements, element::HT)?;
+    if !matches!(action.kind, PERIODIC | FULL)
+        || element::first(&action.elements, element::VHT).is_some()
+        || ht.value.len() != 20
+        || ht.value.get(5..15)? != TWO_STREAMS
+    {
+        return None;
+    }
+    Some((action, ht))
+}
+
 /// Advertise one receive stream in a discovery frame with a two-stream HT
 /// element. Its ten receive mask bytes start at byte five of the value.
 /// The first two cover MCS 0 through 7 and 8 through 15 respectively.
 /// Leave other formats and frames with a separate 802.11ac offer alone.
 pub fn offer_one_stream(bytes: &mut [u8]) {
-    const TWO_STREAMS: [u8; 10] = [255, 255, 0, 0, 0, 0, 0, 0, 0, 0];
-    if !bytes.starts_with(&[0xd0, 0]) {
-        return;
-    }
-    let Ok(Frame {
-        is: Is::Action(action),
-        ..
-    }) = read(bytes)
-    else {
+    let Some((_, ht)) = two_streams(bytes) else {
         return;
     };
-    let mut offers = action.elements.iter().filter(|e| e.kind == element::HT);
-    let Some(ht) = offers.next() else { return };
-    if !matches!(action.kind, PERIODIC | FULL)
-        || offers.next().is_some()
-        || element::first(&action.elements, element::VHT).is_some()
-        || ht.value.len() != 20
-        || ht.value.get(5..15) != Some(TWO_STREAMS.as_slice())
-    {
-        return;
-    }
     // Element::at already points past the element's header.
     if let Some(mask) = bytes.get_mut(ht.at.saturating_add(24 + ELEMENTS_AT + 6)) {
         *mask = 0;
     }
+}
+
+/// Announce reception over 80 MHz on primary 149 in both channel
+/// sequences. The radio supplies its 5 GHz capabilities at the time of
+/// transmission. The guest keeps its original, portable template.
+///
+/// Only a two-stream HT announcement with two matching sequences can
+/// change. Leave other formats, partial frames and existing VHT offers
+/// alone. The result must still fit one action frame.
+pub fn offer_eighty(bytes: &[u8], vht: [u8; 12]) -> Option<Vec<u8>> {
+    use crate::bytes::put;
+    use crate::clock::TIMERS_SEQUENCE;
+    use crate::sequence::Sequence;
+
+    const ELEMENTS: usize = 24 + ELEMENTS_AT;
+    // One 802.11 VHT Capabilities element inside the link's element.
+    const EXTRA: usize = element::HEAD + 2 + 12;
+    if bytes.len() > 24 + LONGEST_BODY - EXTRA {
+        return None;
+    }
+    let (action, offer) = two_streams(bytes)?;
+    let timers = only(&action.elements, element::TIMERS)?;
+    let slots = only(&action.elements, element::SEQUENCE)?;
+    let named = Sequence::read(slots.value)?;
+    if Sequence::read(timers.value.get(TIMERS_SEQUENCE..)?)? != named {
+        return None;
+    }
+    let seq = named.eighty()?.bytes();
+
+    let mut out = Vec::with_capacity(bytes.len().checked_add(EXTRA)?);
+    out.extend_from_slice(bytes);
+    let elements = out.get_mut(ELEMENTS..)?;
+    let start = timers.at.checked_add(TIMERS_SEQUENCE)?;
+    if !put(elements, start, &seq) || !put(elements, slots.at, &seq) {
+        return None;
+    }
+    // HT supports a 40 MHz channel and the short guard interval there.
+    *elements.get_mut(offer.at.checked_add(2)?)? |= 0x42;
+    // Insert immediately after HT. Finish both writes at their original
+    // offsets first, since either sequence may follow the offer.
+    let end = ELEMENTS
+        .checked_add(offer.at)?
+        .checked_add(offer.value.len())?;
+    let following = out.len().checked_sub(end)?;
+    let mut value = [0; 14];
+    let [id, len, fields @ ..] = &mut value;
+    *id = 191;
+    *len = 12;
+    *fields = vht;
+    element::add(&mut out, element::VHT, &value);
+    out.get_mut(end..)?.rotate_left(following);
+    Some(out)
 }
 
 /// Reads an action frame's body, from its category on.
@@ -410,6 +474,81 @@ mod tests {
         };
         assert_eq!((a.from, a.kind, a.body), (A, FULL, &body[..]));
         assert_eq!(a.elements[0].value, [0x34, 1]);
+    }
+
+    #[test]
+    fn both_sequences_change_together_for_an_eighty_mhz_offer() {
+        use crate::clock::Clock;
+        use crate::sequence::{Sequence, Slots};
+
+        let vht = [0xb0, 1, 0, 0, 240, 255, 0, 0, 240, 255, 0, 0];
+        let slots = Slots(0x7ff);
+        let narrow = Sequence::one(149, slots);
+        let mut ht = [0; 20];
+        ht[5..15].copy_from_slice(&TWO_STREAMS);
+        let make = |kind, timers: &Sequence, named: &Sequence, offer: &[u8], wide| {
+            let mut body = begin_body(kind);
+            element::add(&mut body, element::TIMERS, &Clock::timers(149, timers));
+            element::add(&mut body, element::HT, offer);
+            if wide {
+                let mut value = vec![191, 12];
+                value.extend(vht);
+                element::add(&mut body, element::VHT, &value);
+            }
+            element::add(&mut body, 99, &[42]);
+            let mut bytes = named.bytes();
+            bytes.extend([0; 3]);
+            element::add(&mut body, element::SEQUENCE, &bytes);
+            write_action(Address::ALL, A, &body)
+        };
+        let mut wider = ht;
+        wider[2] = 0x42;
+        let whole = narrow.eighty().unwrap();
+        for kind in [FULL, PERIODIC] {
+            let mut original = make(kind, &narrow, &narrow, &ht, false);
+            let mut expected = make(kind, &whole, &whole, &wider, true);
+            for frame in [&mut original, &mut expected] {
+                frame.extend([0; 2]);
+            }
+            assert_eq!(offer_eighty(&original, vht), Some(expected.clone()));
+            assert_eq!(offer_eighty(&expected, vht), None);
+            for cut in 0..original.len() - 2 {
+                assert_eq!(offer_eighty(&original[..cut], vht), None);
+            }
+        }
+        let different = Sequence::one(149, Slots(1));
+        let mut mixed = narrow.channels();
+        mixed[0] = 6;
+        let mixed = Sequence::over(mixed);
+        let mut one = ht;
+        one[6] = 0;
+        for other in [
+            make(8, &narrow, &narrow, &ht, false),
+            make(FULL, &narrow, &different, &ht, false),
+            make(FULL, &mixed, &mixed, &ht, false),
+            make(FULL, &narrow, &narrow, &ht, true),
+            make(FULL, &narrow, &narrow, &one, false),
+            make(FULL, &narrow, &narrow, &ht[..19], false),
+        ] {
+            assert_eq!(offer_eighty(&other, vht), None);
+        }
+        let original = make(FULL, &narrow, &narrow, &ht, false);
+        for extra in [
+            element::HT,
+            element::SEQUENCE,
+            element::TIMERS,
+            element::VHT,
+        ] {
+            let mut twice = original.clone();
+            element::add(&mut twice, extra, &ht);
+            assert_eq!(offer_eighty(&twice, vht), None);
+        }
+        let mut full = original;
+        let room = 24 + LONGEST_BODY - full.len() - 17 - element::HEAD;
+        element::add(&mut full, 99, &vec![0; room]);
+        assert_eq!(offer_eighty(&full, vht).unwrap().len(), 24 + LONGEST_BODY);
+        full.push(0);
+        assert_eq!(offer_eighty(&full, vht), None);
     }
 
     #[test]
