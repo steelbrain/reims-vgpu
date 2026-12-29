@@ -36,6 +36,10 @@ impl DeviceMemory for Memory {
     fn length(&self) -> usize {
         self.length
     }
+
+    fn pinnable_view(&self) -> Result<HostView, SurfaceError> {
+        self.host_view()
+    }
 }
 
 /// Waits for `done`, five seconds at most.

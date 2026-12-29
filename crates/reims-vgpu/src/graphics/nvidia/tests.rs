@@ -674,6 +674,97 @@ fn a_videotoolbox_picture_lands_in_the_lent_surfaces_pages_as_it_reads_back() {
     });
 }
 
+/// Pictures land in a surface whose pages lie apart in the guest's RAM by NVDEC's copies into the
+/// pages registered with CUDA, none by the CPU: its view, mapped through a dma-buf, which nothing
+/// can pin, is mapped from its files for the registration
+/// ([`reims_vgpu_video::core::device_memory::DeviceMemory::pinnable_view`]). Each row is as a
+/// decoder of the same access units reads its picture back.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_picture_lands_by_cuda_in_a_surface_whose_pages_lie_apart() {
+    use crate::graphics::decode::surface_pages::tests::{kernel_mappings, scattered_view};
+    use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
+    let platform = crate::rt_test_end::platform();
+    crate::entry::run(|| {
+        let device = platform.system_default_device().expect("an rt device");
+        crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::Nvidia);
+        let runtime = crate::video::runtime::PlatformRuntime::of(&platform);
+        let gpu = super::super::video_choice::rt_nvidia_gpu(&device);
+        let video = NvidiaVideo::<RtPlatform>::new(&device, gpu, &runtime)
+            .expect("NVDEC on the device's GPU");
+        let layout = surface_layout(*b"420v", (1920, 1080), 0, 2048);
+        let len = layout.planes[1].offset + 2048 * 540;
+        let pages = len.div_ceil(platform.vm().page_size().to_usize());
+        for (profile, codec) in [
+            (Profile::H264High, AnnexBCodec::H264),
+            (Profile::HevcMain, AnnexBCodec::Hevc),
+        ] {
+            let view = scattered_view(&platform, pages.to_u64());
+            let memory = view.memory().expect("the view's memory");
+            let host = memory.host_view().expect("the host view");
+            let mappings = || kernel_mappings(host.first, host.size);
+            let before = mappings();
+            let mut encoder = NvencEncoder::new(video.open_gpu(), &params(profile, 1920, 1080))
+                .expect("an NVENC session");
+            let mut guest = NvGuestDecoder::<RtPlatform> {
+                decoder: AnnexBDecoder::new(video.lease(), codec, &runtime),
+                gathers: Err("a 4:2:0 stream's".to_owned()),
+                gathered: 0,
+            };
+            let mut reference = AnnexBDecoder::new(video.lease(), codec, &runtime);
+            let sets = encoder.sequence_parameters().to_vec();
+            reference.parameter_sets(&sets).expect("the parameter sets");
+            for n in 0..4 {
+                let (luma, chroma) = frame(1920, 1080, n);
+                let packet = (encoder.encode(&RawFrame {
+                    luma: (&luma, 1920),
+                    chroma: (&chroma, 1920),
+                    index: n,
+                    force_idr: n == 0,
+                }))
+                .expect("a frame NVENC takes")
+                .expect("a packet");
+                let output = GuestOutput {
+                    layout: layout.clone(),
+                    memory: &*memory,
+                    buffer: None,
+                    buffer_on_ask: None,
+                };
+                let sets: &[u8] = if n == 0 { &sets } else { &[] };
+                let landed = guest.decode(sets, &packet.data, &output, None);
+                assert!(
+                    matches!(landed, Ok(HARDWARE)),
+                    "{codec:?}, picture {n}: {landed:?}"
+                );
+                assert_eq!(
+                    mappings(),
+                    pages,
+                    "{codec:?}: a mapping a page while registered"
+                );
+                let picture = (reference.decode(&packet.data))
+                    .expect("a decode")
+                    .expect("a picture");
+                let read = picture.read_back((1920, 1080)).expect("a read back");
+                // SAFETY: the view's bytes, which `host.hold` keeps mapped; the copies into them
+                // are done once the decode returns.
+                let bytes = unsafe { std::slice::from_raw_parts(host.first.as_ptr(), host.size) };
+                for (read, plane) in read.planes().iter().zip(&layout.planes) {
+                    for row in 0..usize::try_from(read.rows).expect("rows") {
+                        assert_eq!(
+                            &bytes[plane.offset + row * plane.bytes_per_row..][..1920],
+                            &read.bytes[row * read.bytes_per_row..][..1920],
+                            "{codec:?}: picture {n}, row {row} of the plane at {}",
+                            plane.offset
+                        );
+                    }
+                }
+            }
+            eprintln!("{codec:?}: {before} mappings of {pages} pages before CUDA's registration");
+        }
+    });
+}
+
 /// A `format` surface of 2048x1536, luma from its first byte and chroma right after it, rows
 /// 2048 samples apart, and the part of it its 512x512 tile at (512, 1024), right of the first
 /// column in the bottom row, lands in ([`region_layout`]): that part and the surface's bytes.

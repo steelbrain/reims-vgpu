@@ -151,12 +151,14 @@ use reims_vgpu_video::core::backend::{
 use reims_vgpu_video::core::device_memory::{self, DeviceMemory, GuestTarget};
 #[cfg(unix)]
 use reims_vgpu_video::core::device_memory::{
-    DeviceImports, DmaBufError, MemoryIdentity, MemoryLife, SurfaceDmaBuf,
+    DeviceImports, DmaBufError, HostView, MemoryIdentity, MemoryLife, SurfaceDmaBuf,
 };
 #[cfg(unix)]
 use reims_vgpu_video::core::device_wait::KeptMark;
 use reims_vgpu_video::core::fourcc::FourCc;
 use reims_vgpu_video::core::runtime::Runtime;
+#[cfg(unix)]
+use reims_vgpu_video::core::surfaces::SurfaceError;
 use reims_vgpu_video::core::surfaces::{PlaneLayout, SurfaceLayout};
 use reims_vgpu_video::vaapi::{AV1_PROFILE0, Av1Decoder, av1_decodes_ten_bit, av1_limits};
 use reims_vgpu_video::vaapi::{
@@ -1437,6 +1439,10 @@ impl<P: Platform> DeviceMemory for CacheBytes<P> {
             size: self.memory.size,
             offsets,
         })
+    }
+
+    fn pinnable_view(&self) -> Result<HostView, SurfaceError> {
+        self.host_view()
     }
 }
 

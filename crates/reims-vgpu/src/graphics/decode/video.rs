@@ -1034,6 +1034,11 @@ impl DeviceMemory for RegionMemory {
             hold: Box::new(Arc::clone(&self.region)),
         })
     }
+
+    /// The host view: the region is one mapping of its own, which no fold of the views reaches.
+    fn pinnable_view(&self) -> Result<HostView, SurfaceError> {
+        self.host_view()
+    }
 }
 
 /// The fields the decode ops' bodies share ([`RgfxVideoOpDecode`],

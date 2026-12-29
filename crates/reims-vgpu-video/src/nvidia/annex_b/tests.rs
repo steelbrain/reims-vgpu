@@ -46,6 +46,10 @@ impl DeviceMemory for Span {
             hold: Box::new(Arc::clone(&self.pages)),
         })
     }
+
+    fn pinnable_view(&self) -> Result<HostView, SurfaceError> {
+        self.host_view()
+    }
 }
 
 /// Each picture of NVENC's H.264 and HEVC at 1080p, its access units with

@@ -59,9 +59,11 @@ use std::time::Duration;
 
 #[cfg(unix)]
 use crate::core::device_memory::{
-    DeviceMemory, DmaBufError, GuestTarget, MemoryIdentity, MemoryLife, SurfaceDmaBuf,
+    DeviceMemory, DmaBufError, GuestTarget, HostView, MemoryIdentity, MemoryLife, SurfaceDmaBuf,
 };
 use crate::core::fourcc::FourCc;
+#[cfg(unix)]
+use crate::core::surfaces::SurfaceError;
 use crate::core::surfaces::{PlaneLayout, SurfaceLayout};
 use crate::core::sync::Mutex;
 
@@ -673,6 +675,10 @@ impl DeviceMemory for TrialMemory {
             size: (end - start) as u64,
             offsets: ranges.iter().map(|&(at, _)| (at - start) as u64).collect(),
         })
+    }
+
+    fn pinnable_view(&self) -> Result<HostView, SurfaceError> {
+        self.host_view()
     }
 }
 

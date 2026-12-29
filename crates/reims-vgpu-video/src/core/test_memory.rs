@@ -101,6 +101,10 @@ impl DeviceMemory for PagesMemory {
             hold: Box::new(Arc::clone(&self.pages)),
         })
     }
+
+    fn pinnable_view(&self) -> Result<HostView, SurfaceError> {
+        self.host_view()
+    }
 }
 
 /// A guest surface's memory in host bytes, which a [`HostView`] reaches.
@@ -127,5 +131,9 @@ impl DeviceMemory for HostSurface {
             offset: 0,
             hold: Box::new(()),
         })
+    }
+
+    fn pinnable_view(&self) -> Result<HostView, SurfaceError> {
+        self.host_view()
     }
 }

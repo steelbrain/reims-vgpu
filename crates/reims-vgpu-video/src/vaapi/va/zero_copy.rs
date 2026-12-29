@@ -1417,9 +1417,9 @@ mod tests {
     /// Rows of whole alignments, and a driver that writes any rows, go into either.
     #[test]
     fn rows_written_out_to_whole_alignments_go_only_into_padding_no_one_reads() {
-        use crate::core::device_memory::{MemoryIdentity, MemoryLife};
+        use crate::core::device_memory::{HostView, MemoryIdentity, MemoryLife};
         use crate::core::fourcc::FourCc;
-        use crate::core::surfaces::{PlaneLayout, SurfaceLayout};
+        use crate::core::surfaces::{PlaneLayout, SurfaceError, SurfaceLayout};
 
         struct Bytes(MemoryLife, usize);
         impl DeviceMemory for Bytes {
@@ -1428,6 +1428,10 @@ mod tests {
             }
             fn length(&self) -> usize {
                 self.1
+            }
+
+            fn pinnable_view(&self) -> Result<HostView, SurfaceError> {
+                self.host_view()
             }
         }
         let memory = Bytes(MemoryLife::new(), 1 << 23);

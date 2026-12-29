@@ -81,6 +81,10 @@ impl DeviceMemory for StagePages {
             hold: Box::new(Arc::clone(&self.pages)),
         })
     }
+
+    fn pinnable_view(&self) -> Result<HostView, SurfaceError> {
+        self.host_view()
+    }
 }
 
 /// A Shared buffer of `device`'s over new pages of at least `len` bytes, with the pages; `None`

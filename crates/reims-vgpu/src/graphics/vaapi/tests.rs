@@ -690,6 +690,10 @@ fn an_upright_surface_is_lent_to_the_driver_only_where_it_holds_its_last_rows_pa
         fn length(&self) -> usize {
             self.1
         }
+
+        fn pinnable_view(&self) -> Result<HostView, SurfaceError> {
+            self.host_view()
+        }
     }
     const PITCH: u64 = 1280;
     let place = |offset, width, height| Place {
@@ -2143,7 +2147,8 @@ fn a_missing_reference_of_each_codec_is_one_and_other_stream_errors_are_bad_data
 #[test]
 fn a_bottom_row_tile_right_of_the_first_column_is_a_gather_target() {
     use crate::graphics::vt::region_layout;
-    use reims_vgpu_video::core::device_memory::{MemoryIdentity, MemoryLife};
+    use reims_vgpu_video::core::device_memory::{HostView, MemoryIdentity, MemoryLife};
+    use reims_vgpu_video::core::surfaces::SurfaceError;
     use reims_vgpu_video::paravirt::TileRegion;
 
     /// Memory of a length, with no dma-buf or view.
@@ -2156,6 +2161,10 @@ fn a_bottom_row_tile_right_of_the_first_column_is_a_gather_target() {
 
         fn length(&self) -> usize {
             self.1
+        }
+
+        fn pinnable_view(&self) -> Result<HostView, SurfaceError> {
+            self.host_view()
         }
     }
 

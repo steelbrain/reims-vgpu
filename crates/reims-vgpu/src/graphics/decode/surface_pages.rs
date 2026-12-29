@@ -894,6 +894,12 @@ impl<P: Platform> DeviceMemory for ViewMemory<P> {
             ..view
         })
     }
+
+    /// The host view: no view is mapped through a dma-buf here.
+    #[cfg(not(target_os = "linux"))]
+    fn pinnable_view(&self) -> Result<HostView, SurfaceError> {
+        self.host_view()
+    }
 }
 
 /// The platform's hold on the guest's RAM the views are made of.
@@ -4023,7 +4029,7 @@ pub(super) mod saved;
 pub(crate) mod whys;
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(in crate::graphics) mod tests {
     use reims_vgpu_graphics::region::Region;
     use reims_vgpu_graphics::wire::{
         RGFX_CMD_BUFFER_OVER_HOST_MEMORY, RGFX_CMD_BUFFER_OVER_PAGES,
@@ -5428,6 +5434,97 @@ pub(super) mod tests {
             !reims_vgpu_vulkan::os::mappings_held(first, size),
             "let go of with the pinnable view, and not held by the host view"
         );
+    }
+
+    /// A view of `pages` pages of memory of the library's, the last first, each a run of its own,
+    /// as a surface's lie in a guest's RAM: mapped by `platform`, through dma-bufs where it maps a
+    /// guest's so
+    #[cfg(target_os = "linux")]
+    pub(in crate::graphics) fn scattered_view(
+        platform: &Arc<reims_vgpu_vulkan::RtPlatform>,
+        pages: u64,
+    ) -> Arc<SurfaceView<reims_vgpu_vulkan::RtPlatform>> {
+        use crate::platform::ApiPlatform as _;
+        const FIRST: u64 = 0x10_0000;
+        let page = platform.vm().page_size();
+        let ram = (platform.graphics_region((pages * page).to_usize(), 0)).expect("a memfd");
+        let mut ranges = MemoryMapDescriptor::new();
+        ranges.add_range(GuestPhysicalRange {
+            physical_address: FIRST,
+            physical_length: pages * page,
+            host_address: HostPtr::from_ptr(ram.base()),
+        });
+        let memory = MemoryMap::new(Arc::clone(platform), &ranges).expect("a map of it");
+        let clock = Arc::clone(platform);
+        let let_go = ViewsLetGo::bounded(
+            MOST_WAITING,
+            MOST_BYTES,
+            Arc::new(move || clock.clock().now_mono()),
+        );
+        let runs: Vec<_> = ((0..pages).rev())
+            .map(|n| (FIRST + n * page, page))
+            .collect();
+        map_view(
+            &memory,
+            Arc::new(ram),
+            Arc::new(let_go),
+            &runs,
+            pages * page,
+        )
+        .expect("a view")
+    }
+
+    /// How many of the kernel's mappings the `size` bytes from `first` take
+    #[cfg(target_os = "linux")]
+    pub(in crate::graphics) fn kernel_mappings(first: NonNull<u8>, size: usize) -> usize {
+        let first = first.as_ptr().addr();
+        let maps = std::fs::read_to_string("/proc/self/maps").expect("the mappings");
+        let starts = maps.lines().filter_map(|line| line.split_once('-'));
+        starts
+            .filter_map(|(start, _)| usize::from_str_radix(start, 16).ok())
+            .filter(|start| (first..first + size).contains(start))
+            .count()
+    }
+
+    /// A view of pages that lie apart, mapped through one dma-buf, stays so under its host view,
+    /// whose bytes are the pages', and is mapped from its file, a mapping a page, only for a
+    /// pinnable view, which nothing could pin otherwise
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_view_through_a_dma_buf_is_mapped_from_its_files_for_a_pin_alone() {
+        const PAGES: usize = 64;
+        let platform = crate::rt_test_end::platform();
+        let view = scattered_view(&platform, PAGES.to_u64());
+        let memory = view.memory().expect("a view's memory");
+        let host = memory.host_view().expect("the host view");
+        let mappings = || kernel_mappings(host.first, host.size);
+        let page = host.size / PAGES;
+        for n in 0..PAGES {
+            // SAFETY: a page of the view, which `host.hold` keeps mapped and nothing else reaches.
+            unsafe {
+                host.first
+                    .add(n * page)
+                    .write(u8::try_from(n).expect("a byte"))
+            };
+        }
+        if mappings() == PAGES {
+            eprintln!("views are mapped from their files here: the dma-bufs' side unchecked");
+            return;
+        }
+        assert_eq!(mappings(), 1, "one dma-buf's mapping");
+        drop(memory.host_view().expect("another host view"));
+        assert_eq!(
+            mappings(),
+            1,
+            "a host view leaves the pages as they are mapped"
+        );
+        let pinnable = memory.pinnable_view().expect("the pinnable view");
+        assert_eq!((pinnable.first, pinnable.size), (host.first, host.size));
+        assert_eq!(mappings(), PAGES, "a mapping a page, from its file");
+        for n in 0..PAGES {
+            // SAFETY: as above.
+            assert_eq!(usize::from(unsafe { host.first.add(n * page).read() }), n);
+        }
     }
 
     /// A device's hold of a view's memory keeps the view's mapping past the view: the view's
