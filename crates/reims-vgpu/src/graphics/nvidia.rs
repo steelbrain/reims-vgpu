@@ -174,7 +174,7 @@ const ENCODE_NAME: &str = "NVENC";
 /// is given none of the device's memory ([`landing_check`]).
 const NO_IMPORTS: &str = "CUDA imports no memory of the device's";
 
-/// The most imports of device caches kept at once: a few decoders' output pools.
+/// Primary LRU slots for device caches, including large output pools.
 const MOST_IMPORTS: usize = 64;
 
 /// What the rows of a VideoToolbox decoder's scratch of 4:4:4 pictures are apart: the picture's
@@ -352,6 +352,14 @@ impl<P: Platform> NvidiaVideo<P> {
             encodes(RGFX_VIDEO_CODEC_HEVC),
         );
         super::av1::said(NAME, &address, av1);
+        #[cfg(windows)]
+        let imports = DeviceImports::with_compact_lru(
+            runtime,
+            "NVDEC's device caches",
+            MOST_IMPORTS,
+            ImportedBuffer::allocation_size,
+        );
+        #[cfg(not(windows))]
         let imports = DeviceImports::new(runtime, "NVDEC's device caches", MOST_IMPORTS);
         let imports = Arc::new(imports);
         let address = gpu.info().pci_bus_id.clone();

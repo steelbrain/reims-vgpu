@@ -45,6 +45,7 @@ fn a_buffer_past_a_dedicated_allocations_first_byte_lands_at_its_offset() {
             .unwrap_or_else(|e| panic!("a buffer of {length} bytes at {offset}: {e}"));
         let (start, end) = (offset as usize, (offset + length) as usize);
         assert_eq!(part.length(), end - start);
+        assert_eq!(part.allocation_size(), size);
         host.bytes_mut().fill(0);
         upload(&gpu, &stream, &host, whole.address_at(0), bytes);
         let pattern: Vec<u8> = (0..end - start).map(|i| (i % 251) as u8 + 1).collect();

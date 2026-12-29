@@ -484,14 +484,14 @@ pub trait ImportVariant: Copy + Eq + Hash + Send + 'static {}
 
 impl<V: Copy + Eq + Hash + Send + 'static> ImportVariant for V {}
 
-/// What a backend made of guest surfaces' memory, by identity (module
-/// docs): made once for each mapping and variant, at most `capacity` at
-/// once, and dropped on a thread of its own once the mapping is gone, or
-/// when the most imports are kept and another is made, the one used
-/// longest ago.
+/// Imports by mapping and variant. The primary LRU holds up to the requested
+/// capacity. An opt-in second LRU holds only displaced small allocations.
+/// Capacity victims drop on the caller, gone mappings on the reaper.
 pub struct DeviceImports<T: Send + Sync + 'static, V: ImportVariant = u64> {
     name: &'static str,
     capacity: usize,
+    extra: usize,
+    allocation_size: Option<fn(&T) -> u64>,
     shared: Arc<Shared<T, V>>,
     /// Where the reaper's thread comes from.
     runtime: Arc<dyn Runtime>,
@@ -504,8 +504,26 @@ struct Shared<T, V> {
     state: Mutex<State<T, V>>,
 }
 
+struct Cached<T> {
+    import: Arc<T>,
+    used: u64,
+    compact: bool,
+}
+
+type Entries<T, V> = HashMap<ImportKey<V>, Cached<T>>;
+
+fn oldest<T, V: ImportVariant>(entries: &mut Entries<T, V>) -> Option<(ImportKey<V>, Cached<T>)> {
+    let key = entries
+        .iter()
+        .min_by_key(|(_, entry)| entry.used)
+        .map(|(key, _)| *key)?;
+    entries.remove_entry(&key)
+}
+
 struct State<T, V> {
-    entries: HashMap<ImportKey<V>, (Arc<T>, u64)>,
+    entries: Entries<T, V>,
+    // A key is in at most one of these maps. Never allocated for a one-tier cache.
+    secondary: Entries<T, V>,
     /// The mappings told to say when they go.
     watched: HashSet<u64>,
     /// The order of use: each use's count.
@@ -515,6 +533,28 @@ struct State<T, V> {
     reaper: Option<Sender<Reap>>,
     /// Imports dropped since made, for the log.
     dropped: u64,
+}
+
+impl<T, V: ImportVariant> State<T, V> {
+    // Collect keys before removing anything, so a predicate panic cannot
+    // drop an import under the lock. Both tiers share the mapping watch.
+    fn remove_where(&mut self, goes: impl Fn(u64, &T) -> bool) -> Vec<Arc<T>> {
+        let keys: Vec<_> = self
+            .entries
+            .iter()
+            .chain(&self.secondary)
+            .filter(|((mapping, _), entry)| goes(*mapping, &entry.import))
+            .map(|(key, _)| *key)
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| {
+                self.entries
+                    .remove(&key)
+                    .or_else(|| self.secondary.remove(&key))
+                    .map(|entry| entry.import)
+            })
+            .collect()
+    }
 }
 
 enum Reap {
@@ -530,9 +570,12 @@ impl<T: Send + Sync + 'static, V: ImportVariant> DeviceImports<T, V> {
             name,
             runtime: Arc::clone(runtime),
             capacity: capacity.max(1),
+            extra: 0,
+            allocation_size: None,
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
                     entries: HashMap::new(),
+                    secondary: HashMap::new(),
                     watched: HashSet::new(),
                     uses: 0,
                     reaper: None,
@@ -540,6 +583,51 @@ impl<T: Send + Sync + 'static, V: ImportVariant> DeviceImports<T, V> {
                 }),
             }),
         }
+    }
+
+    /// Keep up to 160 more displaced imports of 1 byte to 768 KiB each.
+    /// The size is the full allocation, read once outside the lock. A view
+    /// into a large allocation is not small. Extra allocations total at most 120 MiB.
+    #[cfg(any(windows, test))]
+    pub fn with_compact_lru(
+        runtime: &Arc<dyn Runtime>,
+        name: &'static str,
+        capacity: usize,
+        allocation_size: fn(&T) -> u64,
+    ) -> Self {
+        let mut imports = Self::new(runtime, name, capacity);
+        imports.extra = 160;
+        imports.allocation_size = Some(allocation_size);
+        imports
+    }
+
+    // Insert an absent key at the primary MRU end. A displaced small entry
+    // keeps its time of last use. At most one victim leaves both tiers,
+    // even on promotion into a primary full of large allocations.
+    fn admit(
+        &self,
+        state: &mut State<T, V>,
+        key: ImportKey<V>,
+        mut entry: Cached<T>,
+    ) -> Option<Arc<T>> {
+        debug_assert!(!state.entries.contains_key(&key) && !state.secondary.contains_key(&key));
+        let mut victim = None;
+        if state.entries.len() == self.capacity
+            && let Some((old_key, old)) = oldest(&mut state.entries)
+        {
+            if old.compact && self.extra != 0 {
+                if state.secondary.len() == self.extra {
+                    victim = oldest(&mut state.secondary).map(|(_, entry)| entry.import);
+                }
+                state.secondary.insert(old_key, old);
+            } else {
+                victim = Some(old.import);
+            }
+        }
+        entry.used = state.uses;
+        state.entries.insert(key, entry);
+        state.dropped += u64::from(victim.is_some());
+        victim
     }
 
     /// The import of `identity`'s memory for `variant`: the one kept, or
@@ -559,45 +647,59 @@ impl<T: Send + Sync + 'static, V: ImportVariant> DeviceImports<T, V> {
             let mut state = self.shared.state.lock();
             state.uses += 1;
             let uses = state.uses;
-            if let Some((import, used)) = state.entries.get_mut(&key) {
-                *used = uses;
-                return Ok(Arc::clone(import));
+            if let Some(entry) = state.entries.get_mut(&key) {
+                entry.used = uses;
+                return Ok(Arc::clone(&entry.import));
+            }
+            if let Some(entry) = state.secondary.remove(&key) {
+                let import = Arc::clone(&entry.import);
+                let victim = self.admit(&mut state, key, entry);
+                drop(state);
+                drop(victim);
+                return Ok(import);
             }
         }
         if !identity.is_live() {
             return Err(gone());
         }
         let import = Arc::new(make()?);
-        let mut evicted = Vec::new();
-        let watch = {
+        let compact = self
+            .allocation_size
+            .is_some_and(|size| (1..=(768 * 1024)).contains(&size(&import)));
+        let (watch, evicted, legacy_victim) = {
             let mut state = self.shared.state.lock();
-            while state.entries.len() >= self.capacity {
-                let Some(oldest) = (state.entries.iter())
-                    .min_by_key(|(_, (_, used))| *used)
-                    .map(|(key, _)| *key)
-                else {
-                    break;
-                };
-                if let Some((import, _)) = state.entries.remove(&oldest) {
-                    evicted.push(import);
-                    state.dropped += 1;
-                }
-            }
             state.uses += 1;
-            let uses = state.uses;
-            // Another thread made one meanwhile: it goes with the evicted.
-            if let Some((made, _)) = state.entries.insert(key, (Arc::clone(&import), uses)) {
-                evicted.push(made);
-            }
-            if state.watched.insert(key.0) {
-                Some(self.reaper(&mut state))
+            let used = state.uses;
+            // A one-tier consumer keeps the previous evict-before-insert
+            // rule even when another make published this key meanwhile.
+            let legacy_victim = if self.extra == 0 && state.entries.len() == self.capacity {
+                state.dropped += 1;
+                oldest(&mut state.entries).map(|(_, entry)| entry.import)
             } else {
                 None
-            }
+            };
+            let evicted = if let Some(entry) = state.entries.get_mut(&key) {
+                // A concurrent make in the primary is replaced in place.
+                entry.used = used;
+                entry.compact = compact;
+                Some(std::mem::replace(&mut entry.import, Arc::clone(&import)))
+            } else {
+                // Another make may even have been demoted before we finished.
+                // Promote that winner. This caller owns its own fresh import,
+                // so this operation never destroys two driver objects.
+                let entry = state.secondary.remove(&key).unwrap_or_else(|| Cached {
+                    import: Arc::clone(&import),
+                    used,
+                    compact,
+                });
+                self.admit(&mut state, key, entry)
+            };
+            let watch = state.watched.insert(key.0).then(|| self.reaper(&mut state));
+            (watch, evicted, legacy_victim)
         };
         // Dropped here, outside the lock: an evicted import's drop may call
         // its driver.
-        drop(evicted);
+        drop((legacy_victim, evicted));
         if let Some(Some(reaper)) = watch {
             identity.when_gone(move || {
                 // An Err is a reaper that has stopped: nothing is kept.
@@ -615,13 +717,7 @@ impl<T: Send + Sync + 'static, V: ImportVariant> DeviceImports<T, V> {
     pub fn drop_where(&self, goes: impl Fn(&T) -> bool) {
         let gone: Vec<Arc<T>> = {
             let mut state = self.shared.state.lock();
-            let keys: Vec<ImportKey<V>> = (state.entries.iter())
-                .filter(|(_, (import, _))| goes(import))
-                .map(|(key, _)| *key)
-                .collect();
-            let gone: Vec<Arc<T>> = (keys.iter())
-                .filter_map(|key| state.entries.remove(key).map(|(import, _)| import))
-                .collect();
+            let gone = state.remove_where(|_, import| goes(import));
             state.dropped += gone.len().to_u64();
             gone
         };
@@ -653,13 +749,7 @@ impl<T: Send + Sync + 'static, V: ImportVariant> DeviceImports<T, V> {
                     let dropped: Vec<Arc<T>> = {
                         let mut state = shared.state.lock();
                         state.watched.remove(&key);
-                        let keys: Vec<ImportKey<V>> = (state.entries.keys())
-                            .filter(|(mapping, _)| *mapping == key)
-                            .copied()
-                            .collect();
-                        let dropped: Vec<Arc<T>> = (keys.iter())
-                            .filter_map(|k| state.entries.remove(k).map(|(import, _)| import))
-                            .collect();
+                        let dropped = state.remove_where(|mapping, _| mapping == key);
                         state.dropped += dropped.len().to_u64();
                         dropped
                     };
@@ -682,7 +772,8 @@ impl<T: Send + Sync + 'static, V: ImportVariant> DeviceImports<T, V> {
 
     /// The imports kept now.
     pub fn len(&self) -> usize {
-        self.shared.state.lock().entries.len()
+        let state = self.shared.state.lock();
+        state.entries.len() + state.secondary.len()
     }
 
     /// Whether none is kept.
@@ -700,14 +791,18 @@ impl<T: Send + Sync + 'static, V: ImportVariant> DeviceImports<T, V> {
 impl<T: Send + Sync + 'static, V: ImportVariant> Drop for DeviceImports<T, V> {
     /// Drops every import kept, on this thread, and stops the reaper.
     fn drop(&mut self) {
-        let (entries, reaper) = {
+        let (entries, secondary, reaper) = {
             let mut state = self.shared.state.lock();
-            (std::mem::take(&mut state.entries), state.reaper.take())
+            (
+                std::mem::take(&mut state.entries),
+                std::mem::take(&mut state.secondary),
+                state.reaper.take(),
+            )
         };
         if let Some(reaper) = reaper {
             let _ = reaper.send(Reap::Stop);
         }
-        drop(entries);
+        drop((entries, secondary));
     }
 }
 
