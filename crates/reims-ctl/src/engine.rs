@@ -37,14 +37,13 @@ const QEMUS: [&str; 9] = [
 
 /// The hosts where an accelerator of the QEMU's own may run an arm64 VM in TCG's place: a row here
 /// lets a host in, and without its row QEMU isn't asked there, whatever it lists. A Windows that is
-/// too old is the accelerator's own to refuse, as it does one without a call it makes; an oldest build,
-/// once one is known, belongs here ([`crate::os`] reads the build).
+/// too old is the accelerator's own to refuse: it looks for each call that it makes, and its words are
+/// shown.
 const OWN_ON: [(Os, Arch); 2] = [(Os::Linux, Arch::X86_64), (Os::Windows, Arch::X86_64)];
 
-/// Those of them where a VM's translated code is kept for its next starts ([`store`]). On Windows it
-/// isn't yet, so each start translates macOS anew: the time of a start with the file is not measured
-/// there. A row here turns it on.
-const KEEPS_ON: [(Os, Arch); 1] = [(Os::Linux, Arch::X86_64)];
+/// Those of them where a VM's translated code is kept for its next starts ([`store`]). Without its row
+/// a host's starts each translate macOS anew.
+const KEEPS_ON: [(Os, Arch); 2] = [(Os::Linux, Arch::X86_64), (Os::Windows, Arch::X86_64)];
 
 /// What QEMU keeps of the code TCG translates for a VM, at most (its default `tb-size`).
 const TRANSLATED_MIB: u64 = 1024;
@@ -325,14 +324,14 @@ pub fn known_with(profile: Profile, host: Host, macos: &str) -> Known {
 
 /// Whether an accelerator of the installed QEMU's own could run the arm64 VMs of a Windows `host` in
 /// TCG's place but for the Windows Hypervisor Platform, which it runs on and which is off or runs no
-/// hypervisor: Rootstock's words name it.
+/// hypervisor: Rootstock's words say to turn the feature on. Those on a Windows that is too old don't.
 pub fn wants_hypervisor_platform(host: Host) -> bool {
     let refused = installed(Profile::VmappleArm64, host).refused;
     host.os == Os::Windows && refused.iter().any(|(_, why)| why.contains(PLATFORM))
 }
 
-/// The Windows Hypervisor Platform, as Rootstock's words on it have it.
-const PLATFORM: &str = "Windows Hypervisor Platform";
+/// The Windows Hypervisor Platform, as Rootstock's words on turning it on have it, before its name.
+const PLATFORM: &str = "Windows feature";
 
 /// Whether the QEMU installed in `dir` can run arm64 VMs on Rootstock on `host` but for Rootstock's
 /// own part, which an install lacks where its release could not be downloaded.
@@ -669,8 +668,7 @@ mod tests {
         assert_eq!(own, ["-accel", "swift,store=/vms/a,,b/x"]);
     }
 
-    /// The accelerator's file is in the VM's directory, and is named only to one that has the option,
-    /// and on Windows to none yet.
+    /// The accelerator's file is in the VM's directory, and is named only to one that has the option.
     #[test]
     fn what_is_translated_is_kept_with_the_vm() {
         let env = Env::new("engine-store");
@@ -681,9 +679,10 @@ mod tests {
             &env.root.join("takes"),
             &format!("{help}echo '  store=<str>'\n"),
         );
-        assert_eq!(store(&vm, LINUX, "swift", &older), None);
-        assert_eq!(store(&vm, LINUX, "swift", &takes), Some(vm.dir.join(STORE)));
-        assert_eq!(store(&vm, WINDOWS, "swift", &takes), None);
+        for host in [LINUX, WINDOWS] {
+            assert_eq!(store(&vm, host, "swift", &older), None);
+            assert_eq!(store(&vm, host, "swift", &takes), Some(vm.dir.join(STORE)));
+        }
     }
 
     /// No other file of reims-ctl's asks whether TCG runs a VM, but the one that names each host's
@@ -1014,7 +1013,8 @@ mod tests {
         let idle = "echo \"Rootstock can't run here: this Windows runs no hypervisor: turn on the \
                     CPU's virtualization in the PC's BIOS, and the Windows feature 'Windows \
                     Hypervisor Platform'\"; exit 1";
-        let old = "echo \"Rootstock can't run here: this PC's CPU has no AVX2\"; exit 1";
+        let old = "echo \"Rootstock can't run here: this Windows is too old: its Windows Hypervisor \
+                   Platform has no WHvSuspendPartitionTime\"; exit 1";
         for (at, names, check, wants) in [
             ("off", "rootstock\\n", off, true),
             ("idle", "rootstock\\n", idle, true),
