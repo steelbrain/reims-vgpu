@@ -317,6 +317,7 @@ impl Container {
             max_xid: m.xid,
             order: fs::compare_u64_pairs,
             root_hash: None,
+            seal_broken: false,
         };
         let Some((k, v)) = t.last_le(&key)? else {
             return Ok(None);
@@ -388,7 +389,9 @@ impl Container {
     }
 
     /// A sealed volume's root hash, the SHA-256 of its file-system tree's root node, from its
-    /// integrity metadata; `None` where the seal is broken.
+    /// integrity metadata; `None` where the seal is broken. macOS marks its System volume's so
+    /// while it runs and takes the mark back as it shuts down, so a disk whose macOS was cut off
+    /// has it, with not one of the tree's nodes changed (measured on macOS 27.3).
     fn seal(&self, sb: &ApfsSuperblock, omap: &Omap) -> Result<Option<Vec<u8>>> {
         let oid = sb.integrity_meta_oid;
         let (xid, v) = self.omap_lookup(omap, oid, self.xid())?.ok_or_else(|| {
@@ -688,6 +691,7 @@ impl<'c> Volume<'c> {
             max_xid: self.c.xid(),
             order: fs::compare_keys,
             root_hash: self.root_hash.as_deref(),
+            seal_broken: self.sb.is_sealed() && self.root_hash.is_none(),
         })
     }
 
@@ -705,6 +709,7 @@ impl<'c> Volume<'c> {
             max_xid: self.c.xid(),
             order: fs::compare_u64_pairs,
             root_hash: None,
+            seal_broken: false,
         }))
     }
 }
@@ -719,6 +724,9 @@ pub(crate) struct Tree<'a> {
     pub(crate) order: KeyOrder,
     /// The SHA-256 the root node must have: a sealed volume's file-system tree's.
     pub(crate) root_hash: Option<&'a [u8]>,
+    /// Whether it is the file-system tree of a volume whose seal is broken, as macOS marks its
+    /// System volume's while it runs: its root still has no header, and no hash speaks for it.
+    pub(crate) seal_broken: bool,
 }
 
 /// The size of a seal's hashes: SHA-256's.
@@ -947,7 +955,8 @@ impl Tree<'_> {
 
     /// Read node `oid` at `paddr`. A node with an object header has it checked; a node
     /// without one (a sealed volume's) is checked by `hash`, its SHA-256 as its parent or the
-    /// seal records it, which a node with a header is held to as well where one is given.
+    /// seal records it, which a node with a header is held to as well where one is given. Only
+    /// the root of a volume whose seal is broken is read with neither.
     #[allow(clippy::too_many_arguments)]
     fn read_node(
         &self,
@@ -969,7 +978,7 @@ impl Tree<'_> {
             ));
         }
         if noheader || u16_at(&b, btree::FLAGS) & btree::NODE_NOHEADER != 0 {
-            if hash.is_none() {
+            if hash.is_none() && !(root && self.seal_broken) {
                 return Err(Error::Unsupported(format!(
                     "headerless node {oid} without a hash to check it by"
                 )));

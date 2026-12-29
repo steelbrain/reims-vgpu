@@ -105,6 +105,7 @@ fn physical<'a>(c: &'a Container, root: u64, ty: u32, subtype: u32) -> Result<Tr
             _ => fs::compare_keys,
         },
         root_hash: None,
+        seal_broken: false,
     })
 }
 

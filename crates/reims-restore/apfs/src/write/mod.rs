@@ -906,11 +906,17 @@ mod tests {
         assert_eq!(a.block(), None);
     }
 
-    // A sealed system volume of thousands of files reads back through its seal: the reader
-    // checks every node of the hashed tree against its parent's entry and the root against the
-    // integrity metadata, and reads every file's bytes through the file-extent tree.
-    #[test]
-    fn a_sealed_volume_reads_back_through_its_seal() {
+    /// A container of one sealed system volume of thousands of files, and what is in it.
+    struct Sealed {
+        source: SparseBlocks,
+        root_hash: [u8; 32],
+        records: Vec<crate::seal::Record>,
+        items: Vec<super::fsbuild::Item>,
+        /// Each of `items`' content.
+        bytes: Vec<Vec<u8>>,
+    }
+
+    fn sealed() -> Sealed {
         use super::fsbuild::Kind;
         use super::sealed::Seal;
         use super::volume::Stream;
@@ -981,15 +987,36 @@ mod tests {
             }
         }
         check_space(block_count, &blocks);
-        let c = crate::open(Arc::new(SparseBlocks {
-            blocks,
-            len: block_count * super::geometry::BLOCK_SIZE,
-        }))
-        .expect("open the container");
+        Sealed {
+            source: SparseBlocks {
+                blocks,
+                len: block_count * super::geometry::BLOCK_SIZE,
+            },
+            root_hash: hash,
+            records: recs,
+            items,
+            bytes,
+        }
+    }
+
+    // A sealed system volume of thousands of files reads back through its seal: the reader
+    // checks every node of the hashed tree against its parent's entry and the root against the
+    // integrity metadata, and reads every file's bytes through the file-extent tree.
+    #[test]
+    fn a_sealed_volume_reads_back_through_its_seal() {
+        use super::fsbuild::Kind;
+        let Sealed {
+            source,
+            root_hash,
+            records: recs,
+            items,
+            bytes,
+        } = sealed();
+        let c = crate::open(Arc::new(source)).expect("open the container");
         let v = c.system_volume().unwrap();
         assert_eq!(
             v.root_hash(),
-            Some(&hash[..]),
+            Some(&root_hash[..]),
             "the integrity metadata's root hash"
         );
         let got = v
@@ -1018,6 +1045,50 @@ mod tests {
                 .any(|(k, _)| crate::fs::key_header(k).1 == crate::ondisk::rec::FILE_EXTENT),
             "the file extents are outside the seal"
         );
+    }
+
+    // macOS marks its System volume's seal broken while it runs, and a VM that was forced off
+    // leaves it so. The root node has no header and its hash no longer counts, but the volume
+    // still reads. The nodes below the root are held to their parents' entries all the same.
+    #[test]
+    fn a_volume_whose_seal_is_broken_reads() {
+        use crate::ondisk::{ObjHeader, btree, im, obj};
+        let volume = sealed();
+        let (item, want) = (volume.items.iter().zip(&volume.bytes))
+            .find(|(i, b)| matches!(i.kind, super::fsbuild::Kind::File { .. }) && !b.is_empty())
+            .unwrap();
+        let path = format!("/{}", item.path);
+        let mut blocks = volume.source.blocks;
+        let len = volume.source.len;
+        let read = |blocks: &HashMap<u64, Vec<u8>>| {
+            let blocks = blocks.clone();
+            let c = crate::open(Arc::new(SparseBlocks { blocks, len })).unwrap();
+            let v = c.system_volume().unwrap();
+            assert_eq!(v.fs_tree_records()?.len(), volume.records.len());
+            v.read_file(&path).map(|got| (got, v.root_hash().is_some()))
+        };
+        let flags = |b: &[u8]| crate::le::u16_at(b, btree::FLAGS);
+        let headerless = |b: &[u8]| b[..32] == [0; 32] && flags(b) & btree::NODE_NOHEADER != 0;
+        let is_root = |b: &[u8]| headerless(b) && flags(b) & btree::NODE_ROOT != 0;
+        let root = *blocks.iter().find(|(_, b)| is_root(b)).unwrap().0;
+        let child = |b: &[u8]| headerless(b) && !is_root(b);
+        let child = *blocks.iter().find(|(_, b)| child(b)).unwrap().0;
+        let meta = |b: &[u8]| ObjHeader::parse(b).kind() == obj::INTEGRITY_META;
+        let meta = *blocks.iter().find(|(_, b)| meta(b)).unwrap().0;
+        assert_eq!(read(&blocks).unwrap(), (want.clone(), true));
+        let b = blocks.get_mut(&meta).unwrap();
+        b[im::FLAGS] = im::SEAL_BROKEN as u8;
+        crate::fletcher::seal(b);
+        assert_eq!(read(&blocks).unwrap(), (want.clone(), false));
+
+        let mut other = blocks.clone();
+        other.get_mut(&child).unwrap()[2048] ^= 1;
+        let refused = read(&other).unwrap_err().to_string();
+        assert!(refused.contains("hash differs"), "{refused}");
+        let mut other = blocks.clone();
+        other.get_mut(&root).unwrap()[0] = 1;
+        let refused = read(&other).unwrap_err().to_string();
+        assert!(refused.contains("with a header"), "{refused}");
     }
 
     fn unhex(s: &str) -> Vec<u8> {
