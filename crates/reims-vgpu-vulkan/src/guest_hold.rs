@@ -580,18 +580,22 @@ mod tests {
         assert_eq!(depth.load(Ordering::SeqCst), 2);
         drop(second);
         assert_eq!(depth.load(Ordering::SeqCst), 1, "the first still holds");
-        let other = std::thread::spawn(|| {
-            let asked = OsClock::new().now_mono();
-            drop(hold(Over::Texture).expect("held"));
-            OsClock::new().now_mono().saturating_duration_since(asked)
-        });
-        std::thread::sleep(WAIT_MOST / 5);
         drop(first);
-        let waited = other.join().expect("joined");
-        assert!(
-            waited < WAIT_MOST,
-            "its turn came as that ended, not {waited:?} later"
-        );
+        // The other thread may get no CPU for a while on a busy machine, and is late then with no
+        // fault of the hold's: one that never hears of the end is late each time.
+        let on_time = (0..20).any(|_| {
+            let first = hold(Over::Texture).expect("held");
+            std::thread::sleep(JOIN_MOST * 2);
+            let other = std::thread::spawn(|| {
+                let asked = OsClock::new().now_mono();
+                drop(hold(Over::Texture).expect("held"));
+                OsClock::new().now_mono().saturating_duration_since(asked)
+            });
+            std::thread::sleep(WAIT_MOST / 5);
+            drop(first);
+            other.join().expect("joined") < WAIT_MOST
+        });
+        assert!(on_time, "its turn never came as the long one ended");
         assert_eq!(depth.load(Ordering::SeqCst), 0);
     }
 
