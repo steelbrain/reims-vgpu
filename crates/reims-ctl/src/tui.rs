@@ -7002,10 +7002,7 @@ mod tests {
             let memory = f.fields.iter().find(|f| f.key == "memory");
             f.note_of(memory.unwrap())
         };
-        let left = |gb| {
-            let of = "for everything else on this computer.";
-            Some(format!("That leaves {gb} GB {of}"))
-        };
+        let left = |gb| Some(format!("That leaves {gb} GB for everything else."));
         for profile in [Profile::Q35X86_64, Profile::VmappleArm64] {
             let mut app = test_app(Vec::new());
             app.open_create_form(profile);

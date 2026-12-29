@@ -745,9 +745,7 @@ fn memory_left(memory_mib: u64, profile: Profile) -> Option<String> {
 /// What a form notes of a VM's memory that leaves this computer too little ([`memory_left`]).
 pub fn memory_short(memory_mib: u64, profile: Profile) -> Option<String> {
     let left = memory_left(memory_mib, profile)?;
-    Some(format!(
-        "That leaves {left} for everything else on this computer."
-    ))
+    Some(format!("That leaves {left} for everything else."))
 }
 
 /// What a create, a `set` and a start say of it, in a line: with what to do.
@@ -3480,7 +3478,7 @@ pub(crate) mod tests {
         assert!(told(32).is_some_and(|n| n.starts_with("32 GB for this VM leaves nothing for ")));
         assert_eq!(
             memory_short(16 << 10, Profile::Q35X86_64).as_deref(),
-            Some("That leaves 15 GB for everything else on this computer.")
+            Some("That leaves 15 GB for everything else.")
         );
     }
 
