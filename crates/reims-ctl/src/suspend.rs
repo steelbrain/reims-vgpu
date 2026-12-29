@@ -155,9 +155,13 @@ const PASSING: Duration = Duration::from_secs(10);
 /// The pause between two of its tries, while the guest runs on.
 const PASSING_LOOK: Duration = Duration::from_millis(500);
 
-/// What the device's refusals that pass by themselves say: an app's textures over a surface it is
-/// letting go of, and a library still being sent.
+/// What refusals that pass by themselves say: the device's, for an app's textures over a surface it
+/// is letting go of and a library still being sent, and [`TOO_LATE`]'s.
 const CAN_PASS: &str = "again in a moment";
+
+/// What QEMU says of a save of a VM on Rootstock where a virtual CPU did not stand still in time,
+/// before and after words of its own.
+const TOO_LATE: &str = "has not come to a stop";
 
 /// How long a suspend that a forced stop gave up waits to see the stop end QEMU: longer than the
 /// stop's own waits ([`runtime::stop`]).
@@ -1139,12 +1143,19 @@ fn migrating(q: &mut Qmp) -> Result<bool> {
 }
 
 /// Why QEMU did not save or load the VM `name`, from `query-migrate`'s answer `s`: the graphics
-/// device's own words, without QEMU's before them, where it is the device that refused.
+/// device's own words, without QEMU's before them, where it is the device that refused, and what to
+/// do where a virtual CPU was too late ([`TOO_LATE`]). One that is only slow makes it at a second
+/// try, and one that hangs at none.
 fn reason(s: &serde_json::Value, name: &str) -> String {
-    device_s(
-        s["error-desc"].as_str().unwrap_or("QEMU gave no reason"),
-        name,
-    )
+    let said = s["error-desc"].as_str().unwrap_or("QEMU gave no reason");
+    if said.contains(TOO_LATE) {
+        return format!(
+            "one of its processors did not stop in time, as can happen while this computer is \
+             short of memory. Suspend {name} again in a moment; if that keeps failing, shut macOS \
+             down in it and start it again"
+        );
+    }
+    device_s(said, name)
 }
 
 /// `said`, or what the graphics device said in it, of the VM `name`.

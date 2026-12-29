@@ -345,9 +345,13 @@ fn a_saved_qemu_runs_on_and_uses_its_state_up() {
 }
 
 /// A save QEMU refuses or that fails says why, the graphics device's reason as a sentence of its
-/// own with the VM's name in it, removes what it wrote and lets the guest run on
+/// own with the VM's name in it, and a processor's that was too late with what to do, removes what
+/// it wrote and lets the guest run on
 #[test]
 fn a_suspend_that_fails_lets_the_guest_run_on() {
+    const LATE: &str = "t was not suspended, and runs on: one of its processors did not stop in time, as can \
+             happen while this computer is short of memory. Suspend t again in a moment; if that \
+             keeps failing, shut macOS down in it and start it again";
     let answers = [
         ("No space", "t was not suspended, and runs on: No space"),
         (
@@ -359,6 +363,14 @@ fn a_suspend_that_fails_lets_the_guest_run_on() {
         (
             "reims-graphics-pci: the device was not saved: No space left on device",
             "t was not suspended, and runs on: the device was not saved: No space left on device",
+        ),
+        (
+            "pre-save for rootstock failed: vCPU 1 has not come to a stop between two instructions",
+            LATE,
+        ),
+        (
+            "pre-save for rootstock failed: the monitor's own vCPU has not come to a stop",
+            LATE,
         ),
     ];
     for (why, said) in answers {
@@ -660,6 +672,43 @@ fn a_refusal_that_can_pass_is_asked_again() {
     );
     let held = "an app uses graphics memory that a suspend can't save: quit some of your apps";
     assert_eq!(tried(None, false, &[held, memory]), (1, 1, false));
+}
+
+/// A VM on Rootstock whose processor was too late to stop for its save is saved at the second try,
+/// having run on in between, and the user is told of the wait alone.
+#[test]
+fn a_save_that_a_processor_was_late_for_is_tried_again() {
+    let env = Env::new("suspend-late");
+    let vm = vm(&env);
+    let mut saves = 0;
+    let fake = Fake::new("sus-late", move |command, _| match command {
+        "migrate" => {
+            saves += 1;
+            None
+        }
+        "query-migrate" if saves == 1 => Some(Ok(json!({
+            "status": "failed",
+            "error-desc": "pre-save for rootstock failed: vCPU 1 has not come to a stop between \
+                           two instructions",
+        }))),
+        "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+        _ => None,
+    });
+    let (mut q, mut told) = (fake.connect(), Vec::new());
+    while_it_passes(
+        &mut None,
+        &GO,
+        &mut |line| told.push(line.to_owned()),
+        |progress| save(&mut q, &vm, record(&vm), progress, &GO, &|| false),
+    )
+    .unwrap();
+    assert!(saved(&vm));
+    let said = fake.said();
+    let asked = |command: &str| said.iter().filter(|c| *c == command).count();
+    assert_eq!((asked("stop"), asked("cont")), (2, 1), "{said:?}");
+    let wait = "the VM is busy: trying again for up to 10 seconds";
+    let writes = "saving: writing it to the disk";
+    assert_eq!(told, [SAVING, wait, writes]);
 }
 
 /// Every file below `dir` with its bytes and its time of last change.
