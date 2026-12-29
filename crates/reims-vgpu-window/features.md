@@ -282,20 +282,23 @@ Unset or unparsable values give the defaults below.
   Displays adds no 5120 × 2880. Every other mode
   keeps its place, so the guest keeps the mode it had. At the larger mode
   the window keeps its size, and the guest's frame is drawn scaled down to
-  fill it, each of the window's pixels the average of the frame over it, so
-  that a thin line is as dark in one place as in the next; the pointer lands
-  on the guest pixel drawn under it, and the guest's cursor is drawn at the
-  image's scale.
+  fill it, filtered linearly; the pointer lands on the guest pixel drawn
+  under it, and the guest's cursor is drawn at the image's scale.
   `test: reims-vgpu-graphics::display::a_dense_screen_s_display_offers_a_larger_mode_after_every_other`,
   `test: geometry::a_larger_mode_of_the_window_s_ratio_fills_it`,
   `test: reims-vgpu::graphics::sink::a_frame_larger_than_its_place_is_sampled_over_it`,
   `test: reims-vgpu::graphics::sink::on_vulkan_a_larger_frame_fills_its_place`,
-  `test: reims-vgpu::graphics::sink::only_a_frame_larger_than_its_place_is_averaged`,
-  `test: reims-vgpu::graphics::sink::on_vulkan_a_larger_frame_is_averaged_over_each_pixel`,
-  `test: reims-vgpu::graphics::sink::on_vulkan_a_much_larger_frame_is_averaged_over_spread_samples`,
   `manual` (on a 3840 × 2160 window above 1x, choose 2560 × 1440 in the
   guest's Displays settings: the window keeps its size, the image fills it,
   and a click lands under the pointer)
+- A guest's frame in a window of under half its size, across or down, is
+  averaged over each of the window's pixels, so that no line of the frame,
+  and no part of a letter, is left out. A window made that small shows the
+  guest's last mode so until the guest follows.
+  `test: reims-vgpu::graphics::sink::only_a_frame_under_half_its_size_is_averaged`,
+  `test: reims-vgpu::graphics::sink::on_vulkan_a_frame_under_half_its_size_is_averaged_over_each_pixel`,
+  `test: reims-vgpu::graphics::sink::on_vulkan_a_frame_passes_half_its_size_with_no_jump`,
+  `test: reims-vgpu::graphics::sink::on_vulkan_a_much_larger_frame_is_averaged_over_spread_samples`
 - On a screen from 1.1x to under 2x that guest is offered, after that mode
   and at the same rates, one more: as many pixels as make its HiDPI size the
   host's own desktop, 2/S of the window's width on a screen of scale S,

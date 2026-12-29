@@ -3246,7 +3246,7 @@ display shows by
 one rule, a copy where the frame (the scanout, or a presented surface) is the
 size of its place in the window, and otherwise a draw of the display's present
 shaders that samples it over the place, filtering linearly, or where the frame
-is larger averages it over each of the window's pixels; the scanout is
+is drawn at under half its size averages it over each of the window's pixels; the scanout is
 sampled through a texture over its pixels in the pages' import below, in
 place. A mode whose height is less than two rows from the window's ratio fills
 the window, and the pointer maps through the image as at any mode

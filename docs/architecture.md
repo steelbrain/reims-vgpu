@@ -312,9 +312,10 @@ frame unwinds, and the closure borrows its receiver and arguments and owns nothi
 `crates/reims-vgpu-vulkan/src/gpu/shaders.metal` holds the library's own shaders, in Metal Shading
 Language: the display's present functions (`displayPresentVertex`, `displayPresentFragment`), the
 display pipe's colour (`displayPipeColorFragment`, `displayPipeLutFragment`), and both for a frame
-larger than its place (`displayPresentAverageFragment`, `displayPipeColorAverageFragment`). What
-each computes is written beside it in the source. `gpu_check.metal` beside it holds the GPU check's
-kernels and draws ([api.md](api.md), "The GPU check"), whose library is made only for the check.
+drawn at under half its size (`displayPresentAverageFragment`,
+`displayPipeColorAverageFragment`). What each computes is written beside it in the source.
+`gpu_check.metal` beside it holds the GPU check's kernels and draws ([api.md](api.md), "The GPU
+check"), whose library is made only for the check.
 
 `cargo xtask metallibs` compiles both, and the Vulkan crate's other `.metal` sources, with
 Apple's tools on a Mac into `crates/reims-vgpu-vulkan/metallibs`, which a build copies
