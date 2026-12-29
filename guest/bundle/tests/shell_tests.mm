@@ -5813,6 +5813,17 @@ void test_sampler_routing()
 	CHECK(cubic.min_filter == filter && cubic.mag_filter == filter);
 }
 
+// The format MPS is told of a texture (rgfxFormatForMps): RGBA16Float for each XR10 format a layer
+// can have, the _sRGB twins too, as MPS ends the process at any of them, and every other its own.
+void test_format_for_mps()
+{
+	for (NSUInteger format = 0; format < 800; format++) {
+		const bool xr10 = format >= 552 && format <= 555;
+		const auto told = rgfxFormatForMps(static_cast<MTLPixelFormat>(format));
+		CHECK(told == (xr10 ? MTLPixelFormatRGBA16Float : static_cast<MTLPixelFormat>(format)));
+	}
+}
+
 // A depth/stencil wrapper's create routes an RGFX_CMD_DEPTH_STENCIL_CREATE,
 // mapping the depth test/write and both faces' stencil state.
 void test_depth_stencil_routing()
@@ -29886,6 +29897,7 @@ int main(int argc, char **argv)
 		test_view_keeps_its_texture();
 		test_texture_resource_ids();
 		test_sampler_routing();
+		test_format_for_mps();
 		test_depth_stencil_routing();
 		test_heap_routing_and_suballoc();
 		test_resource_guards();

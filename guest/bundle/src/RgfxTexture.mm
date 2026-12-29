@@ -1874,17 +1874,17 @@ IOSurfaceRef rgfxNewShareToken(id<MTLDevice> device)
 // --- MTLTexture shape (from the stored descriptor) ---------------------------
 
 RGFX_ANSWERS(MTLTextureType, textureType, static_cast<MTLTextureType>(_desc.texture_type))
-// Metal's table of formats has BGRA10_XR and BGR10_XR for Apple families alone, which the device does
-// not answer, so MPS ends the process at a texture of one. In an arm64 guest, whose apps draw in
-// them, it alone gets another format for them, which it can use: it reads and writes a texture on the
-// GPU, which converts the values.
+// Metal's table of formats has BGRA10_XR, BGR10_XR and their _sRGB twins for Apple families alone,
+// which the device does not answer, so MPS ends the process at a texture of one. In an arm64 guest,
+// whose apps draw in them, it alone gets another format for them (rgfxFormatForMps), which it can
+// use: it reads and writes a texture on the GPU, which converts the values.
 - (MTLPixelFormat)pixelFormat
 {
 	const auto format = static_cast<MTLPixelFormat>(_desc.pixel_format);
 #if defined(__arm64__)
-	if ((format == MTLPixelFormatBGRA10_XR || format == MTLPixelFormatBGR10_XR) &&
-	    rgfxCalledByMps(__builtin_return_address(0)))
-		return MTLPixelFormatRGBA16Float;
+	const MTLPixelFormat forMps = rgfxFormatForMps(format);
+	if (forMps != format && rgfxCalledByMps(__builtin_return_address(0)))
+		return forMps;
 #endif
 	return format;
 }

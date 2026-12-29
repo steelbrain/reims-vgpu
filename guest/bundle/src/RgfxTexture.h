@@ -301,6 +301,16 @@ void rgfxEndAtLinearDepthStencil(MTLTextureDescriptor *descriptor, id<MTLDevice>
 /// (rgfxAppleGPU) PVRTC, EAC, ETC2 and ASTC too.
 bool rgfxBlockCompressedFormat(uint64_t format, id<MTLDevice> _Nullable device);
 
+/// The format MPS is told of a texture of `format` in an arm64 guest (`-pixelFormat`,
+/// RgfxTexture.mm, which says why): RGBA16Float for BGRA10_XR, BGR10_XR and their _sRGB twins,
+/// whose reads and writes on the GPU convert between those values and the texels; else `format`.
+constexpr MTLPixelFormat rgfxFormatForMps(MTLPixelFormat format)
+{
+	return format >= MTLPixelFormatBGRA10_XR && format <= MTLPixelFormatBGR10_XR_sRGB
+	           ? MTLPixelFormatRGBA16Float
+	           : format;
+}
+
 /// Whether the device's and a heap's texture creators answer nil for `descriptor`, past Metal's
 /// validation, sending nothing: on an Apple GPU, a two-plane Y'CbCr or RGB format or Unspecialized
 /// (263), as the M3 Max under macOS 27.0.1 answers at both (oracle_texdesc device and heap,
