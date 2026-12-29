@@ -757,6 +757,7 @@ class Behind(Origin):
 class Scripts(Origin):
     def test_a_landings_own_scripts_ask_for_the_lints_whose_xtask_runs_their_tests(self):
         for name in ("land.py", "land_test.py", "dispatch.sh", "without-card.sh", "tidy_disk.py", "tidy_disk_test.py",
+                     "keep_qemu.py", "keep_qemu_test.py",
                      "dev-env.sh", "dev_env_test.py", "mini-base.sh", "mini_base_test.py", "windows-tests.sh",
                      "windows_tests_test.py", "windows-gpu-job.sh", "test-archive.sh", "test_archive_test.py"):
             with self.subTest(name):

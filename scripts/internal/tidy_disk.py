@@ -3,7 +3,8 @@
 
   scripts/internal/tidy_disk.py [--dry-run]
 
-land.py runs it after each push. It removes, each by a path it has shown to be ours:
+land.py runs it after each push. First keep_qemu.py keeps the commits of QEMU that a branch names and only a
+lane's clone has. Then it removes, each by a path it has shown to be ours:
 1. cargo's checkouts of metal2vulkan, one for each commit ever built. It keeps those that
    origin/development, a worktree of this repository or one of our potluck workspaces names in its
    Cargo.toml, the three newest, those of the last hour, and those a process has open or builds with. Cargo
@@ -46,6 +47,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import keep_qemu  # noqa: E402
 import land  # noqa: E402
 
 GIB = 1 << 30
@@ -445,6 +447,11 @@ def tidy(main_checkout, dry):
         freed += bytes_ or 0
         land.say(f"disk: {'would remove' if dry else 'removed'} {what}, {gib(bytes_)} GiB")
 
+    try:
+        keep_qemu.keep(main_checkout, [Path(w["path"]) / keep_qemu.QEMU for w in workspaces(main_checkout)], dry)
+    except (OSError, subprocess.SubprocessError, SystemExit) as e:
+        land.say(f"disk: nothing goes, as keep_qemu.py failed: {e}")
+        return
     for out in ended(main_checkout, worktrees(main_checkout), now):
         if (out / "tree").exists():
             take(f"landing {out.name}'s worktree", size(out / "tree"),

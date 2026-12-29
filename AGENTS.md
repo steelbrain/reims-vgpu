@@ -290,7 +290,9 @@ Three tiers:
 - **Never initialise `vendor/qemu` inside a worktree** that shares the main
   checkout's module repository: it rewrites the module's `core.worktree`
   ([docs/lessons.md](docs/lessons.md)). A worktree that builds QEMU clones
-  the submodule for itself.
+  the submodule for itself. Before such a clone goes, and as a branch that
+  names a commit of it is parked, run `scripts/internal/keep_qemu.py`: a branch
+  holds only that commit's number, and the clone alone the commit.
 - **Whoever lands resolves the conflicts.** Uncommitted work is never called
   merged, or clean to merge, before a hunk-level comparison shows it.
 - **Clean up after merged work**: remove its worktree (saving any dirty

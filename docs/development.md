@@ -61,6 +61,9 @@ scripts/internal/           what developing the project runs
   tidy_disk.py              removes what landings and lanes leave on the disk,
                             and says what is ours; land.py runs it after a
                             push (tidy_disk_test.py is its test, as land.py's)
+  keep_qemu.py              keeps the commits of QEMU that branches name and
+                            only a lane's clone has; tidy_disk.py runs it
+                            (keep_qemu_test.py is its test, as land.py's)
   rootstock_pin.py          moves the release of Rootstock that installs take
                             to its newest, once a day at most
                             (rootstock_pin_test.py is its test, as land.py's)
