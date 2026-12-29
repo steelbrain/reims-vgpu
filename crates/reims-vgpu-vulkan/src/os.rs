@@ -165,6 +165,15 @@ pub(crate) use host_os::thread_cpu_ns;
 /// on macOS, and from a process thread snapshot and `GetThreadTimes` on Windows
 /// (`os/<os>/thread_times.rs`).
 pub(crate) use host_os::thread_times;
+/// How many milliseconds the host's CPU was throttled for heat since the call before, as Linux counts
+/// it for Intel's CPUs (`os/linux/throttle.rs`); 0 where it does not say.
+#[cfg(target_os = "linux")]
+pub use host_os::throttled_for_heat_ms;
+/// This OS is not asked.
+#[cfg(not(target_os = "linux"))]
+pub fn throttled_for_heat_ms() -> u64 {
+    0
+}
 /// The views mapped from their files as more than one dma-buf holds, and the most runs of one, on
 /// Linux (`os/linux/import.rs`).
 #[cfg(target_os = "linux")]
