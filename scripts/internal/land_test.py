@@ -449,10 +449,13 @@ class Ctl(Origin):
         self.assertTrue(restore.endswith("reims-restore/Cargo.toml --workspace --no-tests=pass -E 'test(/^tree::/)'"), restore)
 
     def test_those_of_the_modules_that_read_a_changed_file(self):
-        self.commit("a reader", {"crates/reims-ctl/src/install.rs": 'const A: &str = include_str!("../../../scripts/a.sh");\n'})
+        self.commit("a reader", {"crates/reims-ctl/src/install.rs": 'const A: &str = include_str!("../../../scripts/a.sh");\n',
+                                  "crates/reims-ctl/src/paths.rs": 'const B: &str = "guest/Makefile";\n',
+                                  "crates/reims-ctl/src/view.rs": 'const C: &str = include_str!("../../../Makefile");\n'})
         plan = self.plan("scripts/a.sh", "scripts/b.sh")
         self.assertEqual(plan.legs, ["ctl-tests"])
         self.assertIn("-E 'test(/^install::/)'", plan.ctl)
+        self.assertIn("-E 'test(/^view::/)'", self.plan("Makefile").ctl)
 
     def test_none_where_no_module_changed(self):
         self.assertEqual(self.plan("crates/reims-ctl/Cargo.lock", "scripts/b.sh").legs, ["ctl-lints"])

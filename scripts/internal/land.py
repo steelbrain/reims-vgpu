@@ -279,11 +279,12 @@ class Plan:
         return {p for p in self.paths if not p.endswith(".rs") and p + '"' in hits}
 
     def readers(self, repo, tip, where):
-        """The sources at WHERE that have such a string."""
-        return [line.partition(":")[2] for line in self.grep(repo, tip, where, "-lF").splitlines()]
+        """The sources at WHERE that have such a string: of a file at the top one that climbs to it, as many a
+        directory has a Makefile."""
+        return [line.partition(":")[2] for line in self.grep(repo, tip, where, "-lF", top="../").splitlines()]
 
-    def grep(self, repo, tip, where, how):
-        paths = [p for p in self.paths if not p.endswith(".rs")]
+    def grep(self, repo, tip, where, how, top=""):
+        paths = [p if "/" in p else top + p for p in self.paths if not p.endswith(".rs")]
         return "".join(git("grep", how, *(x for p in paths[at:at + 200] for x in ("-e", p + '"')), tip, "--", *where,
                            cwd=repo, check=False).stdout for at in range(0, len(paths), 200))
 
