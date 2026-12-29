@@ -446,11 +446,11 @@ fn own(name: &str) -> Option<String> {
 }
 
 /// The accelerator a QEMU's command `line` names first, without its options. Its arguments are
-/// apart by NULs, or on Windows by spaces.
+/// apart by NULs, or on Windows by spaces, one that has a space in it in quotes.
 fn accel_in(line: &[u8]) -> Option<String> {
     let line = String::from_utf8_lossy(line).replace('\0', " ");
     let (_, value) = line.split_once(" -accel ")?;
-    let name = value.split([',', ' ']).next()?;
+    let name = value.trim_start_matches('"').split([',', ' ']).next()?;
     Some(name.to_string())
 }
 
@@ -962,6 +962,9 @@ mod tests {
             of(b"\"C:\\q\\qemu.exe\" -accel swift,a=b -m 4G").unwrap(),
             "swift"
         );
+        // Windows quotes an argument with a space in it, as the folder of a VM can have.
+        let quoted = br#""C:\q\qemu.exe" -accel "swift,store=C:\Users\A B\x" -m 4G"#;
+        assert_eq!(of(quoted).unwrap(), "swift");
         assert_eq!(of(b"/q/qemu\0-m\x004G\0"), None);
         for no in ["", "a b", "a,b", "a=b"] {
             assert_eq!(own(no), None, "{no}");
