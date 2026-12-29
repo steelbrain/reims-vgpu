@@ -22,8 +22,11 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-/// How long the check may take: it goes on where a GPU's driver hangs in one.
-pub const LIMIT: Duration = Duration::from_secs(30);
+/// How long the check may take: the report goes on where a GPU's driver hangs in one. The library
+/// starts no check after 60 s, and says of each one left that it did not run ([`LATE`]): the 30 s
+/// past them are for QEMU's start, for opening the GPU and for the last check, so that a driver
+/// that is only slow, as one with none of its shaders cached, is not taken for one that hangs.
+pub const LIMIT: Duration = Duration::from_secs(90);
 
 /// The object of QEMU's that makes the check (vendor/qemu hw/display/reims-gpu-check.c).
 const OBJECT: &str = "reims-gpu-check";
@@ -34,6 +37,9 @@ const DRIVER: &str = "driver-";
 
 /// How the library's last line starts, once every check ran.
 const DONE: &str = "every check is done";
+
+/// How the library says of a check that it did not start, as the time for them all was over.
+const LATE: &str = "not run: the checks before it took ";
 
 /// How the line starts that names the check a lost device ended the run in.
 const LOST: &str = "GPU lost in: ";
@@ -116,7 +122,7 @@ fn conclusion(run: &Limited) -> String {
     if out.lines().any(|line| line.starts_with(DONE)) {
         let ours = (out.lines().filter_map(found))
             .any(|(name, said)| said.starts_with("wrong") && !name.starts_with(DRIVER));
-        return match &first {
+        let said = match &first {
             Some(first) if !ours => format!(
                 "Every check of reims-vgpu's own work is right. The driver has a fault that \
                  reims-vgpu keeps clear of: {first}."
@@ -131,6 +137,7 @@ fn conclusion(run: &Limited) -> String {
             }
             None => "No check could run on this GPU.".to_owned(),
         };
+        return said + &late(&out);
     }
     // The check under way, whose line the library had only begun.
     let last = out.lines().last().unwrap_or_default();
@@ -152,6 +159,21 @@ fn conclusion(run: &Limited) -> String {
     match under_way {
         Some(name) => and(format!("The check {name} did not end: {ended}.")),
         None => and(format!("The check did not end: {ended}.")),
+    }
+}
+
+/// What the first line adds where the library's `out` has checks that did not start in time.
+fn late(out: &str) -> String {
+    let names: Vec<&str> = (out.lines().filter_map(found))
+        .filter(|(_, said)| said.starts_with(LATE))
+        .map(|(name, _)| name)
+        .collect();
+    match names[..] {
+        [] => String::new(),
+        _ => format!(
+            " Not run, because the checks before them took too long: {}.",
+            names.join(", ")
+        ),
     }
 }
 

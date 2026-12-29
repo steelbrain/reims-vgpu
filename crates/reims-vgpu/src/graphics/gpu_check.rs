@@ -61,8 +61,12 @@ use reims_vgpu_vulkan::core::platform::os::clock::Clock as _;
 use self::gpu::Gpu;
 use super::decode::half_to_f32;
 
-/// No check starts once the ones before it took this long: the rest are written as not run.
-const LONGEST: Duration = Duration::from_secs(20);
+/// No check starts once the ones before it took this long: the rest are written as not run. A
+/// driver with none of its shaders cached is slow and right: an RTX 2080 once took 6 to 7 s for
+/// each of the display's draw, the landing and the first stream, 21 s with those before them, and
+/// had three streams still to come. reims-ctl's own limit on the whole (its `logs/gpu_check.rs`)
+/// is longer than this one, and it knows such a line by its words.
+const LONGEST: Duration = Duration::from_secs(60);
 
 /// How long the end waits for the device to be let go of.
 const LET_GO_BOUND: Duration = Duration::from_secs(5);

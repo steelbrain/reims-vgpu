@@ -59,6 +59,44 @@ fn the_first_line_names_the_first_wrong_check() {
     );
 }
 
+/// A driver with none of its shaders cached can take the checks' whole time: the first line then
+/// names those that did not start, and does not say only that all that ran is right.
+#[test]
+fn the_first_line_names_the_checks_that_there_was_no_time_for() {
+    let late = |name: &str| format!("{name}: not run: the checks before it took 60 s (0 ms)\n");
+    let done = "every check is done";
+    let out = RIGHT.replace(
+        done,
+        &format!("{}{}{done}", late("video-hevc"), late("video-hevc-10-bit")),
+    );
+    let names = "Not run, because the checks before them took too long: video-hevc, \
+         video-hevc-10-bit.";
+    assert_eq!(
+        conclusion(&ran(&out, "")),
+        format!("This GPU and its driver are right in every check that ran. {names}")
+    );
+    let wrong = out.replace("compute-atomics: right", "compute-atomics: wrong: failed");
+    assert_eq!(
+        conclusion(&ran(&wrong, "")),
+        format!("The first wrong check: compute-atomics is wrong: failed (3 ms). {names}")
+    );
+}
+
+/// The library's own limit ends a slow run well before the report's kills it, so that the file
+/// names what did not run; and [`LATE`] is what the library writes then.
+#[test]
+fn the_library_s_limit_comes_well_before_the_report_s() {
+    let library = include_str!("../../../../reims-vgpu/src/graphics/gpu_check.rs");
+    let longest = library
+        .split_once("const LONGEST: Duration = Duration::from_secs(")
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .expect("the library's limit");
+    let longest = Duration::from_secs(longest.0.parse().unwrap());
+    assert!(LIMIT >= longest + Duration::from_secs(30), "{longest:?}");
+    let words = LATE.strip_prefix("not run: ").unwrap();
+    assert!(library.contains(&format!("format!(\"{words}{{}} s\"")));
+}
+
 #[test]
 fn a_run_that_ended_early_names_the_check_it_ended_in() {
     let lost = "GPU: a GPU\n\
