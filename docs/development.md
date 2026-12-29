@@ -256,7 +256,8 @@ light and dark, with no window. The window has no names for a screen reader, as 
   workspace. The two for Windows
   need MinGW's `x86_64-w64-mingw32-gcc` and `-ar` on the PATH (on a Mac, Homebrew's `mingw-w64`), for
   the C ring's build script compiles; where they are missing, the target says so and fails. `make check-ctl-lints` runs its lints alone,
-  every one of them whatever failed before, and names those that failed.
+  every one of them whatever failed before, and names those that failed. A compiler warning in a crate
+  under `crates/reims-ctl-gui/vendor` fails them too, as an install would print it.
 - **Unit tests** sit beside the code. A test of the Vulkan platform runs on an rt device of the
   host's GPU ([testing.md](testing.md)).
 - **VM boots** are the only check of what a guest's frameworks choose and of QEMU's side of the C

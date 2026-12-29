@@ -19,6 +19,7 @@ pub struct Pool<B> {
 /// One of a window's buffers.
 #[derive(Debug)]
 pub struct Buffer<B> {
+    /// The system's buffer, which holds the frame.
     pub buffer: B,
     /// How many frames ago it was shown: 1 for the last one, and 0 where nothing is known of what
     /// is in it.
@@ -88,6 +89,7 @@ impl<B> Pool<B> {
         self.buffers.len()
     }
 
+    /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.buffers.is_empty()
     }
