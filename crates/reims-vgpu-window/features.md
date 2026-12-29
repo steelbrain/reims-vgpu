@@ -440,6 +440,10 @@ Unset or unparsable values give the defaults below.
   mode gives no rate, the highest of the screen's modes of its size, else
   60 Hz. With no host screen (as for a VM started from an ssh shell, with no
   window system to reach), 60 Hz. A titled window offers that rate alone.
+  On Windows the rate is the one Windows gives the screen's active mode, with
+  SDL's fraction where the two agree (59.94 for Windows' 59 or 60): SDL's own
+  can be another mode's. Where Windows gives none, or for another size than
+  SDL's, it is SDL's.
   The screen is the one the window system says the window is on: the one it
   opens on, then another each time the window system says the window moved
   to another screen, or the screens change, and at no other time. So moving

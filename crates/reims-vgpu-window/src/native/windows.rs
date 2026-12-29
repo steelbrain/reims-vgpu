@@ -114,8 +114,12 @@
 //!   (`EnumDisplaySettingsW`), not read from SDL's list of the screen's modes, which SDL makes from
 //!   the same call and a search of DXGI's for each mode (`IDXGIOutput::FindClosestMatchingMode`,
 //!   read from SDL 3.4.22's code, `WIN_GetDisplayModes`) and drops at each change of a screen.
-//!   Windows gives whole rates. For the current mode we keep the fraction from SDL when
-//!   the two agree. DXGI's closest match may be a different size at a different rate.
+//! - **The screen's own rate** ([`current_rate`]) is asked of Windows too, at each snapshot of a
+//!   screen. SDL takes it from that search of DXGI's, whose closest match can be a mode of another
+//!   size at another rate: a contributor's 3840 x 2160 screen at 160 Hz read as 59.987. Windows
+//!   gives whole rates. Where SDL's rate is that whole one with its fraction, SDL's is taken; where
+//!   the two differ, Windows' is; and where Windows names no monitor, no rate or another size than
+//!   SDL's, SDL's stays.
 //! - **A restart, shutdown or sign-out of Windows** ([`hold_session`]) would end the process, and
 //!   with it cut the guest's power, with nobody asked. Windows asks each window first
 //!   (`WM_QUERYENDSESSION`), and SDL leaves the message to Windows' own handler, which agrees
