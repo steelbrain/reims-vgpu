@@ -57,8 +57,8 @@
 
 #include "reims_graphics_wire.h"
 
-/// The exact mapping of a byte range. One region needs no allocation. Preserve
-/// boundaries and offsets for a range spanning any number of VM objects.
+/// The memory a range of bytes is (rgfxPagesIdentity): a part for each VM region the bytes span, in
+/// order. The first lies here, as most ranges have one part, which then allocates nothing.
 struct RgfxPagesIdentity {
 	using Part = std::array<uint64_t, 3>; // object, offset, byte count
 	Part first = {};
@@ -462,12 +462,10 @@ private:
 		uint32_t held;     // the times given whose release has not come
 		// The memory the bytes were when the block was given (rgfxPagesIdentity).
 		RgfxPagesIdentity identity;
-		uint64_t serial; // distinguishes successive blocks reusing the same offset
 		// The GPU address the device gave the block's view (Block::gpuAddress).
 		uint64_t gpuAddress;
 	};
 	Block tryJoinPages(const PagesRange &range);
-	uint64_t m_pagesSerial = 0; // under m_pagesLock
 	std::map<PagesRange, uint64_t> m_joinablePages;
 	std::map<uint64_t, JoinedPages> m_joinedPages;
 	uint64_t m_rejoinsRefused = 0; // pagesRejoinsRefused(), under m_pagesLock

@@ -247,20 +247,21 @@ bool rgfxPagesIdentity(const void *address, uint64_t length, RgfxPagesIdentity *
 	return true;
 }
 
-// A miss cannot share a block. Leave the VM query on that path until after
-// the wire, when a copy-on-write mapping has taken its final identity.
+// The joinable block over `range`, given once more; `ok` false where there is none, or where the
+// bytes hold other memory now, whose block is then joinable no longer. The kernel is asked what
+// memory the bytes are only where a block may be joined: bytes with none are looked at once, by
+// acquirePages, when their pages are wired.
 RgfxRegion::Block RgfxRegion::tryJoinPages(const PagesRange &range)
 {
 	std::unique_lock<std::mutex> guard(m_pagesLock);
 	auto it = m_joinablePages.find(range);
 	if (it == m_joinablePages.end())
 		return {};
-	const uint64_t serial = m_joinedPages.at(it->second).serial;
 	guard.unlock();
 
-	// No pages lock held across Mach. A concurrent leave and new wire can
-	// replace the candidate even at the same block offset. In that case use
-	// the normal racing-miss path, leaving the replacement joinable.
+	// Asked with no lock held. Another thread may let the block go meanwhile, and another make one
+	// over the same bytes, even at the same offset: the block that is there afterwards is the one
+	// compared, by the memory it was given for, whichever it is.
 	const auto *address = reinterpret_cast<const void *>(range.address);
 	RgfxPagesIdentity now;
 	const bool known = rgfxPagesIdentity(address, range.length, &now);
@@ -269,8 +270,6 @@ RgfxRegion::Block RgfxRegion::tryJoinPages(const PagesRange &range)
 	if (it == m_joinablePages.end())
 		return {};
 	JoinedPages &joined = m_joinedPages.at(it->second);
-	if (joined.serial != serial)
-		return {};
 	if (known && now == joined.identity) {
 		joined.joinable++;
 		joined.held++;
@@ -281,8 +280,8 @@ RgfxRegion::Block RgfxRegion::tryJoinPages(const PagesRange &range)
 		out.gpuAddress = joined.gpuAddress;
 		return out;
 	}
-	// Other memory at the bytes now: the block is joinable no longer, and stays held
-	// by the objects over it until their releases.
+	// Other memory at the bytes now: the block is joinable no longer, and stays held by the
+	// objects over it until their releases.
 	static char site;
 	if (rgfxLogFirst(&site))
 		os_log_info(rgfxLog(),
@@ -356,8 +355,7 @@ RgfxRegion::Block RgfxRegion::acquirePages(const void *address, uint64_t length,
 		std::lock_guard<std::mutex> guard(m_pagesLock);
 		if (m_joinablePages.emplace(range, offset).second)
 			m_joinedPages.emplace(
-			    offset, JoinedPages{range, size, 1, 1, std::move(identity), ++m_pagesSerial,
-			                        gpuAddress});
+			    offset, JoinedPages{range, size, 1, 1, std::move(identity), gpuAddress});
 	}
 	out.offset = offset;
 	out.size = size;
