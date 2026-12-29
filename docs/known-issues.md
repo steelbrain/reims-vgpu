@@ -338,6 +338,11 @@ software now plays, but its sound still breaks up, at times for seconds. We have
 device on a Windows host. On a Linux host, the one device that has played in our tests was made in
 software too.
 
+On a Windows host a sound also sometimes doesn't start at all: the app plays, and nothing comes out
+of the device. This happens on a computer with nothing else to do, too. macOS gives up on the device
+where it takes too long to answer as a sound starts, which it does while the processor runs at a low
+speed. Start the sound again; sometimes it takes several tries. We don't have a fix.
+
 If your device's sound breaks up, use it through Windows instead: take it back with `reims-ctl usb
 VM --remove DEVICE`, choose it as Windows' sound output, and play through the VM's own sound device.
 That sound comes later ([Sound comes after video](#sound-comes-after-video)).

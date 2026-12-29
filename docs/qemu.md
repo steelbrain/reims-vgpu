@@ -2575,8 +2575,32 @@ and reims-ctl's (`crates/reims-ctl/src/usb/windows.rs`):
   software in libusb's place: of the seconds in which a stream ran, not one of
   518 had all its sound before, and most had none; with it 300 of 854 had. The
   other jobs differed between the two. On a Linux host four boots had no stop.
-  **Unknown**: a real interface, and why macOS at times still queues no sound
-  for 1 to 3 s, once 10 s, on such a busy host, while it goes on recording.
+  macOS at times still queues no sound for 1 to 3 s on such a busy host, while
+  it goes on recording. In the three such stops that were traced, macOS's own
+  sound programs had done nothing for 0.9 to 1.4 s and no USB event was lost.
+  **Unknown**: a real interface, and one stop of 10 s.
+- A stream sometimes doesn't start. macOS's USB sound driver reads the
+  controller's frame counter (MFINDEX) at each start, twice in a row, and
+  wants the two within 80 µs in one of ten tries, which take about 1 ms
+  together. Where none is, it logs `performStartIO failed`, and the app plays
+  to nothing until it starts its sound again. **Measured** on one quiet
+  Windows host with a Core i7-8700B and an idle 26.7.2 guest, 2026-12-29: 43
+  of 162 starts failed. The processor's clock was timed at each read in 92 of
+  them: it was under 1.8 GHz in all 28 that failed, and over it in 59 of the
+  64 that didn't. A read takes 13 to 16 µs at best, most of it the
+  hypervisor's way out of the guest and back, and about 50 µs in the starts
+  that failed. What didn't raise the clock at a start: QEMU's process and its
+  vCPU threads exempt from Windows' power throttling, and the vCPU threads in
+  the multimedia scheduler's Audio class. With an input event on the host 0.2 s
+  before the start, 8 of 48 failed, and 13 of 46 without, which chance can
+  explain. On busy hosts, Linux ones too, fewer than 1 in 100 failed.
+- Under WHPX a plain 32-bit load or store of a device's register has a short
+  path past QEMU's instruction emulator (`whpx_try_mmio_read32`,
+  `whpx_try_mmio_write32`). **Measured** on the same host, medians: QEMU's
+  work for a load of MFINDEX 1.9 µs instead of 4.2, and for a store 3.5
+  instead of 7.5. The 64-bit loads and stores of macOS's xHCI driver, about
+  4 in 10 of all in a boot that played to a USB sound device, still go to the
+  emulator.
 - reims-ctl lists the devices through QEMU's own `libusb-1.0.dll`, beside
   QEMU's binary, as QEMU asks for them. With no QEMU installed, or no libusb
   beside it, it lists none, and says so. Names and drivers come from
