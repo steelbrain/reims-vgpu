@@ -245,7 +245,7 @@ use super::commit_order::Until;
 use super::completions::{CompletionTurn, Completions};
 use super::early::{Early, Recording};
 use super::early_copy::EarlyCopy;
-use super::helpers::{Hand, Slots};
+use super::helpers::{Hand, Slots, WalkGuard};
 use super::lane::{Lane, Turn};
 use super::own_copy::Place;
 use super::prepass::{Ahead, state_named, states_named};
@@ -921,6 +921,8 @@ pub(super) struct Splitting {
     hold: Option<SplitHold>,
     /// What its parts before the last found ([`Parts`]).
     parts: Option<Arc<Parts>>,
+    /// Its chunks may use more than one helper, one chunk per thread.
+    wide_deal: bool,
     /// The platform keeps it whole from now on.
     whole: bool,
     /// Its queue's rate of GPU time to walk time, which its parts' completions update.
@@ -1111,8 +1113,8 @@ pub(crate) struct Begun<P: Platform> {
     /// one of them waits for a make, or may, unread: for the caller, which hands over the one and
     /// keeps the other until its work ends.
     read: Option<ReadAhead<P>>,
-    /// Its stream may be cut into chunks dealt to two threads ([`Take::may_deal`]).
-    may_deal: bool,
+    /// Render and blit encoders, or zero if the take ruled out a deal.
+    deal_passes: usize,
     /// The names of its work, which the platform keeps for the line of a lost device that loses
     /// it in flight ([`WorkNames`]), its walk noting the firsts of them.
     work_names: Arc<WorkNames>,
@@ -1211,7 +1213,7 @@ impl<P: Platform> Begun<P> {
     /// Its first ops came before it, in `early`'s pieces ([`super::early`]): its walk goes on from
     /// what is recorded of them, on one thread.
     pub(crate) fn pieces(&mut self, early: Arc<Early<P>>) {
-        self.may_deal = false;
+        self.deal_passes = 0;
         self.early = Some(early);
     }
 
@@ -2758,7 +2760,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             ahead,
             computes: take.computes,
             read: dispatches,
-            may_deal: take.may_deal(),
+            deal_passes: if take.may_deal() { take.passes } else { 0 },
             work_names,
             early_copy,
             filled: !take.uses.is_empty() || waits_for_order || !self.seeds.is_empty(),
@@ -2815,7 +2817,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             ordered,
             completions,
             ahead,
-            may_deal,
+            deal_passes,
             work_names,
             early_copy,
             filled,
@@ -2905,6 +2907,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 work: Work::default(),
                 hold: None,
                 parts: None,
+                wide_deal: false,
                 whole: false,
                 rate: Arc::clone(&rate),
                 marks: Arc::clone(&marks),
@@ -2913,11 +2916,20 @@ impl<P: Platform> GraphicsDecoder<P> {
         // Dealt to two threads at once, where it may be cut and its queue holds room for a command
         // buffer of each chunk but its first ([`super::split`], "Two threads at once"); in two
         // chunks, one a thread, where work its queue committed before is not yet complete
-        // ([`DEALT_BEHIND_WORK`]). A stream its take found no deal cuts is not read for one.
-        let cuts = (split.as_ref().filter(|_| may_deal))
+        // ([`DEALT_BEHIND_WORK`]). Short, pass-dense streams may use one chunk per
+        // thread instead. A stream its take ruled out is not read for cuts.
+        let cuts = (split.as_mut().filter(|_| deal_passes != 0))
             .map(|s| {
                 let room = TAKE_IN_FLIGHT_MAX.saturating_sub(s.in_flight.load(Ordering::Acquire));
-                let most = if self.behind_work(&s.out) {
+                let width = if dense_passes(ops.len(), deal_passes) {
+                    self.shared.helpers.parallel_chunks()
+                } else {
+                    2
+                };
+                s.wide_deal = width > 2;
+                let most = if s.wide_deal {
+                    width
+                } else if self.behind_work(&s.out) {
                     DEALT_BEHIND_WORK
                 } else {
                     usize::MAX
@@ -4196,7 +4208,13 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
             }
         }
-        let helper = helper_chunks(&chunks);
+        let wide = (3..=super::helpers::HELPERS_MOST).contains(&n)
+            && split.as_ref().is_some_and(|s| s.wide_deal);
+        let helper = if wide {
+            (0..n).map(|k| k != 0).collect()
+        } else {
+            helper_chunks(&chunks)
+        };
         let (mut theirs, mut ours) = (Vec::new(), VecDeque::new());
         for (i, part) in (1..n).zip(parts) {
             if helper[i] {
@@ -4211,7 +4229,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         let handed = clock.now_mono();
         let job = {
             // The helper's chunks, copied: a hand outlives no borrow of the message.
-            let mut bytes = Vec::with_capacity(ops.len() / 2 + 1);
+            let transferred = if wide {
+                ops.len() - chunks[0].len()
+            } else {
+                ops.len() / 2 + 1
+            };
+            let mut bytes = Vec::with_capacity(transferred);
             let theirs: Vec<Theirs<P>> = (theirs.into_iter())
                 .map(|(i, part)| {
                     let at = bytes.len();
@@ -4225,12 +4248,17 @@ impl<P: Platform> GraphicsDecoder<P> {
             move || {
                 crate::entry::run_within(|| {
                     let ending = slots.ending();
-                    twin.walk_chunks(&bytes, theirs, &slots, handed);
+                    if wide {
+                        twin.walk_siblings(bytes, theirs, &slots, handed);
+                    } else {
+                        twin.walk_chunks(&bytes, theirs, &slots, handed);
+                    }
                     drop((twin, ending));
                 });
             }
         };
         let hand = self.shared.helpers.hand(Box::new(job));
+        let walking = WalkGuard(&hand, &slots);
         #[cfg(test)]
         if self.shared.helper_first.load(Ordering::Relaxed) {
             hand.wait_started();
@@ -4253,13 +4281,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             stats: DealStats::default(),
         };
         let walked = self.deal_here(ops, &mut deal, cb, events, split);
-        // The helper starts no chunk more, and its walk ends before this one's, which it is part
-        // of; one it never started is let go of here.
-        slots.stop_at(0);
-        match hand.take_back() {
-            Some(job) => drop(job),
-            None => hand.wait(),
-        }
+        // End the helper before accounting for the walk, also on an unwind through deal_here.
+        drop(walking);
         let s = &deal.stats;
         // Every chunk walked in its deal: what its queue's next buffer is cut by.
         if let Some(split) = split.as_ref().filter(|_| deal.next == n) {
@@ -4377,6 +4400,38 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
+    /// A helper can give its last one or two independent encoders' chunks to
+    /// other helpers in the same bounded pool. The lane still owns the first
+    /// chunk and commits every result in stream order. The primary helper
+    /// owns the end guard until all work is joined, including on a fault.
+    fn walk_siblings(
+        &self,
+        bytes: Vec<u8>,
+        chunks: Vec<Theirs<P>>,
+        slots: &Arc<Slots<Walked<P>>>,
+        handed: MonoTime,
+    ) {
+        let mut chunks = chunks.into_iter();
+        let Some(first) = chunks.next() else {
+            return;
+        };
+        let bytes = Arc::new(bytes);
+        let mut siblings = super::helpers::Siblings::default();
+        for (at, chunk) in chunks.enumerate() {
+            let bytes = Arc::clone(&bytes);
+            let slots = Arc::clone(slots);
+            let twin = self.twin();
+            siblings.hands[at] = Some(self.shared.helpers.hand(Box::new(move || {
+                crate::entry::run_within(|| {
+                    twin.walk_chunks(&bytes, [chunk], &slots, handed);
+                    drop(twin);
+                });
+            })));
+        }
+        self.walk_chunks(&bytes, [first], slots, handed);
+        siblings.join();
+    }
+
     /// A helper's walk of its chunks of a buffer dealt to two threads ([`Self::walk_dealt`]), on
     /// the twin of the walk's handle: each of `chunks` (its index among the buffer's, its ops in
     /// `bytes`, and its command buffer) walked, and published to its slot. It stops at a chunk it
@@ -4384,7 +4439,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     fn walk_chunks(
         &self,
         bytes: &[u8],
-        chunks: Vec<Theirs<P>>,
+        chunks: impl IntoIterator<Item = Theirs<P>>,
         slots: &Slots<Walked<P>>,
         handed: MonoTime,
     ) {
@@ -4400,6 +4455,11 @@ impl<P: Platform> GraphicsDecoder<P> {
             let began = began.saturating_duration_since(handed);
             let walked = self.walked(Some((cb, Some(place))), outcome, began, walk);
             let went_on = walked.walked();
+            if !went_on {
+                // Earlier siblings still determine the first fault in stream order.
+                // Do not start work past this one while the lane catches up.
+                slots.stop_at(at + 1);
+            }
             slots.fill(at, walked);
             if !went_on {
                 return;
@@ -5617,6 +5677,13 @@ pub(super) const DEAL_LATER_PARTS: usize = 6;
 /// of its scheduler, which the GPU waits on where it runs out of work ([`super::split`], "How many
 /// parts").
 const DEALT_BEHIND_WORK: usize = 2;
+
+/// Enough independent passes for at least eight per worker, in a stream
+/// where many short parts would cost more submissions than they overlap.
+/// Keep the normal early first cut for long streams with expensive passes.
+fn dense_passes(bytes: usize, passes: usize) -> bool {
+    passes >= 4 * DEAL_MIN_ENCODERS && (2 * DEAL_MIN_BYTES..=5 * DEAL_MIN_BYTES).contains(&bytes)
+}
 
 /// Where a command buffer's op stream `ops` is cut into chunks dealt to two threads at once
 /// ([`super::split`], "Two threads at once"): at the end of each encoder that another encoder
@@ -18628,6 +18695,8 @@ pub(super) mod tests {
             p, mut dec, posted, ..
         } = splitting();
         let device = p.device();
+        // Exercise the two-thread cutting policy on every host.
+        dec.shared.helpers.set_parallel_chunks(2);
         let ops = passes(9 * DEAL_CHUNK_BYTES.div_ceil(render_ops().len()));
         let short = numbered(8);
         dec.set_helper_first(true);
@@ -18708,6 +18777,158 @@ pub(super) mod tests {
             assert_eq!(deal_at(ops, least + 1), None, "a byte short, where {what}");
         }
         assert_eq!(deal_at(&[], least), None, "no ops");
+    }
+
+    #[test]
+    fn only_dense_streams_of_moderate_size_use_more_helpers() {
+        let least = 2 * DEAL_MIN_BYTES;
+        let most = 5 * DEAL_MIN_BYTES;
+        let passes = 4 * DEAL_MIN_ENCODERS;
+        assert!(!dense_passes(least - 1, passes));
+        assert!(dense_passes(least, passes));
+        assert!(!dense_passes(least, passes - 1));
+        assert!(dense_passes(most, passes));
+        assert!(!dense_passes(most + 1, passes));
+    }
+
+    #[test]
+    fn a_wide_deal_submits_distinct_parts_in_order_and_answers_once() {
+        let n = (3 * DEAL_MIN_BYTES).div_ceil(numbered(1).len());
+        let ops = numbered(n as u64);
+        assert!(dense_passes(ops.len(), n));
+        for width in [3, 4] {
+            let Split {
+                p, mut dec, posted, ..
+            } = splitting();
+            let device = p.device();
+            dec.set_helper_first(true);
+            dec.set_cut_behind_work(false);
+            dec.shared.helpers.set_parallel_chunks(width);
+            let mark = p.call_log().mark();
+            let result = dec.decode(&device, &command_buffer_message(500, 98, &ops));
+            assert_eq!(result.unwrap(), Ok(()));
+            let calls = walk_calls(&p, mark);
+            assert_eq!(calls.iter().filter(|c| c.2.is_some()).count(), n);
+            let mut expected: Vec<_> = calls.iter().filter_map(|c| c.2).collect();
+            expected.sort_unstable();
+            expected.dedup();
+            assert_eq!(expected.len(), width);
+            assert_eq!(p.world().committed(), expected);
+            assert_eq!(answered(&posted), [(RGFX_EVT_CB_SCHEDULED, RGFX_CB_OK)]);
+            p.world().complete_all(CompleteOn::Caller);
+            assert_eq!(answered(&posted), [(RGFX_EVT_CB_COMPLETE, RGFX_CB_OK)]);
+        }
+    }
+
+    /// A part per chunk alone cannot tell how many helpers did the work.
+    /// Keep each thread inside its first op until all available ones arrive.
+    #[test]
+    fn a_dense_walk_overlaps_the_threads_it_has_and_finishes_when_saturated() {
+        use std::collections::HashSet;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let n = (3 * DEAL_MIN_BYTES).div_ceil(numbered(1).len());
+        let ops = numbered(n as u64);
+        for (width, busy, expected) in [(3, 0, 3), (4, 0, 4), (4, 2, 3), (4, 3, 2), (4, 4, 1)] {
+            let Split {
+                p, mut dec, posted, ..
+            } = dealing();
+            let device = p.device();
+            let _held = dec.shared.helpers.hold(busy);
+            // With no spare worker the lane must reclaim the hand.
+            dec.set_helper_first(expected > 1);
+            dec.shared.helpers.set_parallel_chunks(width);
+            let seen = Arc::new(Mutex::new(HashSet::new()));
+            let entered = Arc::clone(&seen);
+            let timed_out = Arc::new(AtomicBool::new(false));
+            let expired = Arc::clone(&timed_out);
+            dec.set_walk_hook(Some(Arc::new(move |index| {
+                if index != 0 || !entered.lock().insert(std::thread::current().id()) {
+                    return;
+                }
+                if !crate::graphics::tests::eventually(|| entered.lock().len() >= expected) {
+                    expired.store(true, Ordering::SeqCst);
+                }
+            })));
+            let mark = p.call_log().mark();
+            let msg = command_buffer_message(503, 99, &ops);
+            assert_eq!(dec.decode(&device, &msg).unwrap(), Ok(()));
+            assert!(!timed_out.load(Ordering::SeqCst), "{width}/{busy}");
+            assert_eq!(seen.lock().len(), expected, "{width}/{busy}");
+            let calls = walk_calls(&p, mark);
+            assert_eq!(calls.iter().filter(|c| c.2.is_some()).count(), n);
+            if expected == 1 {
+                assert!(calls.iter().all(|c| !c.0));
+            }
+            assert_eq!(answered(&posted), [(RGFX_EVT_CB_SCHEDULED, RGFX_CB_OK)]);
+            p.world().complete_all(CompleteOn::Caller);
+            assert_eq!(answered(&posted), [(RGFX_EVT_CB_COMPLETE, RGFX_CB_OK)]);
+        }
+    }
+
+    /// A bad op in an earlier helper takes precedence even if a later helper
+    /// reports its own fault first. Exercise the only-spare-worker case too.
+    #[test]
+    fn a_wide_deal_publishes_only_the_prefix_before_the_first_fault() {
+        use super::super::helpers::HELPERS_MOST;
+        use reims_vgpu_graphics::ops::blit::RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER;
+        let stride = numbered(1).len();
+        let n = 8 * (3 * DEAL_MIN_BYTES).div_ceil(8 * stride);
+        let render = op(
+            RGFX_OP_RENDER_DRAW_PRIMITIVES,
+            RgfxOpDrawPrimitives {
+                primitive_type: 3,
+                vertex_start: 0,
+                vertex_count: 3,
+            }
+            .as_bytes(),
+        );
+        let blit = op(RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER, &[0; 40]);
+        for (busy, first) in [(0, 1), (0, 2), (HELPERS_MOST - 1, 1), (HELPERS_MOST - 1, 2)] {
+            let Split {
+                p, mut dec, posted, ..
+            } = dealing();
+            let device = p.device();
+            let _held = dec.shared.helpers.hold(busy);
+            let mut ops = numbered(n as u64);
+            let b = (2 * first + 1) * (n / 8) * stride;
+            let r = 7 * (n / 8) * stride;
+            ops.splice(r..r, render.iter().copied());
+            ops.splice(b..b, blit.iter().copied());
+            let cuts = deal(&ops, 0, [0; 2], 4).unwrap();
+            assert_eq!(cuts.len(), 3);
+            assert_eq!(cuts.partition_point(|&at| at <= b), first);
+            assert_eq!(cuts.partition_point(|&at| at <= r + blit.len()), 3);
+            assert!(dense_passes(ops.len(), n));
+            let msg = command_buffer_message(541, 111, &ops);
+            let mark = p.call_log().mark();
+            dec.shared.helpers.set_parallel_chunks(4);
+            let fault = refusing(|| dec.decode(&device, &msg));
+            let fault = fault.unwrap_err();
+            assert!(fault.detail().unwrap_or_default().contains("a blit op"));
+            let mut ids: Vec<_> = walk_calls(&p, mark)
+                .into_iter()
+                .filter_map(|c| c.2)
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            assert!(ids.len() > first, "the faulting chunk began encoding");
+            if busy == HELPERS_MOST - 1 {
+                assert_eq!(
+                    ids.len(),
+                    first + 1,
+                    "no pending sibling starts past a fault"
+                );
+            }
+            assert_eq!(p.world().committed(), ids[..first]);
+            assert!(dec.stand_in_for_failed(&device, &msg).unwrap());
+            p.world().complete_all(CompleteOn::Caller);
+            assert_eq!(
+                *posted.lock(),
+                [(RGFX_EVT_CB_COMPLETE, 541, RGFX_CB_INTERNAL)]
+            );
+            assert!(dec.shared.split_gate.try_split(0).is_some());
+        }
     }
 
     /// A command buffer dealt to two threads answers as one walked whole, whichever thread is
@@ -19209,6 +19430,7 @@ pub(super) mod tests {
                 err.contains("dealt walk ended: Ok(Ok(())), 4 of 8 chunks on the helper"),
                 "{err}"
             );
+            assert!(err.contains("wide walk ended after exit began"), "{err}");
             return;
         }
         let Split { p, dec, .. } = dealing();
@@ -19238,6 +19460,23 @@ pub(super) mod tests {
                                 theirs.len()
                             ),
                         );
+                        {
+                            let n = (3 * DEAL_MIN_BYTES).div_ceil(numbered(1).len());
+                            let wide = command_buffer_message(401, 131, &numbered(n as u64));
+                            let mark = p.call_log().mark();
+                            dec.shared.helpers.set_parallel_chunks(4);
+                            let result = refusing(|| dec.decode(&device, &wide));
+                            assert_eq!(result.unwrap(), Ok(()));
+                            let calls = walk_calls(&p, mark);
+                            let mut parts: Vec<_> = calls.iter().filter_map(|c| c.2).collect();
+                            parts.sort_unstable();
+                            parts.dedup();
+                            assert_eq!(parts.len(), 4);
+                            let _ = std::io::Write::write_fmt(
+                                &mut std::io::stderr(),
+                                format_args!("wide walk ended after exit began\n"),
+                            );
+                        }
                     });
                 })
                 .unwrap()
