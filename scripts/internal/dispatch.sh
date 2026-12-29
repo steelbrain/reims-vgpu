@@ -48,8 +48,10 @@
 #   git config --add land.onejob NAME
 #
 # A job for it that reserves 1 GiB or more, or names no --ram, is refused with 64 while another such job
-# of this repository runs or waits there. Not refused: a call that joins the job of its own --key, and a
-# job in the workspace of the one there, behind which it waits. Another project's jobs do not count.
+# of ours runs or waits there. Ours are this checkout's own, and what this script sent from any repository:
+# it gives each job the label sent-by, whose value stands for this checkout. Another project's do not count.
+# Not refused: a call that joins the job of its own --key, and a job in the workspace of the one there,
+# behind which it waits.
 # Two calls at once look and send one after the other: the second is refused as if the first's job were there.
 #
 # A machine that runs hot under several builds takes a number of our jobs without a card at a time, and those
@@ -73,9 +75,10 @@ set -uo pipefail
 refuse() { echo "dispatch: refused: $*" >&2; exit 64; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || refuse "the directory of this script cannot be read"
-# settings NAME: the values of NAME in the configuration of this script's own checkout. A hook of git's that
-# calls it has GIT_DIR set to the caller's.
-settings() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$here" config --get-all "$1"; }
+# own ARGS: git in the checkout that this script lies in. A hook of git's that calls it has GIT_DIR set to the
+# caller's. settings NAME: that checkout's values of NAME.
+own() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$here" "$@"; }
+settings() { own config --get-all "$1"; }
 
 never=$(settings land.never) || refuse "git's configuration of $here names no land.never (or none): the machines that take no job of ours"
 nodes=() gpus=() system='' exclusive='' drivers='' ram='' key='' workspace=''
@@ -140,7 +143,7 @@ done
 there() {
   potluck status --json | python3 -I -c '
 import json, re, sys
-node, one, most, source, ram, key, workspace, card = sys.argv[1:]
+node, one, most, source, label, ram, key, workspace, card = sys.argv[1:]
 said = json.load(sys.stdin)
 asked = re.fullmatch(r"([0-9.]+) *(?:(g)|(m))?(?:i?b)?", ram.lower())
 if asked and float(asked[1]) / (1024 if asked[3] else 1) < 1:
@@ -154,11 +157,13 @@ for state, does in ("running", "runs"), ("queued", "waits"):
         at = job.get("node") or spec["on"].get("node") or (spec.get("workspace") or "").rpartition("-w")[0]
         if not (at.lower() == node.lower() or not at and systems & set(spec["on"])):
             continue
-        if spec["repo"].get("source") != source or spec["request"]["ram_mib"] < 1024:
+        if spec["repo"].get("source") != source and spec["labels"].get("sent-by") != label:
+            continue
+        if spec["request"]["ram_mib"] < 1024:
             continue
         if key and spec.get("key") == key or workspace and workspace in (spec.get("workspace"), job.get("workspace")):
             continue
-        labels = " ".join(f"{k}={v}" for k, v in spec["labels"].items())
+        labels = " ".join(f"{k}={v}" for k, v in spec["labels"].items() if k != "sent-by")
         ours.append(job["id"] + f" ({labels}) {does}")
         if not (spec["request"].get("gpus") or spec["request"].get("exclusive")):
             cardless.append(ours[-1])
@@ -166,11 +171,14 @@ if one and ours:
     print(f"one job of ours at a time (land.onejob), and {ours[0]} there")
 elif most and not card and len(cardless) >= int(most):
     print(f"{most} of our jobs without a card at a time (land.atmost), and", ", ".join(cardless), "there")
-' "$1" "$2" "$3" "$common" "$ram" "$key" "$workspace" "${gpus[*]-}$exclusive"
+' "$1" "$2" "$3" "$common" "$sent_by" "$ram" "$key" "$workspace" "${gpus[*]-}$exclusive"
 }
 
 # The machines that take one job of ours at a time, or a number of those without a card.
-common=$(git rev-parse --path-format=absolute --git-common-dir)
+common=$(own rev-parse --path-format=absolute --git-common-dir)
+sent_by=$(own hash-object --stdin <<< "$common" | cut -c1-12)
+[ -n "$common" ] && [ -n "$sent_by" ] || refuse "$here is in no checkout"
+options+=(--label "sent-by=$sent_by")
 for node in "${nodes[@]}"; do
   one=$(settings land.onejob | grep -ixF -- "$node")
   most=$(settings land.atmost | while read -r name number; do

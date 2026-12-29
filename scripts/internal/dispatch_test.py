@@ -69,7 +69,15 @@ class Dispatch(unittest.TestCase):
         code, sent, said = self.call(*words)
         self.assertEqual((code, said), (0, ""))
         self.assertEqual(sent[0], "dispatch")
-        return sent[1:]
+        at = next(i for i, word in enumerate(sent) if word.startswith("sent-by="))
+        self.assertEqual((sent[at - 1], sent[at]), ("--label", self.label()))
+        return sent[1:at - 1] + sent[at + 1:]
+
+    def label(self):
+        """The one by which the script knows what it sent."""
+        of = subprocess.run(["git", "hash-object", "--stdin"], input=f"{self.root / '.git'}\n", cwd=self.root, env=self.env,
+                            check=True, capture_output=True, text=True).stdout
+        return f"sent-by={of[:12]}"
 
     def refused(self, *words):
         code, sent, said = self.call(*words)
@@ -106,11 +114,14 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((code, sent), (64, None))
         self.assertIn("names no land.never", said)
 
-    def has(self, state="running", ram=2048, source=None, key=None, workspace=None, on=None, node="desk", more=()):
+    def has(self, state="running", ram=2048, source=None, key=None, workspace=None, on=None, node="desk", more=(),
+            sent_by=None):
         """The machine of a person has this one job, and one that runs with each of MORE in its request."""
         job = {"id": "a-7", "node": node if state == "running" else None, "workspace": workspace, "spec": {
             "on": on or {"node": node}, "workspace": None, "key": key, "labels": {"lane": "x"}, "request": {"ram_mib": ram},
             "repo": {"source": source or str(self.root / ".git")}}}
+        if sent_by:
+            job["spec"]["labels"]["sent-by"] = sent_by
         jobs = {"running": [], "queued": []}
         for number, asks in enumerate(more, 8):
             request = {**job["spec"]["request"], **asks}
@@ -141,6 +152,29 @@ class Dispatch(unittest.TestCase):
         for there in ({"ram": 180}, {"source": "/theirs/.git"}, {"node": "plain"}):
             self.has(**there)
             self.sent(*big)
+
+    def test_a_job_the_script_sent_from_another_repository_counts(self):
+        other = self.root / "kit"
+        other.mkdir()
+        self.git("init", "-q", cwd=other)
+        self.git("config", "--add", "land.onejob", "desk")
+        self.git("config", "--add", "land.atmost", "plain 1")
+        ours = self.label().partition("=")[2]
+        for node, words in ("desk", "one job of ours at a time"), ("plain", "1 of our jobs without a card"):
+            job = ["--on", f"node={node}", "--ram", "8", "--", "true"]
+            # One of the other repository stands before this one's and before one more of its own.
+            self.has(node=node, source=str(other / ".git"), sent_by=ours)
+            for cwd in self.root, other:
+                code, sent, said = self.call(*job, cwd=cwd)
+                self.assertEqual((code, sent), (64, None))
+                self.assertIn(words, said)
+                self.assertIn("a-7 (lane=x) runs", said)
+            # This one's stands before the other's.
+            self.has(node=node)
+            self.assertEqual(self.call(*job, cwd=other)[0], 64)
+            # Another project's, sent by a script of its own.
+            self.has(node=node, source="/theirs/.git", sent_by="0123456789ab")
+            self.assertEqual(self.call(*job, cwd=other)[0], 0)
 
     def test_two_calls_at_once_send_one(self):
         """Each looked before the other's job was there, and both were sent (12-27)."""
