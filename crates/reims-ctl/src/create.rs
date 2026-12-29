@@ -442,13 +442,15 @@ fn cores_for(logical: u32, cores: Option<HostCores>) -> u32 {
 /// but 6 where those are fewer, and never more than [`cores_for`]'s; on any other host, that count.
 ///
 /// Fewer vCPUs than an x86-64 VM gets keep the windows smoother, and cost work that is spread over
-/// all of them. Measured with an emulated arm64 macOS 27.3 on one laptop CPU of 6 performance and 8
+/// all of them. Measured with an arm64 macOS 27.3 on one laptop CPU of 6 performance and 8
 /// efficiency cores, one or two starts at each count (docs/qemu.md, "x86-64 macOS guests: the
-/// default vCPU count"): a window dragged for 12 s showed 7.5 gaps over 25 ms between its frames
-/// with 6 vCPUs, 31 with 10 and 27.5 with 14 (medians), and 280 short programs side by side took
-/// 3.15 s with 6 and 2.44 with 10. Under QEMU's TCG itself it was not measured, and the count is
-/// extrapolated there, as every other shape's is. The 6 below which it does not go is a choice, not
-/// measured.
+/// default vCPU count"). The VM's CPUs were emulated by
+/// [Rootstock](https://github.com/steelbrain/rootstock), an ARM translator in beta, under QEMU: a
+/// window dragged for 12 s showed 7.5 gaps over 25 ms between its frames with 6 vCPUs, 31 with 10
+/// and 27.5 with 14 (medians), and 280 short programs side by side took 3.15 s with 6 and 2.44 s
+/// with 10. reims-ctl's own emulated arm64 VMs run on QEMU's TCG, where it was not measured: the
+/// count is extrapolated there, as every other shape's is. The 6 below which it does not go is a
+/// choice, not measured.
 fn emulated_cores_for(logical: u32, cores: Option<HostCores>) -> u32 {
     let most = cores_for(logical, cores);
     match cores {

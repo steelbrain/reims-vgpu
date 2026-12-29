@@ -3205,8 +3205,11 @@ Unigine Heaven's present intervals were no worse at 16. What ran slower at
 16, and which counts are extrapolated, is in `default_layout`'s comment.
 
 The arm64 VM's count was measured on one laptop CPU of the 13th generation,
-of 6 performance and 8 efficiency cores, with its Iris Xe: an emulated arm64
-macOS 27.3, one or two starts at each count. A late frame is a gap over 25 ms:
+of 6 performance and 8 efficiency cores, with its Iris Xe: an arm64 macOS 27.3,
+one or two starts at each count. The VM's CPUs were emulated by
+[Rootstock](https://github.com/steelbrain/rootstock), an ARM translator in
+beta, under QEMU. reims-ctl's own emulated arm64 VMs run on QEMU's TCG, where
+the count was not measured. A late frame is a gap over 25 ms:
 
 | | 6 vCPUs | 10 vCPUs | 14 vCPUs |
 |---|---|---|---|
@@ -3220,9 +3223,8 @@ macOS 27.3, one or two starts at each count. A late frame is a gap over 25 ms:
 
 In the drags the performance cores ran at 3.40 GHz with 6 vCPUs and at 3.13
 with 10. So 10 did work spread over all its vCPUs in 0.66 to 0.77 of the time,
-and 6 kept the windows smoother. Under QEMU's TCG itself it was not measured,
-and the count is extrapolated there, as every other shape's is. The 6 below
-which it does not go is a choice, not measured.
+and 6 kept the windows smoother. For TCG the count is extrapolated, as every
+other shape's is. The 6 below which it does not go is a choice, not measured.
 
 ### x86-64 macOS guests: About This Mac
 
