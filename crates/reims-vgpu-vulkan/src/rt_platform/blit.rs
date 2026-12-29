@@ -1025,7 +1025,13 @@ mod tests {
         for stop in [
             Stop::Unbuilt(Unbuilt::Blit),
             Stop::Skipped,
-            Stop::Rt(Error::Unsupported(Gap::MipmapFilter { pixel_format })),
+            Stop::Rt(Error::Unsupported(Gap::MipmapFilter {
+                pixel_format,
+                usage: rt::TextureUsage::SHADER_READ,
+                texture_type: rt::TextureType::Type2D,
+                size: [8, 8, 1],
+                levels: 4,
+            })),
             Stop::Rt(Error::Refused(Refusal::TextureBufferNotOverBuffer)),
             Stop::Rt(Error::Limit(Limit::BlockLen { len: 8, max: 4 })),
             Stop::Rt(Error::Vulkan {

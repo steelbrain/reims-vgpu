@@ -43,9 +43,7 @@
 //!   makes again, or the number of one, given by a function: that save is refused. Of a dispatch it
 //!   is the pipeline state, the buffers' strides, the threadgroup memory lengths, the imageblock's
 //!   size, the barrier and the dispatch itself, of which rt keeps the threadgroup's size and
-//!   whether its grid ends in a partial one. A save is refused too where a kernel gave a command a
-//!   threadgroup memory length it found as it ran, which rt can't read back
-//!   (`IndirectCommandBuffers-EncodedSizes`).
+//!   whether its grid ends in a partial one.
 //! - **Its answers.** `gpuResourceID` is rt's, the device address of the records' header: the
 //!   guest's argument encoder writes it into an argument buffer's `command_buffer` member, and a
 //!   shader's encodes reach the records through it. `size` is rt's, the command count asked;
@@ -55,10 +53,8 @@
 //!   leaves unset stays as the other set it. The CPU's encodes (`indirectRenderCommandAtIndex:`,
 //!   its commands' setters, draws and `reset`) and its reset of a range (`resetWithRange:`) are
 //!   rt's, which the next commit writes into the records ahead of every command buffer committed
-//!   after the call. A draw draws the primitive type its call names, the CPU's as a function's, but
-//!   a function's indexed draw of a strip, or of a type it finds as it runs, is the translator's
-//!   refusal of the function's state. A draw that is refused leaves its command
-//!   drawing nothing, not what it drew before. The rest of what is refused leaves the command as it
+//!   after the call. A draw draws the primitive type its call names, the CPU's as a function's. A
+//!   draw that is refused leaves its command drawing nothing, not what it drew before. The rest of what is refused leaves the command as it
 //!   was: a buffer index past the descriptor's bind count, a value past 32 bits, a nil pipeline
 //!   state and one set on a command that inherits the encoder's are Metal's refusals; a pipeline
 //!   state made without `supportIndirectCommandBuffers` is rt's gap
@@ -86,8 +82,8 @@
 //!   `super::compute`), and either's of the other kind is Metal's refusal, counted
 //!   (`rt-refused-metal`); a blit's reset, optimize and copy between buffers
 //!   are rt's ([`copy`]; a copy only between buffers of the same vertex and fragment bind counts
-//!   whose commands both inherit the pipeline state or both set theirs, Metal's refusal of
-//!   others), and so is a synchronize of the buffer, which records nothing
+//!   whose commands both inherit the pipeline state or both set theirs, and of dispatches of the
+//!   same kernel bind count and threadgroup memory indices, Metal's refusal of others), and so is a synchronize of the buffer, which records nothing
 //!   (`super::blit`); a `useResource:` of it is rt's, the command buffer keeping its records until
 //!   it retires (`super::compute`'s `declared`).
 //! - **Barriers and strides.** A command's barrier (`setBarrier`, `clearBarrier`) and the attribute
@@ -106,9 +102,10 @@
 //!   encodes dispatches, or draws of another type than triangles, runs in no encoder that declares
 //!   no such buffer (`IndirectCommandBuffers-UndeclaredCommands`), but as the next item says. It is
 //!   refused too where it brings a type or a size the buffer was never given while an
-//!   execution without it may still run (`IndirectCommandBuffers-StateAfterExecution`), and a
-//!   threadgroup size a kernel finds as it runs is refused at the execution, for a kernel that
-//!   observes its threadgroups (`IndirectCommandBuffers-EncodedSizes`).
+//!   execution without it may still run (`IndirectCommandBuffers-StateAfterExecution`). What only
+//!   the command's record says rt reads from it once the GPU has run what comes before, where Metal
+//!   runs on, and then records the commands of it: the threadgroup size and threadgroup memory
+//!   lengths a kernel finds as it runs, and the index buffer of an indexed strip a function draws.
 //! - **A buffer nothing declares.** Metal takes a buffer that a residency set of the command buffer
 //!   or its queue holds as declared, and the guest tells the host of no such buffer. So where rt
 //!   refuses a dispatch or draw as its encoder declares none (`UndeclaredCommands`), the encoder
@@ -126,8 +123,9 @@
 //!   they may have. It draws one of draws once it knows which state each has: it parts the pass
 //!   there, waits until the GPU has run what comes before, reads the numbers and records the
 //!   execution, with one wait for all executions that no write of their commands parts. Metal draws
-//!   on. A command whose number no live state has draws nothing. The execution is refused at its
-//!   call in a pass rt doesn't part (`IndirectCommandBuffers-ChosenStates`): where one of its draws
+//!   on. An execution of draws of which a function may have encoded or copied an indexed strip goes
+//!   the same way. A command whose number no live state has draws nothing. The execution is refused at
+//!   its call in a pass rt doesn't part (`IndirectCommandBuffers-ChosenStates`): where one of its draws
 //!   read an attachment through a texture, or an attachment has two planes. What rt refuses of a
 //!   state it refuses as it records the execution, all of it: a state of other attachment formats
 //!   or another sample count than the pass, whose command alone Metal leaves undefined, or one of
@@ -139,9 +137,7 @@
 //! - **The commands functions copy** (`copy_command`). rt gives the buffers a function's encoder
 //!   declares written what the commands of every buffer it declares hold beside their records:
 //!   their barriers and primitive types. A copy draws with the state its record names, as a command
-//!   the function gave it. An execution of a copied draw of an indexed strip is rt's gap
-//!   (`IndirectCommandBuffers-CommandCopies`), and so is the function's draw or dispatch where its
-//!   encoder declares no buffer of draws written while a buffer lives whose commands set their
+//!   the function gave it. The function's draw or dispatch is rt's gap where its encoder declares no buffer of draws written while a buffer lives whose commands set their
 //!   states or ever held a barrier or a draw of another type than triangles
 //!   (`IndirectCommandBuffers-UndeclaredCommands`); nothing is encoded of either.
 //! - **The commands' slots.** Where the device generates the commands
@@ -468,15 +464,6 @@ const READ_AT_ONCE: u32 = 4096;
 /// What a refusal of rt's in [`kept`] is counted and told as.
 fn unread(error: rt::Error) -> String {
     rt_refused("copy_indirect_commands_to_buffer", &error);
-    if let rt::Error::Unsupported(rt::Gap::IndirectCommandBuffers {
-        kind: rt::IndirectCommandsKind::EncodedSizes,
-    }) = error
-    {
-        return "An app holds compute work whose memory its GPU code sized as it ran, which can't \
-                be read back to be saved. Quit the app that does so, such as a game, and suspend \
-                the VM again"
-            .to_owned();
-    }
     format!("an app's recorded GPU commands could not be read: {error}")
 }
 
