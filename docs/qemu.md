@@ -2649,16 +2649,21 @@ other jobs meanwhile: its load is the 1-minute average as each began.
   91 % and 89 to 90 % with Safari; the rest went as one repeated byte. So a
   state grows with the guest's RAM. On the disk it takes 39 to 44 % of what
   QEMU sent.
-- **Eight channels shorten the start, not the suspend.** The table's states went
-  over one stream. **Measured** (2026-12-29), the same guest with 8 GiB and
-  Safari on the same host, its load 2 to 8, each state read from the disk: four
-  pairs of a suspend and a start by reims-ctl before and after it used channels,
-  in turn, each timed from the command to its end. The start took 3.85 to 4.24 s
-  over one stream, median 4.09 s, and 2.60 to 2.75 s over eight channels, median
-  2.69 s. The suspend took 3.22 to 4.45 s, median 3.43 s, and 3.49 to 4.02 s,
-  median 3.82 s. Over channels QEMU's migration thread used 0.6 s of CPU time in
-  a suspend, down from 2.5 to 3.0 s; each channel is packed by one thread, where
-  the one stream is packed by one a CPU thread of the host.
+- **Eight channels shorten both, where all of them share the threads that
+  pack.** The table's states went over one stream. **Measured** (2026-12-29),
+  the same guest with 8 GiB and Safari on the same host, its load 3 to 6, each
+  state read from the disk: four suspends and starts each by three reims-ctl on
+  one QEMU, in turn, each timed from the command to its end.
+
+  | the guest's memory goes over | suspend, median | start, median |
+  |---|---|---|
+  | one stream, packed by a thread a CPU thread of the host | 3.60 s (3.51 to 4.32) | 4.17 s (3.95 to 4.52) |
+  | eight channels, each packed by one thread of its own | 3.90 s (3.83 to 4.31) | 2.90 s (2.74 to 2.94) |
+  | eight channels, all packed by the first row's threads | 2.54 s (2.49 to 2.97) | 2.84 s (2.75 to 3.04) |
+
+  One stream is held back by QEMU's thread that writes it, and channels with a
+  thread each by the packing, which leaves the rest of the host's CPU threads
+  idle. A start unpacks each channel on one thread, before and after.
 - **Every driver loaded costs a start more than the graphics device does.**
   Where a VM's settings name its GPU without the driver's manifest, the loader
   starts each driver installed on the host. With NVIDIA's there and no such

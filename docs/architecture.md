@@ -1121,12 +1121,12 @@ guest (7.4): each is a named `drop` or a binding that outlives the call, never a
 `reims-ctl suspend` has QEMU migrate the VM to a socket, packs what it writes into files on every
 core (`crates/reims-ctl/src/suspend/packed.rs`) and ends QEMU, and the next start unpacks them into
 another one (`crates/reims-ctl/src/suspend.rs`). QEMU gives the guest's memory over up to eight
-channels, one a CPU of the VM, each packed in a file of its own, and the devices' state over its
-first stream. One from before 2026-12-29 gives all of it over that stream, and so does an arm64 VM's,
-as no save of one over channels has been tried. The guest goes on at the
-instruction it stopped at, so all it holds of the GPU has to be there again: its objects by their
-ids, and every GPU address it was given. The library keeps what that takes only where the platform's
-blocks can be taken again at their addresses in another process.
+channels, one a CPU of the VM, each in a file of its own and all packed by the same threads, one a
+CPU thread of the host, and the devices' state over its first stream. One from before 2026-12-29
+gives all of it over that stream, and so does an arm64 VM's, as no save of one over channels has
+been tried. The guest goes on at the instruction it stopped at, so all it holds of the GPU has to be
+there again: its objects by their ids, and every GPU address it was given. The library keeps what
+that takes only where the platform's blocks can be taken again at their addresses in another process.
 
 - **Kept while the guest runs:** each object's entry holds the create message that made it and its
   parents' records (`graphics/decode/record.rs`), and drops them with the object. An import whose

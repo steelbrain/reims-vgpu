@@ -1520,7 +1520,8 @@ impl Drop for Packing {
 
 /// Takes a connection of QEMU's on `listener`, whose socket is at `at`, for each of `files`, in the
 /// order QEMU makes them, its first stream's first, and packs each into its file until all have
-/// ended. A stream whose file takes no more closes its connection, at which QEMU ends its others.
+/// ended, all on the same threads. A stream whose file takes no more closes its connection, at which
+/// QEMU ends its others.
 fn pack_streams(
     listener: &crate::os::UnixListener,
     at: &Path,
@@ -1529,9 +1530,10 @@ fn pack_streams(
     stop: &AtomicBool,
 ) -> Result<()> {
     std::thread::scope(|s| {
+        let packers = Arc::new(packed::Packers::start(s, files.len()));
         let mut packs = Vec::new();
         let mut answer = Ok(());
-        for (index, file) in files.iter_mut().enumerate() {
+        for file in &mut files {
             let mut qemu = match connected(listener) {
                 Ok(qemu) => qemu,
                 Err(e) => {
@@ -1539,15 +1541,15 @@ fn pack_streams(
                     break;
                 }
             };
-            packs.push(s.spawn(move || match index {
-                0 => packed::pack(&mut qemu, file, written, stop),
-                _ => packed::pack_alone(&mut qemu, file, written, stop),
-            }));
+            let packers = Arc::clone(&packers);
+            packs.push(s.spawn(move || packers.pack(&mut qemu, file, written, stop)));
             // It may be this process's own connection, which ends the wait ([`Packing::stop`]).
             if stop.load(Ordering::SeqCst) {
                 break;
             }
         }
+        // The streams' alone: the threads that pack end with the last of them.
+        drop(packers);
         let _ = std::fs::remove_file(at);
         for pack in packs {
             let packed = pack

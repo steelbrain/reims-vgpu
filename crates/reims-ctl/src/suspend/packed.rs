@@ -10,9 +10,9 @@
 //!
 //! One thread of QEMU's carries a stream, and is slower than the cores that pack it. So QEMU gives
 //! the guest's memory over several channels beside its first stream where it can (its migration's
-//! `multifd`), each a stream in a file of its own. Such a stream is packed and unpacked by the one
-//! thread that reads or writes it ([`pack_alone`], [`unpack_alone`]), as there is one for each: none
-//! waits for another's, and it holds one piece.
+//! `multifd`), each a stream in a file of its own. All of them share the threads that pack
+//! ([`Packers`]), as a VM has fewer CPUs, and so channels, than its host. On a start each channel's
+//! is unpacked by the one thread that writes it to QEMU ([`unpack_alone`]).
 //!
 //! A piece that does not match its checksum, and a file that was cut short, are never given to
 //! QEMU as they are: what QEMU has by then does not load, and its guest never runs.
@@ -24,7 +24,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// How much of the stream a frame holds.
@@ -90,102 +90,156 @@ fn zstd_packer() -> std::io::Result<Packer> {
     Ok(Box::new(move |_, piece| zstd.compress(piece)))
 }
 
-/// Reads QEMU's stream from `from` to its end into `to`, an empty file, which it leaves whole but
-/// not on the disk yet, and counts into `written` what the file holds. `stop` ends the stream where
-/// it stands, for a save that is given up, once a read of `from` times out ([`LOOK`]). Every byte
-/// read is in the file, or it fails: QEMU counts what it wrote as saved, and ends.
+/// The threads that pack a state, one a core, for all its streams at once: whichever piece was read
+/// first goes first, so none of them stands idle while any stream has one. They end once this has
+/// dropped.
+pub struct Packers {
+    pieces: SyncSender<Piece>,
+    /// The buffers that hold no piece. Once every thread has ended, as where none can pack, a wait for
+    /// one ends too.
+    spares: Mutex<Receiver<Vec<u8>>>,
+    /// How many packed pieces of one stream may wait for its file.
+    waiting: usize,
+}
+
+/// A piece of a stream that is to be packed: its index there, and where its frame goes.
+struct Piece {
+    index: usize,
+    bytes: Vec<u8>,
+    to: SyncSender<Packed>,
+}
+
+impl Packers {
+    /// The threads, in `scope`, for a state of `streams` streams.
+    pub fn start<'s>(scope: &'s std::thread::Scope<'s, '_>, streams: usize) -> Packers {
+        Packers::start_with(scope, streams, &zstd_packer)
+    }
+
+    /// [`Self::start`], whose threads pack by what `packer` makes for each.
+    fn start_with<'s>(
+        scope: &'s std::thread::Scope<'s, '_>,
+        streams: usize,
+        packer: &'s (dyn Fn() -> std::io::Result<Packer> + Sync),
+    ) -> Packers {
+        let threads = threads();
+        // A stream whose QEMU gives nothing for now holds one buffer meanwhile: the others have as
+        // many as ever.
+        let buffers = threads * 2 + streams;
+        let (spare, spares) = sync_channel::<Vec<u8>>(buffers);
+        for _ in 0..buffers {
+            let _ = spare.send(Vec::with_capacity(PIECE));
+        }
+        // Room for every buffer: a send waits for nobody.
+        let (pieces, reads) = sync_channel::<Piece>(buffers);
+        // The threads' alone: once they have ended, a send fails, and the pieces that are left go.
+        let reads = Arc::new(Mutex::new(reads));
+        for _ in 0..threads {
+            let (reads, spare) = (Arc::clone(&reads), spare.clone());
+            scope.spawn(move || pack_pieces(&reads, &spare, packer));
+        }
+        Packers {
+            pieces,
+            spares: Mutex::new(spares),
+            waiting: buffers / streams.max(1) + 1,
+        }
+    }
+
+    /// Reads one of QEMU's streams from `from` to its end into `to`, an empty file, which it leaves
+    /// whole but not on the disk yet, and counts into `written` what the file holds. `stop` ends the
+    /// stream where it stands, for a save that is given up, once a read of `from` times out
+    /// ([`LOOK`]). Every byte read is in the file, or it fails: QEMU counts what it wrote as saved,
+    /// and ends.
+    pub fn pack(
+        &self,
+        from: &mut dyn Read,
+        to: &mut File,
+        written: &AtomicU64,
+        stop: &AtomicBool,
+    ) -> Result<()> {
+        let (packed, packs) = sync_channel::<Packed>(self.waiting);
+        let ended = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let writer = s.spawn(|| {
+                let wrote = write_frames(packs, to, written);
+                // The file takes no more, or a piece did not pack: nothing more is read.
+                ended.store(true, Ordering::SeqCst);
+                wrote
+            });
+            let ends = || stop.load(Ordering::SeqCst) || ended.load(Ordering::SeqCst);
+            let answer = self.read_pieces(from, packed, &ends);
+            // The writer's error first: the reader's, that nobody takes its pieces, follows from it.
+            let wrote = writer
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("its writer died")));
+            let (held, read) = (wrote?, answer?);
+            if held != read {
+                bail!(Unpacked(format!("{held} bytes of its {read} were packed")));
+            }
+            Ok(())
+        })
+    }
+
+    /// Cuts `from` into pieces, to its end or until `ends`, and has each packed and given to
+    /// `packed`: how many bytes it read.
+    fn read_pieces(
+        &self,
+        from: &mut dyn Read,
+        packed: SyncSender<Packed>,
+        ends: &dyn Fn() -> bool,
+    ) -> Result<u64> {
+        let none = || Unpacked("no thread packs any more".to_string());
+        let mut read = 0;
+        for index in 0.. {
+            if ends() {
+                break;
+            }
+            let spares = &self.spares;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "it ends with the threads that pack"
+            )]
+            let spare = spares.lock().unwrap_or_else(PoisonError::into_inner).recv();
+            let mut bytes = spare.map_err(|_| none())?;
+            bytes.resize(PIECE, 0);
+            let have = fill(from, &mut bytes, ends)?;
+            bytes.truncate(have);
+            read += have as u64;
+            let to = packed.clone();
+            if have > 0 && self.pieces.send(Piece { index, bytes, to }).is_err() {
+                bail!(none());
+            }
+            if have < PIECE {
+                break;
+            }
+        }
+        Ok(read)
+    }
+}
+
+/// [`Packers::pack`] of a state that is one stream.
+#[cfg(test)]
 pub fn pack(
     from: &mut dyn Read,
     to: &mut File,
     written: &AtomicU64,
     stop: &AtomicBool,
 ) -> Result<()> {
-    pack_by(from, to, written, stop, &zstd_packer)
-}
-
-/// [`pack`], by what `packer` makes for each thread.
-fn pack_by(
-    from: &mut dyn Read,
-    to: &mut File,
-    written: &AtomicU64,
-    stop: &AtomicBool,
-    packer: &(dyn Fn() -> std::io::Result<Packer> + Sync),
-) -> Result<()> {
-    let threads = threads();
-    let (spare, spares) = sync_channel::<Vec<u8>>(threads * 2);
-    for _ in 0..threads * 2 {
-        let _ = spare.send(Vec::with_capacity(PIECE));
-    }
-    // Room for every buffer: a send waits for nobody.
-    let (read, reads) = sync_channel::<(usize, Vec<u8>)>(threads * 2);
-    let (packed, packs) = sync_channel::<Packed>(threads * 2);
-    let reads = Mutex::new(reads);
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            // Each thread's sender drops with it: the writer's channel ends once all have.
-            let (reads, packed, spare) = (&reads, packed.clone(), spare.clone());
-            s.spawn(move || pack_pieces(reads, &packed, &spare, packer));
-        }
-        // Theirs alone: where they end early, as the file takes no more, the reader's wait for a
-        // buffer ends too.
-        drop((packed, spare));
-        let writer = s.spawn(|| write_frames(packs, to, written));
-        let answer = read_pieces(from, &read, &spares, stop);
-        drop(read);
-        // The writer's error first: the reader's, that nobody takes its pieces, follows from it.
-        let wrote = writer
-            .join()
-            .unwrap_or_else(|_| Err(anyhow!("its writer died")));
-        let (held, read) = (wrote?, answer?);
-        if held != read {
-            bail!(Unpacked(format!("{held} bytes of its {read} were packed")));
-        }
-        Ok(())
-    })
+    std::thread::scope(|s| Packers::start(s, 1).pack(from, to, written, stop))
 }
 
 /// A packed piece: its index, how much of the stream it holds, and its frame.
 type Packed = (usize, u32, std::io::Result<Vec<u8>>);
 
-/// Cuts `from` into pieces, each in a buffer of `spares`, to its end, and answers how many bytes it
-/// read.
-fn read_pieces(
-    from: &mut dyn Read,
-    read: &SyncSender<(usize, Vec<u8>)>,
-    spares: &Receiver<Vec<u8>>,
-    stop: &AtomicBool,
-) -> Result<u64> {
-    let mut bytes = 0;
-    for index in 0.. {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "it ends with the threads that pack"
-        )]
-        let mut piece = spares.recv().context("no thread packs any more")?;
-        piece.resize(PIECE, 0);
-        let have = fill(from, &mut piece, stop)?;
-        piece.truncate(have);
-        bytes += have as u64;
-        if have > 0 && read.send((index, piece)).is_err() {
-            bail!("no thread packs any more");
-        }
-        if have < PIECE {
-            break;
-        }
-    }
-    Ok(bytes)
-}
-
-/// Reads `from` until `piece` is full, or to its end, or until `stop` as a read times out: how much
+/// Reads `from` until `piece` is full, or to its end, or until `ends` as a read times out: how much
 /// of it there is.
-fn fill(from: &mut dyn Read, piece: &mut [u8], stop: &AtomicBool) -> Result<usize> {
+fn fill(from: &mut dyn Read, piece: &mut [u8], ends: &dyn Fn() -> bool) -> Result<usize> {
     let mut have = 0;
     while have < piece.len() {
         match from.read(&mut piece[have..]) {
             Ok(0) => break,
             Ok(n) => have += n,
             Err(e) if passes(&e) => {
-                if stop.load(Ordering::SeqCst) {
+                if ends() {
                     break;
                 }
             }
@@ -193,30 +247,6 @@ fn fill(from: &mut dyn Read, piece: &mut [u8], stop: &AtomicBool) -> Result<usiz
         }
     }
     Ok(have)
-}
-
-/// [`pack`] on this thread alone, a piece at a time: for one of several streams.
-pub fn pack_alone(
-    from: &mut dyn Read,
-    to: &mut File,
-    written: &AtomicU64,
-    stop: &AtomicBool,
-) -> Result<()> {
-    let unpacked = |e: std::io::Error| Unpacked(e.to_string());
-    let mut pack = zstd_packer().map_err(unpacked)?;
-    let mut out = Frames::new(to, written);
-    let mut piece = vec![0; PIECE];
-    for index in 0.. {
-        let have = fill(from, &mut piece, stop)?;
-        if have > 0 {
-            let frame = pack(index, &piece[..have]).map_err(unpacked)?;
-            out.put(have as u32, &frame)?;
-        }
-        if have < PIECE {
-            break;
-        }
-    }
-    out.end().map(drop)
 }
 
 /// Whether a read or write of a socket that failed with `e` is to be tried again: its timeout
@@ -228,11 +258,10 @@ fn passes(e: &std::io::Error) -> bool {
     )
 }
 
-/// Packs pieces until there are no more, or none is taken. A piece that does not pack goes on as
-/// its error. A thread with no packer leaves the pieces to the others.
+/// Packs pieces until there are no more. A piece that does not pack goes on as its error, and one whose
+/// stream has ended goes nowhere. A thread with no packer leaves the pieces to the others.
 fn pack_pieces(
-    reads: &Mutex<Receiver<(usize, Vec<u8>)>>,
-    packed: &SyncSender<Packed>,
+    reads: &Mutex<Receiver<Piece>>,
     spare: &SyncSender<Vec<u8>>,
     packer: &(dyn Fn() -> std::io::Result<Packer> + Sync),
 ) {
@@ -240,15 +269,15 @@ fn pack_pieces(
     loop {
         #[expect(
             clippy::disallowed_methods,
-            reason = "it ends with the thread that reads"
+            reason = "it ends with the streams that are read"
         )]
         let next = reads.lock().unwrap_or_else(PoisonError::into_inner).recv();
-        let Ok((index, piece)) = next else { return };
-        let frame = pack(index, &piece);
-        if packed.send((index, piece.len() as u32, frame)).is_err() {
+        let Ok(Piece { index, bytes, to }) = next else {
             return;
-        }
-        let _ = spare.try_send(piece);
+        };
+        let frame = pack(index, &bytes);
+        let _ = to.send((index, bytes.len() as u32, frame));
+        let _ = spare.try_send(bytes);
     }
 }
 

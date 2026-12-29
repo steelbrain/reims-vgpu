@@ -63,27 +63,35 @@ fn a_packed_state_comes_back_byte_for_byte() {
     }
 }
 
-/// One thread alone writes the same file as all of them do, and reads it back the same.
+/// Streams that are packed at the same time are each the file they would be alone, and come back the
+/// same from one thread too, whatever their lengths.
 #[test]
-fn a_stream_packed_alone_is_the_same() {
-    let env = Env::new("packed-alone");
-    for bytes in [0, 1, PIECE, PIECE * 5 + 4097] {
-        let stream = memory(bytes);
-        let by_all = std::fs::read(packed(&env, &stream)).unwrap();
-        let (at, written) = (env.root.join("alone"), AtomicU64::new(5));
-        pack_alone(
-            &mut &*stream,
-            &mut File::create(&at).unwrap(),
-            &written,
-            &GO,
-        )
-        .unwrap();
-        assert!(std::fs::read(&at).unwrap() == by_all, "{bytes} bytes");
-        assert_eq!(written.into_inner(), 5 + by_all.len() as u64);
-        let mut out = Vec::new();
-        unpack_alone(&File::open(&at).unwrap(), &mut out, &GO).unwrap();
-        assert!(out == stream, "{bytes} bytes");
+fn streams_packed_at_once_are_each_whole() {
+    let env = Env::new("packed-at-once");
+    let streams = [0, 1, PIECE, PIECE * 70, PIECE * 5 + 4097, PIECE * 70 + 9].map(memory);
+    let alone = streams
+        .each_ref()
+        .map(|s| std::fs::read(packed(&env, s)).unwrap());
+    let at = |i: usize| env.root.join(format!("state-{i}"));
+    let written = &AtomicU64::new(5);
+    std::thread::scope(|s| {
+        let packers = Arc::new(Packers::start(s, streams.len()));
+        for (i, stream) in streams.iter().enumerate() {
+            let mut to = File::create(at(i)).unwrap();
+            let packers = Arc::clone(&packers);
+            s.spawn(move || {
+                packers.pack(&mut &**stream, &mut to, written, &GO).unwrap();
+            });
+        }
+    });
+    for (i, stream) in streams.iter().enumerate() {
+        assert!(std::fs::read(at(i)).unwrap() == alone[i], "stream {i}");
+        let (out, answer) = unpacked(&at(i));
+        answer.unwrap();
+        assert!(out == *stream, "stream {i}");
     }
+    let bytes: usize = alone.iter().map(Vec::len).sum();
+    assert_eq!(written.load(Ordering::SeqCst), 5 + bytes as u64);
 }
 
 /// A piece that changed on the disk is found by its checksum, and neither it nor what follows it is
@@ -156,6 +164,70 @@ fn an_end_that_takes_no_more_ends_it() {
     assert!(matches!(answer, Err(Broken::Left)), "{answer:?}");
 }
 
+/// A stream whose file takes no more ends with that reason, though QEMU has more to write, and the
+/// others are packed whole meanwhile, as they are while QEMU gives nothing on one.
+#[test]
+fn a_stream_that_ends_or_waits_holds_no_other() {
+    /// Gives nothing until the others are packed.
+    struct Waits(std::sync::mpsc::Receiver<()>);
+    impl Read for Waits {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => Err(ErrorKind::WouldBlock.into()),
+                _ => Ok(0),
+            }
+        }
+    }
+    let env = Env::new("packed-beside");
+    let stream = memory(PIECE * 90);
+    let whole = std::fs::read(packed(&env, &stream)).unwrap();
+    let file = |name: &str| File::create(env.root.join(name)).unwrap();
+    let written = &AtomicU64::new(0);
+    let (packs, waits) = std::sync::mpsc::channel();
+    let (mut full, mut empty) = (File::open(env.root.join("state")).unwrap(), file("empty"));
+    std::thread::scope(|s| {
+        let packers = Arc::new(Packers::start(s, 3));
+        let p = Arc::clone(&packers);
+        let waiting = s.spawn(move || p.pack(&mut Waits(waits), &mut empty, written, &GO));
+        let p = Arc::clone(&packers);
+        let full = s.spawn(move || p.pack(&mut std::io::repeat(7), &mut full, written, &GO));
+        packers
+            .pack(&mut &*stream, &mut file("beside"), written, &GO)
+            .unwrap();
+        let e = full.join().unwrap().unwrap_err();
+        assert!(e.is::<Unwritten>(), "{e:#}");
+        drop(packs);
+        waiting.join().unwrap().unwrap();
+    });
+    assert!(std::fs::read(env.root.join("beside")).unwrap() == whole);
+}
+
+/// More than one thread packs a stream, also where the state has as many streams as a VM gives: a
+/// host with more CPU threads than the VM has channels leaves none of them idle.
+#[test]
+fn every_thread_packs_whichever_stream_has_a_piece() {
+    let env = Env::new("packed-shared");
+    let threads = threads();
+    let together = Arc::new(std::sync::Barrier::new(threads));
+    let packer: &(dyn Fn() -> std::io::Result<Packer> + Sync) = &|| {
+        let (mut zstd, mut first) = (zstd_packer()?, true);
+        let together = Arc::clone(&together);
+        Ok(Box::new(move |index, piece| {
+            if std::mem::take(&mut first) {
+                together.wait();
+            }
+            zstd(index, piece)
+        }))
+    };
+    let stream = memory(PIECE * threads);
+    let mut to = File::create(env.root.join("state")).unwrap();
+    std::thread::scope(|s| {
+        let packers = Packers::start_with(s, 9, packer);
+        packers.pack(&mut &*stream, &mut to, &AtomicU64::new(0), &GO)
+    })
+    .unwrap();
+}
+
 /// A state is whole only with every byte that was read of it in the file: where a piece does not
 /// pack, the last or one before, or no thread can pack at all, the save fails, so its VM runs on.
 #[test]
@@ -163,7 +235,10 @@ fn a_piece_that_is_not_packed_fails_the_save() {
     let env = Env::new("packed-short");
     let ends = |stream: &[u8], packer: &(dyn Fn() -> std::io::Result<Packer> + Sync)| {
         let mut to = File::create(env.root.join("state")).unwrap();
-        let e = pack_by(&mut &*stream, &mut to, &AtomicU64::new(0), &GO, packer).unwrap_err();
+        let e = std::thread::scope(|s| {
+            Packers::start_with(s, 1, packer).pack(&mut &*stream, &mut to, &AtomicU64::new(0), &GO)
+        })
+        .unwrap_err();
         assert!(e.is::<Unpacked>(), "{e:#}");
         e.to_string()
     };
@@ -178,8 +253,15 @@ fn a_piece_that_is_not_packed_fails_the_save() {
         let why = std::io::Error::from(ErrorKind::OutOfMemory);
         assert_eq!(said, format!("pack the state: {why}"), "{lost} of {pieces}");
     }
+    // As the threads end before the piece is there or after it.
     let said = ends(&memory(9), &|| Err(ErrorKind::OutOfMemory.into()));
-    assert_eq!(said, "pack the state: 0 bytes of its 9 were packed");
+    let either = ["no thread packs any more", "0 bytes of its 9 were packed"];
+    assert!(
+        either
+            .iter()
+            .any(|w| said == format!("pack the state: {w}")),
+        "{said}"
+    );
 }
 
 /// A save or a load that is given up ends at its socket's next timeout, though QEMU, which stands
