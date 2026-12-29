@@ -17989,7 +17989,7 @@ fn a_device_with_no_pool_warns_once_at_its_start_with_why() {
         [(
             "reims_vgpu::graphics".to_owned(),
             "pool: the guest has no Shared pool: the host gave the device no guest addresses for \
-             one; the device offers no POOL, SURFACE_CACHE_EVERY or MANAGED_AT_COPY"
+             one; the device offers no POOL or SURFACE_CACHE_EVERY"
                 .to_owned()
         )]
     );
@@ -18501,24 +18501,38 @@ fn surface_cache_every_is_offered_only_with_the_pool() {
 }
 
 /// `MANAGED_AT_COPY` is offered only where the GPU shares the CPU's memory, the platform keeps a
-/// pin only in a block it knows and the device offers the Shared pool: the rt platform on such a
-/// GPU, with the pool. Never on a platform that pins each buffer at the guest's pick, with the
-/// pool or without, on any GPU; never on a GPU of its own memory, whose `Managed` buffers keep two
-/// copies; never without the pool; and never by the fake platform, which keeps every pin.
+/// pin only in a block it knows and the slabs lie in such blocks: the rt platform on such a GPU,
+/// with the Shared pool, or with none where it imports the region a block at a time (Windows).
+/// Never on a platform that pins each buffer at the guest's pick, with the pool or without, on any
+/// GPU; never on a GPU of its own memory, whose `Managed` buffers keep two copies; never without
+/// the pool where the region is imported a stretch at a time or not at all; and never by the fake
+/// platform, which keeps every pin.
 #[test]
-fn managed_at_copy_is_offered_only_on_a_unified_gpu_of_rt_with_the_pool() {
-    for (unified, pool) in [(false, false), (false, true), (true, false), (true, true)] {
-        assert_eq!(managed_at_copy(unified, false, pool), 0, "{unified} {pool}");
-    }
+fn managed_at_copy_is_offered_only_on_a_unified_gpu_of_rt_whose_slabs_lie_in_known_blocks() {
+    use decode::Unit::{Block, Stretch};
+    let regions = [None, Some(Stretch), Some(Block)];
     let rt = <reims_vgpu_vulkan::RtPlatform as ApiPlatform>::PINS_IN_BLOCKS;
     assert!(rt);
-    assert_eq!(
-        managed_at_copy(true, rt, true),
-        RGFX_FEATURE_MANAGED_AT_COPY
-    );
-    assert_eq!(managed_at_copy(false, rt, true), 0, "two copies");
-    assert_eq!(managed_at_copy(false, rt, false), 0, "two copies, no pool");
-    assert_eq!(managed_at_copy(true, rt, false), 0, "no pool");
+    for region in regions {
+        for pool in [false, true] {
+            for unified in [false, true] {
+                let offered = managed_at_copy(unified, false, pool, region);
+                assert_eq!(offered, 0, "every pin kept: {unified} {pool} {region:?}");
+            }
+            let offered = managed_at_copy(false, rt, pool, region);
+            assert_eq!(offered, 0, "two copies: {pool} {region:?}");
+            let known = pool || region == Some(Block);
+            assert_eq!(
+                managed_at_copy(true, rt, pool, region),
+                if known {
+                    RGFX_FEATURE_MANAGED_AT_COPY
+                } else {
+                    0
+                },
+                "{pool} {region:?}"
+            );
+        }
+    }
     // The fake platform answers a GPU that shares the CPU's memory: with the pool, no such bit.
     let config = GraphicsConfig {
         callbacks: GraphicsCallbacks {

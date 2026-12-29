@@ -596,9 +596,10 @@ pub const RGFX_FEATURE_SURFACE_CACHE_EVERY: u64 = 0x4000_0000_0000_0000;
 /// the buffer there, as it makes it for a guest that did not take the bit, and counts it, and the
 /// create is not refused. A host offers it where its GPU shares the CPU's memory, its platform
 /// keeps a pin only inside a block it knows (metal2vulkan-runtime's), whose Shared blocks the CPU
-/// copies lie in, and it offers [`RGFX_FEATURE_POOL`], whose blocks the slabs' copies lie in: a
-/// platform that pins every object at the guest's pick (the testkit's) offers it never. The x86-64
-/// and arm64e kexts take it.
+/// copies lie in, and the slabs' copies lie in such blocks: it offers [`RGFX_FEATURE_POOL`], or it
+/// imports each block of the region whole as a block it knows (a Windows host's): a platform that
+/// pins every object at the guest's pick (the testkit's) offers it never. The x86-64 and arm64e
+/// kexts take it.
 pub const RGFX_FEATURE_MANAGED_AT_COPY: u64 = 0x8000_0000_0000_0000;
 /// `STATUS`, RW: writing [`RGFX_STATUS_RESET`] resets the device; the guest writes
 /// [`RGFX_STATUS_DRIVER_READY`] once it has read the rings' headers.
