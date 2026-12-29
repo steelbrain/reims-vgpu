@@ -8870,4 +8870,66 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
+
+    /// A vertex function without a stage input draws under a vertex descriptor whose layout no
+    /// attribute names: the descriptor says nothing of what the function reads. Blender's lines
+    /// (`gpu_shader_polyline_smooth_color`) are made so, with the stride of the vertices the
+    /// function reads as a buffer. Metal makes such a state and draws with it, measured on macOS
+    /// 26.7.1 on an AMD Radeon Pro 5300M and an Intel UHD 630, with and without API validation.
+    #[test]
+    fn a_layout_no_attribute_names_is_no_refusal_on_vulkan() {
+        const LIBRARY: &[u8] =
+            include_bytes!("../../../../tests/shaders/array_references.metallib");
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let cells = shared(&device, &words(&[1, 10, 2, 20, 3, 30, 4, 40]));
+        let (v, f) = (
+            function(&device, LIBRARY, "spot_pointer"),
+            function(&device, LIBRARY, "red_given"),
+        );
+        let mut desc = FullRenderPipelineDesc::new(&v, Some(&f));
+        desc.fields.vertex_descriptor = Some(VertexDesc {
+            layouts: vec![BufferLayoutDesc {
+                buffer_index: 0,
+                stride: 28,
+                step_function: 1,
+                step_rate: 1,
+            }],
+            attributes: vec![],
+        });
+        desc.fields.colors = vec![(
+            0,
+            ColorAttachmentDesc {
+                pixel_format: 70,
+                ..ColorAttachmentDesc::default()
+            },
+        )];
+        let state = (device.new_render_pipeline_state_full(&desc))
+            .expect("a render state")
+            .expect("a render state");
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a texture");
+        let commands = queue.command_buffer().expect("a command buffer");
+        let cmds = vec![
+            RenderCmd::SetRenderPipelineState {
+                pipeline_state: Some(&state),
+            },
+            RenderCmd::SetVertexBuffer {
+                buffer: Some(&cells),
+                offset: 0,
+                index: 0,
+            },
+            RenderCmd::primitives(0, 0, 4),
+        ];
+        run(&commands, &pass(&target, 2), cmds);
+        let mut texels = [0u8; 16];
+        target.read_pixels(&mut texels, 16);
+        let got: Vec<u8> = texels.iter().step_by(4).copied().collect();
+        assert_eq!(got, [10, 20, 30, 40]);
+    }
 }
