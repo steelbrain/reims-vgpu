@@ -2026,7 +2026,7 @@ pub(crate) mod tests {
         Ctx {
             graphics_rom: std::path::PathBuf::new(),
             arm64: Some(Arm64Boot {
-                ambrosia: "/d/ambrosia/ambrosia-0.1.6.bin".into(),
+                ambrosia: "/d/ambrosia/ambrosia-0.1.7.bin".into(),
                 bundle: "/d/prebuilt/Config-0123456789abcdef.cpio".into(),
             }),
             ..ctx(host)
@@ -2044,7 +2044,7 @@ pub(crate) mod tests {
             "-smp",
             "4",
             "-bios",
-            "/d/ambrosia/ambrosia-0.1.6.bin",
+            "/d/ambrosia/ambrosia-0.1.7.bin",
             "-drive",
             "file=/vms/t/aux.img.trimmed,if=pflash,format=raw",
             "-drive",

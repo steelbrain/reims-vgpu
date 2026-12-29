@@ -21,13 +21,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The release reims-ctl runs.
-pub const VERSION: &str = "0.1.6";
+pub const VERSION: &str = "0.1.7";
 /// The SHA-256 of the release's zip, `ambrosia-<VERSION>.zip`.
-pub const ZIP_SHA256: &str = "f4e664cbe50ca83a518b729baa9719d08d2f0f74b3342eb357c318c5ce558648";
+pub const ZIP_SHA256: &str = "1aa52b155a06ff8a85cb8bd680c6abf1783bc8a8955ec9107e111a5c2c5766cb";
 /// The SHA-256 of its image, `ambrosia.bin`, as the zip's `SHA256SUMS` gives it.
-pub const IMAGE_SHA256: &str = "fe0c6ff35598692b5ffadf7c2a9da15f9c5e7d936fd85daf647b23ff11960e4e";
+pub const IMAGE_SHA256: &str = "5bb77da7ae87f8bb1b5edb9e85a4c10d9aa3526508936bad4ce9ad10a6866bcc";
 
-/// The most a download of the zip reads: the 0.1.6 zip is 353,868 bytes.
+/// The most a download of the zip reads: the 0.1.7 zip is 371,692 bytes.
 const ZIP_LIMIT: u64 = 16 << 20;
 
 /// Where the release's zip is: its GitHub release page's asset.
@@ -163,7 +163,7 @@ mod tests {
     fn the_url_names_the_release() {
         assert_eq!(
             url(),
-            "https://github.com/steelbrain/ambrosia/releases/download/v0.1.6/ambrosia-0.1.6.zip"
+            "https://github.com/steelbrain/ambrosia/releases/download/v0.1.7/ambrosia-0.1.7.zip"
         );
         assert_eq!(
             sha256(b"abc"),
