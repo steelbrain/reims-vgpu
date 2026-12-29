@@ -8,7 +8,7 @@ sdk = "MacOSX27.3.sdk"
 clang = "Apple clang version 21.0.0 (clang-2100.5.3.3)"
 
 [sources]
-"crates/reims-vgpu-graphics/include/reims_graphics_wire.h" = "8218fba0445e3c4d7791add800504c4b7937d2031e779445a584a696a3b34bf4"
+"crates/reims-vgpu-graphics/include/reims_graphics_wire.h" = "26103eedc6b921622f208388d954767004047613c108569876a84c0d72810305"
 "crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h" = "73337b84269c23d51ecd3204965d7364338f21b7ad978c31ad3b333a92cb497a"
 "crates/reims-vgpu-wireless/include/reims_wlan_wire.h" = "e5c7210448808797fd42a2a7979f0548e324c54f3faaedab9856f6adf480f359"
 "crates/reims-vgpu-wireless/include/reims_wlan_wire_sizes.h" = "9ef45cc135a01ff9f06de4c6d72404082ff33751429d801d220e7a1af4d899f7"
