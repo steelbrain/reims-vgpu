@@ -27,6 +27,11 @@ later install, keep the `vms` folder and `~/.config/reims-ctl`.
 On Linux, if you let VMs share this computer's Bluetooth, run `reims-ctl bluetooth-sharing remove`
 before you delete `reims-ctl`: it takes out the system service that did it, and AirDrop's with it.
 
+On Linux, if you ran `reims-ctl bridge install` to put VMs on your network, run
+`reims-ctl bridge remove` in a terminal before you delete `reims-ctl`. It takes out
+`/usr/local/lib/reims-ctl` and the bridge `reimsbr0`, and your computer is on its network as it was
+before. A bridge you made yourself stays.
+
 On Linux, `scripts/install-ctl.sh --remove-usb-rule` removes the rule that let VMs use this
 computer's USB devices; run it before you delete the clone. With a prebuilt archive, if you added
 that rule, delete it: `sudo rm /etc/udev/rules.d/70-reims-ctl-usb.rules`. If you gave a VM

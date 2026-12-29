@@ -2082,6 +2082,55 @@ The download is one package of 18.39 GB in pieces of about 10 MB, 1,765
 connections, and its server's name lives for 20 s, so it is looked up some
 three times a minute throughout.
 
+### x86-64 macOS guests: a bridged network card
+
+With `--network bridged` the card, on either machine, is on a bridge of the Linux host's:
+
+```sh
+-netdev bridge,id=net0,br=reimsbr0,helper=/usr/local/lib/reims-ctl/libexec/qemu-bridge-helper
+```
+
+The helper is QEMU's `qemu-bridge-helper`, which opens a tap device, puts it on the bridge and hands
+it to QEMU. `reims-ctl bridge install` (`crates/reims-ctl/src/bridge.rs`) puts root's copy of it there
+with CAP_NET_ADMIN on the file, for the user's group to run, and its list of one bridge in
+`etc/qemu/bridge.conf` beside it, where the helper looks. Where the host has no bridge on its wired
+card, `bridge/make.sh` makes `reimsbr0` in NetworkManager with the card's own hardware address and the
+settings of its connection, so the host keeps its address.
+
+The change runs under NetworkManager's checkpoint (`nmcli device checkpoint`), which takes it back
+unless the user says Yes in time. nmcli asks that even where the command it ran has failed, so the
+script ends nmcli then, and undoes the change itself.
+
+Why no other way:
+- macvtap needs no bridge. It needs root at each start, and the host and the guest can't reach each
+  other through it.
+- A joined Wi-Fi card can't be on a bridge (`IFF_DONT_BRIDGE`, `net/wireless/core.c`), and an access
+  point drops frames from any address but the one that joined.
+- On a Mac, `vmnet-bridged` is in our QEMU and needs root or the entitlement
+  `com.apple.vm.networking`, which Apple grants to developers of virtualization software. The network
+  calls macOS 26 added take shared or host-only mode alone (`vmnet.h`).
+- On Windows QEMU's one backend for it is `tap`, which needs OpenVPN's driver.
+
+A suspended VM comes back on the same command, so on the same bridge, with a new tap device. The guest
+knows nothing of the time between, in which the host may have changed networks, so reims-ctl takes its
+card's link down for a second (QMP `set_link`), on which the guest asks for its address again.
+
+Measured on 2026-12-29 with macOS 15.8.5:
+- In a Linux VM that stood for the host, NetworkManager 1.58.1, with a made-up iPhone on its network:
+  `bridge install` moved the host to the bridge at the same address in 2 to 3 s, with a DHCP address and
+  with a static one, and one ping of ten a second was lost. Unanswered, after `no`, with the terminal
+  gone, or where the bridge got no address, the host was back as before, within the checkpoint's time.
+  The guest had an address of its own, found the iPhone's `_apple-mobdev2._tcp` and a service of the
+  host's by mDNS, and the host found its `_ssh._tcp` and reached `Mac.local`.
+- With `br_netfilter` loaded and iptables' FORWARD on DROP, as Docker leaves them, the guest reached
+  nothing. `iptables -I FORWARD -i reimsbr0 -o reimsbr0 -j ACCEPT` brought its network back.
+- On an Iris Xe in a network namespace: suspended and brought back, the guest answered within 9 s of the
+  start with its programs still running, on the same network and on another one, there at a new address.
+  Where the network changed under a running guest instead, whose link stayed up, it kept its old address
+  for the 46 s it was watched.
+
+An arm64 VM's card is on the same netdev, and has not been booted on it.
+
 ### x86-64 macOS guests: USB input on xHCI
 
 Put an x86-64 macOS guest's keyboard and tablet on an xHCI controller, not

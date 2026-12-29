@@ -493,14 +493,35 @@ scp -P 2222 notes.txt you@127.0.0.1:       # into the VM
 scp -P 2222 you@127.0.0.1:notes.txt .      # out of it
 ```
 
-A VM is behind your host, the way your computers are behind your router. It reaches the internet
-and the machines on your network, but they can't reach it, except at a port you forward to it. It
-also can't find them by itself, so printers and file servers don't show up in its lists, and names
-that end in `.local` don't work. Use their IP addresses instead. AirPlay over your
+Unless you [put it on your network](using-reims-ctl.md#put-a-vm-on-your-network), which takes Linux
+and a network cable, a VM is behind your host, the way your computers are behind your router. It
+reaches the internet and the machines on your network, but they can't reach it, except at a port you
+forward to it. It also can't find them by itself, so printers and file servers don't show up in its
+lists, and names that end in `.local` don't work. Use their IP addresses instead. AirPlay over your
 network, Handoff, Sidecar and Continuity Camera don't work either, because they find your other
 devices the same way. [AirDrop](wireless.md#airdrop), and in macOS 26
 [AirPlay to the VM](wireless.md#airplay-to-the-vm), go straight from one device to the other and work
 only in some VMs with wireless on.
+
+## A VM can be on your network only on Linux, with a cable
+
+`--network bridged` [puts a VM on your network](using-reims-ctl.md#put-a-vm-on-your-network), as if it
+were another computer there. It has limits:
+
+- **Not over Wi-Fi.** A Wi-Fi network delivers only to the device that joined it, so a VM with an
+  address of its own gets nothing there, and Linux refuses to put a Wi-Fi card on a bridge. A laptop
+  needs a network cable or a dock while its bridged VMs run.
+- **Not on a Mac.** macOS allows it only to root and to programs Apple has approved for it.
+- **Not on Windows.** QEMU can do it there only with another project's network driver, and reims-ctl
+  installs none.
+- **Not with `--wireless`.** reims-ctl refuses the two together. The VM's Wi-Fi card would put a second
+  address on your network, which we haven't tried.
+- Its SSH port and forwarded ports are kept and not used. The VM has an address of its own instead.
+- If you run Docker, its firewall rules can cut bridged VMs off your network. `reims-ctl doctor` says so
+  where this computer filters its bridges, with the command that lets them through.
+- If you change networks while the VM runs, turn its network off and on in System Settings, so that
+  macOS asks for a new address.
+- We haven't tried backing up an iPhone from a bridged VM.
 
 ## Apple's iPhone Mirroring doesn't work in a VM
 
