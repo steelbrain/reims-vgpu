@@ -482,7 +482,9 @@ mod tests {
             let piece = guest_piece(host_page, arm64);
             let line = shortage("buffers are copied", HEADROOM, 65_530, ram, piece).unwrap();
             for part in [
-                format!("vm.max_map_count is 65530: buffers are copied past 40954 mappings, about {mib} MiB"),
+                format!(
+                    "vm.max_map_count is 65530: buffers are copied past 40954 mappings, about {mib} MiB"
+                ),
                 format!("of the guest's 16384 MiB mapped from their files in {kib} KiB pieces"),
                 format!("`sysctl -w vm.max_map_count={raise}`"),
             ] {

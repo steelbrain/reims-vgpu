@@ -6618,7 +6618,10 @@ mod tests {
             assert_eq!(count(16 * 1024), (1_073_152, 2_097_152));
             assert_eq!(count(8 * 1024), (548_864, 1_048_576));
         }
-        assert_eq!(max_map_count(16 * 1024, arm64, 65_536), (286_720, 1_048_576));
+        assert_eq!(
+            max_map_count(16 * 1024, arm64, 65_536),
+            (286_720, 1_048_576)
+        );
         assert!(map_count_note(1_048_576, 8 * 1024, arm64, 16_384).is_none());
         let note = map_count_note(1_048_576, 16 * 1024, arm64, 16_384).unwrap();
         assert!(
