@@ -6399,6 +6399,210 @@ mod tests {
         assert_eq!(counted(unbuilt), before + 2, "503 twice, 542 never");
     }
 
+    /// What a pass draws into a `YCBCR8_422_2P`, `YCBCR10_422_2P` or `YCBCR10_444_2P` texture
+    /// comes back from both planes of its surface, on the GPU the test holds: over each of
+    /// `'422v'`, `'422f'`, `'x422'`, `'xf22'`, `'x444'` and `'xf44'`, 16 x 4 texels, of BT.709 and
+    /// with no matrix (BT.601), a pass clears to one colour and draws another over all but the
+    /// first five columns and the first row, and each plane then holds the codes of the picture,
+    /// within one: luma a texel's own, chroma a texel's own at 4:4:4 and at 4:2:2 the mean of its
+    /// two texels, the pair the drawn edge runs through among them. No byte beside the planes'
+    /// texels changes, and nothing is refused. WindowServer draws a screen recording in one of
+    /// these formats by such a pass.
+    #[test]
+    fn a_picture_drawn_in_4_2_2_and_ten_bit_4_4_4_is_in_both_planes_on_vulkan() {
+        use crate::core::platform::render::{RenderCmd, RenderStage};
+        use crate::core::platform::resource::Library as _;
+        use crate::core::platform::types::{ClearColor, MtlScissorRect};
+        use crate::core::platform::values::{
+            AttachmentDesc, ColorAttachmentDesc, FullRenderPipelineDesc, RenderPassDesc,
+        };
+        const VERT: &[u8] = include_bytes!("../../../../tests/shaders/vert.metallib");
+        const FLAT: &[u8] = include_bytes!("../../../../tests/shaders/render_flat.metallib");
+        const LENGTH: u64 = 4096;
+        const ROW: usize = 256;
+        const CHROMA_AT: usize = 4 * ROW;
+        const SIZE: (usize, usize) = (16, 4);
+        /// The drawn colour's first column, in the middle of a chroma pair, and its first row.
+        const DRAWN_FROM: (usize, usize) = (5, 1);
+        const CLEARED: [f32; 3] = [0.75, 0.25, 0.125];
+        const DRAWN: [f32; 3] = [0.125, 0.5, 0.875];
+
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let func = |bytes: &[u8], name: &str| {
+            let library = device.new_library(bytes);
+            let library = library.expect("a metallib").expect("a library");
+            library.new_function(name).expect("a function")
+        };
+        let (vert, flat) = (func(VERT, "tri_vert"), func(FLAT, "render_flat"));
+        let color = device.new_buffer_of_length(16, 0).expect("a Shared buffer");
+        let drawn = [DRAWN[0], DRAWN[1], DRAWN[2], 1.0];
+        // SAFETY: a Shared buffer's contents are mapped, 16 bytes long.
+        unsafe {
+            let at = color.contents().as_ptr::<u8>().cast::<[f32; 4]>();
+            at.write_unaligned(drawn);
+        }
+        // The luma, Cb and Cr code of `rgb`, unrounded: 219 and 224 codes of 8 bits about black
+        // and gray in video range, the whole range in full, by the matrix's red and blue weights.
+        let codes = |rgb: [f32; 3], full: bool, matrix: Option<SurfaceMatrix>, up: f64| {
+            let [r, g, b] = rgb.map(f64::from);
+            let (kr, kb) = match matrix {
+                None => (0.299, 0.114),
+                _ => (0.2126, 0.0722),
+            };
+            let y = kr * r + (1.0 - kr - kb) * g + kb * b;
+            let (cb, cr) = ((b - y) / (2.0 - 2.0 * kb), (r - y) / (2.0 - 2.0 * kr));
+            match full {
+                true => [
+                    (256.0 * up - 1.0) * y,
+                    up * (128.0 + 256.0 * cb),
+                    up * (128.0 + 256.0 * cr),
+                ],
+                false => [
+                    up * (16.0 + 219.0 * y),
+                    up * (128.0 + 224.0 * cb),
+                    up * (128.0 + 224.0 * cr),
+                ],
+            }
+        };
+        // Format, OSType, whether of full range, bits, a chroma pair's texels.
+        let formats = [
+            (502, b"422v", false, 8, 2),
+            (502, b"422f", true, 8, 2),
+            (506, b"x422", false, 10, 2),
+            (506, b"xf22", true, 10, 2),
+            (507, b"x444", false, 10, 1),
+            (507, b"xf44", true, 10, 1),
+        ];
+        let gap = RtRefusal::Gap.code();
+        let cases = (formats.iter())
+            .flat_map(|of| [Some(SurfaceMatrix::Itu709), None].map(|matrix| (*of, matrix)));
+        for ((pf, os_type, full, bits, pair), matrix) in cases {
+            let name = format!("{} of {matrix:?}", String::from_utf8_lossy(os_type));
+            let buffer = device.new_buffer_of_length(LENGTH, 0);
+            let buffer = buffer.expect("a Shared buffer");
+            // SAFETY: a Shared buffer's contents are mapped, LENGTH bytes long.
+            unsafe {
+                let at = buffer.contents().as_ptr::<u8>();
+                at.write_bytes(0x5a, LENGTH.to_usize());
+            }
+            let desc = platform.texture_descriptor(&TextureDesc {
+                pixel_format: pf,
+                width: SIZE.0.to_u64(),
+                height: SIZE.1.to_u64(),
+                usage: 0x5,
+                ..TextureDesc::default()
+            });
+            let at = SurfacePlane {
+                plane: 0,
+                offset: 0,
+                bytes_per_row: ROW.to_u64(),
+                planar: true,
+                facts: Some(SurfaceFacts {
+                    pixel_format: u32::from_be_bytes(*os_type),
+                    plane_count: 2,
+                    width: SIZE.0.to_u64(),
+                    height: SIZE.1.to_u64(),
+                    chroma_offset: CHROMA_AT.to_u64(),
+                    chroma_bytes_per_row: ROW.to_u64(),
+                    ycbcr_matrix: matrix,
+                }),
+            };
+            let before = counted(gap);
+            let Some(texture) = buffer.new_texture_over_surface_plane(&desc, at) else {
+                assert_eq!(counted(gap), before + 1, "{name}: refused as rt's gap");
+                eprintln!("SKIPPED {name}: the device holds no second-plane array");
+                continue;
+            };
+            let mut state = FullRenderPipelineDesc::new(&vert, Some(&flat));
+            let target = ColorAttachmentDesc {
+                pixel_format: pf,
+                ..ColorAttachmentDesc::default()
+            };
+            state.fields.colors = vec![(0, target)];
+            let state = device.new_render_pipeline_state_full(&state);
+            let state = state.expect("a render state").expect("a render state");
+            let [red, green, blue] = CLEARED.map(f64::from);
+            let pass = RenderPassDesc::of_color(AttachmentDesc {
+                load_action: 2,
+                clear: ClearColor {
+                    red,
+                    green,
+                    blue,
+                    alpha: 1.0,
+                },
+                ..AttachmentDesc::color(&texture)
+            });
+            let cmds = vec![
+                RenderCmd::SetRenderPipelineState {
+                    pipeline_state: Some(&state),
+                },
+                RenderCmd::SetScissorRect {
+                    rect: MtlScissorRect {
+                        x: DRAWN_FROM.0.to_u64(),
+                        y: DRAWN_FROM.1.to_u64(),
+                        width: (SIZE.0 - DRAWN_FROM.0).to_u64(),
+                        height: (SIZE.1 - DRAWN_FROM.1).to_u64(),
+                    },
+                },
+                RenderCmd::SetBuffers {
+                    stage: RenderStage::Fragment,
+                    buffers: &[Some(&color)],
+                    offsets: &[0],
+                    range: NsRange::new(0, 1),
+                },
+                RenderCmd::primitives(3, 0, 3),
+            ];
+            render_and_wait_of(&queue, None, &pass, cmds);
+            assert_eq!(counted(gap), before, "{name}: its refusals");
+
+            let mut planes = read(buffer.contents(), LENGTH.to_usize());
+            let bytes = bits / 8 + usize::from(bits == 10);
+            // The code at a byte, whose place then reads as never written.
+            let mut code = |at: usize| {
+                let value = match bytes {
+                    1 => u16::from(planes[at]),
+                    _ => u16::from_le_bytes([planes[at], planes[at + 1]]),
+                };
+                planes[at..at + bytes].fill(0x5a);
+                match bytes {
+                    1 => value,
+                    _ => {
+                        assert_eq!(value & 0x3f, 0, "{name}: a code's six low bits");
+                        value >> 6
+                    }
+                }
+            };
+            let up = f64::from(1_u32 << (bits - 8));
+            let picture = |x: usize, y: usize| {
+                let drawn = x >= DRAWN_FROM.0 && y >= DRAWN_FROM.1;
+                codes(if drawn { DRAWN } else { CLEARED }, full, matrix, up)
+            };
+            for (y, x) in (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (y, x))) {
+                let mut held = vec![(code(y * ROW + x * bytes), picture(x, y)[0], "luma")];
+                if x % pair == 0 {
+                    let at = CHROMA_AT + y * ROW + 2 * (x / pair) * bytes;
+                    for (n, plane) in [(1, "Cb"), (2, "Cr")] {
+                        let sum: f64 = (x..x + pair).map(|x| picture(x, y)[n]).sum();
+                        let mean = sum / f64::from(u32::try_from(pair).expect("1 or 2"));
+                        held.push((code(at + (n - 1) * bytes), mean, plane));
+                    }
+                }
+                for (got, want, plane) in held {
+                    assert!(
+                        (f64::from(got) - want).abs() <= 1.0,
+                        "{name}: {plane} at {x}, {y} is {got}, the picture's {want}"
+                    );
+                }
+            }
+            assert!(
+                planes.iter().all(|&byte| byte == 0x5a),
+                "{name}: a byte beside its planes' texels"
+            );
+        }
+    }
+
     /// A kernel's write at a slot of a two-plane texture, over plane 0 of a 4 x 2 surface a Shared
     /// buffer stands for, on the GPU the test holds: of a 4:2:0 one, `RGB8_420_2P` and
     /// `YCBCR8_420_2P`, it changes no byte of either plane; of a 4:4:4 one, `RGB8_444_2P`, it stores
