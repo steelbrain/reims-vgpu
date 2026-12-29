@@ -2867,6 +2867,10 @@ mod tests {
             unified && unit == Unit::Block
         );
         if offered == 0 {
+            eprintln!(
+                "skipped: MANAGED_AT_COPY is not offered here without a pool: one memory with the \
+                 CPU {unified}, the region imported by {unit:?}"
+            );
             return;
         }
 
@@ -2957,6 +2961,7 @@ mod tests {
         }
         assert_eq!(unkept(), before, "each pin kept");
     }
+
     /// A `MANAGED_BUFFER_CREATE` that says its CPU copy reads zero from a byte before its length
     /// ([`RgfxManagedBufferZero`]) tells the platform so (`BufferDesc::zero_from`), on any GPU
     /// and wherever the copy lies; one from its length or past it, and one without it (the
