@@ -2558,6 +2558,19 @@ and reims-ctl's (`crates/reims-ctl/src/usb/windows.rs`):
   **Measured** on a Windows host on 2026-12-28 with no guest running: a look
   each millisecond takes 5 % of one processor thread, one each second 2 %. A
   QEMU with no `usb-host` device has no such timer.
+- The timers that run a sound stream's packets come late on Windows, by 1 to
+  3 ms each time. Until 2026-12-29 `qemu-xhci` then ran the stream at about a
+  quarter of its rate, and macOS stopped and started it over and over. Now it
+  catches up on what is up to 128 ms late, tells the guest at each doorbell
+  that a ring has run dry, and holds packets back while the guest's event ring
+  is nearly full (`late-sia`, `underrun` and `event-ring-full` under
+  `/xhci/pci/isoch/`). **Measured** on one Windows host that was busy with
+  other jobs, in 26.7.2 guests kept busy too, with an audio interface made in
+  software in libusb's place: of the seconds in which a stream ran, not one of
+  518 had all its sound before, and most had none; with it 300 of 854 had. The
+  other jobs differed between the two. On a Linux host four boots had no stop.
+  **Unknown**: a real interface, and why macOS at times still queues no sound
+  for 1 to 3 s, once 10 s, on such a busy host, while it goes on recording.
 - reims-ctl lists the devices through QEMU's own `libusb-1.0.dll`, beside
   QEMU's binary, as QEMU asks for them. With no QEMU installed, or no libusb
   beside it, it lists none, and says so. Names and drivers come from

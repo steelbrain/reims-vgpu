@@ -332,10 +332,11 @@ workaround.
 
 On a Windows host, a USB audio interface, sound card or headset that you give a VM with
 `reims-ctl usb` can show up in macOS and then lose its sound within a moment, over and over, in every
-app. A user reported it with an interface used through UsbDk. We found and fixed one cause: while
-nothing else of the device was in use, QEMU picked up its finished sound only once a second. We
-haven't tried a real device on a Windows host, so its sound may still break up. On a Linux host, the
-one device that has played in our tests was made in software.
+app. A user reported it with an interface used through UsbDk. We found and fixed several causes in
+QEMU, which handled the sound too late. In our tests on a busy Windows computer, an interface made in
+software now plays, but its sound still breaks up, at times for seconds. We haven't tried a real
+device on a Windows host. On a Linux host, the one device that has played in our tests was made in
+software too.
 
 If your device's sound breaks up, use it through Windows instead: take it back with `reims-ctl usb
 VM --remove DEVICE`, choose it as Windows' sound output, and play through the VM's own sound device.
