@@ -67,9 +67,9 @@ inline uint32_t rgfxFormatBorders(uint32_t format)
 	    {178, 179, kRGBA}, {180, 181, kRGB}, {182, 183, kRGBA}, {185, 200, kRGBA},
 	    {203, 218, kRGBA}, {221, 236, kRGBA}, {240, 241, kRGB | kMapped}, {250, 250, kRGB},
 	    {252, 253, kRGB}, {255, 255, kRGB}, {260, 262, kRGB}, {300, 304, kRGB}, {313, 315, kRGB},
-	    {323, 325, kRGB}, {500, 500, kRGB | kMapped}, {502, 502, kRGB}, {503, 503, kRGB | kMapped},
-	    {505, 505, kRGB | kMapped}, {506, 510, kRGB}, {520, 520, kRGB | kMapped},
-	    {522, 522, kRGB}, {523, 523, kRGB | kMapped}, {525, 525, kRGB | kMapped}, {526, 530, kRGB},
+	    {323, 325, kRGB}, {500, 500, kRGB | kMapped}, {502, 503, kRGB | kMapped},
+	    {505, 507, kRGB | kMapped}, {508, 510, kRGB}, {520, 520, kRGB | kMapped},
+	    {522, 523, kRGB | kMapped}, {525, 527, kRGB | kMapped}, {528, 530, kRGB},
 	    {540, 540, kRGB | kMapped}, {541, 541, kRGB}, {542, 543, kRGB | kMapped}, {544, 545, kRGB},
 	    {550, 550, kRGBA | kMapped}, {551, 551, kRGBA},
 	    {552, 553, kRGBA | kMapped}, {554, 555, kRGB | kMapped},
@@ -161,6 +161,15 @@ inline uint32_t rgfxSurfaceWord(uint32_t format, const RgfxSurfaceFacts &facts)
 		break;
 	case 505: case 525: case 543: // YCBCR10_420_2P, its _sRGB twin, RGB10_420_2P
 		fullRange = 'xf20';
+		break;
+	case 502: case 522: // YCBCR8_422_2P, its _sRGB twin
+		fullRange = '422f';
+		break;
+	case 506: case 526: // YCBCR10_422_2P, its _sRGB twin
+		fullRange = 'xf22';
+		break;
+	case 507: case 527: // YCBCR10_444_2P, its _sRGB twin
+		fullRange = 'xf44';
 		break;
 	default:
 		return 0;

@@ -117,7 +117,10 @@ mod tests {
             Some(SurfaceMatrix::P3D65),
             Some(SurfaceMatrix::Other),
         ];
-        let os_types = ["420v", "420f", "444v", "444f", "x420", "xf20"];
+        let os_types = [
+            "420v", "420f", "444v", "444f", "x420", "xf20", "422v", "422f", "x422", "xf22", "x444",
+            "xf44",
+        ];
         for &format in &formats {
             for os_type in os_types {
                 for (code, ycbcr_matrix) in matrices.into_iter().enumerate() {
