@@ -43,6 +43,10 @@
 # it does not have (dev-env.sh). A card's workspace stays held for an hour, with the archive in it,
 # for a run again of what failed; the script prints the command.
 #
+# STREAMS=DIR, where the conformance suite keeps its streams (scripts/internal/conformance.sh), goes to the cards'
+# jobs, whose ignored VA-API tests read the newest folder of them (RVG_VA_STREAMS). Without it those that need a
+# stream fail and say so.
+#
 # In a job it runs as `test-archive.sh --job build DIR` or `--job run DIR CARD/CARDS [--repeat FILTER]
 # [--ignored FILTER] [NEXTEST-ARGS...]`,
 # the job for the CARDth of CARDS, each of which copies the archive.
@@ -172,6 +176,12 @@ if [ "${1:-}" = --job ]; then
       VK_DRIVER_FILES=$(ls /etc/vulkan/icd.d/$driver*.json /usr/share/vulkan/icd.d/$driver*.json 2> /dev/null | head -1)
       [ -n "$VK_DRIVER_FILES" ] || die "no $driver*.json in Vulkan's driver directories"
       export VK_DRIVER_FILES
+
+      if [ -n "${STREAMS:-}" ]; then
+        streams=$(find "$STREAMS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2- |
+          grep -E '/[0-9a-f]{12}$' | head -1) # not one still being written, which has a suffix
+        [ -z "$streams" ] || export RVG_VA_STREAMS="$streams/h264-check:$streams/hevc-check"
+      fi
 
       # Unpacked in the workspace, so runs of one archive on one node share nothing, and no faster
       # than 50 MB/s: it is 1.8 GB, most nodes' disks are volumes of one storage server, and a faster
@@ -365,7 +375,8 @@ for card in "${cards[@]}"; do
     case $card in "${tests%%=*}":*) more+=$(printf ' %q' --ignored "${tests#*=}") ;; esac
   done
   (
-    job "$name" "$card" --timeout 30m --ram "${TEST_RAM:-5}" --cpu 16 --hold 1h ${CARRY:+--carry "$CARRY"} -- \
+    job "$name" "$card" --timeout 30m --ram "${TEST_RAM:-5}" --cpu 16 --hold 1h ${CARRY:+--carry "$CARRY"} \
+      ${STREAMS:+--env "STREAMS=$STREAMS"} -- \
       bash -lc "exec $script --job run '$dir' $number/${#cards[@]}$more$args"
     echo $? > "$out/$name.rc"
   ) &

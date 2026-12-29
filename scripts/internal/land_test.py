@@ -847,6 +847,17 @@ class WithTheSuite(unittest.TestCase):
         self.assertIn("test(/^vaapi::/)", given[0][2])
         self.assertIn("test(/^nvidia::/)", given[1][2])
 
+    def test_the_arms_over_the_video_crate_are_tested_with_it(self):
+        """reims-vgpu's ignored tests of a video arm ran in no landing, and one was red with nobody told (12-29)."""
+        for leg, arm in ("video-amd", "vaapi::"), ("video-nvidia", "nvidia::"):
+            self.assertRegex(land.LEGS[leg].arguments[-1], rf"package\(reims-vgpu\) & test\(/\^graphics::\({arm}")
+        asked = lambda path: {leg for pattern, legs in land.RULES if pattern.search(path) for leg in legs}
+        for path in ("crates/reims-vgpu/src/graphics/vaapi/fill.rs", "crates/reims-vgpu-vulkan/src/gpu/shaders.metal",
+                     "crates/reims-vgpu-vulkan/metallibs/shaders.metallib"):
+            self.assertIn("video-amd", asked(path), path)
+        self.assertIn("video-nvidia", asked("crates/reims-vgpu/src/graphics/nvidia/encode.rs"))
+        self.assertIn("video-nvidia", asked("crates/reims-vgpu-video/src/video_delay.rs"))
+
 
 class Here(unittest.TestCase):
     """A leg whose script runs beside land.py and sends its jobs itself."""

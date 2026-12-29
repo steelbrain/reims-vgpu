@@ -90,8 +90,8 @@ names the CPUs that a job may have on a machine.
 land.macdriver "DIRECTORY@COMMIT" is a repository to carry to the Mac with KosmicKrisp in it
 (scripts/internal/mac-tests.sh), where Homebrew's mesa is not installed. land.streams is a directory every
 Linux machine has, where the conformance suite keeps its streams between runs
-(scripts/internal/conformance.sh). land.qemuimg is a qemu-img that runs on every Linux machine, for
-reims-ctl's tests, which fail on a machine without one.
+(scripts/internal/conformance.sh), and where the ignored VA-API tests of reims-vgpu read them. land.qemuimg
+is a qemu-img that runs on every Linux machine, for reims-ctl's tests, which fail on a machine without one.
 """
 
 import argparse
@@ -164,6 +164,17 @@ class Archive:
         self.kinds, self.arguments = kinds, arguments
 
 
+# The tests of the video arms on a card, which `cargo test` leaves out (#[ignore]): the video crate's, and those of
+# reims-vgpu's arms over it. Not NVENC's and NVDEC's timing run, nor the two tests whose streams no machine keeps
+# (crates/reims-vgpu-video/tools/nv-streams.sh makes them).
+VIDEO_VAAPI = ("package(reims-vgpu-video) & test(/^vaapi::/)"
+               " | package(reims-vgpu) & test(/^graphics::(vaapi::|video_harness::card::.*_on_va_api$)/)")
+VIDEO_NVIDIA = ("package(reims-vgpu-video) & test(/^nvidia::/)"
+                " | package(reims-vgpu) & test(/^graphics::(nvidia::|video_harness::card::.*_on_nvdec$)/)"
+                " - test(/^graphics::nvidia::tests::(landing::time_each_way_a_picture_lands"
+                "|an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it"
+                "|a_4_4_4_picture_whose_pass_ends_in_an_error_fails_and_its_scratch_is_taken_again)$/)")
+
 # In the order they are printed.
 LEGS = {
     # The lints of the crates the change reaches (xtask/src/since.rs), for both Linux targets and Windows, and xtask's
@@ -181,8 +192,8 @@ LEGS = {
         Step("scripts/internal/mac-tests.sh device", 20, 8, gpu=True),
     ]),
     "tests-gpus": Archive(("amd", "nvidia", "intel")),
-    "video-amd": Archive(("amd",), "--run-ignored", "only", "-E", "package(reims-vgpu-video) & test(/^vaapi::/)"),
-    "video-nvidia": Archive(("nvidia",), "--run-ignored", "only", "-E", "package(reims-vgpu-video) & test(/^nvidia::/)"),
+    "video-amd": Archive(("amd",), "--run-ignored", "only", "-E", VIDEO_VAAPI),
+    "video-nvidia": Archive(("nvidia",), "--run-ignored", "only", "-E", VIDEO_NVIDIA),
     "conformance": Leg("conformance", [Step("scripts/internal/conformance.sh", 60, 7, gpu=True)]),
     "videotoolbox": Leg("mac", [Step("crates/reims-vgpu-video/tools/vt-check.sh", 40, 12, gpu=True)]),
 }
@@ -198,6 +209,8 @@ RULES = [(re.compile(pattern), legs) for pattern, legs in (
     (rf"^({BUILD}|tests/|crates/reims-vgpu(-vulkan|-c|-graphics|-video)?/(?!tools/))", DEVICE_LEGS),
     (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(vaapi|video)))", ("video-amd",)),
     (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(nvidia|video)))", ("video-nvidia",)),
+    # The kernels that write a VA-API encoder's inputs and copy a decoded picture are among the platform's.
+    (r"^crates/reims-vgpu-vulkan/(src/gpu/shaders\.metal|metallibs/shaders\.metallib)$", ("video-amd",)),
     (r"^crates/reims-vgpu-video/src/(vaapi|codec)", ("conformance",)),
     (r"^crates/reims-vgpu(-video/src/(videotoolbox|codec)|/src/graphics/videotoolbox)", ("videotoolbox",)),
     # reims-ctl: its legs are clippy, and the tests of the modules that changed or read a changed file (Plan).
@@ -742,7 +755,7 @@ class Landing:
         carry = (driver(self.repo) if "mac-tests.sh build" in text else []) + [
             x for named in self.runtime for x in ("--carry", named)]
         streams = git("config", "--get", "land.streams", cwd=self.repo, check=False).stdout.strip()
-        if streams and "conformance.sh" in text:
+        if streams and ("conformance.sh" in text or "test-archive.sh" in text):
             carry += ["--env", f"STREAMS={streams}"]
         qemu_img = git("config", "--get", "land.qemuimg", cwd=self.repo, check=False).stdout.strip()
         if qemu_img and name == "ctl-tests":
@@ -899,7 +912,9 @@ class Landing:
         for kind in missing:
             say(f"{name}: NOT RUN on {kind}: git's configuration names no machine for it (land.{kind})")
         logs = self.out / f"{self.head()[:12]}-{name}"
+        streams = git("config", "--get", "land.streams", cwd=self.repo, check=False).stdout.strip()
         code, log = self.here(name, ["env", f"PRIORITY={self.options.priority}", f"OUT={logs}", f"LANE=land-{name}",
+                                     *([f"STREAMS={streams}"] if streams else []),
                                      *(f"CARRY={named}" for named in self.runtime), *line],
                               lambda log: self.cards_alone(name, leg, log))
         if code == 0:  # each card's is held for a run again of what failed
