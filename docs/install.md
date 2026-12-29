@@ -24,10 +24,13 @@ arm64 macOS 14 to 27 runs on QEMU too, with Ambrosia, our own arm64 firmware, an
 GPU. On an Apple silicon Mac it runs under HVF, macOS's hypervisor, and on arm64 Linux under KVM. An
 x86-64 Linux host runs arm64 VMs as well. If its QEMU has
 [Rootstock](https://github.com/steelbrain/rootstock), which translates arm64 programs for an x86-64
-CPU, it runs macOS 26 and 27. Rootstock tests a CPU that nobody has tried yet before it runs on it,
-and `reims-ctl doctor` gives its answer for yours. Everything else runs with QEMU emulating the CPU
-(TCG), which is much slower; we've checked macOS 14, 15 and 26 that way. An x86-64 Windows PC runs
-them emulated the same way, also much slower. On Windows we have only a contributor's report so far:
+CPU, it runs macOS 26 and 27. Of the prebuilt releases, the nightlies from 30 December 2026 and the
+weekly ones from 4 January 2027 have Rootstock; for a nightly, end the install command below with
+`| sh -s -- --channel nightly`, or run `reims-ctl update --channel nightly` if you have reims-ctl.
+Rootstock tests a CPU that nobody has tried yet before it runs on it, and `reims-ctl doctor` gives
+its answer for yours. Everything else runs with QEMU emulating the CPU (TCG), which is much slower;
+we've checked macOS 14, 15 and 26 that way. An x86-64 Windows PC runs them emulated the same way,
+also much slower. On Windows we have only a contributor's report so far:
 macOS 27.2.1 restored and booted to its desktop on Windows 11, on a laptop with a 12th-generation
 Intel Core i7 and an RTX 3060 Laptop GPU; we haven't run one there ourselves yet. `reims-ctl` makes
 an arm64 VM by restoring macOS from an IPSW, Apple's restore image, onto a new disk, and boots it

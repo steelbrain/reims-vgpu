@@ -85,7 +85,9 @@ on an x86-64 host), then restarts the VM on its own to finish it. Keep `reims-ct
 interface) open until then; if it's closed first, `reims-ctl start` finishes the VM the next time.
 
 On an x86-64 Linux host, macOS 26 and 27 run on Rootstock, where it runs on your CPU. macOS 14 and
-15, and every version on Windows, are emulated there, several times slower.
+15, and every version on Windows, are emulated there, several times slower. A prebuilt release has
+Rootstock from the nightly of 30 December 2026 or the weekly release of 4 January 2027 on, and
+`reims-ctl update --channel nightly` takes the nightly; an earlier one emulates macOS 26 and 27 too.
 [install.md](install.md) says more, and `reims-ctl show mac` says what runs a VM.
 
 Rootstock keeps what it translates of macOS in the VM's folder, in a file named `translated-code`,
