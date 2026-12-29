@@ -72,11 +72,14 @@
 //! ([`Minute`]). A display with none so long has the line for those counts alone where the late
 //! frames are [`SMALL_LEAST`] or more and one in [`SMALL_SHARE`] or more of those shown, which a
 //! person may see as an uneven picture: a few are in nearly every minute a guest draws in, and
-//! have no line. It has the rates of the guest's display and of the window's screen too. The counts line has them all. So a log tells a guest that draws unevenly from a
-//! picture that stood, and when each did. Where the host's CPU was throttled for heat meanwhile and
-//! the OS says so (`reims_vgpu_vulkan::os::throttled_for_heat_ms`), the line says for how long; that
-//! alone brings no line. A frame a second of a window that is not visible brings
-//! no line, though a line written for others counts it.
+//! have no line. It has the rates of the guest's display and of the window's screen too. The counts
+//! line has them all. So a log tells a guest that draws unevenly from a picture that stood, and
+//! when each did. Where the host's CPU was throttled for heat meanwhile and the OS says so
+//! (`reims_vgpu_vulkan::os::throttled_for_heat_ms`), the line says for how long; that alone brings
+//! no line. On Linux it also says how long the guest's CPUs waited for one of the host's, all of
+//! them together (`reims_vgpu_vulkan::os::vcpus_waited_ms`), as other programs of the host may hold
+//! the guest up; that alone brings none either. A frame a second of a window that is not visible
+//! brings no line, though a line written for others counts it.
 //!
 //! **What it keeps** is bounded: the last [`KEPT`] late frames of a display, and the counts. A
 //! window that is not visible may show a frame a second for as long as the guest draws: a run of
@@ -321,6 +324,9 @@ struct Minute {
     held: u64,
     /// How many milliseconds the host's CPU was throttled for heat, 0 where nothing says so.
     throttled: u64,
+    /// How many milliseconds the guest's CPUs waited for one of the host's, all together, where the
+    /// OS says so.
+    waited: Option<u64>,
 }
 
 impl Minute {
@@ -577,13 +583,16 @@ impl Record {
             return None;
         }
         let mut out = format!(
-            "reims-vgpu: display {display} showed {} frames in the last minute, {}, {}{}",
+            "reims-vgpu: display {display} showed {} frames in the last minute, {}, {}{}{}",
             minute.shown,
             self.route.rates(),
             match minute.throttled {
                 0 => String::new(),
                 ms => format!("with the CPU throttled for heat for {ms} ms, "),
             },
+            minute.waited.map_or_else(String::new, |ms| format!(
+                "the guest's CPUs waited {ms} ms in all for one of the host's, "
+            )),
             minute.words()
         );
         if long.is_empty() {
@@ -887,9 +896,10 @@ fn displays() -> Vec<Arc<LateFrames>> {
 /// look of the counts' thread, once a minute, and as the host is about to end.
 pub(crate) fn look() {
     let throttled = reims_vgpu_vulkan::os::throttled_for_heat_ms();
+    let waited = reims_vgpu_vulkan::os::vcpus_waited_ms();
     for display in displays() {
         let mut record = display.record.lock();
-        record.minute.throttled = throttled;
+        (record.minute.throttled, record.minute.waited) = (throttled, waited);
         let line = record.minute_line(display.display, rt::host_time());
         drop(record);
         if let Some(line) = line {
@@ -1334,6 +1344,29 @@ mod tests {
                 }
             };
             assert!(line.contains(words), "{line}");
+        }
+    }
+
+    /// A minute's line says how long the guest's CPUs waited for the host's, no wait among them, and
+    /// that alone brings no line
+    #[test]
+    fn a_look_says_how_long_the_guest_s_cpus_waited() {
+        let mut record = record(HZ60, HZ60);
+        let mut at = steady(&mut record, HZ60, HZ60, 30);
+        record.minute.waited = Some(5_300);
+        assert_eq!(record.minute_line(0, at), None, "no late frame");
+        for waited in [Some(5_300), Some(0), None] {
+            at = late_by(&mut record, at, 5 * HZ60, false);
+            record.minute.waited = waited;
+            let line = record.minute_line(0, at).expect("one was 50 ms late");
+            let words = match waited {
+                Some(ms) => format!(
+                    "the screen at 60.00 Hz, the guest's CPUs waited {ms} ms in all for one of the \
+                     host's, late by one refresh: "
+                ),
+                None => "the screen at 60.00 Hz, late by one refresh: ".to_owned(),
+            };
+            assert!(line.contains(&words), "{line}");
         }
     }
 

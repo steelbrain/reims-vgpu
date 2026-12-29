@@ -304,7 +304,11 @@ where core may use `unsafe` and which lints it denies.
     stood. On Linux with an Intel CPU such a line also has how long the CPU
     was throttled for heat, where it was: `..., with the CPU throttled for
     heat for 12300 ms, late by ...`. It is the kernel's count, which takes
-    in a spell of throttling as the spell ends.
+    in a spell of throttling as the spell ends. On Linux it also has how long
+    the guest's CPUs waited for one of the host's in that minute, all of them
+    together: `..., the guest's CPUs waited 5300 ms in all for one of the
+    host's, late by ...`. Where other programs keep the host's CPUs busy, or
+    the guest has more CPUs than the host can give it, that is high.
 
     The rate a display refreshes at has a line of its own at info as the
     guest first sets it, and at each change of it or of its screen's, ten

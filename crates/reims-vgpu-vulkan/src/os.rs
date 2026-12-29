@@ -174,6 +174,16 @@ pub use host_os::throttled_for_heat_ms;
 pub fn throttled_for_heat_ms() -> u64 {
     0
 }
+/// How many milliseconds the guest's CPUs waited for one of the host's since the call before, all
+/// together, as Linux counts it for QEMU's threads (`os/linux/vcpu_waits.rs`); `None` where it does
+/// not say.
+#[cfg(target_os = "linux")]
+pub use host_os::vcpus_waited_ms;
+/// This OS is not asked.
+#[cfg(not(target_os = "linux"))]
+pub fn vcpus_waited_ms() -> Option<u64> {
+    None
+}
 /// The views mapped from their files as more than one dma-buf holds, and the most runs of one, on
 /// Linux (`os/linux/import.rs`).
 #[cfg(target_os = "linux")]

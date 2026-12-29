@@ -482,7 +482,7 @@ fn group(name: &str) -> Group {
 }
 
 /// Whether `name` is QEMU's name for a vCPU thread: `CPU <n>/<accelerator>`.
-fn is_vcpu(name: &str) -> bool {
+pub(crate) fn is_vcpu(name: &str) -> bool {
     (name.strip_prefix("CPU "))
         .and_then(|rest| rest.split_once('/'))
         .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))

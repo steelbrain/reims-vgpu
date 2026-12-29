@@ -18,6 +18,7 @@ mod lease;
 mod thread_times;
 mod threads;
 mod throttle;
+mod vcpu_waits;
 mod vm;
 
 use std::ffi::CStr;
@@ -44,6 +45,7 @@ pub use lease::{GuestMemoryLease, lease_guest_memory};
 pub(crate) use thread_times::{keep_thread_name, thread_times};
 pub use threads::LinuxThreads;
 pub use throttle::throttled_for_heat_ms;
+pub use vcpu_waits::vcpus_waited_ms;
 pub use vm::{LinuxVm, RegionMemory};
 
 #[cfg(test)]
