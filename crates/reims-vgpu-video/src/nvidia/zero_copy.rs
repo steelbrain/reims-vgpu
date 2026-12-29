@@ -57,7 +57,7 @@ impl Registration {
     /// log.
     fn new(gpu: &Arc<Gpu>, memory: &dyn DeviceMemory) -> Result<Self, String> {
         let view = memory
-            .host_view()
+            .pinnable_view()
             .map_err(|error| format!("no view of the buffer: {error}"))?;
         let fits = (view.offset.checked_add(memory.length())).is_some_and(|end| end <= view.size);
         if !fits {

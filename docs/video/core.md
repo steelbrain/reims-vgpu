@@ -27,11 +27,11 @@ overview.
 - **`device_memory`**: a surface's memory as a device reaches it, for an arm whose GPU writes
   a decoded picture into the guest's pages itself.
   - `DeviceMemory` gives the pages as a dma-buf of byte ranges (`dma_buf_of`), for a GPU that
-    imports one (VA-API), or as one contiguous view in the host's address space
-    (`host_view`), for one that registers host memory (CUDA's `cuMemHostRegister`). Each is
-    the same pages the guest reads. The reims-graphics device's planes answer it over the
-    library's own view of the guest's RAM (reims-vgpu's `PlanePages`, in
-    `graphics/decode/video.rs`).
+    imports one (VA-API), or as one contiguous view in the host's address space, for the CPU
+    (`host_view`) or for a GPU that registers host memory (`pinnable_view`, for CUDA's
+    `cuMemHostRegister`). Each is the same pages the guest reads. The reims-graphics device's
+    planes answer it over the library's own view of the guest's RAM (reims-vgpu's `PlanePages`,
+    in `graphics/decode/video.rs`).
   - `MemoryIdentity` names one mapping of the pages: the same for every hold on it, and never
     the same for another mapping, so that an import kept by it is never used for pages mapped
     since. `MemoryLife` goes with the mapping, and tells what kept something by its identity.
