@@ -7667,6 +7667,10 @@ mod tests {
         .enumerate()
         {
             let mut vm = two_on_one_disk(&env).remove(0);
+            // Each with a socket of its own: the last one's fake still listens on its.
+            let dir = env.root.join(format!("vm-{at}"));
+            std::fs::rename(&vm.dir, &dir).unwrap();
+            vm.dir = dir;
             vm.config.name = format!("by-script-{at}-{}", std::process::id());
             let pidfile = vm.pidfile();
             let ran = ["-c", RUNS_WITH_ITS_PID_FILE, pidfile.to_str().unwrap()];
@@ -7712,7 +7716,6 @@ mod tests {
                 std::fs::remove_file(&started).unwrap();
             }
             assert!(script_failed(&saved, &CameUp::NotStarted));
-            std::fs::remove_dir_all(&vm.dir).unwrap();
         }
     }
 
