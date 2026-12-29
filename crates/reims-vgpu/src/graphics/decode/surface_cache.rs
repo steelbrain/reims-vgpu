@@ -10715,14 +10715,14 @@ impl<P: Platform> Caches<P> {
     }
 
     /// The shape `key` of the block at `block`'s cache made in place over its pages where it may
-    /// ([`shapes`]' "In place"), its image of `desc` but of the usage the texture declares
-    /// (`ask`): the pages' import made first where the cache holds none, with the lock let go
-    /// of, as the image is ([`Self::make_in_place`]). `Ok` with the shape where it was made, or
-    /// the cache held it meanwhile, `Ok(None)` where the block lost its cache meanwhile, or holds
-    /// another one, of pages named since, which the image does not lie over; `Err`
-    /// with the why where it is not made in place, counted by why, for the caller to make it as
-    /// before, with no import where the platform refused its descriptor so before
-    /// ([`SurfaceCaches::known_refusal`]); `None` where no make in place is asked here.
+    /// ([`shapes`]' "In place"), its image of `desc`, of the usage [`Self::in_place_make_usage`]
+    /// gives: the pages' import made first where the cache holds none, with the lock let go of, as
+    /// the image is ([`Self::make_in_place`]). `Ok` with the shape where it was made, or the cache
+    /// held it meanwhile, `Ok(None)` where the block lost its cache meanwhile, or holds another
+    /// one, of pages named since, which the image does not lie over; `Err` with the why where it
+    /// is not made in place, counted by why, for the caller to make it as before, with no import
+    /// where the platform refused its descriptor so before ([`SurfaceCaches::known_refusal`]);
+    /// `None` where no make in place is asked here.
     fn in_place_shape(
         &self,
         device: &P::Device,
@@ -10733,7 +10733,7 @@ impl<P: Platform> Caches<P> {
     ) -> Option<Result<Option<Held<P::Texture>>, &'static str>> {
         let maker = self.in_place_maker.get()?;
         let narrowed = TextureDesc {
-            usage: ask.usage,
+            usage: self.in_place_make_usage(device, block, &key, desc, ask.usage),
             ..*desc
         };
         let (source, pages) = {
@@ -10797,10 +10797,41 @@ impl<P: Platform> Caches<P> {
             return Some(Err(why));
         }
         st.keep_import(block, import);
-        let (shape, gone) = st.add_shape(block, key, image, (false, Some(ask.usage)));
+        let (shape, gone) = st.add_shape(block, key, image, (false, Some(narrowed.usage)));
         drop(st);
         let_go_of_shapes(block, gone);
         Some(Ok(shape))
+    }
+
+    /// The usage the image in place of a new shape `key` of the block at `block`'s cache is made
+    /// of, for a texture that declares `usage` ([`shapes`]' "In place"): that and the usage of
+    /// `desc`, the shape's kind's, together, where the platform tells before any import that it
+    /// makes such an image ([`InPlaceRefusedAhead`]); else `usage` alone.
+    fn in_place_make_usage(
+        &self,
+        device: &P::Device,
+        block: u64,
+        key: &ShapeKey,
+        desc: &TextureDesc,
+        usage: u64,
+    ) -> u64 {
+        let every = shapes::usages_together(desc.usage, usage);
+        if every == usage {
+            return usage;
+        }
+        let pages = (self.lock().by_block.get(&block)).and_then(|c| c.in_place.unmade.clone());
+        let (Some(would_refuse), Some(pages)) = (self.refused_ahead.get(), pages) else {
+            return usage;
+        };
+        let rows = (key.offset, key.bytes_per_row);
+        let whole = TextureDesc {
+            usage: every,
+            ..*desc
+        };
+        match would_refuse(device, pages.length(), &whole, rows) {
+            None => every,
+            Some(_) => usage,
+        }
     }
 
     /// `unsettled` where a guest's CPU may hold the surface of the block at `block` locked for

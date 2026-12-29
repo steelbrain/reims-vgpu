@@ -32,7 +32,7 @@
 //!
 //! Every surface takes a device cache: no texture lies in place over a
 //! surface's pages, but a shape's image that the platform makes in place over them where it may
-//! (`shapes`, "In place"), of the usage the texture that makes the shape declares; a later
+//! (`shapes`, "In place"), of its kind's usage where the platform takes that there; a later
 //! texture of the shape that the image does not take, its usage or its format, moves the shape
 //! to an image of its kind's usage ([`widens`]). A `SURFACE_PAGES` that asks whether its block needs one is answered that it
 //! does, and one that names its block uncached, or cached where the platform made no cache, is
@@ -236,7 +236,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         let image = shape_image_desc(pixel_format, &key);
         // A texture that writes a video cache's plane whole views the plane (`shapes`, "Plane
         // shapes"); any other that takes storage, its storage shape. A new shape is made in place
-        // over the pages where it may, of the usage the texture declares (`shapes`, "In place").
+        // over the pages where it may (`shapes`, "In place").
         let usage = u64::from(d.usage);
         let plane = match key.storage {
             true => caches.writable_plane(device, block, &key, usage),
@@ -8081,7 +8081,8 @@ mod tests {
             bytes_per_row: Some(128),
             ..InPlaceRefused::of("pitch")
         };
-        for (refused, asks, known) in [(place, 2, 0), (pitch, 1, 1)] {
+        // Each make asks for its shape's kind's usage, then for the texture's.
+        for (refused, asks, known) in [(place, 4, 0), (pitch, 3, 1)] {
             let code = format!("rt-shape-in-place-refused-{}", refused.why);
             let was = counted(&code);
             let mut r = shaped_staged();
@@ -8111,7 +8112,7 @@ mod tests {
             let mark = r.p.call_log().mark();
             texture_as_image(&mut r, 27, 80, (16, 4), 0x2);
             assert_eq!(imports(&r.p.call_log().since(mark)), 1, "{refused:?}");
-            assert_eq!(asked.lock().len(), asks + 1, "{refused:?}: asked first");
+            assert_eq!(asked.lock().len(), asks + 2, "{refused:?}: asked first");
             assert_eq!(made.lock().len(), 1, "{refused:?}");
             assert_eq!(r.dec.caches().counts().shapes.in_place, 1, "{refused:?}");
         }
@@ -9334,6 +9335,31 @@ mod tests {
         let shapes = r.dec.caches().counts().shapes;
         assert_eq!((shapes.moved_widened, shapes.widened_unshaped), (1, 0));
         assert_eq!(made.lock().len(), 1, "no second make in place");
+    }
+
+    /// Where the platform tells before the import that it makes an image in place of the shape's
+    /// kind's usage, a new shape's is made of that and the texture's own together (a storage
+    /// shape's of Metal's Unknown, which takes every use), so later textures over the shape are
+    /// views of it; where it refuses that one, of the texture's usage alone, as before (`shapes`,
+    /// "In place")
+    #[test]
+    fn an_image_in_place_takes_every_use_of_its_shape_s_textures_where_the_platform_makes_one() {
+        for (whole, first, storage) in [(true, 0x5, 0), (false, 0x1, 0x2)] {
+            let mut r = shaped_staged();
+            let made = in_place(&r, |_| None);
+            refused_ahead(&r, move |_, desc| {
+                let of_kind = matches!(desc.usage, 0 | 0x5);
+                (of_kind && !whole).then(|| InPlaceRefused::of("linear-features"))
+            });
+            let image = texture_as_image(&mut r, 25, 80, (32, 8), 0x1);
+            let written = texture_as_image(&mut r, 26, 80, (16, 8), 0x2);
+            assert_eq!(*made.lock(), [(first, 0, 128), (storage, 0, 128)]);
+            let drawn = texture_as_image(&mut r, 27, 80, (32, 8), 0x5);
+            let read = texture_as_image(&mut r, 28, 80, (16, 8), 0x3);
+            assert_eq!((drawn == image, read == written), (whole, whole));
+            let widened = r.dec.caches().counts().shapes.moved_widened;
+            assert_eq!(widened, if whole { 0 } else { 2 });
+        }
     }
 
     /// A shape in place of a surface a display holds is not moved for a texture its image does
