@@ -52,8 +52,9 @@ class Left(unittest.TestCase):
                 (tree / name).write_text("")
             for git in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "a tree"], ["rev-parse", "HEAD"]):
                 head = subprocess.run(["git", *git], cwd=tree, env=env, check=True, capture_output=True).stdout
-            (tree / "target").mkdir()
-            (tree / "target/windows-tests.built").write_bytes(head)
+            if "test" in words:  # what the build's job left: a job in a new workspace has no target/
+                (tree / "target").mkdir()
+                (tree / "target/windows-tests.built").write_bytes(head)
             ran = subprocess.run(["bash", "scripts/internal/windows-tests.sh", "--job", *(words or ["ctl"])], cwd=tree,
                                  env=env, capture_output=True, text=True)
             self.assertFalse((root / "temp/t").exists())

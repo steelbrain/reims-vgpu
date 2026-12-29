@@ -156,6 +156,7 @@ if [ -n "$job" ]; then
     build)
       rm -f "$built"
       bash scripts/internal/mini-base.sh seed || exit 1
+      mkdir -p target || exit 1 # none yet where it found no base
       cargo nextest list --target "$target" "${args[@]}" --list-type binaries-only --message-format json > "$programs" &&
         cargo metadata --format-version 1 > "$metadata" &&
         bash scripts/internal/mini-base.sh built "${args[@]}" && git rev-parse HEAD > "$built"
