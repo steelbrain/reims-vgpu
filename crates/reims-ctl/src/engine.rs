@@ -509,7 +509,7 @@ mod tests {
         let mut names = Vec::new();
         for f in files.iter().filter(|f| !f.ends_with("tests.rs")) {
             let text = std::fs::read_to_string(f).unwrap();
-            let code = text.split("\nmod tests {").next().unwrap_or_default();
+            let code = text.split("mod tests {").next().unwrap_or_default();
             let of = code.lines().filter(|l| l.contains("\"tcg\""));
             let f = f.strip_prefix(&src).unwrap().display().to_string();
             names.extend(of.map(|l| format!("{f}: {}", l.trim())));
