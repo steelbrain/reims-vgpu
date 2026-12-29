@@ -8551,4 +8551,185 @@ mod tests {
         let written = unsafe { home.as_ptr().cast::<[u8; 16]>().read() };
         assert_eq!(written.to_vec(), words(&[1, 2, 3, 4]));
     }
+
+    /// Text drawn as Blender draws it: an instance of a strip a glyph, read from a buffer by
+    /// `instance_id` with no vertex descriptor, its coverage in an `R8Unorm` texture 16384 texels
+    /// wide that blit copies of one row fill between two passes of one command buffer, sampled at
+    /// whole pixel coordinates, some outside the texture. Each glyph's pixels are its coverage,
+    /// one that goes on in the texture's next row too, whether the vertex function takes the buffer
+    /// as a device pointer, as a reference to a constant array of no length, as Blender does from
+    /// 5.1 on, or of a length.
+    #[test]
+    fn glyphs_of_a_buffer_draw_their_coverage_on_vulkan() {
+        glyphs_draw("render_glyphs");
+        glyphs_draw("render_glyphs_unsized");
+        glyphs_draw("render_glyphs_sized");
+    }
+
+    /// Draws the test's glyphs through the vertex function `vertex` and compares their pixels.
+    fn glyphs_draw(vertex: &str) {
+        const GLYPHS: &[u8] = include_bytes!("../../../../tests/shaders/render_glyphs.metallib");
+        const WIDE: u64 = 16384;
+        // Glyphs of 5 x 7 texels, the first at the strip's start, the second over the end of its
+        // first row, and their places in a target of 16 x 8.
+        const FIRST: [u32; 2] = [0, 16384 - 12];
+        const AT: [usize; 2] = [1, 9];
+        const TALL: usize = 7;
+        const ACROSS: usize = 5;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let texture = |desc: TextureDesc| {
+            let made = device.new_texture(&platform.texture_descriptor(&desc));
+            made.expect("a texture")
+        };
+        let ink = function(&device, GLYPHS, "render_glyphs_ink");
+        let vertex_function = function(&device, GLYPHS, vertex);
+        let mut desc = FullRenderPipelineDesc::new(&vertex_function, Some(&ink));
+        desc.fields.colors = vec![(
+            0,
+            ColorAttachmentDesc {
+                pixel_format: 70,
+                blending_enabled: true,
+                source_rgb_blend_factor: 4,
+                destination_rgb_blend_factor: 5,
+                source_alpha_blend_factor: 1,
+                destination_alpha_blend_factor: 5,
+                ..ColorAttachmentDesc::default()
+            },
+        )];
+        let state = device.new_render_pipeline_state_full(&desc);
+        let state = state.expect("a render state").expect("a render state");
+        let strip = texture(TextureDesc {
+            pixel_format: 10,
+            width: WIDE,
+            height: 2,
+            resource_options: Some(0x20),
+            ..TextureDesc::default()
+        });
+        let target = texture(TextureDesc {
+            width: 16,
+            height: 8,
+            usage: 5,
+            ..TextureDesc::default()
+        });
+        let coverage = |glyph: usize, texel: usize| -> u8 {
+            u8::try_from(40 + glyph * 100 + texel * 3).expect("a texel's code")
+        };
+        let staged = |glyph: usize| -> RtObj<RtBuffer> {
+            let bytes: Vec<u8> = (0..TALL * ACROSS).map(|i| coverage(glyph, i)).collect();
+            shared(&device, &bytes)
+        };
+        let glyphs = {
+            let one = 1.0f32.to_bits();
+            let of = |glyph: usize| -> [u32; 12] {
+                let at = u32::try_from(AT[glyph]).expect("a column");
+                [at, 0, at + 5, 7, one, one, one, one, 5, 7, FIRST[glyph], 0]
+            };
+            shared(&device, &words(&[of(0), of(1)].concat()))
+        };
+        let place = {
+            // Columns that place pixel (x, y) of the target, y down.
+            let clip = [
+                [2.0f32 / 16.0, 0.0, 0.0, 0.0],
+                [0.0, -2.0 / 8.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [-1.0, 1.0, 0.0, 1.0],
+            ];
+            let mut all: Vec<u32> = clip.iter().flatten().map(|v| v.to_bits()).collect();
+            all.extend([16383, 14, 0, 0]);
+            shared(&device, &words(&all))
+        };
+        let commands = queue.command_buffer().expect("a command buffer");
+        // The copies' source, row and size: each glyph's texels, cut at a row's end.
+        let cuts: [&[(u64, u64, u64, u64)]; 2] =
+            [&[(0, 0, 0, 35)], &[(0, 16372, 0, 12), (12, 0, 1, 23)]];
+        let mut kept = Vec::new();
+        for (i, cuts) in cuts.iter().enumerate() {
+            let source = staged(i);
+            let encoder = commands.blit_encoder().expect("a blit encoder");
+            for &(offset, x, y, width) in *cuts {
+                encoder
+                    .encode(BlitCmd::CopyBufferToTexture {
+                        source_buffer: Some(&source),
+                        source_offset: offset,
+                        source_bytes_per_row: width,
+                        source_bytes_per_image: width,
+                        source_size: MtlSize::new(width, 1, 1),
+                        destination_texture: Some(&strip),
+                        destination_slice: 0,
+                        destination_level: 0,
+                        destination_origin: MtlOrigin { x, y, z: 0 },
+                        options: None,
+                    })
+                    .go_on();
+            }
+            assert_eq!(encoder.encode(BlitCmd::EndEncoding), Encoded::RECORDED);
+            let load = if i == 0 { 2 } else { 1 };
+            let pass = pass_cleared(&target, load, ClearColor::default());
+            let encoder = commands.render_encoder(&pass).expect("a render encoder");
+            let cmds = [
+                RenderCmd::SetRenderPipelineState {
+                    pipeline_state: Some(&state),
+                },
+                RenderCmd::SetVertexBuffer {
+                    buffer: Some(&glyphs),
+                    offset: 0,
+                    index: 0,
+                },
+                RenderCmd::SetVertexBuffer {
+                    buffer: Some(&place),
+                    offset: 0,
+                    index: 1,
+                },
+                RenderCmd::SetFragmentBuffer {
+                    buffer: Some(&place),
+                    offset: 0,
+                    index: 1,
+                },
+                RenderCmd::SetFragmentTexture {
+                    texture: Some(&strip),
+                    index: 0,
+                },
+                RenderCmd::Draw(Draw {
+                    primitive_type: TRIANGLE_STRIP,
+                    vertices: Vertices::Run { start: 0, count: 4 },
+                    instances: Instances::Based {
+                        count: 1,
+                        base_vertex: 0,
+                        base_instance: i.to_u64(),
+                    },
+                }),
+                RenderCmd::EndEncoding,
+            ];
+            for cmd in cmds {
+                encoder.encode(cmd).go_on();
+            }
+            kept.push(source);
+        }
+        assert_eq!(commands.commit(), Ok(()));
+        commands.wait_until_completed();
+        assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
+        drop(kept);
+        let mut texels = [0u8; 16 * 8 * 4];
+        target.read_pixels(&mut texels, 64);
+        let alpha: Vec<u8> = texels.iter().skip(3).step_by(4).copied().collect();
+        let mut want = vec![0u8; 16 * 8];
+        for (i, &at) in AT.iter().enumerate() {
+            for y in 0..TALL {
+                for x in 0..ACROSS {
+                    want[y * 16 + at + x] = coverage(i, y * ACROSS + x);
+                }
+            }
+        }
+        for (y, (got, want)) in alpha.chunks(16).zip(want.chunks(16)).enumerate() {
+            for (x, (got, want)) in got.iter().zip(want).enumerate() {
+                let off = got.abs_diff(*want);
+                assert!(
+                    off <= 1,
+                    "{vertex} ({x}, {y}): {got}, not {want}; all {alpha:?}"
+                );
+            }
+        }
+    }
 }
