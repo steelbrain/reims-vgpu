@@ -34,6 +34,79 @@ fragment float4 displayPresentFragment(PresentVertex in [[stage_in]],
     return frame.sample(frame_sampler, in.tex);
 }
 
+// ---- A frame larger than its place ----
+//
+// One filtered sample reads the texels beside a pixel's centre alone, so of a frame drawn at half
+// its size and under it skips texels, and before that weighs a texel by where the pixels' centres
+// fall: a line of one texel comes out dark in one place and faint in the next. These functions
+// average the frame over the whole pixel instead.
+
+// The most filtered samples of a pixel along one axis. A frame of more than twice that, less one,
+// texels a pixel (kFrameSampleWhole) is averaged over as many samples spread evenly over the pixel.
+constant uint kFrameSamples = 4;
+constant float kFrameSampleWhole = float(2 * kFrameSamples - 1);
+
+// Along one axis, the texels a pixel covers: from `from` to `to`, `samples` filtered samples of them.
+struct FrameSpan {
+    float from;
+    float to;
+    uint samples;
+    bool whole;
+};
+
+// The texels of an axis of `size` texels that a pixel at the coordinate `at` covers, the next
+// pixel's coordinate `step` on. Where the frame is no larger than its place along the axis it is
+// one texel's width about the pixel's centre, over which the average is the filtered sample's.
+static FrameSpan frame_span(float at, float step, float size) {
+    float width = max(abs(step) * size, 1.0f);
+    FrameSpan span;
+    span.from = at * size - width * 0.5f;
+    span.to = span.from + width;
+    span.whole = width <= kFrameSampleWhole;
+    float texels = ceil(span.to) - floor(span.from);
+    span.samples = span.whole ? clamp(uint(ceil(texels * 0.5f)), 1u, kFrameSamples) : kFrameSamples;
+    return span;
+}
+
+// Sample `i` of `span`: where it lies, in texels, and its weight. Each takes two texels beside
+// each other by the part of the pixel each covers, as the filter weighs them between their centres.
+static float2 frame_span_sample(FrameSpan span, uint i) {
+    if (!span.whole) {
+        float part = 1.0f / float(span.samples);
+        return float2(mix(span.from, span.to, (float(i) + 0.5f) * part), part);
+    }
+    float texel = floor(span.from) + float(2 * i);
+    float first = saturate(min(texel + 1.0f, span.to) - max(texel, span.from));
+    float second = saturate(min(texel + 2.0f, span.to) - max(texel + 1.0f, span.from));
+    float both = first + second;
+    float between = both > 0.0f ? second / both : 0.0f;
+    return float2(texel + 0.5f + between, both / (span.to - span.from));
+}
+
+// The frame's average over the pixel at `tex`, of the values one filtered sample answers. Up to 3
+// texels a pixel each way it takes at most 2 x 2 samples.
+static float4 frame_average(texture2d<float> frame, float2 tex) {
+    float2 size = float2(frame.get_width(), frame.get_height());
+    FrameSpan across = frame_span(tex.x, dfdx(tex.x), size.x);
+    FrameSpan down = frame_span(tex.y, dfdy(tex.y), size.y);
+    float4 sum = float4(0.0f);
+    for (uint y = 0; y < down.samples; y++) {
+        float2 row = frame_span_sample(down, y);
+        for (uint x = 0; x < across.samples; x++) {
+            float2 column = frame_span_sample(across, x);
+            float2 at = float2(column.x, row.x) / size;
+            sum += frame.sample(frame_sampler, at, level(0.0f)) * (column.y * row.y);
+        }
+    }
+    return sum;
+}
+
+// displayPresentFragment of a frame larger than its place.
+fragment float4 displayPresentAverageFragment(PresentVertex in [[stage_in]],
+                                              texture2d<float> frame [[texture(0)]]) {
+    return frame_average(frame, in.tex);
+}
+
 // ---- The graphics device's display pipe colour ----
 
 // The display pipe's colour (reims-vgpu's graphics/color.rs, written by graphics/sink.rs): the
@@ -91,6 +164,17 @@ fragment float4 displayPipeColorFragment(PresentVertex in [[stage_in]],
                                          device const float4 *pre_gamma [[buffer(2)]],
                                          device const float4 *post_gamma [[buffer(3)]]) {
     float3 v = frame.sample(frame_sampler, in.tex).rgb;
+    return float4(display_pipe_color(v, color, plane_gamma, pre_gamma, post_gamma), 1.0f);
+}
+
+// displayPipeColorFragment of a frame larger than its place: the colour of the average.
+fragment float4 displayPipeColorAverageFragment(PresentVertex in [[stage_in]],
+                                                texture2d<float> frame [[texture(0)]],
+                                                constant DisplayPipeColor &color [[buffer(0)]],
+                                                device const float4 *plane_gamma [[buffer(1)]],
+                                                device const float4 *pre_gamma [[buffer(2)]],
+                                                device const float4 *post_gamma [[buffer(3)]]) {
+    float3 v = frame_average(frame, in.tex).rgb;
     return float4(display_pipe_color(v, color, plane_gamma, pre_gamma, post_gamma), 1.0f);
 }
 
