@@ -716,9 +716,12 @@ pub(crate) mod tests {
                 let clock = crate::os::OsClock::new();
                 let began = clock.now_mono();
                 at_exit();
-                // Timed here, as a busy machine can take seconds to start a process and to end it;
-                // with no line of why, whose lock an ended thread holds.
+                // Timed here, as a busy machine can take seconds to start a process and to end it.
                 if clock.now_mono().saturating_duration_since(began) >= BOUND {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "a death prints why, and an ended thread holds stderr's lock"
+                    )]
                     std::process::abort();
                 }
             }
