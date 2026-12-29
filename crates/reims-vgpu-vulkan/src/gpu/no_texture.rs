@@ -58,9 +58,10 @@ pub fn views_without_usage(raw: u64, view: u64) -> bool {
 }
 
 /// Whether Metal views a texture of the raw format `raw` made with `PixelFormatView` usage in the
-/// raw format `view`: as [`views_without_usage`], or both uncompressed colour formats of the same
-/// bytes a texel (`metal2vulkan::metal::format::views_with_usage`). False for a value the runtime
-/// has no format of.
+/// raw format `view`: as [`views_without_usage`], both uncompressed colour formats of the same
+/// bytes a texel, or the signed and the unsigned form of BC4, BC5 or BC6H
+/// (`metal2vulkan::metal::format::views_with_usage`). False for a value the runtime has no format
+/// of.
 pub fn views_with_usage(raw: u64, view: u64) -> bool {
     match (runtime_pixel_format(raw), runtime_pixel_format(view)) {
         (Some(pf), Some(view)) => metal2vulkan::metal::format::views_with_usage(pf, view),
@@ -85,10 +86,10 @@ mod tests {
     }
 
     /// A texture made with `PixelFormatView` usage is viewed in any uncompressed colour format
-    /// of its texel's size, and in no format of another size; a raw value of no format in
-    /// neither.
+    /// of its texel's size, and in no format of another size; one of BC4, BC5 or BC6H in its other
+    /// sign's form, and in no other block format of its size; a raw value of no format in neither.
     #[test]
-    fn views_with_usage_are_the_colour_formats_of_the_texel_s_size() {
+    fn views_with_usage_are_the_formats_metal_takes() {
         use super::views_with_usage;
         // BGRA8Unorm, R32Uint, RGBA8Unorm, RG16Float, RGBA16Float.
         assert!(views_with_usage(80, 53));
@@ -97,5 +98,13 @@ mod tests {
         assert!(views_with_usage(80, 65));
         assert!(!views_with_usage(80, 115));
         assert!(!views_with_usage(80, 0x7fff_ffff));
+        // BC4, BC5 and BC6H, unsigned and signed; BC1 and BC7, of BC4's and BC5's block sizes.
+        for (one, other) in [(140, 141), (142, 143), (150, 151)] {
+            assert!(views_with_usage(one, other), "{one} as {other}");
+            assert!(views_with_usage(other, one), "{other} as {one}");
+        }
+        assert!(!views_with_usage(140, 130));
+        assert!(!views_with_usage(142, 152));
+        assert!(!views_with_usage(142, 150));
     }
 }

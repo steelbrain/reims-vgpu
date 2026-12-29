@@ -1532,7 +1532,7 @@ struct RtForms<'a> {
     /// its address: AMD's driver for Windows keeps such memory at the top of the address space,
     /// and builds that made it there lost the device at addresses that mixed that range's high
     /// byte with the other memory's low bits.
-    floor: [(&'static str, bool); 16],
+    floor: [(&'static str, bool); 17],
     /// The translator's profile's `limits().max_compute_shared_memory_size`.
     max_compute_shared_memory_size: u32,
     /// The profile's `push_window()`.
@@ -1565,6 +1565,7 @@ impl<'a> RtForms<'a> {
                 storage_read_without_format,
                 buffer_int64_atomics,
                 shared_int64_atomics,
+                image_int64_atomics,
                 float64,
                 maximal_reconvergence,
                 subgroup_uniform_control_flow,
@@ -3088,6 +3089,7 @@ mod tests {
                 ("storage_read_without_format", false),
                 ("buffer_int64_atomics", true),
                 ("shared_int64_atomics", false),
+                ("image_int64_atomics", true),
                 ("float64", true),
                 ("maximal_reconvergence", false),
                 ("subgroup_uniform_control_flow", true),
@@ -3110,11 +3112,12 @@ mod tests {
         assert_eq!(
             forms.to_string(),
             "rt capabilities: float16 true, storage_read_without_format false, \
-             buffer_int64_atomics true, shared_int64_atomics false, float64 true, \
-             maximal_reconvergence false, subgroup_uniform_control_flow true, \
-             texel_offset_operand false, attachment_reads true, feedback_loop false, \
-             tile_image_color_read false, unified_layouts true, pipeline_libraries false, \
-             raster_order true, wide_lines false, buffer_device_address_capture_replay true; \
+             buffer_int64_atomics true, shared_int64_atomics false, \
+             image_int64_atomics true, float64 true, maximal_reconvergence false, \
+             subgroup_uniform_control_flow true, texel_offset_operand false, \
+             attachment_reads true, feedback_loop false, tile_image_color_read false, \
+             unified_layouts true, pipeline_libraries false, raster_order true, \
+             wide_lines false, buffer_device_address_capture_replay true; \
              profile: max_compute_shared_memory_size 65536, push_window 256, subgroups [32, 64]; \
              unified_memory false; driver_bugs [PipelineLibraries]"
         );

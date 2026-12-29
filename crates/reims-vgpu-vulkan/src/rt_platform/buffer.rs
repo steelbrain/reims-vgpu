@@ -6331,11 +6331,11 @@ mod tests {
 
     /// A kernel's write at a slot of a two-plane texture, over plane 0 of a 4 x 2 surface a Shared
     /// buffer stands for, on the GPU the test holds: of a 4:2:0 one, `RGB8_420_2P` and
-    /// `YCBCR8_420_2P`, it changes no byte of either plane and its command buffer completes, as
-    /// Metal's; of a 4:4:4 one, `RGB8_444_2P`, whose planes Metal writes, it is rt's gap, counted,
-    /// and writes nothing.
+    /// `YCBCR8_420_2P`, it changes no byte of either plane; of a 4:4:4 one, `RGB8_444_2P`, it stores
+    /// each texel's green as the luma code and its blue and red as the chroma pair, and no byte
+    /// beside them. Each command buffer completes and nothing is refused, as with Metal.
     #[test]
-    fn a_kernel_s_write_of_a_4_2_0_two_plane_texture_leaves_its_planes_on_vulkan() {
+    fn a_kernel_s_write_of_a_two_plane_texture_stores_as_metal_s_on_vulkan() {
         use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
         use crate::core::platform::resource::Library as _;
         use crate::core::platform::types::{CommandBufferStatus, MtlSize};
@@ -6355,7 +6355,7 @@ mod tests {
         let state = device.new_compute_pipeline_state_for_function(Some(&function));
         let state = state.expect("a compute state").expect("a compute state");
         let gap = RtRefusal::Gap.code();
-        for (pf, os_type, refused) in [(540, b"420f", 0), (500, b"420v", 0), (542, b"444f", 1)] {
+        for (pf, os_type) in [(540, b"420f"), (500, b"420v"), (542, b"444f")] {
             let buffer = device.new_buffer_of_length(LENGTH, 0);
             let buffer = buffer.expect("a Shared buffer");
             // SAFETY: a Shared buffer's contents are mapped, LENGTH bytes long.
@@ -6410,13 +6410,20 @@ mod tests {
             }
             assert_eq!(cb.commit(), Ok(()));
             cb.wait_until_completed();
-            assert_eq!(counted(gap) - before, refused, "{pf}: its refusals");
-            if refused == 0 {
-                assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{pf}");
+            assert_eq!(counted(gap), before, "{pf}: its refusals");
+            assert_eq!(cb.status(), CommandBufferStatus::COMPLETED, "{pf}");
+            let mut planes = vec![0x5a; LENGTH.to_usize()];
+            if pf == 542 {
+                // `tex_write`'s texel (x, y) is {x, y, 0x80, 0xff}: red Cr, green Y and blue Cb.
+                for (y, x) in (0..2u8).flat_map(|y| (0..4u8).map(move |x| (y, x))) {
+                    let (row, column) = (256 * usize::from(y), usize::from(x));
+                    planes[row + column] = y;
+                    planes[512 + row + 2 * column..][..2].copy_from_slice(&[0x80, x]);
+                }
             }
             assert_eq!(
                 read(buffer.contents(), LENGTH.to_usize()),
-                vec![0x5a; LENGTH.to_usize()],
+                planes,
                 "{pf}: its planes"
             );
         }

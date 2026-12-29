@@ -126,7 +126,7 @@
 //!   on. An execution of draws of which a function may have encoded or copied an indexed strip goes
 //!   the same way. A command whose number no live state has draws nothing. The execution is refused at
 //!   its call in a pass rt doesn't part (`IndirectCommandBuffers-ChosenStates`): where one of its draws
-//!   read an attachment through a texture, or an attachment has two planes. What rt refuses of a
+//!   read an attachment through a texture. What rt refuses of a
 //!   state it refuses as it records the execution, all of it: a state of other attachment formats
 //!   or another sample count than the pass, whose command alone Metal leaves undefined, or one of
 //!   more buffer slots than a command carries ("The commands' slots"). The rest of the command

@@ -161,9 +161,8 @@
 //! formats and raster sample count beside the pass's attachments' formats and sample counts; and a
 //! viewport rt refused where it is set (`Draw-Viewport`), its six values ([`DrawDetail`]). A draw
 //! rt refuses under a viewport depth range past `[0, 1]` (`Draw-Viewport` too, refused at the
-//! draw: of a mesh state; of a vertex function that writes `[[viewport_array_index]]` over
-//! viewports of different ranges; and, under the `Clamp` depth clip mode, of a range all past
-//! `[0, 1]` whose fragment function may read `[[position]]`'s z or w) is named as a draw.
+//! draw: of a mesh state; and, under the `Clamp` depth clip mode, of a range all past `[0, 1]`
+//! whose fragment function may read `[[position]]`'s z or w) is named as a draw.
 
 use std::cell::RefCell;
 use std::sync::Arc;
