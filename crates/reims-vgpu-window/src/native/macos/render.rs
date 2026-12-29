@@ -144,6 +144,9 @@ fn run(window: &Window) {
         if presenting.needs_presenter() {
             presenting.make(|| sink.presenter(&LayerTarget(layer)), || None);
         }
+        if work.hidden {
+            presenting.hidden();
+        }
         let again = presenting.draw(
             work.layout.drawable,
             work.layout.screen_scale,

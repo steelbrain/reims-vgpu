@@ -869,7 +869,8 @@ static COUNTS_THREAD: std::sync::Once = std::sync::Once::new();
 /// process's: each look is an entry ([`entry::run`]), so once the process's exit began the thread
 /// parks for good at its next one. A device on a test's platform starts none. Where the host
 /// refuses the thread, the counts are written at the devices' resets and the process's exit alone,
-/// and a warning says so.
+/// and a warning says so. At each look it writes the line of each window's frames that were much
+/// later than the guest draws, too, where there were any ([`late_frames::look`]).
 fn start_counts_thread() {
     COUNTS_THREAD.call_once(|| {
         #[expect(
@@ -895,7 +896,10 @@ fn rewrite_counts() {
         while open_wait::sleep_owed(next) {
             entry::run(open_wait::say_owed);
         }
-        entry::run(|| reims_vgpu_vulkan::answer::write_changed_counts(&mut looks));
+        entry::run(|| {
+            reims_vgpu_vulkan::answer::write_changed_counts(&mut looks);
+            late_frames::look();
+        });
     }
 }
 
@@ -3027,6 +3031,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         static ANSWER: OnceLock<bool> = OnceLock::new();
         entry::run(|| {
             *ANSWER.get_or_init(|| {
+                late_frames::look();
                 let may_exit = P::process().quiesce(bound);
                 if !may_exit {
                     reims_vgpu_vulkan::exit_gate::write_counts_ahead();

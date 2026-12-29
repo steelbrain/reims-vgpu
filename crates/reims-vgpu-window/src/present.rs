@@ -142,6 +142,10 @@ pub trait Presenter: Send {
         overlay: Option<&DrawnOverlay>,
     ) -> Drawn;
 
+    /// The window's next draw is its first since it was hidden, while which nothing was drawn. Told
+    /// before that draw, on the render thread.
+    fn hidden(&mut self) {}
+
     /// Looks at what the presenter waits on of its own while no frame is drawn, as a window's
     /// direct route waits on the compositor's releases (`reims-vgpu`'s `graphics/direct.rs`), and
     /// acts on what is due: when the render thread must look again, and whether the window must
@@ -406,6 +410,14 @@ impl Presenting {
         Look {
             redraw: look.redraw && !self.ended,
             ..look
+        }
+    }
+
+    /// Tells the presenter that the next draw is the first since the window was hidden
+    /// ([`Presenter::hidden`]); nothing without a presenter.
+    pub(crate) fn hidden(&mut self) {
+        if let Some(presenter) = self.presenter.as_mut() {
+            presenter.hidden();
         }
     }
 

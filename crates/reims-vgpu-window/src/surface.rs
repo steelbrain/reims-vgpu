@@ -45,6 +45,8 @@ struct SurfaceState<T> {
     layout: Option<Layout>,
     /// Whether any part of the window shows.
     visible: bool,
+    /// It was hidden since the last draw.
+    hidden: bool,
     /// Something new to show: a frame, a layout, the window showing again, the overlay.
     dirty: bool,
     /// A change of the guest's cursor where the window draws it, drawn at most once a
@@ -71,6 +73,7 @@ impl<T> Default for SurfaceState<T> {
             target: None,
             layout: None,
             visible: false,
+            hidden: false,
             dirty: false,
             cursor: CursorPace::default(),
             refresh: DEFAULT_REFRESH,
@@ -88,6 +91,8 @@ impl<T> Default for SurfaceState<T> {
 pub(crate) struct Work<T> {
     pub(crate) target: Option<T>,
     pub(crate) layout: Layout,
+    /// The window was hidden since the draw before.
+    pub(crate) hidden: bool,
 }
 
 /// What the render thread does next ([`Surface::next`]).
@@ -117,6 +122,7 @@ impl<T: Target> SurfaceState<T> {
         Some(Work {
             target: want_target.then(|| target.clone()),
             layout,
+            hidden: std::mem::take(&mut self.hidden),
         })
     }
 
@@ -145,6 +151,7 @@ impl<T: Target> SurfaceState<T> {
         Some(self.take(want_target).unwrap_or(Work {
             target: None,
             layout,
+            hidden: false,
         }))
     }
 }
@@ -194,6 +201,7 @@ impl<T: Target> Surface<T> {
     pub(crate) fn set_visible(&self, visible: bool) {
         self.update(|s| {
             s.dirty |= visible && !s.visible;
+            s.hidden |= s.visible && !visible;
             s.visible = visible;
         });
     }
@@ -464,9 +472,14 @@ mod tests {
             a_layout(),
             "the draw with no image comes again"
         );
+        assert!(!work.hidden && !again.hidden);
         surface.set_visible(false);
         surface.set_visible(true);
-        assert!(surface.state.lock().take(false).is_some());
+        let shown = surface.state.lock().take(false);
+        assert!(shown.is_some_and(|work| work.hidden), "it was hidden");
+        surface.request_draw();
+        let next = surface.state.lock().take(false);
+        assert!(next.is_some_and(|work| !work.hidden), "told once");
         surface.close();
         assert!(surface.next(false, None, None).is_none());
     }

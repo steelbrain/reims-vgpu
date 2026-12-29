@@ -487,6 +487,10 @@ impl RtPresenter {
 const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(50);
 
 impl Presenter for RtPresenter {
+    fn hidden(&mut self) {
+        self.draw.late().hidden();
+    }
+
     /// The window's direct route's look, where the window has one and it waits on a release
     /// (`super::direct`): nothing otherwise, with no runtime entry, as on every host without a
     /// plane. On Windows, while a frame drawn ahead of its turn is to be shown
