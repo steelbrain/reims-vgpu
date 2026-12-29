@@ -4729,7 +4729,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// Whether a walk is behind work its queue committed, `out` the queue's count of its command
     /// buffers committed and not complete ([`tables::QueueCounts::out`]): where it is, it cuts its
     /// parts by their estimated GPU time and deals in two chunks at most ([`split`], "How many
-    /// parts"; the tests may have it cut regardless).
+    /// parts"; the tests may have it cut regardless). Dense walks that can
+    /// use more helpers choose their width before consulting this hint.
     pub(crate) fn behind_work(&self, out: &std::sync::atomic::AtomicUsize) -> bool {
         #[cfg(test)]
         if self.shared.cut_behind_work.load(Ordering::Relaxed) {
