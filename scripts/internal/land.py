@@ -1155,6 +1155,17 @@ def hold(out):
     HELD.append(lock)
 
 
+def leave():
+    """Removes the worktrees of this process's landings as it ends, whatever became of them: the next call of one
+    freezes it again, and finds the legs that were green by their files. Another call that is still at one removes
+    it instead."""
+    while HELD:
+        with HELD.pop() as lock:
+            out = Path(lock.name).parent
+            if taken(lock):
+                remove(out.parents[2], out)
+
+
 def freeze(repo, main, url, branches, after):
     """(the landing's directory, the base): its tree holds BRANCHES rebased on origin's development, or on AFTER."""
     commits = [git("rev-parse", "--verify", f"{b}^{{commit}}", cwd=repo) for b in branches]
@@ -1493,11 +1504,18 @@ def legs_alone(repo, main_checkout, url, options):
         landing.cancel()
         say("stopped, its jobs cancelled")
         return 1
-    # A landing of this commit alone has the same directory and may run now: tidy_disk.py removes what is left.
     return 0 if green else 1
 
 
 def main():
+    try:
+        return call()
+    finally:
+        leave()
+
+
+def call():
+    """The exit code of this call of the script."""
     p = argparse.ArgumentParser(usage="land.py [--push] [--boot CMD]... BRANCH...", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("branches", nargs="*")
@@ -1627,11 +1645,9 @@ def main():
         return 1
     tell_behind(main_checkout, refuse=False)  # what ended red while this one ran
     if not owes:
-        remove(main_checkout, out)
         return 0
     say("the Windows host's tests")
     code = windows(main_checkout, out, url)
-    remove(main_checkout, out)
     if not code:
         settle(main_checkout, out)
     say("the Windows host's tests: " + ("left to a later landing" if code is None else "green" if code == 0

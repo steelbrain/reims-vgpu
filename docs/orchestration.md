@@ -64,7 +64,8 @@ starts none.
 - **The disk is tidied after each push.** `land.py` runs
   `scripts/internal/tidy_disk.py`, which removes what is ours and over: cargo's
   checkouts of metal2vulkan that nothing names, our potluck workspaces whose
-  hold is over, and the worktrees of ended landings. Its last line says how
+  hold is over, the worktrees of landings that were killed (any other removes
+  its own as it ends), and landings' logs after three days. Its last line says how
   much is left. One that starts with `DISK` is acted on at once: find what grew
   and remove its cause. `--dry-run` lists what it would remove, and
   `git config land.scratch DIRECTORY` names the lanes' scratch directory for it

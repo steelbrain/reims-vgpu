@@ -11,9 +11,9 @@ land.py runs it after each push. It removes, each by a path it has shown to be o
 2. our potluck workspaces on this machine whose hold is over and in which no job runs or waits. potluck keeps
    those until all workspaces here pass its budget, and the newest of each repository for good. Ours are those
    whose commit descends from this repository's first.
-3. the worktrees and branches of land.py's landings that ended without removing them. A landing runs for as
-   long as its lock is held, and one that a file came to in the last six hours is left too: a red one is often
-   called again. The logs stay.
+3. the worktrees and branches of land.py's landings that were killed before they removed them. A landing runs
+   for as long as its lock is held, and one that a file came to in the last hour is left too.
+4. the logs of the landings that ended three days ago, but of one that owes the Windows host's tests.
 
 Then it prints what is ours, in GiB: the main checkout's target/, the other worktrees on the same disk,
 cargo's checkouts of metal2vulkan with its database, our workspaces, kache's store, and the lanes' folders in
@@ -49,6 +49,7 @@ GIB = 1 << 30
 OURS_AT_MOST, FREE_AT_LEAST = 60 * GIB, 150 * GIB
 HOUR = 3600
 NEWEST = 3
+LOGS = 72 * HOUR  # how long an ended landing's logs stay
 MEASURE = 15  # seconds for all the measures, which run together
 PIN = re.compile(r'^metal2vulkan(?:-runtime)? *=.*\brev *= *"([0-9a-f]{40})"', re.M)
 BUILDERS = ("cargo", "rustc", "rustdoc", "clippy", "rust-analy", "kache")
@@ -251,9 +252,31 @@ def ended(main, trees, now):
         # A tree that land.py did not make is on no such branch, or is no worktree of ours.
         if tree.exists() and trees.get(str(tree)) != branch:
             continue
-        if now - max(p.lstat().st_mtime for p in (out, *out.iterdir())) > 6 * HOUR:
+        if now - touched(out) > HOUR:
             found.append(out)
     return found
+
+
+def touched(out):
+    """When a file last came to the landing's directory OUT, or changed there."""
+    return max(p.lstat().st_mtime for p in (out, *out.iterdir()))
+
+
+def read(main, now):
+    """The directories of landings that hold only logs, and old ones."""
+    root = Path(main) / "target/land"
+    return [out for out in (sorted(root.iterdir()) if directory(root) else [])
+            if re.fullmatch(r"[0-9a-f]{12}", out.name) and directory(out)
+            and not any((out / name).exists() for name in ("tree", "frozen", land.OWED)) and now - touched(out) > LOGS]
+
+
+def remove_logs(out):
+    """Whether no landing held OUT and it is gone."""
+    with open(out / "lock", "a") as lock:
+        if not land.taken(lock):
+            return False
+        shutil.rmtree(out)
+    return True
 
 
 def remove_landing(main, out):
@@ -407,6 +430,10 @@ def tidy(main_checkout, dry):
                  lambda out=out: remove_landing(main_checkout, out))
         elif not dry:  # its branch and its mark are left, which are no size to speak of
             remove_landing(main_checkout, out)
+    logs = read(main_checkout, now)
+    if logs:
+        take(f"the logs of {len(logs)} landings", sum(size(out) or 0 for out in logs),
+             lambda: all([remove_logs(out) for out in logs]))
     over = [w for w in workspaces(main_checkout) if w["over"]]
     with ThreadPoolExecutor(8) as pool:  # potluck answers once a workspace's files are gone
         gone = {w["id"]: pool.submit(release, w) for w in over if not dry}

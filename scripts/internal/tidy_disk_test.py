@@ -254,7 +254,7 @@ class Landings(Disk):
         self.assertEqual((sorted(p.name for p in out.iterdir()), self.branches()), (["lints.log", "lock"], []))
 
     def test_one_that_is_held_or_new_stays(self):
-        held, new = self.landing("0123456789ab"), self.landing("0123456789ac", age=3600)
+        held, new = self.landing("0123456789ab"), self.landing("0123456789ac", age=1800)
         lock = held / "lock"
         lock.touch()
         os.utime(lock, (time.time() - DAY,) * 2)
@@ -264,6 +264,23 @@ class Landings(Disk):
         said = self.tidy()
         self.assertEqual([(p / "tree").exists() for p in (held, new)], [True, True])
         self.assertIn("landing 0123456789ab's worktree stays", said)
+
+    def test_logs_go_after_three_days_but_those_of_one_that_owes_windows_tests(self):
+        old, owing, held = (self.landing(f"0123456789a{n}", age=4 * DAY) for n in "bcd")
+        new = self.landing("0123456789ae", age=2 * DAY)
+        (owing / land.OWED).write_text("tip\n")
+        lock = open(held / "lock", "a")
+        self.addCleanup(lock.close)
+        land.fcntl.flock(lock, land.fcntl.LOCK_SH)
+        for out in (old, owing, held, new):
+            self.git("worktree", "remove", "--force", str(out / "tree"))
+            self.git("branch", "-q", "-D", f"steelbrain/landing-{out.name}")
+            (out / "frozen").unlink()
+            age = 2 * DAY if out == new else 4 * DAY
+            for path in (*out.iterdir(), out):
+                os.utime(path, (time.time() - age,) * 2)
+        self.tidy()
+        self.assertEqual([p.exists() for p in (old, owing, held, new)], [False, True, True, True])
 
     def test_a_worktree_that_land_did_not_make_stays(self):
         kept = [self.landing("own"), self.landing("0123456789ad", branch="steelbrain/own-2")]

@@ -172,11 +172,34 @@ class Tidied(Origin):
         self.assertEqual(self.land("--push", "change"), 0)
         self.assertEqual([len(held) for held in self.tidied], [1])
 
-    def test_a_landing_whose_tree_was_removed_is_frozen_again(self):
+    def left(self):
+        """The landings' worktrees and branches that are there."""
+        return ([str(tree) for tree in self.main.glob("target/land/*/tree")],
+                self.git("for-each-ref", "--format=%(refname)", "refs/heads/steelbrain/landing-*", cwd=self.main))
+
+    def test_no_landing_leaves_its_tree_whatever_became_of_it(self):
         self.assertEqual(self.land("change"), 0)
-        tree, = self.main.glob("target/land/*/tree")
-        self.git("worktree", "remove", "--force", str(tree))
+        self.assertEqual(self.left(), ([], ""), "a green one that was not pushed")
+        self.assertEqual(self.land("change", legs=lambda landing, name: (name, False)), 1)
+        self.assertEqual(self.left(), ([], ""), "a red one")
+        self.during = mock.Mock(side_effect=KeyboardInterrupt)
+        self.assertEqual(self.land("change"), 1)
+        self.assertEqual(self.left(), ([], ""), "one that was stopped")
+        with mock.patch.object(land, "Plan", side_effect=SystemExit(2)), self.assertRaises(SystemExit):
+            self.land("change")
+        self.assertEqual(self.left(), ([], ""), "one that was refused")
         self.assertEqual(self.land("--push", "change"), 0)
+        self.assertEqual(self.left(), ([], ""), "one that landed")
+
+    def test_a_tree_that_another_call_of_the_landing_is_at_stays(self):
+        def another():
+            path, = self.main.glob("target/land/*/lock")
+            lock = open(path, "a")
+            self.addCleanup(lock.close)
+            land.fcntl.flock(lock, land.fcntl.LOCK_SH)
+        self.during = another
+        self.assertEqual(self.land("change"), 0)
+        self.assertEqual(len(self.left()[0]), 1)
 
     def test_a_tidying_that_fails_leaves_the_landing_green(self):
         with mock.patch.object(land.subprocess, "run", side_effect=OSError("no python")), \
@@ -659,14 +682,8 @@ class Behind(Origin):
         (out / "windows-tests.log").write_text("     FAIL [   1.000s] (1/2) reims-vgpu tests::odd_width\n")
         return 100
 
-    def end(self):
-        """The script's process ends, and lets go of its landings."""
-        while land.HELD:
-            land.HELD.pop().close()
-
     def next(self, *words, **how):
-        """The answer for the next landing's push, by a process of its own."""
-        self.end()
+        """The answer for the next landing's push."""
         self.count = getattr(self, "count", 0) + 1
         self.commit("the next", {LIBRARY: f"// next {self.count}\n"})
         with contextlib.redirect_stderr(io.StringIO()) as self.refused:
@@ -707,10 +724,10 @@ class Behind(Origin):
 
     def test_a_run_that_never_ended_is_red_and_one_that_runs_is_not(self):
         def killed(*_):
+            self.assertEqual(land.behind(self.main), [])
             raise SystemExit(130)
         with self.assertRaises(SystemExit):
             self.land("--push", "change", windows=killed)
-        self.assertEqual(land.behind(self.main), [])  # its process holds the landing still
         self.assertEqual(self.next(), 2)
         self.assertIn("it never began", self.said)
 
