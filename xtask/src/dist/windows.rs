@@ -30,9 +30,9 @@
 
 use std::path::{Path, PathBuf};
 
-use std::collections::BTreeSet;
-
-use super::archive::{API_PREFIX, api_functions, check_globals, defined_globals, nm_args};
+use super::archive::{
+    API_PREFIX, api_functions, check_globals, defined_global, defined_globals, nm_args,
+};
 use super::{LIB, Options, install, strs, strs_with, write};
 use crate::tools::Tools;
 use crate::util::Res;
@@ -132,8 +132,8 @@ pub fn localize(
     let listing = tools.output(NM, &nm_args(archive))?;
     let mut globals = Vec::new();
     for (member, name) in member_globals(&listing) {
-        if !is_import(&member)? && !name.ends_with(RENAMED) {
-            globals.push(name);
+        if !is_import(member)? && !name.ends_with(RENAMED) {
+            globals.push(name.to_owned());
         }
     }
     check_globals(archive, globals)
@@ -143,16 +143,24 @@ pub fn localize(
 /// each but the C API's functions, once, with its [`RENAMED`] name, then its `__imp_` name with
 /// that name's, a line each, in name order.
 fn rename_list(globals: &[String]) -> String {
-    let names: BTreeSet<&str> = globals
+    let mut names: Vec<&str> = globals
         .iter()
         .map(String::as_str)
         .filter(|name| !name.starts_with(API_PREFIX))
         .collect();
+    names.sort_unstable();
+    names.dedup();
     let mut list = String::new();
     for name in names {
-        list.push_str(&format!(
-            "{name} {name}{RENAMED}\n__imp_{name} __imp_{name}{RENAMED}\n"
-        ));
+        for prefix in ["", "__imp_"] {
+            list.push_str(prefix);
+            list.push_str(name);
+            list.push(' ');
+            list.push_str(prefix);
+            list.push_str(name);
+            list.push_str(RENAMED);
+            list.push('\n');
+        }
     }
     list
 }
@@ -179,16 +187,16 @@ fn remove_members(tools: &mut dyn Tools, archive: &Path, names: &[&str], rsp: &P
 /// The global symbols an archive's members define, from `llvm-nm -g --defined-only -P`'s listing
 /// of it, as (member, name) in its order. Each member's lines follow a line of its name and a
 /// colon, `member:` or `archive[member]:`.
-fn member_globals(nm: &str) -> Vec<(String, String)> {
-    let mut member = String::new();
+fn member_globals(nm: &str) -> Vec<(&str, &str)> {
+    let mut member = "";
     let mut globals = Vec::new();
     for line in nm.lines() {
-        if let [name] = defined_globals(line).as_slice() {
-            globals.push((member.clone(), name.clone()));
+        if let Some(name) = defined_global(line) {
+            globals.push((member, name));
         } else if let Some(head) = line.trim().strip_suffix(':') {
             member = match head.strip_suffix(']').and_then(|h| h.split_once('[')) {
-                Some((_, inner)) => inner.to_owned(),
-                None => head.to_owned(),
+                Some((_, inner)) => inner,
+                None => head,
             };
         }
     }
@@ -499,6 +507,29 @@ pub mod tests {
              SDL_Quit SDL_Quit.rvg\n__imp_SDL_Quit __imp_SDL_Quit.rvg\n"
         );
         assert_eq!(rename_list(&strs(&["rvg_status_message"])), "");
+    }
+
+    /// CRLF listings keep duplicate symbols and share the original member
+    /// name across entries. A non-symbol line does not change the member.
+    #[test]
+    fn member_names_and_symbols_borrow_the_listing() {
+        let nm =
+            "build.a[part.obj]:\r\nalpha T 0 4\r\n\r\nalpha T 4 4\r\nnext.obj:\r\nbeta D 0 4\r\n";
+        let found = member_globals(nm);
+        assert_eq!(
+            found,
+            [
+                ("part.obj", "alpha"),
+                ("part.obj", "alpha"),
+                ("next.obj", "beta")
+            ]
+        );
+        assert!(std::ptr::eq(found[0].0, found[1].0));
+        for (member, name) in found {
+            for token in [member, name] {
+                assert!(nm.as_bytes().as_ptr_range().contains(&token.as_ptr()));
+            }
+        }
     }
 
     /// Each global goes with the member whose line heads it, in either form llvm-nm writes
