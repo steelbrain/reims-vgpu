@@ -61,6 +61,9 @@ scripts/internal/           what developing the project runs
   tidy_disk.py              removes what landings and lanes leave on the disk,
                             and says what is ours; land.py runs it after a
                             push (tidy_disk_test.py is its test, as land.py's)
+  rootstock_pin.py          moves the release of Rootstock that installs take
+                            to its newest, once a day at most
+                            (rootstock_pin_test.py is its test, as land.py's)
   dispatch.sh               potluck's dispatch for a job that names its machine,
                             and to no machine that takes no job of ours; one
                             that asks for no GPU is shown none
@@ -230,6 +233,10 @@ NAME,check=27.3` says so in one sentence and ends with 0. With any other exit co
 that was suspended comes back on what it ran on. `crates/reims-ctl/src/engine.rs` decides all of it.
 That accelerator is Rootstock's: `scripts/install-ctl.sh` configures QEMU with it where QEMU's source
 has it, and puts the monitor of the release that `crates/reims-ctl/src/rootstock.rs` names beside it.
+That is always a published release of Rootstock's, never a commit, and
+`scripts/internal/rootstock_pin.py` moves it to the newest, once a day at most. It checks the archive
+against the release's `SHA256SUMS`, and that its monitor speaks the version of `vendor/qemu`'s half,
+and it commits nothing.
 
 ## reims-ctl's window
 
