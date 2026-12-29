@@ -903,9 +903,8 @@ private:
 	void pointerTouches(const volatile UInt8 *payload, UInt32 size);
 	void nameScrollDevices(bool trackpad);
 	static void makeTrackpad(thread_call_param_t framebuffer, thread_call_param_t);
-#if defined(__x86_64__)
 	// The x86-64 kext's precise scroller beside the mouse (RgfxPointerDevice.hpp), made and
-	// stopped with it and stored as it is; and handleEvent's SCROLL and SCROLL_STEP, which hand
+	// stopped with it and stored as it is, and null in the arm64e kext; and handleEvent's SCROLL and SCROLL_STEP, which hand
 	// the mouse the event's notches, whole or to glide, and the scroller its distance, on the work
 	// loop: the host sends them once the start has named the two (SCROLL_DEVICES, design.md
 	// "Scrolling"). A glide steps at display 0's VBLANKs, which the work loop asks for
@@ -915,6 +914,7 @@ private:
 	bool pointerGlides();
 	void pointerGlide();
 	void endPointerGlide();
+#if defined(__x86_64__)
 	// The hidden cursor's place (RgfxHiddenCursor.hpp, ReimsGraphicsPointer.cpp), display 0's
 	// alone: each driven display's cursor as the last MOVE_CURSOR of it left it and the place of
 	// its hidden cursor last reported (hiddenCursors, by drivenIndex), and the looks at them

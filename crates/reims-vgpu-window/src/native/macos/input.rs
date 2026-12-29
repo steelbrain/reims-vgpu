@@ -480,6 +480,7 @@ impl InputLogic {
                 notches
             },
             precise: input.precise,
+            accelerated: !input.precise,
             glide: !input.precise && self.guest.keys.held_modifiers() == Modifiers::default(),
             phase: input.phase,
             momentum: input.momentum,
@@ -1316,13 +1317,13 @@ mod tests {
         let fine = |up, phase, momentum| GuestScroll {
             delta: (up, 0),
             precise: true,
-            glide: false,
             phase,
             momentum,
-            coast: false,
+            ..GuestScroll::default()
         };
         let turned = GuestScroll {
             delta: (2, -1),
+            accelerated: true,
             glide: true,
             ..GuestScroll::default()
         };

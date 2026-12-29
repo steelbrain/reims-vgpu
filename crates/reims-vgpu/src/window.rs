@@ -150,6 +150,7 @@ impl PointerMotion for GuestMouse {
             link.scroll(ScrollStep {
                 notches,
                 fine,
+                accelerated: scroll.accelerated,
                 glide: scroll.glide,
                 end: false,
                 coast: scroll.coast,

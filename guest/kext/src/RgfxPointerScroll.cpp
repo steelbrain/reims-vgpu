@@ -11,18 +11,45 @@
  * virtual, called through its vtable at kRgfxScrollDispatchSlot. The slot is one of the class's
  * reserved ones, which IOHIDFamily has used for it since macOS 11.0.1 (1633.40.25, read from its
  * source alone). guest/tools/kc-slot.py checks a release's kernel collection for it, in
- * IOHIDEventService's vtable and every derived class's there: 11.7.11, 12.7.6, 13.7.8, 14.8.9,
- * 15.8.2 and 26.7.2 hold it.
+ * IOHIDEventService's vtable and every derived class's there: x86-64 11.7.11, 12.7.6, 13.7.8,
+ * 14.8.9, 15.8.2 and 26.7.2 hold it, and arm64 14.6.1, 15.6.1, 26.6.2 and 27.3.1.
+ *
+ * On arm64e the pointer to a vtable and each of its slots are signed, the slot for the method of
+ * that name: another method there stops the kernel at the call, and is not run.
  */
 
 #include "RgfxPointerDevice.hpp"
 #include "RgfxUptime.hpp"
 
 #include <IOKit/IOLib.h>
+#if defined(__arm64e__)
+#include <ptrauth.h>
+#endif
 
 namespace {
 // dispatchScrollWheelEventWithFixed(timeStamp, up, left, 0, options), the service first.
 using ScrollDispatch = void (*)(IOService *, AbsoluteTime, int32_t, int32_t, int32_t, IOOptionBits);
+
+// The method in `service`'s vtable at the slot.
+ScrollDispatch scrollDispatchOf(IOService *service)
+{
+#if defined(__arm64e__)
+	const auto *table = ptrauth_auth_data(
+	    *reinterpret_cast<const ScrollDispatch *const *>(service),
+	    ptrauth_key_process_independent_data,
+	    ptrauth_blend_discriminator(service, ptrauth_string_discriminator("_ZTV15OSMetaClassBase")));
+	const ScrollDispatch *slot = table + kRgfxScrollDispatchSlot;
+	// Signed anew as the pointer the call takes it for, by its type.
+	return ptrauth_auth_and_resign(
+	    *slot, ptrauth_key_process_independent_code,
+	    ptrauth_blend_discriminator(
+	        slot, ptrauth_string_discriminator(
+	                  "_ZN17IOHIDEventService33dispatchScrollWheelEventWithFixedEyiiij")),
+	    ptrauth_key_function_pointer, __builtin_ptrauth_type_discriminator(ScrollDispatch));
+#else
+	return (*reinterpret_cast<const ScrollDispatch *const *>(service))[kRgfxScrollDispatchSlot];
+#endif
+}
 
 // Whether `entry` is an event service, whose vtable has the slot.
 bool isEventService(const IORegistryEntry *entry)
@@ -119,8 +146,7 @@ bool RgfxPointerDevice::dispatchScroll(const RgfxScrollDispatch &scroll, uint32_
 	IOService *to = eventService();
 	if (!to || !isEventService(to))
 		return false;
-	const ScrollDispatch dispatch =
-	    (*reinterpret_cast<const ScrollDispatch *const *>(to))[kRgfxScrollDispatchSlot];
+	const ScrollDispatch dispatch = scrollDispatchOf(to);
 	dispatch(to, mach_absolute_time(), scroll.up, scroll.left, 0, options);
 	return true;
 }

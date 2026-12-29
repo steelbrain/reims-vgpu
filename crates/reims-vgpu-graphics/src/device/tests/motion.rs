@@ -1571,6 +1571,53 @@ fn a_guest_of_a_trackpad_alone_scrolls_by_the_tablet() {
     assert!(rig.quiet_for(100), "the fingers alone");
 }
 
+/// A guest whose mouse takes a wheel's notches alone, an arm64 one, gets them as glides or whole,
+/// and the glide's end; a trackpad's distance and phases, and notches the host accelerated itself,
+/// the device refuses, so the window sends them to the tablet. A host that knows only the older
+/// bits sees such a guest as one of a trackpad alone
+#[test]
+fn a_guest_whose_tablet_scrolls_takes_a_wheel_s_notches_alone() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    let named = RGFX_SCROLL_DEVICE_NOTCHES | RGFX_SCROLL_DEVICE_TOUCHES;
+    assert_eq!(
+        named & (ALL_SCROLL_DEVICES | RGFX_SCROLL_DEVICE_TOUCHES),
+        RGFX_SCROLL_DEVICE_TOUCHES,
+        "what an older host reads"
+    );
+    moved(&mut rig, scroll_devices(named));
+    let link = rig.device.pointer_link();
+    let glide = ScrollStep {
+        glide: true,
+        ..turned((2, -1))
+    };
+    assert!(!link.scroll(swiped((256, 0))));
+    assert!(!link.scroll(ScrollStep {
+        phase: RGFX_SCROLL_PHASE_ENDED,
+        ..ScrollStep::default()
+    }));
+    assert!(!link.scroll(ScrollStep {
+        accelerated: true,
+        ..glide
+    }));
+    assert!(rig.quiet_for(100), "the tablet's");
+    assert!(link.scroll(turned((1, 0))));
+    assert_eq!(stepped(&mut rig), ((1, 0, 0, 0), (0, 0, 0)), "whole");
+    assert!(link.scroll(glide));
+    assert_eq!(
+        stepped(&mut rig),
+        ((2, -1, 0, 0), (RGFX_SCROLL_STEP_GLIDE, 0, 0))
+    );
+    assert!(link.scroll(ScrollStep {
+        end: true,
+        ..ScrollStep::default()
+    }));
+    assert_eq!(
+        stepped(&mut rig),
+        ((0, 0, 0, 0), (RGFX_SCROLL_STEP_END, 0, 0))
+    );
+}
+
 /// A guest that starts again while fingers are on its trackpad hears of none of them: not of those
 /// owed to it before its reset, and of the host's touchpad alone once it has a trackpad again
 #[test]

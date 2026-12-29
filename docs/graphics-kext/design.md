@@ -4508,8 +4508,8 @@ So the guest gets a mouse of its own, whose motion has no edge:
 QEMU's USB tablet, an x86-64 guest's pointer, has a vertical wheel and no
 sideways one: a sideways scroll of the host's never reached the guest. An
 x86-64 guest's scrolling goes to its own mouse ("A pointer for games")
-instead:
-- **The guest.** The x86-64 kext's mouse has AC Pan (consumer page 0x0C, usage
+instead, and a wheel's notches do in an arm64 guest ("An arm64 guest" below):
+- **The guest.** The kext's mouse has AC Pan (consumer page 0x0C, usage
   0x238) after its wheel, both 8-bit relative, which IOHIDEventDriver makes the
   scroll event's sideways axis (IOHIDFamily's
   `IOHIDEventDriver::handleScrollReport`). A notch either way is the tablet's
@@ -4520,8 +4520,21 @@ instead:
   up, after each start, the kext sends `SCROLL_DEVICES` (11) naming it
   (`RGFX_SCROLL_DEVICE_WHEEL`), and hands each `SCROLL` (0x106, `RgfxScroll`) to
   it as reports of at most 127 notches each way, with the buttons its last
-  `POINTER_MOTION` left held. The arm64e kext names its trackpad alone ("The
-  guest's trackpad"): vmapple's tablet scrolls smoothly and sideways.
+  `POINTER_MOTION` left held.
+- **An arm64 guest.** Its tablet, vmapple's, scrolls smoothly and sideways, in
+  pixels and with a gesture's phases, so a touchpad's distance goes there as the
+  host has it. macOS does not accelerate that device: a notch of a wheel was 10
+  pixels there however fast the wheel turned, and the guest's scrolling speed
+  did nothing to it. A Mac host accelerates its wheel's lines before it sends
+  them; a Linux or Windows host does not. So the arm64e kext's mouse takes the
+  notches, and glides them by the wheel's pace and the guest's scrolling speed
+  as the x86-64 kext's does, and it names that alone
+  (`RGFX_SCROLL_DEVICE_NOTCHES`) beside its trackpad. The device sends such a
+  guest a notch, whole or gliding, and the end of a glide, as `SCROLL_STEP`, and
+  refuses everything else, which the window then hands the tablet: a precise
+  device's distance and phases, a high-resolution wheel's parts of a notch among
+  them, and the lines a Mac host accelerated (`ScrollStep::accelerated`), whose
+  pace would count twice. There is no precise scroller.
 - **The guest's precise scroller.** Beside the mouse the x86-64 kext starts
   "Reims vGPU Scroller" (product 0x5248): the mouse's descriptor and reports,
   with a physical range on the wheel and pan against their logical -127 to 127,
@@ -4558,7 +4571,10 @@ instead:
   from its source alone), 1633.100.36, 1787.40.10, 2008.1.1 and 2238.100.59,
   and in the kernel collections of 11.7.11, 12.7.6, 13.7.8, 14.8.9, 15.8.2
   and 26.7.2, for `IOHIDEventService` and every class derived from it there
-  (`guest/tools/kc-slot.py`, which `make -C guest kc-check KC=...` runs). The
+  (`guest/tools/kc-slot.py`, which `make -C guest kc-check KC=...` runs). On
+  arm64 it is slot 316, as IOService has six methods more there, and those of
+  14.6.1, 15.6.1, 26.6.2 and 27.3.1 hold it, signed for that method's name, by
+  which the kext checks it at the call. The
   service below each device is an `AppleUserHIDEventService` on 11.7.11,
   15.8.2 and 26.7.2 (measured). Until macOS has made it, scrolling goes in
   reports.
@@ -4682,9 +4698,10 @@ instead:
   begins another gesture. Once it has sent one, fingers rest as long as they
   like.
 - **Compatibility.** A guest that does not send `SCROLL_DEVICES` (a kext built
-  before it, the option ROM, Ambrosia's module), or names a trackpad alone (the
-  arm64e kext), is sent no `SCROLL`, and its scrolling reaches the tablet as
-  before. One that sends it
+  before it, the option ROM, Ambrosia's module), or names a trackpad alone (an
+  arm64e kext built before `RGFX_SCROLL_DEVICE_NOTCHES`), is sent no `SCROLL`,
+  and its scrolling reaches the tablet as before. So it does from a newer
+  arm64e kext on a host built before that flag, which reads the trackpad alone. One that sends it
   without `RGFX_SCROLL_DEVICE_GLIDE` (a kext built before the glide) is sent
   `SCROLL`: whole notches, and distances with no phase. One that names
   `_GLIDE` without `RGFX_SCROLL_DEVICE_PHASES` gets its glides, no phase and no

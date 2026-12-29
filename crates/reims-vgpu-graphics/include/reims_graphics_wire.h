@@ -3297,6 +3297,12 @@
 // other bits alone.
 #define RGFX_SCROLL_DEVICE_TOUCHES (1 << 4)
 
+// [`RgfxScrollDevices`]'s `devices`, without [`RGFX_SCROLL_DEVICE_WHEEL`]: the guest's mouse takes
+// a wheel's notches and glides them, as [`RGFX_EVT_SCROLL_STEP`], and the host's own pointing
+// device takes the rest, a trackpad's distance and what the host accelerated itself. A host built
+// before it reads the other bits alone, and leaves that device all the scrolling.
+#define RGFX_SCROLL_DEVICE_NOTCHES (1 << 5)
+
 // [`RgfxScrollStep`]'s `flags`: the notches glide, over a few of the guest's frames; without it
 // they turn the guest's wheel whole, at once.
 #define RGFX_SCROLL_STEP_GLIDE (1 << 0)
@@ -7793,7 +7799,8 @@ typedef struct {
 // has no sideways wheel), until the next reset or a `SCROLL_DEVICES` of none
 // (docs/graphics-kext/design.md, "Scrolling"). The x86-64 kext sends it once its mouse
 // ([`RGFX_FEATURE_POINTER_MOTION`]) is up; so does the arm64e kext, whose tablet scrolls smoothly
-// and sideways, with its trackpad alone ([`RGFX_SCROLL_DEVICE_TOUCHES`]).
+// and sideways, with its mouse for a wheel's notches alone ([`RGFX_SCROLL_DEVICE_NOTCHES`]) and its
+// trackpad ([`RGFX_SCROLL_DEVICE_TOUCHES`]).
 typedef struct {
   // [`RGFX_CMD_SCROLL_DEVICES`].
   RgfxMsgHeader header;

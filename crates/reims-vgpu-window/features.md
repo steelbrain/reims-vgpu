@@ -803,9 +803,22 @@ guest's pointing device takes it (vmapple's `usb-vmapple-tablet`):
   `test: native::macos::input::appkit_phases_are_the_guests`, `manual`
 - Horizontal scrolling reaches the guest.
   `test: scroll::smooth_scrolling_is_in_256ths_of_a_point`, `manual`
-- A mouse wheel scrolls the guest the lines the host gives it, accelerated
-  as the host accelerates them, at 10 points a line.
-  `test: scroll::smooth_scrolling_is_in_256ths_of_a_point`
+- On a Mac a mouse wheel scrolls the guest the lines the host gives it,
+  accelerated as the host accelerates them, at 10 points a line.
+  `test: scroll::smooth_scrolling_is_in_256ths_of_a_point`,
+  `test: native::macos::input::the_guest_s_own_devices_take_scrolling_where_they_scroll`,
+  `test: reims-vgpu-graphics::device::tests::motion::a_guest_whose_tablet_scrolls_takes_a_wheel_s_notches_alone`
+- On Linux and Windows, which give a wheel's notches unaccelerated, they go to
+  the mouse of the guest's kext and scroll by the wheel's pace and the guest's
+  own scrolling speed setting, gliding, or whole with a modifier key held or
+  the pointer captured, as in an x86-64 guest (below). A touchpad's distance and
+  a high-resolution wheel's parts of a notch stay with the pointing device. A
+  guest whose kext does not take them has them at 10 points a notch.
+  `test: reims-vgpu-graphics::device::tests::motion::a_guest_whose_tablet_scrolls_takes_a_wheel_s_notches_alone`,
+  `test: reims-vgpu::graphics::tests::displays::a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse`,
+  `test: native::sdl_thread::input::the_guest_s_own_devices_take_the_wheel_where_they_scroll`,
+  `manual` (an arm64 guest on a Linux host: a wheel turned slowly and fast in
+  Safari, then at another scrolling speed in System Settings)
 - A gesture that begins over the image scrolls the guest to its end,
   momentum included, wherever the pointer goes meanwhile; one that begins
   over the bars never does. It begins where the pointer is as it first

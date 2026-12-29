@@ -590,10 +590,9 @@ fn a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse() {
     let swiped = |delta, phase, momentum| GuestScroll {
         delta,
         precise: true,
-        glide: false,
         phase,
         momentum,
-        coast: false,
+        ..GuestScroll::default()
     };
     assert!(!mouse.scrolled(turned((1, 2))), "no devices named");
     let mut devices = RgfxScrollDevices {
@@ -646,6 +645,20 @@ fn a_window_s_device_offers_pointer_motion_and_drives_the_guest_s_mouse() {
         assert!(mouse.scrolled(swiped((256, 512), phase, momentum)));
         assert_eq!(step(&mut guest), ((0, 0, 256, -512), (0, sent.0, sent.1)));
     }
+    // A mouse of an arm64 guest's takes a wheel's notches but those the host accelerated.
+    let named = std::mem::replace(&mut devices.devices, RGFX_SCROLL_DEVICE_NOTCHES);
+    carried(&device, &mut guest, devices.as_bytes().to_vec());
+    assert!(!mouse.scrolled(swiped((256, 512), P::None, M::None)));
+    assert!(!mouse.scrolled(GuestScroll {
+        accelerated: true,
+        ..turned((1, 2))
+    }));
+    assert!(mouse.scrolled(turned((1, 2))));
+    assert_eq!(
+        step(&mut guest),
+        ((1, -2, 0, 0), (RGFX_SCROLL_STEP_GLIDE, 0, 0))
+    );
+    devices.devices = named;
     // The guest's trackpad takes the fingers on the host's touchpad.
     let finger = GuestTouch {
         finger: 9,

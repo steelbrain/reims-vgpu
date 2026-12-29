@@ -1725,6 +1725,9 @@ pub struct ScrollStep {
     pub notches: (i32, i32),
     /// A precise device's (a trackpad's) distance, in 1/256 point.
     pub fine: (i32, i32),
+    /// Whether the host's notches are lines it accelerated itself, as a Mac's are: a guest whose
+    /// tablet takes distances ([`RGFX_SCROLL_DEVICE_NOTCHES`]) scrolls them there, once.
+    pub accelerated: bool,
     /// Whether the notches glide in a guest that glides them; else they turn its wheel whole.
     pub glide: bool,
     /// Whether what the guest still glides ends before it.
@@ -1857,6 +1860,9 @@ fn same_fingers(a: &RgfxTouches, b: &RgfxTouches) -> bool {
 /// How many `TOUCHES` wait for room before a later one of the same fingers takes the last's place:
 /// what the guest reads a finger's speed from.
 const TOUCHES_KEPT: usize = 8;
+
+/// The guest's devices that glide a wheel's notches, and are sent `SCROLL_STEP`.
+const GLIDING_DEVICES: u32 = RGFX_SCROLL_DEVICE_GLIDE | RGFX_SCROLL_DEVICE_NOTCHES;
 
 /// How long after a notch that glides a key or a button still ends its glide
 /// ([`PointerLink::end_glide`]): past the longest a guest glides one.
@@ -5397,7 +5403,12 @@ impl Shared {
             let mut pointer = self.pointer.lock();
             let pointer = pointer.at(epoch);
             let devices = pointer.scroll_devices;
-            if devices & RGFX_SCROLL_DEVICE_WHEEL == 0 {
+            // The guest's mouse takes a wheel's own notches alone beside a tablet that takes the
+            // rest, and the end of their glide.
+            let taken = devices & RGFX_SCROLL_DEVICE_WHEEL != 0
+                || devices & RGFX_SCROLL_DEVICE_NOTCHES != 0
+                    && (step.end || step.notches != (0, 0) && !step.accelerated);
+            if !taken {
                 return false;
             }
             if devices & RGFX_SCROLL_DEVICE_PRECISE == 0 {
@@ -5415,7 +5426,7 @@ impl Shared {
                     *notches = notches.saturating_add(count_notches(left, fine));
                 }
             }
-            if devices & RGFX_SCROLL_DEVICE_GLIDE == 0 {
+            if devices & GLIDING_DEVICES == 0 {
                 (step.glide, step.end) = (false, false);
             }
             if devices & RGFX_SCROLL_DEVICE_PHASES == 0 {
@@ -5569,7 +5580,7 @@ impl Shared {
                 let Some(step) = pointer.scroll.front().copied() else {
                     break;
                 };
-                (step, pointer.scroll_devices & RGFX_SCROLL_DEVICE_GLIDE != 0)
+                (step, pointer.scroll_devices & GLIDING_DEVICES != 0)
             };
             if self.control_handing.load(Ordering::Acquire) {
                 return;

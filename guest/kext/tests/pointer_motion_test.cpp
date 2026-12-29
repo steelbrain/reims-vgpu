@@ -1,10 +1,10 @@
 // The native test of RgfxPointerMotion.hpp: a POINTER_MOTION's motion, wheel and buttons, the
 // reports that carry it (one for a press alone, several for motion past one report's range, each
 // with its buttons), and the report descriptor's shape: a mouse of five buttons, relative 16-bit
-// X and Y and an 8-bit wheel, six bytes a report, and as the x86-64 kext builds it an 8-bit AC
-// Pan after the wheel, seven bytes, which a SCROLL's notches turn, and the precise scroller's
-// descriptor and counts, which a SCROLL's distance turns (pointer_motion_arm64_test builds it as
-// the arm64e kext does, which has neither), and the HID transport the mouse names.
+// X and Y, an 8-bit wheel and an 8-bit AC Pan, seven bytes a report, which a SCROLL's notches
+// turn, and the precise scroller's descriptor and counts, which a SCROLL's distance turns; and
+// what the arm64e kext builds otherwise (pointer_motion_arm64_test): the HID transport the mouse
+// names and the slot its scroll events go through.
 #include "RgfxPointerMotion.hpp"
 #include "check.hpp"
 
@@ -105,7 +105,6 @@ int main()
 		      "its fields in order");
 		check(!rgfxScrollRead(bytes + 16, 12, &s), "a short one reads nothing");
 	}
-#if !RGFX_GUEST_ARM64
 	// Notches up and right in one report, the pan signed in byte 6, the buttons held.
 	{
 		RgfxMotion m = {};
@@ -129,13 +128,12 @@ int main()
 			          axis(r[i], 1) == 0 && axis(r[i], 3) == 0,
 			      "127 notches a report each way, no motion");
 	}
-#endif
 	// The descriptor: a mouse's application collection, its input report's fields.
 	{
 		check(kRgfxMouseReportDescriptor[0] == 0x05 && kRgfxMouseReportDescriptor[1] == 0x01 &&
 		          kRgfxMouseReportDescriptor[2] == 0x09 && kRgfxMouseReportDescriptor[3] == 0x02,
 		      "Generic Desktop, Mouse");
-		// The input items' bits: 5 + 3 + 2 x 16 + 8 = 48, six bytes.
+		// The input items' bits: 5 + 3 + 2 x 16 + 2 x 8 = 56, seven bytes.
 		int bits = 0, size = 0, count = 0;
 		for (size_t i = 0; i < sizeof(kRgfxMouseReportDescriptor);) {
 			const uint8_t item = kRgfxMouseReportDescriptor[i];
@@ -152,16 +150,13 @@ int main()
 			i += 1 + len;
 		}
 		check(bits == 8 * static_cast<int>(kRgfxMouseReportBytes), "the report's bytes");
-		check(kRgfxMouseReportBytes == (RGFX_GUEST_ARM64 ? 6 : 7), "six bytes, seven with the pan");
+		check(kRgfxMouseReportBytes == 7, "seven bytes, with the pan");
 		bool pan = false;
 		for (size_t i = 0; i + 2 < sizeof(kRgfxMouseReportDescriptor); i++)
 			pan |= kRgfxMouseReportDescriptor[i] == 0x0a && kRgfxMouseReportDescriptor[i + 1] == 0x38 &&
 			       kRgfxMouseReportDescriptor[i + 2] == 0x02;
-		check(pan == !RGFX_GUEST_ARM64, "AC Pan on x86-64 alone");
-		check(sizeof(kRgfxMouseReportDescriptor) == (RGFX_GUEST_ARM64 ? 64u : 79u),
-		      "the arm64e descriptor's bytes as before");
+		check(pan, "AC Pan");
 	}
-#if !RGFX_GUEST_ARM64
 	// The scroller's descriptor is the mouse's with a physical range of -0.32 to 0.32 from the wheel
 	// on, set after the wheel's logical range and cleared before the collections end.
 	{
@@ -258,6 +253,8 @@ int main()
 		          told.take(kChanged, 200, 0) == kNone && told.take(kChanged, 60, 0) == kBegan,
 		      "a turn begins and cancels it");
 	}
+	// As the SDK's IOHIDEventService.h lays the class out for each architecture.
+	check(kRgfxScrollDispatchSlot == (RGFX_GUEST_ARM64 ? 316 : 310), "the dispatch's slot");
 	// A phase's options, and none for a phase of a newer host's.
 	check(rgfxScrollOptions(RGFX_SCROLL_PHASE_NONE, RGFX_SCROLL_PHASE_NONE) == 0 &&
 	          rgfxScrollOptions(RGFX_SCROLL_PHASE_BEGAN, RGFX_SCROLL_PHASE_NONE) == 0x10 &&
@@ -296,7 +293,6 @@ int main()
 		          static_cast<int8_t>(r[7][5]) == 127 && static_cast<int8_t>(r[7][6]) == -127,
 		      "which every report carries");
 	}
-#endif
 	// The transport the mouse names: on arm64 IOHIDKeys.h's Virtual, a string, so a lookup of it
 	// through the mouse's parents stops before display 0's framebuffer and its dictionary of the
 	// same key (a desktop-killing exception in macOS 26.6.2's WindowServer, job 35949); none on

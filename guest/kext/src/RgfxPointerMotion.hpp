@@ -8,18 +8,17 @@
 // settings say, and a game that reads the device's counts (GCMouse, IOHIDManager) gets the host's.
 //
 // The device is a HID mouse of five buttons, 16-bit relative X and Y and an 8-bit wheel, in one
-// input report of 6 bytes and no report ID: the buttons in bits 0 to 4 of byte 0 (left, right,
+// input report of 7 bytes and no report ID: the buttons in bits 0 to 4 of byte 0 (left, right,
 // middle, then the side buttons, the order of RGFX_POINTER_BUTTON_*), X and Y little-endian in
 // bytes 1 to 4, the wheel in byte 5, above 0 up. It declares no resolution, as most USB mice
 // declare none. A POINTER_MOTION past what one report holds goes as several, each with the
 // buttons it leaves held: the host sends a press or a release in an event of its own, which the
 // device joins to no motion of other buttons, so the guest takes it where the host made it.
 //
-// The x86-64 kext's mouse scrolls sideways too: an 8-bit AC Pan (consumer page 0x0C, usage
-// 0x238) in byte 6, above 0 right, so 7 bytes a report, which IOHIDEventDriver makes the scroll
-// event's sideways axis. Its SCROLL's notches go to it (design.md, "Scrolling"), and a SCROLL's
-// distance to the precise scroller below. The arm64e kext's mouse has no pan and it has no
-// scroller: its guest's tablet scrolls.
+// It scrolls sideways too: an 8-bit AC Pan (consumer page 0x0C, usage 0x238) in byte 6, above 0
+// right, so 7 bytes a report, which IOHIDEventDriver makes the scroll event's sideways axis. A
+// SCROLL's notches go to it (design.md, "Scrolling"), and on x86-64 a SCROLL's distance to the
+// precise scroller below. The arm64e kext starts no scroller: its guest's tablet takes the distance.
 //
 // Header-only and free of the kernel's headers, so its native test (tests/pointer_motion_test.cpp)
 // builds it as the kext does.
@@ -70,7 +69,6 @@ constexpr uint8_t kRgfxMouseReportDescriptor[] = {
     0x75, 0x08,       //     Report Size (8)
     0x95, 0x01,       //     Report Count (1)
     0x81, 0x06,       //     Input (Data, Variable, Relative)
-#if !RGFX_GUEST_ARM64
     0x05, 0x0c,       //     Usage Page (Consumer)
     0x0a, 0x38, 0x02, //     Usage (AC Pan)
     0x15, 0x81,       //     Logical Minimum (-127)
@@ -78,13 +76,12 @@ constexpr uint8_t kRgfxMouseReportDescriptor[] = {
     0x75, 0x08,       //     Report Size (8)
     0x95, 0x01,       //     Report Count (1)
     0x81, 0x06,       //     Input (Data, Variable, Relative)
-#endif
     0xc0,             //   End Collection
     0xc0,             // End Collection
 };
 
 // The size of one report.
-constexpr size_t kRgfxMouseReportBytes = RGFX_GUEST_ARM64 ? 6 : 7;
+constexpr size_t kRgfxMouseReportBytes = 7;
 
 // The HID transport the mouse names (RgfxPointerDevice's newTransportString): "Virtual",
 // IOHIDKeys.h's kIOHIDTransportVirtualValue, on arm64, where display 0's framebuffer, the mouse's
@@ -102,7 +99,6 @@ constexpr int32_t kRgfxMouseReportWheelMax = 127;
 // them dropped, as are notches past 8 x 127 either way.
 constexpr uint32_t kRgfxMouseReportsMax = 8;
 
-#if !RGFX_GUEST_ARM64
 // The x86-64 kext's precise scroller (RgfxPointerDevice.hpp), which takes a SCROLL's distance, a
 // touchpad's: the mouse's descriptor and reports, their buttons and motion always 0, with a physical
 // range of -0.32 to 0.32 on the wheel and the pan against their logical -127 to 127. Apple's
@@ -185,7 +181,8 @@ inline RgfxScrollDispatch rgfxScrollDispatch(int32_t up, int32_t right, int32_t 
 
 // The slot of IOHIDEventService's vtable that holds its dispatchScrollWheelEventWithFixed, which
 // RgfxPointerScroll.cpp calls and guest/tools/kc-slot.py checks in a release's kernel collection.
-constexpr size_t kRgfxScrollDispatchSlot = 310;
+// IOService has six methods more on arm64.
+constexpr size_t kRgfxScrollDispatchSlot = RGFX_GUEST_ARM64 ? 316 : 310;
 
 // The options that give a scroll event a gesture's phase and a momentum's (RGFX_SCROLL_PHASE_*):
 // the SDK's IOHIDEventService.h's kHIDDispatchOptionPhase* and kHIDDispatchOptionScrollMomentum*. A
@@ -199,7 +196,6 @@ constexpr uint32_t rgfxScrollOptions(uint32_t phase, uint32_t momentum)
 	return (phase <= RGFX_SCROLL_PHASE_CANCELLED ? kRgfxPhaseOptions[phase] : 0) |
 	       (momentum <= RGFX_SCROLL_PHASE_CANCELLED ? kRgfxMomentumOptions[momentum] : 0);
 }
-#endif
 
 // Which of a touchpad's gestures the guest is told of as gestures: those that go up or down. One that
 // goes more sideways than that moves pages as far, and has no phase.
@@ -240,16 +236,14 @@ private:
 	bool told;
 };
 
-// POINTER_MOTION's motion, wheel and buttons (RgfxPointerMotion past its header), and on x86-64 a
-// SCROLL's sideways notches, above 0 right.
+// POINTER_MOTION's motion, wheel and buttons (RgfxPointerMotion past its header), and a SCROLL's
+// sideways notches, above 0 right.
 struct RgfxMotion {
 	int32_t dx;
 	int32_t dy;
 	int32_t wheel;
 	uint32_t buttons;
-#if !RGFX_GUEST_ARM64
 	int32_t pan;
-#endif
 };
 
 // SCROLL's notches and distance (RgfxScroll past its header): up and right, the distance in
@@ -320,9 +314,7 @@ inline uint32_t rgfxMouseReports(const RgfxMotion &motion,
 {
 	using rgfx_pointer_motion_detail::take;
 	int32_t dx = motion.dx, dy = motion.dy, wheel = motion.wheel;
-#if !RGFX_GUEST_ARM64
 	int32_t pan = motion.pan;
-#endif
 	const uint8_t buttons = static_cast<uint8_t>(motion.buttons & 0x1f);
 	uint32_t n = 0;
 	do {
@@ -336,12 +328,8 @@ inline uint32_t rgfxMouseReports(const RgfxMotion &motion,
 		r[3] = static_cast<uint8_t>(static_cast<uint16_t>(y) & 0xff);
 		r[4] = static_cast<uint8_t>(static_cast<uint16_t>(y) >> 8);
 		r[5] = static_cast<uint8_t>(static_cast<int8_t>(w));
-#if !RGFX_GUEST_ARM64
 		r[6] = static_cast<uint8_t>(static_cast<int8_t>(take(&pan, kRgfxMouseReportWheelMax)));
 	} while ((dx || dy || wheel || pan) && n < kRgfxMouseReportsMax);
-#else
-	} while ((dx || dy || wheel) && n < kRgfxMouseReportsMax);
-#endif
 	return n;
 }
 

@@ -155,9 +155,9 @@ pub trait PointerMotion: Send + Sync {
     /// guest's mouse does the same. Whether the guest took it.
     fn moved(&self, by: (i32, i32), wheel: i32, buttons: u32) -> bool;
     /// The wheel or a trackpad scrolled, in a game or not. Where the guest's own devices take
-    /// scrolling (an x86-64 guest's, whose tablet has no sideways wheel: the reims-graphics
-    /// device's `SCROLL` and `SCROLL_STEP`), they scroll, and the host's callbacks hear nothing
-    /// of it. Whether they took it.
+    /// scrolling (all of it in an x86-64 guest, whose tablet has no sideways wheel, and a wheel's
+    /// notches in an arm64 one: the reims-graphics device's `SCROLL` and `SCROLL_STEP`), they
+    /// scroll, and the host's callbacks hear nothing of it. Whether they took it.
     fn scrolled(&self, scroll: GuestScroll) -> bool {
         let _ = scroll;
         false
@@ -205,6 +205,9 @@ pub struct GuestScroll {
     pub delta: (i32, i32),
     /// Whether it is a precise device's.
     pub precise: bool,
+    /// Whether the notches are lines the host accelerated itself, as a Mac's are: a guest whose
+    /// tablet takes distances leaves them to it.
+    pub accelerated: bool,
     /// Whether the notches glide, over a few of the guest's frames; else they turn the guest's
     /// wheel whole, which an app that gives a notch with a modifier key held a meaning of its own
     /// (a zoom) counts.

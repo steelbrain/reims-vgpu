@@ -261,11 +261,10 @@ light and dark, with no window. The window has no names for a screen reader, as 
   Wi-Fi kext for macOS 15 takes a run on x86-64 15.8.2 too. 11.7.11 stands for 12 here: 12.7.6's IOHIDDevice defines every name
   11.7.11's does and lacks the same ones (measured 2026-11-16). 12.7.6 is not a superset in
   general: it drops other names 11.7.11 defines, none that the sets import today, so a set that
-  starts importing from another class runs the check on 12.7.6 too. Given `KC`, it also checks
+  starts importing from another class runs the check on 12.7.6 too. It also checks
   that `IOHIDEventService` and every class derived from it hold the scroll dispatch in the vtable
-  slot the x86-64 kext calls (`guest/tools/kc-slot.py`), and without `KC` it says that this did
-  not run. A change to that slot runs it on every release it can: a wrong slot panics the guest at
-  the first notch. The collections are the guests' own, read from a VM and kept local,
+  slot the kext calls (`guest/tools/kc-slot.py`) in each collection it is given. A change to that
+  slot runs it on every release it can: a wrong slot panics the guest at the first notch. The collections are the guests' own, read from a VM and kept local,
   never committed: an x86-64 guest's `/System/Library/KernelCollections/BootKernelExtensions.kc`
   (`scp` from the running guest), and an arm64 guest's kernelcache, from its Preboot volume's
   `<volume UUID>/boot/<hash>/System/Library/Caches/com.apple.kernelcaches/kernelcache` (on an APFS

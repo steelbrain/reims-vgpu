@@ -6,11 +6,12 @@
 //
 // Its name and numbers are ours: "Reims vGPU Mouse" of "Reims vGPU", vendor 0x1234 and product
 // 0x5247, the PCI IDs of the device it belongs to. It is a child of display 0's framebuffer,
-// started by it once the guest took the feature and stopped with it. The x86-64 kext's
-// framebuffer starts a second beside it, the precise scroller, "Reims vGPU Scroller", product
-// 0x5248, which takes a SCROLL's distance (RgfxPointerMotion.hpp) at a gain of its own. The
-// distance, and a wheel's notches as glides on the mouse (RgfxScrollGlide.hpp), go through the
-// event service macOS makes for each (RgfxPointerScroll.cpp).
+// started by it once the guest took the feature and stopped with it. It takes a wheel's notches,
+// whole or as glides (RgfxScrollGlide.hpp). The x86-64 kext's framebuffer starts a second beside it,
+// the precise scroller, "Reims vGPU Scroller", product 0x5248, which takes a SCROLL's distance
+// (RgfxPointerMotion.hpp) at a gain of its own; an arm64 guest's tablet takes the distance itself.
+// The distance and the glides go through the event service macOS makes for each device
+// (RgfxPointerScroll.cpp).
 //
 // Each has a work loop of its own. IOHIDDevice holds the gate of its getWorkLoop() while it handles
 // a report, and IOService's getWorkLoop() is the provider's: the framebuffer's, whose gate the
@@ -39,23 +40,16 @@
 #include <IOKit/hid/IOHIDDevice.h>
 
 #include "RgfxPointerMotion.hpp"
-#if !RGFX_GUEST_ARM64
 #include "RgfxScrollGlide.hpp"
-#endif
 
 class RgfxPointerDevice final : public IOHIDDevice
 {
 	OSDeclareFinalStructors(RgfxPointerDevice);
 
 public:
-#if !RGFX_GUEST_ARM64
 	// The device, the mouse or (`scroller`) the precise scroller, attached to `provider` and
 	// started: nullptr where it does not start.
 	static RgfxPointerDevice *withProvider(IOService *provider, bool scroller);
-#else
-	// The device, attached to `provider` and started: nullptr where it does not start.
-	static RgfxPointerDevice *withProvider(IOService *provider);
-#endif
 
 	// The device's own (above), from before it is attached until it is freed.
 	IOWorkLoop *getWorkLoop() const override;
@@ -64,7 +58,6 @@ public:
 	// the device's rings, one call at a time, holding no gate or lock that a thread waiting for a
 	// ring's answer holds.
 	void post(const RgfxMotion &motion);
-#if !RGFX_GUEST_ARM64
 	// Hands it a SCROLL's notches as reports, with the buttons the last POINTER_MOTION left held,
 	// as post does.
 	void scroll(const RgfxScrolled &scrolled);
@@ -82,7 +75,6 @@ public:
 	void endGlide();
 	// Lets the event service go, and looks for none more, before the device stops.
 	void dropEventService();
-#endif
 
 	IOReturn newReportDescriptor(IOMemoryDescriptor **descriptor) const override;
 	OSString *newManufacturerString() const override;
@@ -140,7 +132,6 @@ private:
 	IOWorkLoop *reportLoop;
 	// The buffer each report is written into before the HID stack reads it.
 	IOBufferMemoryDescriptor *reportBuffer;
-#if !RGFX_GUEST_ARM64
 	// The buttons the last report held.
 	uint32_t buttons;
 	// The scroller (withProvider), and the distance its counts have left, up and right, in 1/256
@@ -181,7 +172,6 @@ private:
 	int32_t scrollSpeed();
 	// Hands the service one scroll event of `scroll`, with `options`: false where there is none yet.
 	bool dispatchScroll(const RgfxScrollDispatch &scroll, uint32_t options);
-#endif
 };
 
 #endif // RGFX_POINTER_DEVICE_HPP_

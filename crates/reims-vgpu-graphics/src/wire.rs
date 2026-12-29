@@ -2605,7 +2605,8 @@ pub struct RgfxPointerMotion {
 /// has no sideways wheel), until the next reset or a `SCROLL_DEVICES` of none
 /// (docs/graphics-kext/design.md, "Scrolling"). The x86-64 kext sends it once its mouse
 /// ([`RGFX_FEATURE_POINTER_MOTION`]) is up; so does the arm64e kext, whose tablet scrolls smoothly
-/// and sideways, with its trackpad alone ([`RGFX_SCROLL_DEVICE_TOUCHES`]).
+/// and sideways, with its mouse for a wheel's notches alone ([`RGFX_SCROLL_DEVICE_NOTCHES`]) and its
+/// trackpad ([`RGFX_SCROLL_DEVICE_TOUCHES`]).
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
@@ -2678,6 +2679,11 @@ pub const RGFX_SCROLL_DEVICE_PHASES: u32 = 1 << 3;
 /// ([`RGFX_EVT_TOUCHES`]), which macOS reads its gestures from. A host built before it reads the
 /// other bits alone.
 pub const RGFX_SCROLL_DEVICE_TOUCHES: u32 = 1 << 4;
+/// [`RgfxScrollDevices`]'s `devices`, without [`RGFX_SCROLL_DEVICE_WHEEL`]: the guest's mouse takes
+/// a wheel's notches and glides them, as [`RGFX_EVT_SCROLL_STEP`], and the host's own pointing
+/// device takes the rest, a trackpad's distance and what the host accelerated itself. A host built
+/// before it reads the other bits alone, and leaves that device all the scrolling.
+pub const RGFX_SCROLL_DEVICE_NOTCHES: u32 = 1 << 5;
 
 /// [`RgfxScrollStep`]'s `flags`: the notches glide, over a few of the guest's frames; without it
 /// they turn the guest's wheel whole, at once.

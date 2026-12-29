@@ -61,7 +61,7 @@ void theLoopOutlivesTheDevice(const std::string &name)
 	check(has(answers, R"(^\{\s*return\s+reportLoop;\s*\}$)"),
 	      name + "'s getWorkLoop answers the device's own loop");
 
-	const std::string makes = body(text, name + " *" + name + "::withProvider(IOService *provider)");
+	const std::string makes = body(text, name + " *" + name + "::withProvider(IOService *provider");
 	const size_t made = place(makes, "reportLoop = IOWorkLoop::workLoop()", "withProvider");
 	check(made < place(makes, "attach(provider)", "withProvider"),
 	      name + "'s loop is made before the device is attached");

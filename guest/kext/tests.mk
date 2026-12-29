@@ -14,7 +14,7 @@ TEST_DEPS = $(HEADERS) $(wildcard tests/*.hpp) $(WIRE)/reims_graphics_wire.h Mak
 
 NATIVE_TESTS = $(patsubst tests/%.cpp,$(BUILD)/tests/%,$(wildcard tests/*_test.cpp))
 # The tests whose rules the arm64e kext builds otherwise, a second time as it builds them: its
-# 16 KiB pages and no write-combined part, the pointer with no pan, the host's name whole, no video
+# 16 KiB pages and no write-combined part, the pointer's transport and scroll slot, the host's name whole, no video
 # published, VT_STATUS among the waited answers.
 ARM64_TESTS = $(patsubst %,$(BUILD)/tests/%_arm64_test,surface_hold control_ring pointer_motion \
 	device_name features block_zero video_codecs lifecycle_answers)

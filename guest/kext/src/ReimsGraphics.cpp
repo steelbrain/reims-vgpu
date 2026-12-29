@@ -915,7 +915,6 @@ UInt32 ReimsGraphics::serviceDisplay(ReimsGraphics *fb)
 	const bool panel = fb->panelWanted;
 	IOSimpleLockUnlock(interruptLock);
 	bool glides = false;
-#if defined(__x86_64__)
 	// A wheel's notches glide a step at each refresh of display 0 (pointerGlide), and no further
 	// once its panel goes dark.
 	if (fb == this) {
@@ -923,7 +922,6 @@ UInt32 ReimsGraphics::serviceDisplay(ReimsGraphics *fb)
 			endPointerGlide();
 		glides = pointerGlides();
 	}
-#endif
 	UInt32 served = 0;
 	if (late.proc) {
 		late.proc(late.target, late.ref);
@@ -1386,10 +1384,8 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		ReimsGraphics *fb = copyDisplay(drivenIndex(rgfxEventDisplay(payload, size)));
 		if (!fb)
 			return;
-#if defined(__x86_64__)
 		if (fb == this)
 			pointerGlide();
-#endif
 		OSObject *clients[kMaxPipeClients];
 		IOSimpleLockLock(interruptLock);
 		const Interrupt fire = fb->vblank;
@@ -1442,17 +1438,15 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 	case RGFX_EVT_POINTER_MOTION:
 		// The host's pointer drives the guest's own mouse (RgfxPointerDevice.hpp), in a game: no
 		// glide goes on into it.
-#if defined(__x86_64__)
 		endPointerGlide();
-#endif
 		pointerMotion(payload, size);
 		return;
-#if defined(__x86_64__)
 	case RGFX_EVT_SCROLL:
 	case RGFX_EVT_SCROLL_STEP:
 		// The host's scrolling scrolls the guest's own mouse (RgfxPointerMotion.hpp).
 		pointerScroll(payload, size, type == RGFX_EVT_SCROLL_STEP);
 		return;
+#if defined(__x86_64__)
 	case RGFX_EVT_POINTER_LOOK:
 		// The host's pointer moved the tablet while the cursor hides: the kext looks where the
 		// hidden cursor goes (RgfxHiddenCursor.hpp).
@@ -1491,9 +1485,7 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		// each display's clock learns the host's anew, no glide goes on, and no finger is on the
 		// trackpad.
 		resumed();
-#if defined(__x86_64__)
 		endPointerGlide();
-#endif
 		if (RgfxTrackpadDevice *trackpad = __atomic_load_n(&trackpadDevice, __ATOMIC_ACQUIRE))
 			trackpad->lift();
 		return;
@@ -1663,21 +1655,18 @@ void ReimsGraphics::startPointerDevice()
 		      "gets no mouse or scroller of ours\n");
 		return;
 	}
-#if defined(__x86_64__)
 	RgfxPointerDevice *made = RgfxPointerDevice::withProvider(this, false);
-#else
-	RgfxPointerDevice *made = RgfxPointerDevice::withProvider(this);
-#endif
 	if (!made) {
 		IOLog("ReimsGraphics: the guest's mouse for POINTER_MOTION did not start\n");
 		return;
 	}
 	__atomic_store_n(&pointerDevice, made, __ATOMIC_RELEASE);
 	IOLog("ReimsGraphics: the guest's mouse for POINTER_MOTION is up\n");
-#if defined(__x86_64__)
 	// The host's scrolling goes to it from here, sideways included, until the next reset: a
-	// wheel's notches to the mouse, whole or as glides, and a touchpad's distance to the scroller
-	// where it is up, as the mouse's notches where it is not.
+	// wheel's notches to the mouse, whole or as glides, and on x86-64 a touchpad's distance to the
+	// scroller where it is up, as the mouse's notches where it is not. An arm64 guest's tablet
+	// takes the distance itself.
+#if defined(__x86_64__)
 	RgfxPointerDevice *scroller = RgfxPointerDevice::withProvider(this, true);
 	if (!scroller)
 		IOLog("ReimsGraphics: the guest's scroller did not start: the mouse takes its scrolling\n");
@@ -1700,8 +1689,9 @@ void ReimsGraphics::startPointerDevice()
 }
 
 // Names the guest's devices that scroll to the host, and its trackpad where it has one or can make it
-// (SCROLL_DEVICES). An arm64 guest names the trackpad alone: its tablet scrolls smoothly itself, so
-// the host's scrolling goes on to that.
+// (SCROLL_DEVICES). An arm64 guest's mouse takes a wheel's notches alone, as its tablet scrolls
+// smoothly itself; to a host built before RGFX_SCROLL_DEVICE_NOTCHES that names no wheel, so all the
+// scrolling goes on to the tablet.
 void ReimsGraphics::nameScrollDevices(bool trackpad)
 {
 	RgfxScrollDevices devices = {};
@@ -1709,6 +1699,8 @@ void ReimsGraphics::nameScrollDevices(bool trackpad)
 	devices.devices = RGFX_SCROLL_DEVICE_WHEEL | RGFX_SCROLL_DEVICE_GLIDE;
 	if (__atomic_load_n(&scrollerDevice, __ATOMIC_ACQUIRE))
 		devices.devices |= RGFX_SCROLL_DEVICE_PRECISE | RGFX_SCROLL_DEVICE_PHASES;
+#else
+	devices.devices = RGFX_SCROLL_DEVICE_NOTCHES;
 #endif
 	if (trackpad)
 		devices.devices |= RGFX_SCROLL_DEVICE_TOUCHES;
@@ -1758,20 +1750,16 @@ void ReimsGraphics::stopPointerDevice()
 		trackpad->terminate();
 		trackpad->release();
 	}
-#if defined(__x86_64__)
 	if (RgfxPointerDevice *scroller =
 	        __atomic_exchange_n(&scrollerDevice, nullptr, __ATOMIC_ACQ_REL)) {
 		scroller->dropEventService();
 		scroller->terminate();
 		scroller->release();
 	}
-#endif
 	RgfxPointerDevice *mouse = __atomic_exchange_n(&pointerDevice, nullptr, __ATOMIC_ACQ_REL);
 	if (!mouse)
 		return;
-#if defined(__x86_64__)
 	mouse->dropEventService();
-#endif
 	mouse->terminate();
 	mouse->release();
 }
@@ -1803,10 +1791,8 @@ void ReimsGraphics::pointerTouches(const volatile UInt8 *payload, UInt32 size)
 		return;
 	}
 	if (RgfxTrackpadDevice *trackpad = __atomic_load_n(&trackpadDevice, __ATOMIC_ACQUIRE)) {
-#if defined(__x86_64__)
 		if (touched.count)
 			endPointerGlide();
-#endif
 		trackpad->put(touched);
 		return;
 	}
@@ -1817,7 +1803,6 @@ void ReimsGraphics::pointerTouches(const volatile UInt8 *payload, UInt32 size)
 	}
 }
 
-#if defined(__x86_64__)
 // handleEvent's SCROLL and SCROLL_STEP (`step`), on the device's work loop: its notches to the
 // guest's mouse, gliding or whole, and its distance to the scroller.
 void ReimsGraphics::pointerScroll(const volatile UInt8 *payload, UInt32 size, bool step)
@@ -1874,7 +1859,6 @@ void ReimsGraphics::endPointerGlide()
 	if (RgfxPointerDevice *scroller = __atomic_load_n(&scrollerDevice, __ATOMIC_ACQUIRE))
 		scroller->endGlide();
 }
-#endif
 
 // Hands a lifecycle message's answer to its waiting thread, or keeps a deferred create's for its
 // process: false where neither waits for an answer of this type to `seqno`.
