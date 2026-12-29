@@ -22,6 +22,7 @@ pub fn cmd_metallibs(args: &[String]) -> Res<bool> {
     let status = std::process::Command::new(cargo)
         .args(["check", "-p", "reims-vgpu-vulkan"])
         .env("RVG_METALLIB_EXPORT", "1")
+        .envs([crate::UNSHARED])
         .current_dir(repo_root())
         .status()
         .map_err(|e| format!("cargo: {e}"))?;

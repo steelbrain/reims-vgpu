@@ -171,11 +171,22 @@ fn cargo_with(args: &[&str], env: &[(&str, &Path)]) -> Res<bool> {
     let status =
         std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
             .args(args)
+            .envs(only_checks(args).then_some(UNSHARED))
             .envs(env.iter().copied())
             .current_dir(repo_root())
             .status()
             .map_err(|e| format!("cargo: {e}"))?;
     Ok(status.success())
+}
+
+/// Has kache share no build script's directory: it can refuse a crate over one where Cargo only
+/// checks the crates ([`only_checks`]; `scripts/internal/dev-env.sh` says why, and does the same for a
+/// shell's own commands).
+pub(crate) const UNSHARED: (&str, &str) = ("KACHE_BUILD_SCRIPT_HERMETIC", "0");
+
+/// Whether Cargo, run with `args`, checks crates in place of building them.
+fn only_checks(args: &[&str]) -> bool {
+    matches!(args.first(), Some(&("check" | "clippy" | "doc")))
 }
 
 /// Clippy over every crate and target kind for `target`, another than the host's: every file of its

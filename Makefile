@@ -158,13 +158,15 @@ CTL_MINGW := x86_64-w64-mingw32
 # What the lints build for, and with which C compiler: on Windows its own host is that target.
 # Cargo's build.warnings denies the warnings of every crate of this tree. `-D warnings` reaches the
 # workspaces' members alone, and a crate under reims-ctl-gui's vendor/, which is none, would print its
-# own at each user's install.
+# own at each user's install. And kache shares no build script's directory for a lint, as it can
+# refuse a crate over it (scripts/internal/dev-env.sh).
+CTL_LINT := env CARGO_BUILD_WARNINGS=deny KACHE_BUILD_SCRIPT_HERMETIC=0
 ifeq ($(OS),Windows_NT)
 CTL_TARGETS := host
-CTL_ENV := env CARGO_BUILD_WARNINGS=deny
+CTL_ENV := $(CTL_LINT)
 else
 CTL_TARGETS := host $(CTL_WINDOWS)
-CTL_ENV := env CARGO_BUILD_WARNINGS=deny CC_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-gcc AR_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-ar
+CTL_ENV := $(CTL_LINT) CC_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-gcc AR_x86_64_pc_windows_gnullvm=$(CTL_MINGW)-ar
 endif
 CTL_RUSTDOC := yes
 CTL_DOC := --workspace --no-deps --document-private-items --all-features

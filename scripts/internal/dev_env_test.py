@@ -56,6 +56,20 @@ class Store(unittest.TestCase):
         (self.root / "cache/kache").mkdir(parents=True)
         self.assertEqual(self.sourced(XDG_CACHE_HOME=f"{self.root}/cache")[0], f"{self.root}/cache/kache")
 
+    def test_no_directory_is_shared_where_cargo_only_checks(self):
+        (self.root / "bin/cargo").write_text('#!/bin/sh\necho "${KACHE_BUILD_SCRIPT_HERMETIC:-none} $*"\n')
+        (self.root / "bin/cargo").chmod(0o755)
+        shares = {"clippy --workspace": "0", "+nightly clippy": "0", "-q check -p a": "0", "doc --no-deps": "0",
+                  "nextest run -p check": "1", "build": "1", "xtask check": "1", "--version": "1"}
+        run = "; ".join(f"cargo {words}" for words in shares)
+        for kache, wanted in ((True, shares), (False, dict.fromkeys(shares, "none"))):
+            if not kache:
+                (self.root / "bin/kache").unlink()
+            out = subprocess.run(["bash", "-euc", f'. "{HERE}/dev-env.sh"; {run}; echo "${{_word:-}}"'], cwd=HERE,
+                                 env={"PATH": f"{self.root}/bin:/usr/bin:/bin", "HOME": str(HOME)}, check=True,
+                                 capture_output=True, text=True).stdout.splitlines()
+            self.assertEqual(out, [f"{shared} {words}" for words, shared in wanted.items()] + [""])
+
     def test_without_kache_nothing_is_named(self):
         if any(Path(p, "kache").exists() for p in ("/usr/bin", "/bin")):
             self.skipTest("kache is installed for every user")
