@@ -88,6 +88,8 @@ fn a_silent_node_cannot_hold_up_multicast() {
 
 #[test]
 fn multicast_that_never_went_out_gets_one_turn_with_a_listener() {
+    // Five rounds leave the silent peer in the table. Both the first attempt and the
+    // retry on its return must work just as they do with an initially empty table.
     for stale in [false, true] {
         let mut end = End::new(ME, ALL, 0);
         if stale {
