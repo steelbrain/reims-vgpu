@@ -543,6 +543,25 @@ pub enum Profile {
 /// more raises this number alone, up to the board's own most, 32.
 pub const ARM64_CPUS_MAX: u32 = 16;
 
+/// The rate of the counter macOS runs with on every Mac, in Hz.
+pub const MACS_COUNTER_HZ: u64 = 24_000_000;
+
+/// The rate of this host's counter in Hz, which KVM gives an arm64 guest as it is: None but on an
+/// arm64 Linux host.
+pub fn counter_hz() -> Option<u64> {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        let hz: u64;
+        // SAFETY: Linux lets a program read CNTFRQ_EL0, as it does the counter itself.
+        unsafe {
+            std::arch::asm!("mrs {}, cntfrq_el0", out(reg) hz, options(nomem, nostack, preserves_flags));
+        }
+        Some(hz)
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+    None
+}
+
 impl Profile {
     /// The most vCPUs a VM can have.
     pub fn cpus_max(self) -> u32 {

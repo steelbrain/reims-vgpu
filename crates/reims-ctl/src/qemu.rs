@@ -1482,6 +1482,20 @@ pub fn lacks_sound(profile: Profile, host: Host, engine: Option<&str>) -> Option
     silent(profile, host, engine).map(|why| format!("no sound: {why}"))
 }
 
+/// What a start says of a VM whose CPU runs on `accel`, on a host whose counter runs at `counter_hz`
+/// ([`crate::host::counter_hz`]), where macOS plays no sound there. KVM gives an arm64 guest the
+/// host's counter, which runs at 1 GHz on some Apple silicon. macOS's sound server counts on a
+/// Mac's 24 MHz, and the kernel refuses its threads at another rate (docs/qemu.md, "arm64 guests:
+/// the clock").
+pub fn counter_note(accel: &str, counter_hz: Option<u64>) -> Option<String> {
+    let hz = counter_hz.filter(|hz| accel == "kvm" && *hz != crate::host::MACS_COUNTER_HZ)?;
+    Some(format!(
+        "apps in this VM can't play sound on this computer: its processor counts time at {} MHz, \
+         and macOS's sound works only at the 24 MHz of a Mac",
+        hz / 1_000_000
+    ))
+}
+
 /// What a start says where its VM names no audio backend and `chosen`, the default, is `none`
 /// though `available`, its QEMU's backends, has one that reaches a host's sound server or device:
 /// none of them answers ([`crate::install::default_audio_backend`]), and the guest's sound
@@ -4479,6 +4493,23 @@ pub(crate) mod tests {
             "{a:?}"
         );
         assert!(!a.iter().any(|x| x.contains("name=")), "{a:?}");
+    }
+
+    /// Issue 426: under KVM on a host whose counter runs at 1 GHz, macOS plays no sound, and a
+    /// start says so. Not at a Mac's 24 MHz, nor where the guest gets another counter.
+    #[test]
+    fn a_start_says_that_no_sound_plays_at_another_counter_rate() {
+        let note = counter_note("kvm", Some(1_000_000_000)).unwrap();
+        assert!(note.contains("can't play sound"), "{note}");
+        assert!(note.contains("at 1000 MHz"), "{note}");
+        for (accel, hz) in [
+            ("kvm", Some(crate::host::MACS_COUNTER_HZ)),
+            ("kvm", None),
+            ("hvf", Some(1_000_000_000)),
+            ("tcg", Some(1_000_000_000)),
+        ] {
+            assert_eq!(counter_note(accel, hz), None, "{accel} at {hz:?}");
+        }
     }
 
     /// Where its VM names no backend and the default is `none` though QEMU has a backend for a

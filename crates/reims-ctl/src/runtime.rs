@@ -1588,6 +1588,10 @@ fn warnings_on(vm: &Vm, host: Host, aes: Option<bool>) -> Vec<String> {
     if crate::qemu::has_sound(vm, host, engine.as_deref())
         && let Ok(qemu) = crate::install::qemu_binary(vm.config.profile)
     {
+        let accel = vm.config.profile.accel(host);
+        if vm.config.profile == Profile::VmappleArm64 {
+            w.extend(crate::qemu::counter_note(accel, crate::host::counter_hz()));
+        }
         let backends = crate::install::audio_backends(&qemu);
         let backend = match &vm.config.audio.backend {
             Some(b) => b.clone(),

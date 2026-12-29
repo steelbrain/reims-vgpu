@@ -4278,12 +4278,31 @@ reims-ctl keeps the QEMU a VM was suspended on until its next boot.
 
 ### arm64 guests: the clock
 
-The guest's counter runs at 24 MHz, as on Apple silicon. Under HVF and KVM it is
-the CPU's own. Under TCG vendor/qemu works it out from the VM's clock as the
+The guest's counter runs at 24 MHz, as macOS has it on Apple silicon. Under HVF
+and KVM it is the CPU's own, and KVM can shift it but not scale it (read from
+KVM's interface). Under TCG vendor/qemu works it out from the VM's clock as the
 exact product with the frequency (`target/arm/gtimer-count.h`). Upstream QEMU
 divides by a period in whole nanoseconds, 41 for 41.67, which makes the guest's
 clock 1.6 % fast. The timers are set in nanoseconds, for the first one at which
 the counter has reached a timer's value.
+
+On some hosts Linux runs that counter at 1 GHz, on an M3 for one (**reported**,
+issue 426). Under KVM macOS keeps the right time there and plays no sound. Its
+sound server asks for realtime threads with a period, a computation and a
+constraint of 1,200 ticks, which are 50 microseconds at 24 MHz and 1.2 at 1 GHz.
+The kernel takes no computation under 50 microseconds (read from the kernels of
+24 releases, 14.0 to 27.3.1) and refuses the threads, and each player ends with
+`AudioQueueStart failed (35)`. A start on such a host says so
+(`qemu::counter_note`).
+**Measured** 2026-12-29 with macOS 26.6.2 on Rootstock, the guest's counter at
+24 MHz or at 1 GHz:
+- at 1 GHz every play fails with that error, and at 24 MHz none does;
+- with the kernel's least patched to 1,200 ticks the error is gone, and the
+  player hangs, the rest of the guest with it;
+- with the kernel patched to raise such a computation to 50 microseconds the
+  player runs, but a tone of 70 seconds ended after 12 and 26 seconds in two
+  boots, with under half a second of sound heard. So more of macOS's sound
+  counts on 24 MHz than these threads. What does is not known.
 
 **Measured** with macOS 26.6.2 on an x86-64 host, network time off, the guest's
 clock against the host's over ten minutes: 1.6260 % fast (9.8 s) with upstream's
