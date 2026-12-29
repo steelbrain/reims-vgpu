@@ -93,6 +93,10 @@ const TGMEM: &[u8] = include_bytes!("../../../../../tests/shaders/compute_tgmem.
 /// input plus five, and times three.
 const STATES: &[u8] = include_bytes!("../../../../../tests/shaders/icb_states.metallib");
 
+/// `icb_set_sizes`, which gives each of four commands one state, the threads of its threadgroups and
+/// its threadgroup memory's length by the words of its input.
+const SIZES: &[u8] = include_bytes!("../../../../../tests/shaders/icb_sizes.metallib");
+
 /// `icb_set_draw_states`, which gives the first two of three draws one state and the third another.
 const DRAW_STATES: &[u8] = include_bytes!("../../../../../tests/shaders/icb_draw_states.metallib");
 
@@ -449,6 +453,23 @@ impl Vm {
             held[at + 1] = self.numbered(pipeline);
         }
         self.write(PRIVATE, HELD, held.as_bytes());
+    }
+
+    /// Makes the library [`KERNELS`] of [`SIZES`] and its pipeline, and writes what it reads: at
+    /// [`HELD`] of the Private buffer the indirect command buffer and [`BLUES`] by their numbers,
+    /// and at [`INDICES`] the threads of a threadgroup of each command, `threads`.
+    fn sizes_by_word(&mut self, threads: [u32; 4]) {
+        let create = keyed_library_create(KERNELS, SIZES, None);
+        let status = answered(&self.device, &mut self.guest, create);
+        assert_eq!(status, RGFX_STATUS_OK);
+        self.send(compute_pipeline(ENCODE, KERNELS, "icb_set_sizes", 0));
+        expect_reflection(&mut self.guest, ENCODE, RGFX_PIPELINE_OK);
+        let decoder = self.device.control.decoder();
+        let icb = decoder.live_icb(ICB).unwrap().gpu_resource_id();
+        let [_, reverses] = decoder.numbers_of(BLUES);
+        drop(decoder);
+        self.write(PRIVATE, HELD, [icb, reverses].as_bytes());
+        self.write(PRIVATE, INDICES, threads.as_bytes());
     }
 
     /// Makes the library [`KERNELS`] of [`DRAW_STATES`] and its pipeline, and writes what it reads
@@ -1235,6 +1256,46 @@ fn on_vulkan_a_resumed_guest_s_kernel_gives_dispatches_the_same_pipelines() {
     assert_eq!(vm.dispatched(GIVEN), [none, product, none, product]);
     let refused = saved(&vm.device).unwrap_err();
     assert!(refused.why().contains("let go of"), "{}", refused.why());
+}
+
+/// On the Vulkan platform, an app's kernel sizes the threadgroups and the threadgroup memory of
+/// indirect dispatches by words it reads as it runs, so the host knows neither before. The save
+/// holds each command's own, a resumed VM's commands run with them as before, and so again after
+/// the resumed VM is suspended; and so do those the kernel sizes again. Nothing is checked on a
+/// device that gives no address again, or that makes no such buffer.
+#[test]
+fn on_vulkan_a_resumed_guest_s_dispatches_keep_the_sizes_a_kernel_read() {
+    const THREADS: [u32; 4] = [4, 2, 1, 2];
+    let ram = unused_ram();
+    let Some((mut vm, ..)) = Vm::begun(&ram) else {
+        return;
+    };
+    if !vm.dispatches_indirectly() {
+        return;
+    }
+    vm.sizes_by_word(THREADS);
+    vm.gives_states(4);
+    // Three times the place of the thread opposite in a threadgroup of four, of two and of one.
+    let ran = [[9, 6, 3, 0], [3, 0, 9, 6], [0, 3, 6, 9], [3, 0, 9, 6]];
+    assert_eq!(vm.dispatched(GIVEN), ran);
+    let kept = |vm: &Vm| header_of(&saved(&vm.device).unwrap()).kept_commands;
+    let before = kept(&vm);
+    let runs = before.iter().flat_map(|commands| &commands.kept);
+    let compute = runs.filter_map(|run| run.compute.as_ref());
+    let lengths: Vec<_> = compute.map(|c| c.threadgroup_memory.as_slice()).collect();
+    assert_eq!(lengths, THREADS.map(|threads| [16 * threads]), "{before:?}");
+    for _ in 0..2 {
+        vm = vm.resumed(&ram);
+        assert_eq!(kept(&vm), before);
+        assert_eq!(vm.dispatched(GIVEN), ran, "as they were sized");
+    }
+    // Other sizes, in the same commands of the resumed VM.
+    vm.write(PRIVATE, INDICES, [2u32, 4, 2, 1].as_bytes());
+    vm.gives_states(4);
+    let ran = [ran[1], ran[0], ran[1], ran[2]];
+    assert_eq!(vm.dispatched(GIVEN), ran, "sized again");
+    vm = vm.resumed(&ram);
+    assert_eq!(vm.dispatched(GIVEN), ran);
 }
 
 /// On the Vulkan platform, an app's kernel gives indirect draws their pipelines by the numbers the
