@@ -43,6 +43,20 @@ mod tests {
         assert_ne!(ABI, 0);
     }
 
+    /// QEMU looks for the monitor in its data folder, which is share/qemu by itself on Linux alone:
+    /// for Windows its source names share. An install there says share/qemu too, as it, the packing
+    /// of a release and [`crate::engine`] put the monitor there or read it from there.
+    #[test]
+    fn a_windows_qemu_keeps_its_data_where_the_monitor_goes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let install = std::fs::read_to_string(root.join("scripts/install-ctl.sh")).unwrap();
+        let (_, windows) = install.split_once("PLATFORM=windows-x86_64\n").unwrap();
+        let (windows, _) = windows.split_once("\n    ;;\n").unwrap();
+        let (_, configure) = windows.split_once("QEMU_CONFIGURE=(").unwrap();
+        assert!(configure.contains("--with-suffix=qemu"), "{configure}");
+        assert!(install.contains("rootstock.rs\" \"$STAGE$PREFIX/share/qemu\"\n"));
+    }
+
     /// QEMU is configured with Rootstock only where its source has the option, as it ends on one it
     /// doesn't know, and on Windows not at all yet, whatever its source has.
     #[test]

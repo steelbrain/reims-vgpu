@@ -261,7 +261,9 @@ case "$OS/$ARCH" in
     # arm64 VMs on Rootstock or TCG, as on x86-64 Linux; usbredir for
     # QEMU's usb-redir device, which connects a guest USB port to a usbredir
     # chardev, and which reims-ctl attaches no VM's device through yet; the
-    # binaries in the prefix's bin, as reims-ctl runs them (qemu/current/bin);
+    # binaries in the prefix's bin, as reims-ctl runs them (qemu/current/bin), and
+    # its data in share/qemu, as on Linux, where Rootstock's monitor goes: QEMU's
+    # own settings for Windows (configs/meson/windows.txt) put both elsewhere;
     # SPICE's protocol headers, which build the qemu-vdagent chardev that carries
     # the guest's clipboard to the win32-clipboard object (the host's clipboard),
     # and the SPICE server (-spice, a display a SPICE client connects to), each
@@ -273,7 +275,7 @@ case "$OS/$ARCH" in
     QEMU_TARGETS=(x86_64-softmmu aarch64-softmmu)
     QEMU_CONFIGURE=(--enable-whpx --enable-spice-protocol --enable-spice --disable-sdl --enable-gtk
       --enable-slirp --enable-libusb --enable-usb-redir --enable-gnutls --enable-zstd --disable-guest-agent
-      --extra-cflags=-Wno-pragma-pack --bindir=bin)
+      --extra-cflags=-Wno-pragma-pack --bindir=bin --with-suffix=qemu)
     ;;
   Darwin/arm64)
     PLATFORM=macos-arm64
