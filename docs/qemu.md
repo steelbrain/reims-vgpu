@@ -463,9 +463,13 @@ is its transport:
   (`monitor_cleanup`), and a read that ends after the console closed updates
   nothing. Where the library answers that QEMU may not call `exit`, QEMU runs
   its exit notifiers, gives the terminal back and flushes its streams itself
-  before `_exit` (`reims_graphics_pci_end`), and an `exit` that skips the
-  cleanup (a refused realize of a later device, a failed incoming migration)
-  ends the same way, in a handler registered as the device is made. The trace
+  before `_exit` (`reims_graphics_pci_end`). A realize that fails once the
+  library was asked for its device ends QEMU, and quiesces the library first
+  (`reims_graphics_pci_realize_failed`): the exit goes on where the library
+  holds no GPU device, and ends that way, the error said, where it holds one, a
+  refused create's among them. An `exit` that skips both (a failed incoming
+  migration, another device's refused realize) ends that way too, in a handler
+  registered as the device is made. The trace
   event `reims_graphics_end` names each end through `_exit`. The release itself
   runs with the BQL let go, and nothing else of the teardown does:
   `route_doorbell`, which the library calls on its threads as a command queue
