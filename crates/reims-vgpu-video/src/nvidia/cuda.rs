@@ -279,6 +279,35 @@ impl GpuSelector {
     }
 }
 
+/// The GPU of `devices`, CUDA's, that a test opens which names none ([`GpuSelector::First`]): in a
+/// job of the lab's queue (`crate::held_card`) the card the job holds; else the first.
+///
+/// Err: what to tell who runs the test, where the job holds no card, or one CUDA does not list.
+#[cfg(any(test, feature = "testkit"))]
+fn tested(
+    held: &crate::held_card::Held,
+    devices: Vec<DeviceInfo>,
+) -> Result<Option<DeviceInfo>, String> {
+    use crate::held_card::{HOLDS_NONE, Held};
+    let card = match held {
+        Held::NoCard => return Err(HOLDS_NONE.to_owned()),
+        Held::Card(card) => card.pci.map(|pci| (card, pci.address)),
+        Held::NoJob => None,
+    };
+    let Some((card, (domain, bus, device, _))) = card else {
+        return Ok(devices.into_iter().next());
+    };
+    let at = [domain, bus, device].map(|part| i32::try_from(part).ok());
+    let found = (devices.into_iter()).find(|d| [d.pci.0, d.pci.1, d.pci.2].map(Some) == at);
+    match found {
+        Some(gpu) => Ok(Some(gpu)),
+        None => Err(format!(
+            "at the GPU this test's job holds, {}: CUDA lists none there",
+            card.name
+        )),
+    }
+}
+
 /// The PCI address of a DRM node, from sysfs: the name of the PCI device
 /// its `device` link points at.
 fn drm_node_pci_address(node: &str) -> Result<String, Error> {
@@ -345,6 +374,11 @@ impl Gpu {
             }
         };
         let info = match selector {
+            #[cfg(any(test, feature = "testkit"))]
+            GpuSelector::First => crate::held_card::held()
+                .and_then(|held| tested(&held, devices))
+                .map_err(Error::NoDevice)?,
+            #[cfg(not(any(test, feature = "testkit")))]
             GpuSelector::First => devices.into_iter().next(),
             GpuSelector::Ordinal(ordinal) => devices.into_iter().find(|d| d.ordinal == *ordinal),
             GpuSelector::PciBusId(address) => {
@@ -597,6 +631,38 @@ impl Drop for Current<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test that names no GPU opens the card its job holds, not CUDA's first; none where the job
+    /// holds none, or another vendor's; and outside a job the first.
+    #[test]
+    fn a_test_opens_the_gpu_its_job_holds() {
+        use crate::held_card::{Card, Held, Pci};
+        let gpu = |ordinal, bus| DeviceInfo {
+            ordinal,
+            name: "a GPU".to_owned(),
+            pci_bus_id: format!("0000:{bus:02x}:00.0"),
+            compute_capability: (8, 6),
+            pci: (0, bus, 0),
+            luid: None,
+        };
+        let opened = |held: &Held| {
+            let gpu = tested(held, vec![gpu(0, 0x03), gpu(1, 0xc8)])?;
+            Ok::<_, String>(gpu.map(|gpu| gpu.ordinal))
+        };
+        let card = |bus| {
+            Held::Card(Card {
+                name: "the card".to_owned(),
+                pci: Some(Pci {
+                    ids: (0x10de, 1),
+                    address: (0, bus, 0, 0),
+                }),
+            })
+        };
+        assert_eq!(opened(&card(0xc8)), Ok(Some(1)));
+        assert_eq!(opened(&Held::NoJob), Ok(Some(0)));
+        assert!(opened(&Held::NoCard).is_err());
+        assert!(opened(&card(0x04)).unwrap_err().contains("the card"));
+    }
 
     #[test]
     fn selectors_read_as_a_host_names_its_gpu() {

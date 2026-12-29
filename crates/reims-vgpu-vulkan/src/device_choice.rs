@@ -42,6 +42,9 @@
 //! window and why ([`choice_line`]). Where the user's variables name only GPUs that are not here, a
 //! warning says so and names the one picked ([`not_asked_for`]). Where the one picked is a CPU
 //! implementation, a warning says that ([`draws_on_cpu`]).
+//!
+//! **A test in a job of the lab's queue** opens the card its job holds, whatever the pick above is,
+//! and no GPU where the job holds none (`tested`, in the tests' builds alone).
 
 use std::ffi::{CStr, OsString};
 use std::fmt;
@@ -283,6 +286,10 @@ pub(crate) enum Why {
     /// It is the first of several GPUs by kind (discrete, integrated, virtual, CPU), then in
     /// the loader's order.
     KindOrder,
+    /// It is the card that the job a test runs in holds, or, where the job holds none, a CPU
+    /// implementation (`tested`).
+    #[cfg(any(test, feature = "testkit"))]
+    JobHolds,
 }
 
 impl Why {
@@ -305,6 +312,8 @@ impl Why {
             Why::KindOrder => "first of the candidates by kind (discrete, integrated, virtual, \
                                CPU), then in the loader's order"
                 .to_owned(),
+            #[cfg(any(test, feature = "testkit"))]
+            Why::JobHolds => "what the job of the queue lets its test open".to_owned(),
         }
     }
 }
@@ -390,6 +399,8 @@ pub(crate) fn chosen(seen: &[Seen]) -> Option<usize> {
     }
     let user = user_selection(|name| std::env::var_os(name));
     let picked = choose(seen, &user);
+    #[cfg(any(test, feature = "testkit"))]
+    let picked = tested_or_panic(seen, picked);
     log_choice(seen, picked);
     if let Some(line) = not_asked_for(seen, &user, picked) {
         log::warn!(target: TARGET, "{line}");
@@ -398,6 +409,62 @@ pub(crate) fn chosen(seen: &[Seen]) -> Option<usize> {
         log::warn!(target: TARGET, "{line}");
     }
     picked.map(|(at, _)| at)
+}
+
+/// The device of `seen` a test opens, where the product picks `picked`: in a job of the lab's queue
+/// (`crate::held_card`) the card the job holds, found by its PCI IDs and, where the driver names
+/// it, its address; a CPU implementation alone where the job holds no card, or `None` where none is
+/// listed, as the queue's dispatch shows such a job no driver. Outside a job, and on a host whose
+/// one GPU has no PCI name, a Mac, `picked`.
+///
+/// Err: what to tell who runs the test, where the job holds no card and a GPU is there, or the card
+/// it holds is not a candidate.
+#[cfg(any(test, feature = "testkit"))]
+fn tested(
+    seen: &[Seen],
+    picked: Option<(usize, Why)>,
+    held: crate::held_card::Held,
+) -> Result<Option<(usize, Why)>, String> {
+    use crate::held_card::{HOLDS_NONE, Held};
+    let card = match held {
+        Held::NoJob => return Ok(picked),
+        Held::NoCard => {
+            let cpu = first_of_kinds(seen, |s| s.candidate() && !s.gpu());
+            return match cpu {
+                None if seen.iter().any(Seen::gpu) => Err(HOLDS_NONE.to_owned()),
+                cpu => Ok(cpu.map(|at| (at, Why::JobHolds))),
+            };
+        }
+        Held::Card(card) => card,
+    };
+    let Some(pci) = card.pci else {
+        return Ok(picked);
+    };
+    (seen.iter())
+        .position(|s| {
+            s.candidate()
+                && (s.vendor_id, s.device_id) == pci.ids
+                && s.pci.is_none_or(|address| address == pci.address)
+        })
+        .map(|at| Some((at, Why::JobHolds)))
+        .ok_or_else(|| {
+            let listed: Vec<String> = seen.iter().map(Seen::describe).collect();
+            format!(
+                "this test's job holds the GPU {}, which is no Vulkan device the library can use \
+                 here. Listed: {}",
+                card.name,
+                listed.join("; ")
+            )
+        })
+}
+
+/// [`tested`] by this process's job; panics, as the test fails, where it answers why not.
+#[cfg(any(test, feature = "testkit"))]
+#[allow(clippy::panic)] // A test's failure, in the `testkit` build other crates' tests link
+fn tested_or_panic(seen: &[Seen], picked: Option<(usize, Why)>) -> Option<(usize, Why)> {
+    crate::held_card::held()
+        .and_then(|held| tested(seen, picked, held))
+        .unwrap_or_else(|why| panic!("{why}"))
 }
 
 /// Logs the device of `seen` `picked`, with why, at info ([`choice_line`]).
@@ -599,6 +666,70 @@ pub(crate) mod tests {
             with_ids(discrete(24, 4), (0x10de, 0x2204), 0x68),
         ];
         assert_eq!(choose(&list, &loader).map(|(at, _)| at), Some(2));
+    }
+
+    /// A test in a job opens the card the job holds, though the product would pick another, its
+    /// user's variable's too; of two cards of the same IDs, the one at its address; and where the
+    /// driver names no address, the one of its IDs.
+    #[test]
+    fn a_test_opens_the_card_its_job_holds() {
+        use crate::held_card::{Card, Held, Pci};
+        let card = |ids, bus| {
+            Held::Card(Card {
+                name: "the card".to_owned(),
+                pci: Some(Pci {
+                    ids,
+                    address: (0, bus, 0, 0),
+                }),
+            })
+        };
+        let mut list = [
+            with_ids(discrete(24, 1), (0x1234, 1), 0x03),
+            with_ids(discrete(24, 2), (0x1234, 1), 0x04),
+            with_ids(integrated(11, 3), (0x1234, 2), 0xc5),
+            cpu(4),
+        ];
+        let first = choose(&list, &[]);
+        assert_eq!(first, Some((0, Why::KindOrder)));
+        let opened = |list: &[Seen], held| tested(list, first, held);
+        let holds = |at| Ok(Some((at, Why::JobHolds)));
+        assert_eq!(opened(&list, card((0x1234, 2), 0xc5)), holds(2));
+        assert_eq!(opened(&list, card((0x1234, 1), 0x04)), holds(1));
+        assert_eq!(opened(&list, Held::NoJob), Ok(first));
+        list[2].pci = None;
+        assert_eq!(opened(&list, card((0x1234, 2), 0xc5)), holds(2));
+        // A Mac's GPU, which has no PCI name, is the one its host has.
+        let named = Held::Card(Card {
+            name: "mac0".to_owned(),
+            pci: None,
+        });
+        assert_eq!(opened(&list, named), Ok(first));
+
+        let gone = opened(&list, card((0x1234, 1), 0x05)).unwrap_err();
+        assert!(
+            gone.contains("holds the GPU the card") && gone.contains("1234:0002"),
+            "{gone}"
+        );
+        list[2].api_version = vk::API_VERSION_1_1;
+        assert!(opened(&list, card((0x1234, 2), 0xc5)).is_err());
+    }
+
+    /// A test in a job that holds no card opens no GPU: it says so where one is there, draws on a
+    /// CPU implementation where that is listed, and finds no device where none is.
+    #[test]
+    fn a_test_whose_job_holds_no_card_opens_no_gpu() {
+        use crate::held_card::Held;
+        let none = |list: &[Seen]| tested(list, choose(list, &[]), Held::NoCard);
+        assert!(
+            none(&[integrated(11, 1)])
+                .unwrap_err()
+                .contains("holds none")
+        );
+        assert_eq!(
+            none(&[discrete(4, 1), cpu(2)]),
+            Ok(Some((1, Why::JobHolds)))
+        );
+        assert_eq!(none(&[]), Ok(None));
     }
 
     /// A variable that names no candidate is passed over for the next one set; where none names

@@ -29,6 +29,11 @@ pub mod core;
 mod dl;
 #[cfg(any(windows, all(test, target_os = "linux")))]
 mod driver_order;
+#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(test, feature = "testkit"))]
+#[path = "../../reims-vgpu-vulkan/src/held_card.rs"]
+#[allow(dead_code)] // The Vulkan crate's choice alone reads a card's IDs
+mod held_card;
 pub mod known_streams;
 pub mod library_pages;
 #[cfg(windows)]
