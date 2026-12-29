@@ -236,7 +236,7 @@ pub fn found(profile: Profile, host: Host, qemu: &Path, macos: Option<&str>) -> 
     if let Some(found) = kept(qemu, macos) {
         return found;
     }
-    let found = ask(qemu, macos);
+    let found = ask(host, qemu, macos);
     let mut all = FOUND.lock().unwrap_or_else(|e| e.into_inner());
     all.get_or_insert_default()
         .insert(question(qemu, macos), found.clone());
@@ -551,7 +551,18 @@ fn accel_in(line: &[u8]) -> Option<String> {
     Some(name.to_string())
 }
 
-fn ask(qemu: &Path, macos: Option<&str>) -> Found {
+/// Why the accelerator `name` of QEMU's own isn't asked whether it runs a VM on `host`, whose CPU
+/// `vendor` made, a clause; None where it is asked, and its answer decides.
+///
+/// On Windows Rootstock runs on Intel's CPUs alone. Its monitor needs the timer of the TSC deadline,
+/// which KVM makes for a VM on any CPU, and Windows gave none to one on an AMD EPYC: the
+/// monitor didn't start there. This goes once `check` asks Windows for the timer itself.
+fn not_here(host: Host, name: &str, vendor: &str) -> Option<&'static str> {
+    (host.os == Os::Windows && name == "rootstock" && vendor != "GenuineIntel")
+        .then_some("on Windows it runs only on a PC with an Intel processor so far")
+}
+
+fn ask(host: Host, qemu: &Path, macos: Option<&str>) -> Found {
     let mut found = Found::default();
     let mut help = Command::new(qemu);
     help.args(["-accel", "help"]);
@@ -560,7 +571,8 @@ fn ask(qemu: &Path, macos: Option<&str>) -> Found {
     };
     let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
     for name in listed.lines().filter_map(|l| own(l.trim())) {
-        match checked(qemu, &name, macos) {
+        let not_here = not_here(host, &name, &crate::host::cpu_vendor());
+        match not_here.map_or_else(|| checked(qemu, &name, macos), |why| Err(why.into())) {
             Ok(says) => {
                 found.name = Some(name);
                 found.says = says;
@@ -1167,6 +1179,38 @@ mod tests {
             env.set("REIMS_CTL_QEMU", stand_in(&env, at, names, check));
             assert_eq!(wants_hypervisor_platform(WINDOWS), wants, "{at}");
             assert!(!wants_hypervisor_platform(LINUX), "{at}");
+        }
+    }
+
+    /// On Windows Rootstock runs the VMs of a PC with an Intel processor, and TCG those of another,
+    /// where Rootstock isn't asked, and doctor, a start and the create screen say why. On Linux it is
+    /// asked on any.
+    #[test]
+    fn rootstock_runs_on_windows_on_an_intel_processor_only() {
+        let env = Env::new("engine-vendor");
+        let why = "on Windows it runs only on a PC with an Intel processor so far";
+        for (at, host, vendor, runs) in [
+            ("windows-intel", WINDOWS, "GenuineIntel", true),
+            ("windows-amd", WINDOWS, "AuthenticAMD", false),
+            ("linux-amd", LINUX, "AuthenticAMD", true),
+        ] {
+            env.set("REIMS_CTL_QEMU", stand_in(&env, at, "rootstock\\n", CAN));
+            crate::host::tests::with_cpu_vendor(vendor, || {
+                let found = installed(ARM, host);
+                assert_eq!(found.name.as_deref(), runs.then_some("rootstock"), "{at}");
+                assert_eq!(asked(&env, at).len(), if runs { 2 } else { 1 }, "{at}");
+                let note = format!(
+                    "arm64 VMs run on TCG, QEMU's emulation, which is slower, and not on \
+                     Rootstock: {why}"
+                );
+                assert_eq!(
+                    refused_note(&found, "arm64 VMs run"),
+                    (!runs).then_some(note)
+                );
+                let slow = format!("Rootstock can't run it: {why}.");
+                assert_eq!(why_slow(ARM, host), (!runs).then_some(slow), "{at}");
+                assert!(!wants_hypervisor_platform(host), "{at}");
+            });
         }
     }
 

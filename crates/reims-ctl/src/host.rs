@@ -441,6 +441,23 @@ pub fn arm64_cpu_problem(host: Host) -> Option<String> {
     })
 }
 
+/// The maker of the host's CPU, as CPUID's leaf 0 names it: "GenuineIntel", "AuthenticAMD"; empty on
+/// a host other than x86-64. A test's CPU is Intel's, whatever runs it, but in `with_cpu_vendor`.
+pub fn cpu_vendor() -> String {
+    #[cfg(test)]
+    {
+        tests::VENDOR.with(|v| v.get().to_string())
+    }
+    #[cfg(all(not(test), target_arch = "x86_64"))]
+    {
+        let r = std::arch::x86_64::__cpuid(0);
+        let name = [r.ebx, r.edx, r.ecx].map(u32::to_le_bytes).concat();
+        String::from_utf8_lossy(&name).into_owned()
+    }
+    #[cfg(all(not(test), not(target_arch = "x86_64")))]
+    String::new()
+}
+
 /// The host CPU's brand string, as CPUID's leaves 0x80000002 to 0x80000004 give it, up to its first
 /// NUL and without the spaces around it: "13th Gen Intel(R) Core(TM) i9-13900H", "AMD Ryzen 7 7840HS w/
 /// Radeon 780M Graphics". None on a host other than x86-64, or a CPU without the leaves.
@@ -773,6 +790,12 @@ pub(crate) mod tests {
     }
 
     thread_local! {
+        /// What [`cpu_vendor`] answers on this test's thread.
+        pub(crate) static VENDOR: std::cell::Cell<&'static str> =
+            const { std::cell::Cell::new("GenuineIntel") };
+    }
+
+    thread_local! {
         /// What [`has_avx2`] answers on this test's thread, where set: [`with_avx2`].
         pub(crate) static AVX2: std::cell::RefCell<Option<Option<bool>>> =
             const { std::cell::RefCell::new(None) };
@@ -1070,6 +1093,14 @@ pub(crate) mod tests {
             target_arch = "x86_64"
         )))]
         assert_eq!(live, None);
+    }
+
+    /// Runs `f` with [`cpu_vendor`] answering `vendor` on this thread.
+    pub(crate) fn with_cpu_vendor<T>(vendor: &'static str, f: impl FnOnce() -> T) -> T {
+        let old = VENDOR.with(|v| v.replace(vendor));
+        let out = f();
+        VENDOR.with(|v| v.set(old));
+        out
     }
 
     /// Runs `f` with [`cpu_brand`] answering `brand` on this thread.

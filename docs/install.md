@@ -32,12 +32,12 @@ Rootstock tests a CPU that nobody has tried yet before it runs on it, and `reims
 its answer for yours. Everything else runs with QEMU emulating the CPU (TCG), which is much slower;
 we've checked macOS 14, 15 and 26 that way.
 
-On an x86-64 Windows PC, Rootstock runs by itself too, as a trial: we've tried it on one PC, with an
-Intel processor and Intel graphics, and reports from other PCs are welcome (`reims-ctl report`). It
-needs the [Windows Hypervisor Platform](#install) turned on. Where Rootstock can't run a VM, QEMU
-emulates the CPU there too. Of that way we have a
-contributor's report: macOS 27.2.1 restored and booted to its desktop on Windows 11, on a laptop with
-a 12th-generation Intel Core i7 and an RTX 3060 Laptop GPU.
+On a Windows PC with an Intel processor, Rootstock runs by itself too, as a trial: we've tried it on
+one PC, with Intel graphics, and reports from other PCs are welcome (`reims-ctl report`). It needs the
+[Windows Hypervisor Platform](#install) turned on. On a Windows PC with another processor, and where
+Rootstock can't run a VM, QEMU emulates the CPU. Of that way we have a contributor's report: macOS
+27.2.1 restored and booted to its desktop on Windows 11, on a laptop with a 12th-generation
+Intel Core i7 and an RTX 3060 Laptop GPU.
 
 `reims-ctl` makes an arm64 VM by restoring macOS from an IPSW, Apple's restore image, onto a new
 disk, and boots it with Ambrosia, which adds our drivers to the guest as it starts.
