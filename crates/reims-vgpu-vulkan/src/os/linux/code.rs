@@ -17,15 +17,21 @@
 //! Pages of the process's own (anonymous) are never dropped. A system with swap may write them
 //! there, as it may the rest of the process.
 //!
-//! **How.** A thread copies each segment of the program's that is never written, but the one that
-//! starts with the ELF header, gives the copy the segment's protection, and puts it in the
-//! segment's place with one `mremap`. The kernel replaces the one with the other under the lock of
-//! the process's address space, so no thread finds the place empty: one that runs into it
-//! meanwhile, the copying thread among them, waits in its fault and goes on with the same bytes.
-//! The segment with the header stays the file's, so a backtrace finds the file and its symbols as
-//! before; `perf` gives the copied code no names. On arm64 the kernel makes a page's instructions
-//! coherent as the page becomes executable, at the `mprotect`, and the move keeps the page (read in
-//! its source; not run on an arm64 Linux host).
+//! **How.** A thread copies each segment of the program's that is never written, gives the copy
+//! the segment's protection, and puts it in the segment's place with one `mremap`. The kernel
+//! replaces the one with the other under the lock of the process's address space, so no thread
+//! finds the place empty: one that runs into it meanwhile, the copying thread among them, waits in
+//! its fault and goes on with the same bytes.
+//!
+//! The page with the ELF header stays the file's, so a backtrace finds the file and its symbols as
+//! before; `perf` gives the copied code no names. The rest of that page's segment is copied where
+//! it holds code: GNU's linker gives an x86-64 program's code a segment of its own, and puts an
+//! arm64 one's behind the header with the constants, as in Debian's, Fedora's and Ubuntu's Mesa
+//! drivers (**read**, Mesa 26.3).
+//!
+//! On arm64 the kernel makes a page's instructions coherent as the page becomes executable, at the
+//! `mprotect`, and the move keeps the page (read in its source, and run on Cortex-A720 cores under
+//! Linux 7.3.11). Where the file's code is guarded (`PROT_BTI`), the copy is not.
 //!
 //! **The driver.** Its library is the one that holds a function of the device's
 //! (`RtDevice::driver_function`). It is copied as the program is, but not where something may write
@@ -161,7 +167,7 @@ type Segment = (Range<usize>, libc::c_int);
 struct Object {
     /// The address, which [`find`] looks for.
     at: usize,
-    /// Its segments that are never written, but the one with its ELF header.
+    /// What is copied of its segments ([`copied_of`]).
     segments: Vec<Segment>,
     /// Whether it imports `mprotect`.
     imports_mprotect: bool,
@@ -579,29 +585,42 @@ unsafe extern "C" fn find(
         let headers = std::slice::from_raw_parts(object.dlpi_phdr, object.dlpi_phnum.into());
         (object, headers, &mut *found.cast::<Object>())
     };
-    let page = page_size() as usize;
-    let pages = |header: &libc::Elf64_Phdr| {
-        let start = (object.dlpi_addr + header.p_vaddr) as usize;
-        start & !(page - 1)..(start + header.p_memsz as usize).next_multiple_of(page)
-    };
+    let base = object.dlpi_addr as usize;
     let loaded = || headers.iter().filter(|h| h.p_type == libc::PT_LOAD);
-    if !loaded().any(|h| pages(h).contains(&found.at)) {
+    if !loaded().any(|h| pages_of(base, h).contains(&found.at)) {
         return 0;
     }
-    let kept = |h: &&libc::Elf64_Phdr| h.p_flags & libc::PF_W == 0 && h.p_offset != 0;
-    found.segments.extend(loaded().filter(kept).map(|h| {
-        let runs = h.p_flags & libc::PF_X != 0;
-        (
-            pages(h),
-            libc::PROT_READ | if runs { libc::PROT_EXEC } else { 0 },
-        )
-    }));
+    let copied = loaded().filter_map(|h| copied_of(base, h));
+    found.segments.extend(copied);
     let dynamic = headers.iter().find(|h| h.p_type == libc::PT_DYNAMIC);
     found.imports_mprotect = dynamic.is_some_and(|dynamic| {
         // SAFETY: the loaded object's own dynamic section.
-        unsafe { imports(object.dlpi_addr as usize, dynamic, c"mprotect") }
+        unsafe { imports(base, dynamic, c"mprotect") }
     });
     1
+}
+
+/// The pages of the segment `header` of an object loaded at `base`.
+fn pages_of(base: usize, header: &libc::Elf64_Phdr) -> Range<usize> {
+    let page = page_size() as usize;
+    let start = base + header.p_vaddr as usize;
+    start & !(page - 1)..(start + header.p_memsz as usize).next_multiple_of(page)
+}
+
+/// What is copied of the segment `header` of an object loaded at `base`: all of one that is never
+/// written, but the page with the ELF header, and none of that page's segment where it holds no
+/// code (the module docs, "How").
+fn copied_of(base: usize, header: &libc::Elf64_Phdr) -> Option<Segment> {
+    let has = |flag| header.p_flags & flag != 0;
+    if has(libc::PF_W) || header.p_offset == 0 && !has(libc::PF_X) {
+        return None;
+    }
+    let mut pages = pages_of(base, header);
+    if header.p_offset == 0 {
+        pages.start += page_size() as usize;
+    }
+    let runs = if has(libc::PF_X) { libc::PROT_EXEC } else { 0 };
+    (!pages.is_empty()).then_some((pages, libc::PROT_READ | runs))
 }
 
 /// Whether the loaded object at `base`, whose dynamic section `dynamic` names, has a relocation
@@ -705,6 +724,42 @@ mod tests {
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         (out.status.success(), stderr)
+    }
+
+    /// The code is copied where it has a segment of its own, as in an x86-64 object of GNU's linker,
+    /// and where it lies behind the ELF header, as in an arm64 one. The header's page is not, nor
+    /// what else its segment holds where that is no code, nor what is written.
+    #[test]
+    fn code_behind_the_elf_header_is_copied() {
+        const BASE: usize = 0x10_0000;
+        let page = page_size();
+        let copied = |first: u64, pages: u64, p_flags| {
+            let header = libc::Elf64_Phdr {
+                p_type: libc::PT_LOAD,
+                p_flags,
+                p_offset: first * page,
+                p_vaddr: first * page,
+                p_paddr: first * page,
+                p_filesz: pages * page,
+                p_memsz: pages * page,
+                p_align: page,
+            };
+            copied_of(BASE, &header)
+        };
+        let of = |pages: Range<usize>, protection| {
+            let at = |of: usize| BASE + of * page as usize;
+            Some((at(pages.start)..at(pages.end), protection))
+        };
+        let (read, run) = (libc::PF_R, libc::PF_R | libc::PF_X);
+        let code = libc::PROT_READ | libc::PROT_EXEC;
+        // An arm64 object's, and one's whose code ends in the header's page.
+        assert_eq!(copied(0, 9, run), of(1..9, code));
+        assert_eq!(copied(0, 1, run), None);
+        // An x86-64 object's: the header, the code and the constants.
+        assert_eq!(copied(0, 2, read), None);
+        assert_eq!(copied(2, 3, run), of(2..5, code));
+        assert_eq!(copied(5, 1, read), of(5..6, libc::PROT_READ));
+        assert_eq!(copied(6, 1, read | libc::PF_W), None);
     }
 
     static CONSTANT: [usize; 512] = [0x5247_4658; 512];
