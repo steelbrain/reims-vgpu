@@ -85,12 +85,19 @@ on an x86-64 host), then restarts the VM on its own to finish it. Keep `reims-ct
 interface) open until then; if it's closed first, `reims-ctl start` finishes the VM the next time.
 
 On an x86-64 Linux host, macOS 14, 15, 26 and 27 run on Rootstock, where it runs on your CPU. Where
-it doesn't, and on Windows, they are emulated, several times slower. A prebuilt release has Rootstock
+it doesn't, they are emulated, several times slower. A prebuilt release has Rootstock
 from the nightly of 30 December 2026 or the weekly release of 4 January 2027 on, and
 `reims-ctl update --channel nightly` takes the nightly; an earlier one emulates every version.
 [install.md](install.md) says more, and `reims-ctl show mac` says what runs a VM.
 
-Rootstock keeps what it translates of macOS in the VM's folder, in a file named `translated-code`,
+On an x86-64 Windows PC, Rootstock is a trial, and needs the Windows Hypervisor Platform.
+`reims-ctl doctor` says whether that is on and whether Rootstock runs on your CPU. If it doesn't, the VM
+is emulated, and a start says why. A VM on Rootstock takes more memory there than its RAM: up to twice
+its RAM and 1 GB more, of what Windows can give with its page file. A start warns you when Windows has
+less left. If the VM then doesn't start, close programs or give it less memory. Each start on Windows
+translates macOS anew, as Rootstock keeps nothing there yet, and the VM can't be suspended.
+
+On Linux, Rootstock keeps what it translates of macOS in the VM's folder, in a file named `translated-code`,
 for the next starts. The file grows to 64 GiB at most, or to a tenth of what your disk has free as
 the VM starts, if that is less. Once it is full, the oldest part makes room for the new. `ls -l`
 shows that limit as its size, and `du -h` the space it takes: 850 MB after two starts of a macOS

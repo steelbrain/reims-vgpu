@@ -452,12 +452,23 @@ microphone.
 
 ## An emulated Apple silicon VM has no sound
 
-Where QEMU emulates its CPU, as on Windows, and on x86-64 Linux where Rootstock doesn't run it, an
+Where QEMU emulates its CPU, as on an x86-64 computer where Rootstock doesn't run it, an
 Apple silicon VM has neither a speaker nor a microphone. On Rootstock and on an arm64 Linux host it
 has both, and we haven't tried to record there. Prebuilt releases before the nightly of 30 December
 2026 and the weekly one of 4 January 2027 have no Rootstock, and emulate every version on x86-64
 Linux too.
 `reims-ctl show` says what a VM has.
+
+## Apple silicon VMs on Rootstock are a trial on Windows
+
+On an x86-64 Windows PC, Rootstock can run an Apple silicon VM. We have tried it on one PC: Windows 11,
+an 8th-generation Intel Core CPU and its built-in graphics, with macOS 27.3. We don't know yet how it
+does on an AMD CPU, or with an AMD or NVIDIA GPU. If a VM doesn't start or stops there, we'd like to
+see its bug report (`reims-ctl report`).
+
+It needs the Windows Hypervisor Platform, which `reims-ctl doctor` checks. It keeps no translated code
+between starts, needs more memory than on Linux ([Using reims-ctl](using-reims-ctl.md#an-apple-silicon-vm)), and its VMs
+can't be suspended.
 
 ## An Apple silicon VM has no pointer authentication on an x86-64 host
 
