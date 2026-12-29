@@ -4188,6 +4188,17 @@ macOS 26.6.2, 1000 moves a second sent over QMP: without the hold the guest had
 have shown a new place. With it the guest had 230 to 231, with as many
 refreshes: nothing gained, and each place is up to 4 ms older.
 
+**A guest that stands still** for a moment finds what the person did meanwhile
+in the tablet's queue of 512 reports. Moves join there, and a press and a
+release never do. A full queue gives up moves before it drops a click.
+`usb-hcd-xhci-test` counts it with 1000 moves, 8 clicks and 20 steps of the
+wheel a second, for a guest that then reads once a millisecond:
+
+| stood still | clicks and steps with 16 reports, before | with 512 | read after |
+|---|---|---|---|
+| 1 s | 2 of 8, 5 of 20 | all | 61 ms |
+| 4 s | 2 of 32, 5 of 80 | all | 229 ms |
+
 ### arm64 guests: waiting for a lock
 
 macOS's kernel locks wait with a load-exclusive and a `WFE` in a loop, and on
