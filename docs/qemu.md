@@ -2594,13 +2594,14 @@ and reims-ctl's (`crates/reims-ctl/src/usb/windows.rs`):
   the multimedia scheduler's Audio class. With an input event on the host 0.2 s
   before the start, 8 of 48 failed, and 13 of 46 without, which chance can
   explain. On busy hosts, Linux ones too, fewer than 1 in 100 failed.
-- Under WHPX a plain 32-bit load or store of a device's register has a short
-  path past QEMU's instruction emulator (`whpx_try_mmio_read32`,
-  `whpx_try_mmio_write32`). **Measured** on the same host, medians: QEMU's
-  work for a load of MFINDEX 1.9 µs instead of 4.2, and for a store 3.5
-  instead of 7.5. The 64-bit loads and stores of macOS's xHCI driver, about
-  4 in 10 of all in a boot that played to a USB sound device, still go to the
-  emulator.
+- Under WHPX a plain 32-bit or 64-bit load or store of a device's register has
+  a short path past QEMU's instruction emulator (`whpx_try_mmio_read`,
+  `whpx_try_mmio_write`). **Measured** on the same host, medians: QEMU's work
+  for a load of MFINDEX 1.9 µs instead of 4.2, and for a 32-bit store 3.5
+  instead of 7.5; with a build beside the VM, 2.4 instead of 6.1 for a 64-bit
+  load and 2.6 instead of 6.3 for a 64-bit store. In a boot that played to a
+  USB sound device about 4 in 10 of all loads and stores were 64-bit ones, of
+  macOS's xHCI driver, and 98.7% of all took the short path.
 - reims-ctl lists the devices through QEMU's own `libusb-1.0.dll`, beside
   QEMU's binary, as QEMU asks for them. With no QEMU installed, or no libusb
   beside it, it lists none, and says so. Names and drivers come from
