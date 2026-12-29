@@ -5,7 +5,9 @@
 //!
 //! A `Schedule` names a delay for some calls of a point, by their order from 0 since it was put
 //! in force: written by hand (`Schedule::with`) or drawn from a seed (`Schedule::seeded`), a
-//! pure function of the seed, so that a seed replays the same delays at the same calls.
+//! pure function of the seed, so that a seed replays the same delays at the same calls. A test that
+//! means one frame's wait names it as it sends the frame instead (`Installed::delay_next`): which
+//! call that is changes with each check a session makes of its driver first.
 //! `install` puts one in force for the process, on a runtime's clock, until its guard goes, and
 //! records each point reached (`Hit`). These are the test builds' and the `testkit` feature's
 //! alone.
@@ -266,6 +268,17 @@ mod on {
     }
 
     impl Installed {
+        /// Gives the next call of `point` from now on `delay`, whatever its number. A test that
+        /// sends its frames one after another calls it right before the one it means, so that no
+        /// wait of a check at the session's start takes the frame's place.
+        pub fn delay_next(&self, point: Point, delay: Duration) {
+            let mut state = STATE.lock();
+            let call = state.calls.get(&point).copied().unwrap_or(0);
+            if let Some(schedule) = &mut state.schedule {
+                schedule.delays.insert((point, call), delay);
+            }
+        }
+
         /// The points reached so far, in their order.
         pub fn hits(&self) -> Vec<Hit> {
             STATE.lock().hits.clone()
@@ -402,6 +415,22 @@ mod tests {
         drop(installed);
         assert!(!held.holds(), "no clock once the schedule goes");
         assert_eq!(at(Point::WriteWait), Delay::none());
+    }
+
+    /// A delay given to the next call is that call's however many came before it, and no other's.
+    #[test]
+    fn a_delay_of_the_next_call_counts_none_of_those_before_it() {
+        for before in 0..3 {
+            let clock = Arc::new(VirtualRuntime::default());
+            let installed = install(Schedule::new(), clock);
+            for _ in 0..before {
+                assert!(!at(Point::EncodeWait).holds());
+            }
+            installed.delay_next(Point::EncodeWait, Duration::from_secs(6));
+            assert!(!at(Point::Rels).holds(), "another point's");
+            assert!(at(Point::EncodeWait).holds(), "after {before} calls");
+            assert!(!at(Point::EncodeWait).holds(), "the one after it");
+        }
     }
 
     /// A wait at a point ends once its delay has passed on the schedule's clock: on virtual

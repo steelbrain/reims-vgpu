@@ -2030,13 +2030,13 @@ pub(crate) mod tests {
         // Each frame is late, and another session takes the late one's place where `again`.
         for again in [false, true] {
             let what = format!("made again: {again}");
-            let slow = Schedule::new().with(Point::EncodeWait, 0, Duration::from_secs(1));
-            let _slow = video_delay::install(slow, Arc::clone(runtime()));
+            let delays = video_delay::install(Schedule::new(), Arc::clone(runtime()));
             let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params(Profile::H264High))?;
             let input = ImportedBuffer::import(&gpu, exporter.fd(), size, 0, size, true)?;
             let input = Arc::new(input);
             let held = Arc::downgrade(&input);
             WAIT.set(Some(Duration::from_millis(50)));
+            delays.delay_next(Point::EncodeWait, Duration::from_secs(1));
             let late = encoder.encode_device(&DeviceFrame {
                 input: &input,
                 pitch: 768,

@@ -525,15 +525,16 @@ fn a_guest_encoder_starts_again_after_a_late_frame_and_holds_its_memory() {
         let mut guest =
             NvGuestEncoder::<RtPlatform>::new(video.lease(), &config, video.filler(&video.lease()))
                 .expect("a guest encoder");
-        // Frame 2 never reaches NVENC, so frame 4's encode is the fourth waited for.
-        let late = (Schedule::new())
-            .with(Point::EncodeWait, 1, Duration::from_secs(6))
-            .with(Point::EncodeWait, 3, Duration::from_secs(7));
-        let _late = video_delay::install(late, Arc::clone(&runtime));
+        let delays = video_delay::install(Schedule::new(), Arc::clone(&runtime));
         for n in 0..5usize {
             if n == 3 {
                 // Frame 1's encode is answered about 1 s after its frame failed.
                 std::thread::sleep(Duration::from_secs(2));
+            }
+            match n {
+                1 => delays.delay_next(Point::EncodeWait, Duration::from_secs(6)),
+                4 => delays.delay_next(Point::EncodeWait, Duration::from_secs(7)),
+                _ => {}
             }
             let (layout, memory) = guest_surface(n);
             let length = u64::try_from(memory.bytes.len()).expect("a length");

@@ -1905,13 +1905,15 @@ fn a_late_frame_starts_the_session_again_once_the_gpu_is_done() {
             &encode_caps(entry, &supports),
             Err("the test copies none by the GPU".to_owned()),
         );
-        let late = Schedule::new().with(Point::EncodeWait, 1, Duration::from_secs(6));
-        let _late = video_delay::install(late, Arc::new(StdRuntime));
+        let delays = video_delay::install(Schedule::new(), Arc::new(StdRuntime));
         let mut units = Vec::new();
         for index in 0..6u64 {
             if index == 3 {
                 // Frame 1's encode is answered about 1 s after its frame failed.
                 std::thread::sleep(Duration::from_secs(2));
+            }
+            if index == 1 {
+                delays.delay_next(Point::EncodeWait, Duration::from_secs(6));
             }
             let frame = EncodeFrame {
                 settings: (index == 0).then_some(s),
