@@ -1203,9 +1203,9 @@ fn create_examples_on(host: Host) -> String {
 
     # Download the newest supported macOS's IPSW from Apple (about 25 GB, kept for the next
     # VM; a stopped download continues), restore it onto a new 128G disk, with tickets Apple
-    # signs for the VM, and start it. On x86-64 Linux it runs on Rootstock where your
-    # computer can (reims-ctl doctor says), with macOS 26 and later. Elsewhere on x86-64
-    # it runs emulated (QEMU's TCG), far slower
+    # signs for the VM, and start it. On x86-64 Linux it runs on Rootstock where that
+    # runs on your computer (reims-ctl doctor says) and with this macOS. Elsewhere on
+    # x86-64 it runs emulated (QEMU's TCG), far slower
     reims-ctl create mac --ipsw latest --start
 
     # An earlier macOS, downloaded the same way, by its version, or by its first number for
