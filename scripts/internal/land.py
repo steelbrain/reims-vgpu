@@ -1174,9 +1174,15 @@ def freeze(repo, main, url, branches, after):
     out = Path(main) / "target/land" / name
     tree = out / "tree"
     out.mkdir(parents=True, exist_ok=True)
+    # In a tree that is gone, git would otherwise take the main checkout around it for the one that is meant.
+    os.environ["GIT_CEILING_DIRECTORIES"] = str(out.parent)
     hold(out)
+    why = not_its_own(main, out)
+    if why:
+        stop(f"{tree} is not this landing's: {why}. Move it out of target/land: git worktree move")
     if not (out / "frozen").exists() or not tree.exists():
-        remove(main, out)  # what a freeze that did not end left
+        if not remove(main, out):  # what a freeze that did not end left
+            stop(f"{tree} is in use")
         # A worktree of the main checkout, not a clone: potluck keeps a copy of each repository on
         # each machine, by its path, and a clone's would be copied whole before its first job.
         if not after:
@@ -1192,11 +1198,84 @@ def freeze(repo, main, url, branches, after):
     return out, base
 
 
+def not_its_own(main, out):
+    """Why the worktree in the landing's directory OUT is not as freeze() made it, on the landing's branch; None
+    where it is, or where none is there."""
+    tree, branch = out / "tree", f"refs/heads/steelbrain/landing-{out.name}"
+    if not tree.exists():
+        return None
+    listed = git("worktree", "list", "--porcelain", cwd=main, check=False).stdout.split("\n\n")
+    about = next((lines for lines in map(str.splitlines, listed) if lines[:1] == [f"worktree {tree.resolve()}"]), None)
+    if about is None:
+        return "git knows no worktree there"
+    if f"branch {branch}" in about:
+        return None
+    # A freeze that was killed in the middle of a rebase left it on no branch, and git's note of whose it is.
+    at = git("rev-parse", "--git-path", "rebase-merge/head-name", cwd=tree, check=False).stdout.strip()
+    note = tree / at
+    if at and note.is_file() and note.read_text().strip() == branch:
+        return None
+    return "it is on " + next((line.partition(" ")[2] for line in about if line.startswith("branch ")), "no branch")
+
+
+def workers(tree):
+    """The other processes that work in TREE, by their numbers; None where that is not to be known."""
+    if Path("/proc/self/cwd").exists():
+        at = {}
+        for link in Path("/proc").glob("[0-9]*/cwd"):
+            with contextlib.suppress(OSError):
+                at[link.parent.name] = os.readlink(link)
+    else:
+        try:
+            listed = subprocess.run(["lsof", "-n", "-P", "-w", "-a", "-d", "cwd", "-u", str(os.getuid()), "-F", "pn"],
+                                    capture_output=True, text=True, errors="replace", timeout=30,
+                                    stdin=subprocess.DEVNULL).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        at, pid = {}, None
+        for line in listed.splitlines():
+            if line[:1] == "p":
+                pid = line[1:]
+            elif line[:1] == "n":
+                at[pid] = line[1:]
+        if not at:
+            return None
+    tree = str(tree.resolve())
+    return sorted(pid for pid, cwd in at.items() if (cwd + "/").startswith(tree + "/") and pid != str(os.getpid()))
+
+
+def somebodys(main, out):
+    """Why the worktree in the landing's directory OUT is not land.py's to remove, None where it is: it is as land.py
+    left it, by the branch, the tip that `frozen` records and its files, and no process works in it."""
+    tree, frozen = out / "tree", out / "frozen"
+    if not tree.exists():
+        return None
+    why = not_its_own(main, out)
+    if why:
+        return why
+    if frozen.exists():
+        if git("rev-parse", "HEAD", cwd=tree, check=False).stdout.split() != frozen.read_text().split()[1:]:
+            return "it is at a commit that land.py did not put there"
+        changed = git("status", "--porcelain", cwd=tree, check=False)
+        if changed.returncode or changed.stdout:
+            return "it has changes that are in no commit"
+    at_work = workers(tree)
+    if at_work is None:
+        return "lsof does not say whether a process works in it"
+    return f"a process works in it: {', '.join(at_work)}" if at_work else None
+
+
 def remove(main, out):
-    """Removes the landing's worktree and branch; its logs stay."""
+    """Whether the landing's worktree and branch are gone: it removes them where they are land.py's own and nobody
+    is at them, and says why it does not. The logs stay."""
+    why = somebodys(main, out)
+    if why:
+        say(f"{out / 'tree'} stays: {why}")
+        return False
     git("worktree", "remove", "--force", str(out / "tree"), cwd=main, check=False)
     git("branch", "-q", "-D", f"steelbrain/landing-{out.name}", cwd=main, check=False)
     (out / "frozen").unlink(missing_ok=True)
+    return not (out / "tree").exists()
 
 
 def moved(url, after, landing):
@@ -1631,6 +1710,7 @@ def call():
             git("fetch", "-q", "--no-tags", url, now, cwd=tree)
             before = landing.head()
             rebase(tree, now, before, "the landing", after)
+            (out / "frozen").write_text(f"{now} {landing.head()}\n")
             after = None
             came = Plan(tree, before, landing.head())
             base, plan = now, take_green(tree, leave_out(Plan(tree, now, landing.head()), o.skip), o.green)

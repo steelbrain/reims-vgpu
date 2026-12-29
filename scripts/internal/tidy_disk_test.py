@@ -117,8 +117,8 @@ class Disk(unittest.TestCase):
         out = self.main / "target/land" / name
         out.mkdir(parents=True)
         self.git("worktree", "add", "-q", "-b", branch or f"steelbrain/landing-{name}", str(out / "tree"))
-        for file in ("frozen", "lints.log"):
-            (out / file).write_text("")
+        (out / "frozen").write_text(f"{'0' * 40} {self.git('rev-parse', 'HEAD')}\n")
+        (out / f"{name}-lints-1.log").write_text("")
         for path in (*out.iterdir(), out):
             os.utime(path, (time.time() - age,) * 2)
         return out
@@ -251,7 +251,7 @@ class Landings(Disk):
     def test_one_that_ended_loses_its_worktree_and_branch_and_keeps_its_logs(self):
         out = self.landing("0123456789ab")
         self.tidy()
-        self.assertEqual((sorted(p.name for p in out.iterdir()), self.branches()), (["lints.log", "lock"], []))
+        self.assertEqual((sorted(p.name for p in out.iterdir()), self.branches()), (["0123456789ab-lints-1.log", "lock"], []))
 
     def test_one_that_is_held_or_new_stays(self):
         held, new = self.landing("0123456789ab"), self.landing("0123456789ac", age=1800)
@@ -279,8 +279,50 @@ class Landings(Disk):
             age = 2 * DAY if out == new else 4 * DAY
             for path in (*out.iterdir(), out):
                 os.utime(path, (time.time() - age,) * 2)
+        note = self.landing("0123456789af", age=4 * DAY)
+        self.git("worktree", "remove", "--force", str(note / "tree"))
+        (note / "frozen").unlink()
+        (note / "notes.txt").write_text("a lane's\n")
+        for path in (*note.iterdir(), note):
+            os.utime(path, (time.time() - 4 * DAY,) * 2)
+        self.git("branch", "-q", "-D", "steelbrain/landing-0123456789af")
         self.tidy()
         self.assertEqual([p.exists() for p in (old, owing, held, new)], [False, True, True, True])
+        self.assertEqual(sorted(p.name for p in note.iterdir()), ["lock", "notes.txt"])
+
+    def test_one_that_somebody_works_in_stays(self):
+        """On a branch of theirs or none, at a commit of theirs, with their changes, or with their shell in it."""
+        branch, detached, ahead, changed, new, entered, own = outs = [
+            self.landing(f"0123456789a{n}") for n in "0123456"]
+        self.git("checkout", "-q", "-b", "steelbrain/lane", cwd=branch / "tree")
+        self.git("checkout", "-q", "--detach", cwd=detached / "tree")
+        self.git("commit", "-q", "--allow-empty", "-m", "theirs", cwd=ahead / "tree")
+        (changed / "tree/Cargo.toml").write_text("theirs\n")
+        (new / "tree/new").write_text("theirs\n")
+        shell = subprocess.Popen(["sleep", "60"], cwd=entered / "tree")
+        self.addCleanup(shell.wait)
+        self.addCleanup(shell.kill)
+        lsof = tidy_disk.shutil.which("lsof", path=os.pathsep.join(os.environ["PATH"].split(os.pathsep)[1:]))
+        if lsof:
+            self.program("lsof", f'exec {lsof} "$@"')
+        said = self.tidy()
+        self.assertEqual([(out / "tree").exists() for out in outs], [True] * 6 + [False], said)
+        self.assertIn(f"a process works in it: {shell.pid}", said)
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD", cwd=ahead / "tree"),
+                         "steelbrain/landing-0123456789a2")
+
+    def test_a_lanes_worktree_in_target_land_stays_and_is_told(self):
+        kept = self.main / "target/land/lane"
+        self.git("worktree", "add", "-q", "-b", "steelbrain/lane", str(kept))
+        self.landing("0123456789ab", age=60)
+        said = self.tidy()
+        self.assertTrue(kept.exists())
+        self.assertRegex(said, rf"DISK: {kept} is in target/land")
+        self.assertNotIn("0123456789ab", said)
+        r = subprocess.run(["bash", str(HERE / "new-worktree.sh"), str(kept.parent / "b"), "steelbrain/b"], cwd=self.main,
+                           capture_output=True, text=True)
+        self.assertEqual((r.returncode, (kept.parent / "b").exists()), (1, False))
+        self.assertIn("land.py's alone", r.stderr)
 
     def test_a_worktree_that_land_did_not_make_stays(self):
         kept = [self.landing("own"), self.landing("0123456789ad", branch="steelbrain/own-2")]

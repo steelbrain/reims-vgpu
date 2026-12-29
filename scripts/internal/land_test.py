@@ -191,6 +191,20 @@ class Tidied(Origin):
         self.assertEqual(self.land("--push", "change"), 0)
         self.assertEqual(self.left(), ([], ""), "one that landed")
 
+    def test_a_tree_that_a_lane_took_for_its_own_stays_and_is_not_landed_from(self):
+        def lane():
+            tree, = self.main.glob("target/land/*/tree")
+            self.git("checkout", "-q", "--detach", "HEAD~1", cwd=tree)
+        self.during = lane
+        self.assertEqual(self.land("change"), 0)
+        self.assertIn("it is on no branch", self.said)
+        tree, = self.main.glob("target/land/*/tree")
+        at = self.git("rev-parse", "HEAD", cwd=tree)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.land("--push", "change")
+        self.assertIn("is not this landing's", said.getvalue())
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=tree), at)
+
     def test_a_tree_that_another_call_of_the_landing_is_at_stays(self):
         def another():
             path, = self.main.glob("target/land/*/lock")
