@@ -82,8 +82,6 @@ pub struct ImportedBuffer {
     mapped: CUdeviceptr,
     /// The buffer's first byte, in the GPU's address space: `offset` bytes into the mapping.
     address: CUdeviceptr,
-    /// Exporter's whole allocation, including bytes outside this view.
-    allocation_size: u64,
     /// Its bytes.
     length: usize,
     /// What it holds until it is destroyed ([`ImportedBuffer::holding`]).
@@ -181,7 +179,6 @@ impl ImportedBuffer {
             memory,
             mapped,
             address: mapped + start as CUdeviceptr,
-            allocation_size,
             length,
             owner: None,
         })
@@ -194,11 +191,6 @@ impl ImportedBuffer {
     pub fn holding(mut self, owner: Box<dyn Any + Send + Sync>) -> Self {
         self.owner = Some(owner);
         self
-    }
-
-    /// The whole allocation supplied to cuImportExternalMemory.
-    pub fn allocation_size(&self) -> u64 {
-        self.allocation_size
     }
 
     /// Its bytes.
