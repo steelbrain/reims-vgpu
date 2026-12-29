@@ -4135,13 +4135,17 @@ pub(crate) mod tests {
                 let since = Instant::now();
                 let mut longest = Duration::ZERO;
                 let mut reg = Registry::load().unwrap();
-                // Written with no wait for the drive, as `save` waits.
+                // Replaced whole, as `save` does it, but with no wait for the drive. A list read twice
+                // between a cut and its write would be empty both times, as if none changed it.
                 while since.elapsed() < lets_go {
                     std::thread::sleep(Duration::from_millis(100));
                     let name = format!("theirs{}", reg.vms.len());
                     reg.add(&name, Path::new("/vms/theirs")).unwrap();
                     let list = toml::to_string(&reg).unwrap();
-                    std::fs::write(paths::registry_file(), list).unwrap();
+                    let file = paths::registry_file();
+                    let beside = file.with_extension("theirs");
+                    std::fs::write(&beside, list).unwrap();
+                    crate::os::rename_held(&beside, &file, CHANGE_WAIT).unwrap();
                     longest = longest.max(last.elapsed());
                     last = Instant::now();
                 }
