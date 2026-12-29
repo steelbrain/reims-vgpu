@@ -425,6 +425,11 @@ nightly:
   scanout (`spice_qxl_gl_scanout2`), which only `-spice gl=on` reaches and reims-ctl never passes,
   and polls libslirp's sockets through 4.8's calls by file descriptor, which 4.9's calls by socket
   replace (`net/slirp.c`): on Linux, a socket is its file descriptor.
+- The x86-64 Linux archive and Reims OS's package have Rootstock's monitor in
+  `qemu/share/qemu/rootstock.bin`, and its licence texts beside it in `rootstock/`. An install goes on
+  without them where Rootstock's release can't be downloaded. The packing tries the download for five
+  minutes more, then stops, and it stops where the monitor and QEMU don't go together (`release.sh`'s
+  `with_rootstock`).
 - Each release also has Reims OS's installer ISO, `reimsos-<version>-x86_64.iso`, and its package
   list, `reimsos-<version>-x86_64.pkgs.txt`, which `SHA256SUMS` covers too. The Reims OS job builds
   them from the same commit, in Arch Linux's container: Reims OS's packages (`os/build-pkgs.sh`),
@@ -461,8 +466,9 @@ nightly:
   and the choice of the nightlies to delete. Run `.github/release.sh` with no arguments for its
   usage.
 - A push that changes the workflow, `release.sh`, `os/`, `scripts/install-ctl.sh` (each
-  platform's build) or `scripts/install.ps1` (which runs it on a user's Windows), on any branch but
-  master, runs it all as a test, making no release and no tag and deleting nothing: it prints what
+  platform's build), `scripts/install.ps1` (which runs it on a user's Windows), `vendor/qemu`, or
+  the release of Rootstock that goes with that QEMU (`scripts/rootstock.sh` and
+  `crates/reims-ctl/src/rootstock.rs`), on any branch but master, runs it all as a test, making no release and no tag and deleting nothing: it prints what
   each archive holds, their checksums, the commands that would make the releases and the nightlies
   a scheduled run would delete. It also builds the commit as a user does, with no version given, by
   `scripts/install-ctl.sh` and then by that install's `reims-ctl update`, and fails unless their

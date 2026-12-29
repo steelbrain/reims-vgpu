@@ -1,13 +1,13 @@
 # Releases of reims-vgpu's binaries and of Reims OS (docs/development.md, "Releases"): at 08:00 UTC
 # each day, on master's head, and at 12:00 UTC where that made no nightly. Only those two runs, on
 # master, publish and delete. A push that changes this file, .github/release.sh, os/,
-# scripts/install-ctl.sh or scripts/install.ps1 on any other branch runs all of it as a test, and
-# prints what a scheduled run would do; a push to steelbrain/release-rehearsal also publishes a
-# release for real, reads it back and deletes it.
+# scripts/install-ctl.sh, scripts/install.ps1, QEMU or the release of Rootstock that goes with it
+# on any other branch runs all of it as a test, and prints what a scheduled run would do; a push to
+# steelbrain/release-rehearsal also publishes a release for real, reads it back and deletes it.
 #
 # What a job reaches: GitHub (this repository; vendor/qemu's fork at its gitlink; metal2vulkan,
-# reims-util and Ambrosia at what the tree pins; QEMU's subprojects from QEMU's mirrors on GitHub;
-# the actions below, by commit; MSYS2's installer), and what install-ctl.sh fetches beside it:
+# reims-util, Ambrosia and Rootstock at what the tree pins; QEMU's subprojects from QEMU's mirrors on
+# GitHub; the actions below, by commit; MSYS2's installer), and what install-ctl.sh fetches beside it:
 # crates.io, Rust's toolchain server, and the packages of Ubuntu, Homebrew and MSYS2. The Reims OS
 # jobs reach Docker Hub (Arch Linux's image, by its tag: the ISO is built from the repositories
 # as they are on the day), Arch Linux's mirrors, CachyOS's mirror and keyserver.ubuntu.com
@@ -28,6 +28,9 @@ on:
       - os/**
       - scripts/install-ctl.sh
       - scripts/install.ps1
+      - scripts/rootstock.sh
+      - crates/reims-ctl/src/rootstock.rs
+      - vendor/qemu
 
 permissions:
   contents: read
