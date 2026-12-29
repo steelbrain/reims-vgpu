@@ -146,6 +146,10 @@ class Profile(unittest.TestCase):
                        for path in (root / "crates" / name / "src").rglob("[!.]*.rs"))
         for name in names:
             self.assertEqual(len(re.findall(rf"#\[test\]\n(?:\s*#\[.*\]\n)*\s*fn {name}\(", code)), 1, name)
+        # Each asks for itself too, so that a run without the profile makes no import, and nothing else does.
+        tests = re.split(r"#\[test\]\n", code)
+        asks = {re.search(r"\bfn (\w+)\(", body)[1] for body in tests[1:] if "pointer_import::check(&device)" in body}
+        self.assertEqual(asks, set(names))
 
 
 @unittest.skipIf(sys.platform != "linux", "the jobs run on Linux")

@@ -38,6 +38,8 @@ mod held_card;
 pub mod host_gpus;
 pub mod os;
 pub mod pacing;
+#[cfg(any(test, feature = "testkit"))]
+pub mod pointer_import;
 pub mod recorder;
 pub mod rt_platform;
 pub mod stamp;

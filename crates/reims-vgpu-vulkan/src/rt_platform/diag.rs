@@ -2883,6 +2883,7 @@ mod tests {
 
         let platform = super::super::RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        crate::pointer_import::check(&device);
         let block_of = |buffer: &RtObj<RtBuffer>| buffer.made_rt().expect("made by rt").block();
         let waits_for = |done: &dyn Fn() -> bool| {
             for _ in 0..1000 {

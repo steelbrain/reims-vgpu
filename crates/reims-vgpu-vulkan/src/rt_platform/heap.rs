@@ -665,6 +665,7 @@ mod tests {
     fn heaps_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        crate::pointer_import::check(&device);
         let heap = |desc: &HeapDesc| device.new_heap(desc).heap;
         let size = 0x40000;
 
@@ -1084,6 +1085,7 @@ mod tests {
     fn a_memoryless_texture_takes_none_of_its_heap_on_vulkan() {
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        crate::pointer_import::check(&device);
         let heap = |desc: &HeapDesc| device.new_heap(desc).heap;
         let size = 0x40000;
         let of = |resource_options| {

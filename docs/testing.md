@@ -48,7 +48,8 @@ On a Radeon, Linux older than 7.3.10 can lock up the whole machine when an impor
 by its pointer is closed while the kernel compacts memory: a machine that answered pings and nothing
 else was the sign. Ten tests make such imports, and nextest's `radeon-userptr` profile leaves them out.
 `scripts/internal/test-archive.sh` picks it by the card and the kernel and says so; a run by hand there
-names it. They run on the other vendors' cards. A VM on a Radeon makes no such import: it imports the
+names it. Each of the ten asks for the card and the kernel itself too, before it imports anything
+(`crates/reims-vgpu-vulkan/src/pointer_import.rs`), and fails there where no profile left it out. They run on the other vendors' cards. A VM on a Radeon makes no such import: it imports the
 guest's RAM as dma-bufs (**read**, and none in the logs of 61 VMs, **measured** 2026-12-28).
 
 ## Tags

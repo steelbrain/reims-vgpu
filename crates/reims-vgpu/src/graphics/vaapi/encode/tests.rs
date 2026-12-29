@@ -920,6 +920,7 @@ fn a_frame_filled_by_the_gpu_encodes_as_the_uploaded_frame_byte_for_byte() {
     let platform = crate::rt_test_end::platform();
     crate::entry::run(|| {
         let device = platform.system_default_device().expect("an rt device");
+        reims_vgpu_vulkan::pointer_import::check(&device);
         let gpu = device.host_gpu();
         let node = reims_vgpu_vulkan::host_gpus::render_node_at(gpu.render, gpu.pci);
         let node = node.expect("a render node");
