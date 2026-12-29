@@ -287,14 +287,20 @@ where core may use `unsafe` and which lints it denies.
 
     Every log has the worst of them with no ask: once a minute, and as the
     host is about to end, a line for each display with frames shown 50 ms or
-    more later than the guest's pace, `reims-vgpu: display 0 showed 11 frames
-    50 ms or more late in the last minute, 3 of them left out here, by the
-    seconds before this line: 41.207: 186.7 ms, guest's GPU work +170.0, 1
-    waits for one, the longest 169.3 ms; ...`: the eight worst, each in the
-    words above, and how many more there were. A minute with none has no
-    line, and nothing is said of a guest that rests or a window that is not
-    visible. So a guest that draws unevenly, whose late frames are in the
-    counts alone, is told from a picture that stood.
+    more later than the guest's pace, `reims-vgpu: display 0 showed 3412
+    frames in the last minute, late by one refresh: guest 38, other 3; by
+    two: guest 5, other 0; by more: guest 9, other 2; 11 of them 50 ms or
+    more late, 3 of them left out here, by the seconds before this line:
+    41.207: 186.7 ms, guest's GPU work +170.0, 1 waits for one, the longest
+    169.3 ms; ...`: the late frames by how many refreshes past the guest's
+    pace, to the nearest, those of the stage **guest** and those of all the
+    others; then the eight worst, each in the words above, and how many more
+    there were. A minute with none so late has the line as far as its counts
+    where 10 frames or more were late, and 2 % or more of those shown. Fewer
+    have no line, as a few are late in nearly every minute a guest draws in,
+    and nothing is said of a guest that rests or a window that is not
+    visible. So a guest that draws unevenly is told from a picture that
+    stood.
 
     The same look writes the compute pipelines the guest's dispatches waited
     5 ms or more for, the eight worst and how many more

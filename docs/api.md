@@ -236,8 +236,8 @@ exit, again as they change (on a thread of its own, which the process's first de
 lives as long as the process, and which looks once a minute: lines that hold a new kind are written
 at the next look, ones whose counts alone grew ten minutes after the last; so the log of a host
 killed or crashed has every kind counted up to a minute before, with a count at most ten minutes
-old; the look also writes a line of the frames each window showed 50 ms or more late since the look
-before, where there were any, as `rvg_quiesce_for_exit` does), and when the host asks:
+old; the look also writes a line of the frames each window showed late since the look before, where one
+was 50 ms late or many were a little, as `rvg_quiesce_for_exit` does), and when the host asks:
 `rvg_write_counts`, on any thread, gives them to the log's writer before it returns, where they
 changed since the library last wrote them, and the writer's thread puts them on stderr then, so the
 caller waits for no disk. It takes no handle, since the counts are the process's, and waits for no
