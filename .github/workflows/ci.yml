@@ -58,7 +58,8 @@ env:
 # green runs of 2026-12-24 and 25, 116 to 129 of each job, took at most 4 minutes (rustdoc, and
 # clippy on macOS), 11 (cargo xtask check, and the tests on Windows), 14 (the guest's tests), 21
 # (make check-ctl) and 34 (QEMU), but for one that a slow package mirror held for 53, which the
-# step's own limit now ends at 20.
+# step's own limit now ends at 20. One Windows runner took four times as long at every step
+# (2026-12-28): cut at 30 minutes in its tests, with nothing red, so that job has 45.
 jobs:
   linux-check:
     name: Linux, cargo xtask check
@@ -603,7 +604,7 @@ jobs:
   windows:
     name: Windows, clippy and tests
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults: &clang64
       run:
         shell: msys2 {0}
