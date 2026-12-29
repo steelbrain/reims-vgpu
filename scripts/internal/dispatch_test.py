@@ -5,6 +5,7 @@ potluck notes what it was given, and made-up reports stand in for Windows'. xtas
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -46,18 +47,22 @@ class Dispatch(unittest.TestCase):
         for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "VK_DRIVER_FILES",
                      "VK_ICD_FILENAMES"):
             self.env.pop(name, None)
+        # The script goes by the settings of the checkout it lies in.
+        for name in ("dispatch.sh", "without-card.sh", "windows-gpu-job.sh"):
+            shutil.copy(HERE / name, self.root)
         self.git("init", "-q")
         self.git("config", "--add", "land.never", "theirs")
         self.git("config", "--add", "land.never-gpu", "Both 10DE")
 
-    def git(self, *words):
-        subprocess.run(["git", *words], cwd=self.root, env=self.env, check=True)
+    def git(self, *words, cwd=None):
+        subprocess.run(["git", *words], cwd=cwd or self.root, env=self.env, check=True)
 
-    def call(self, *words):
+    def call(self, *words, cwd=None):
         """(the exit code, the words potluck was given or None, what was said)."""
         sent = self.root / "sent"
         sent.unlink(missing_ok=True)
-        ran = subprocess.run([HERE / "dispatch.sh", *words], cwd=self.root, env=self.env, capture_output=True, text=True)
+        ran = subprocess.run([self.root / "dispatch.sh", *words], cwd=cwd or self.root, env=self.env, capture_output=True,
+                             text=True)
         return ran.returncode, sent.read_text().split("\0")[:-1] if sent.exists() else None, ran.stderr
 
     def sent(self, *words):
@@ -79,6 +84,27 @@ class Dispatch(unittest.TestCase):
         self.assertIn("names no machine", self.refused("--ram", "1", "--", "true"))
         self.assertIn("land.never", self.refused("--on", "node=theirs", "--", "true"))
         self.assertIn("land.never", self.refused("--workspace", "theirs-w3", "--gpu", "any", "--", "true"))
+
+    def test_a_call_from_another_repository_goes_by_the_scripts_own_settings(self):
+        other = self.root / "kit"
+        other.mkdir()
+        self.git("init", "-q", cwd=other)
+        self.git("config", "--add", "land.never", "plain", cwd=other)
+        self.git("config", "--add", "land.atmost", "pair 0", cwd=other)
+        self.git("config", "--add", "land.cpus", "Pair 4", cwd=other)
+        for git_dir in ({}, {"GIT_DIR": str(other / ".git")}):
+            self.env.update(git_dir)
+            code, sent, said = self.call("--on", "node=theirs", "--", "true", cwd=other)
+            self.assertEqual((code, sent), (64, None))
+            self.assertIn("land.never", said)
+            for node in "plain", "pair":
+                code, sent, said = self.call("--on", f"node={node}", "--", "true", cwd=other)
+                self.assertEqual((code, said, sent[-2:]), (0, "", ["--", "true"]))
+        del self.env["GIT_DIR"]
+        self.git("config", "--unset-all", "land.never")
+        code, sent, said = self.call("--on", "node=theirs", "--", "true", cwd=other)
+        self.assertEqual((code, sent), (64, None))
+        self.assertIn("names no land.never", said)
 
     def has(self, state="running", ram=2048, source=None, key=None, workspace=None, on=None, node="desk", more=()):
         """The machine of a person has this one job, and one that runs with each of MORE in its request."""
@@ -127,7 +153,7 @@ class Dispatch(unittest.TestCase):
         # A dispatch takes a while until the daemon has the job.
         (self.root / "potluck").write_text(POTLUCK.replace(
             "for word;", 'sleep 1; echo sent >> "$SAID/count"; cp "$SAID/after" "$SAID/status"\nfor word;'))
-        calls = [subprocess.Popen([HERE / "dispatch.sh", "--on", "node=desk", "--ram", "8", "--", "true"], cwd=self.root,
+        calls = [subprocess.Popen([self.root / "dispatch.sh", "--on", "node=desk", "--ram", "8", "--", "true"], cwd=self.root,
                                   env=self.env, stderr=subprocess.PIPE, text=True) for _ in range(3)]
         said = [call.communicate()[1] for call in calls]
         self.assertEqual(sorted(call.returncode for call in calls), [0, 64, 64], said)
