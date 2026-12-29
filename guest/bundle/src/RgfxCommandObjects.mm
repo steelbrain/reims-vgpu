@@ -61,6 +61,7 @@
 #include <mach/mach_time.h>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <os/lock.h>
 #include <vector>
 
@@ -615,17 +616,23 @@ struct RgfxPassTextures {
 		id<MTLTexture> texture;
 		id<MTLTexture> resolve;
 	};
-	Attachment colors[kRgfxPassColors];
+	struct Color : Attachment {
+		MTLRenderPassColorAttachmentDescriptor *descriptor;
+		uint64_t textureId;
+	};
+	// Only populated descriptors construct ARC fields. Keep their textures
+	// alive until the pass has passed validation and all writes are noted.
+	std::optional<Color> colors[kRgfxPassColors];
 	Attachment depth;
 	Attachment stencil;
 };
 
 /// Fills a colour attachment record from a Metal descriptor, whose textures are `t`.
-void fillColor(RgfxRenderPassColorAttachment *c, MTLRenderPassColorAttachmentDescriptor *d,
-               const RgfxPassTextures::Attachment &t)
+void fillColor(RgfxRenderPassColorAttachment *c, const RgfxPassTextures::Color &t)
 {
+	__unsafe_unretained MTLRenderPassColorAttachmentDescriptor *d = t.descriptor;
 	*c = {};
-	c->texture_obj_id = rgfxId(t.texture);
+	c->texture_obj_id = t.textureId;
 	c->resolve_texture_obj_id = rgfxId(t.resolve);
 	MTLClearColor cc = d.clearColor;
 	c->clear_color_bits[0] = f64bits(cc.red);
@@ -654,9 +661,11 @@ void noteRenderPassWrites(RgfxEncoder *enc, const RgfxPassTextures &textures)
 		rgfxIOSurfaceNoteWrite(enc, t);
 		(void)rgfxWrites(enc, t);
 	};
-	for (const RgfxPassTextures::Attachment &color : textures.colors) {
-		note(color.texture);
-		note(color.resolve);
+	for (const auto &color : textures.colors) {
+		if (color) {
+			note(color->texture);
+			note(color->resolve);
+		}
 	}
 	note(textures.depth.texture);
 	note(textures.depth.resolve);
@@ -789,16 +798,19 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
 	const auto attachments = RgfxEntriesOf(d.colorAttachments);
 	for (uint32_t i = 0; i < kRgfxPassColors; i++) {
 		MTLRenderPassColorAttachmentDescriptor *attachment = attachments[i];
-		textures->colors[i].texture = attachment.texture;
-		textures->colors[i].resolve = attachment.resolveTexture;
-		if (rgfxId(textures->colors[i].texture) != 0) {
+		if (attachment == nil)
+			continue;
+		auto &color = textures->colors[i].emplace();
+		color.descriptor = attachment;
+		color.texture = attachment.texture;
+		color.resolve = attachment.resolveTexture;
+		color.textureId = rgfxId(color.texture);
+		if (color.textureId != 0)
 			count = i + 1;
-		}
 	}
 	for (uint32_t i = 0; i < count; i++) {
-		MTLRenderPassColorAttachmentDescriptor *attachment = attachments[i];
-		if (attachment != nil)
-			fillColor(&colors[i], attachment, textures->colors[i]);
+		if (const auto &color = textures->colors[i])
+			fillColor(&colors[i], *color);
 		else
 			colors[i] = {}; // a gap the app never made: no texture
 	}
@@ -865,12 +877,15 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
 
 /// Opens `d`'s pass on `enc`, with its programmable sample positions, visibility buffer and rate
 /// map; false, with nothing written, where `device` does not take its sample positions.
-bool beginRenderPass(RgfxEncoder *enc, id<MTLDevice> device, MTLRenderPassDescriptor *d)
+bool beginRenderPass(RgfxEncoder *enc, id<MTLDevice> device, MTLRenderPassDescriptor *d,
+                     BOOL *openGL = nullptr)
 {
 	RgfxRenderPassDesc desc = {};
 	RgfxRenderPassColorAttachment colors[kRgfxPassColors];
 	RgfxPassTextures textures;
 	uint32_t count = fillRenderPass(d, &desc, colors, &textures);
+	if (openGL != nullptr)
+		*openGL = (desc.flags & RGFX_PASS_FLAG_OPENGL_MODE) != 0;
 	RgfxRenderPassSamplePositions positions;
 	const bool programmed = fillSamplePositions(d, &positions);
 	if (programmed && !rgfxTakesSamplePositions(device, positions))
@@ -2124,6 +2139,10 @@ RGFX_ANSWERS(dispatch_group_t, rgfxCommittedGroup, _committedGroup)
 @end
 
 @interface RgfxCommandEncoder ()
+// The getter and endEncoding share a single strong slot. A concurrent getter takes its
+// own reference before the encoder lets go of the buffer.
+@property(atomic, readonly, nullable) id<MTLCommandBuffer> commandBuffer;
+- (void)rgfxHoldCommandBuffer:(nullable id<MTLCommandBuffer>)commandBuffer;
 // The command buffer that made it (commandBuffer), which it holds until its end, and what the
 // buffer tells of it.
 - (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
@@ -2719,7 +2738,8 @@ RGFX_ANSWERS(RgfxEncoder *, rgfxBuilder, _encoder)
     (MTLRenderPassDescriptor *)renderPassDescriptor
 {
 	[self rgfxEndAtSecondEncoder:"renderCommandEncoderWithDescriptor:"];
-	if (!beginRenderPass(_encoder, self.device, renderPassDescriptor))
+	BOOL openGL = NO;
+	if (!beginRenderPass(_encoder, self.device, renderPassDescriptor, &openGL))
 		return nil;
 	RgfxRenderCommandEncoder *enc = [[RgfxRenderCommandEncoder alloc] initWithEncoder:_encoder
 	                                                                          emitEnd:YES
@@ -2727,7 +2747,6 @@ RGFX_ANSWERS(RgfxEncoder *, rgfxBuilder, _encoder)
 	[enc rgfxSetCommandBuffer:self];
 	[enc rgfxSetUploads:_uploads];
 	[enc rgfxSetTileWidth:renderPassDescriptor.tileWidth height:renderPassDescriptor.tileHeight];
-	const BOOL openGL = openGLPass(renderPassDescriptor);
 	[enc rgfxSetOpenGLPass:openGL];
 	if (openGL && _cutsPasses) {
 		if (const char *why = [enc rgfxCutsPass:renderPassDescriptor])
@@ -4945,7 +4964,9 @@ RGFX_ANSWERS(BOOL, sharedIndirectionTable, _sharedIndirectionTable)
 // retain and release of each argument is spent on every call.
 #pragma clang attribute push(__attribute__((objc_externally_retained)), apply_to = objc_method)
 
-@implementation RgfxCommandEncoder
+@implementation RgfxCommandEncoder {
+	os_unfair_lock _commandBufferLock;
+}
 
 RGFX_LOG_UNRECOGNIZED
 
@@ -4954,6 +4975,7 @@ RGFX_LOG_UNRECOGNIZED
 	self = [super init];
 	if (self) {
 		_enc = enc;
+		_commandBufferLock = OS_UNFAIR_LOCK_INIT;
 		_device = device;
 		_traceId = RgfxNextTraceObjectId();
 	}
@@ -4962,8 +4984,7 @@ RGFX_LOG_UNRECOGNIZED
 
 - (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer
 {
-	_commandBuffer = commandBuffer;
-	_commandBufferHold = commandBuffer;
+	[self rgfxHoldCommandBuffer:commandBuffer];
 	_info = [(RgfxCmdBuffer *)commandBuffer rgfxNewEncoderInfo];
 }
 
@@ -4986,7 +5007,23 @@ RGFX_LOG_UNRECOGNIZED
 // and ends the process where it is not nil: "encoding in progress". A parallel pass's sub-encoder
 // answers its pass's buffer: Metal's answers a buffer of its own on the same queue (measured on the
 // M3 Max), which the bundle does not make.
-RGFX_ANSWERS(id<MTLCommandBuffer>, commandBuffer, _commandBuffer)
+- (id<MTLCommandBuffer>)commandBuffer
+{
+	os_unfair_lock_lock(&_commandBufferLock);
+	id<MTLCommandBuffer> buffer = _commandBufferHold;
+	os_unfair_lock_unlock(&_commandBufferLock);
+	return buffer;
+}
+
+- (void)rgfxHoldCommandBuffer:(id<MTLCommandBuffer>)commandBuffer
+{
+	os_unfair_lock_lock(&_commandBufferLock);
+	// Releasing the last reference can run the buffer's dealloc. Keep it until after unlocking.
+	__attribute__((objc_precise_lifetime)) id<MTLCommandBuffer> prior = _commandBufferHold;
+	_commandBufferHold = commandBuffer;
+	os_unfair_lock_unlock(&_commandBufferLock);
+	(void)prior;
+}
 
 // The encoder's trace id (RgfxInterop.h).
 RGFX_ANSWERS(uint64_t, globalTraceObjectID, _traceId)
@@ -5314,8 +5351,7 @@ static constexpr uint64_t kCutLook = 8 * 1024;
 
 - (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer
 {
-	_commandBuffer = commandBuffer;
-	_commandBufferHold = commandBuffer;
+	[self rgfxHoldCommandBuffer:commandBuffer];
 	// A parallel pass's sub-encoder is of its pass, which is the buffer's encoder.
 	if (_emitEnd)
 		_info = [(RgfxCmdBuffer *)commandBuffer rgfxNewEncoderInfo];
@@ -5342,8 +5378,7 @@ RGFX_ANSWERS(RgfxEncoder *, rgfxSegment, _segment.get())
 	if (_uploads != nullptr)
 		_uploads->release(_uploadCursor);
 	// Last: the buffer may go with it, and its RgfxEncoder with it.
-	_commandBuffer = nil;
-	_commandBufferHold = nil;
+	[self rgfxHoldCommandBuffer:nil];
 }
 
 // --- state -------------------------------------------------------------------
@@ -6520,7 +6555,7 @@ RGFX_ANSWERS(BOOL, isMemorylessRender, NO)
 {
 #if RgfxMakesResidencySets
 	if (residencySet != nil)
-		[_commandBuffer useResidencySet:residencySet];
+		[self.commandBuffer useResidencySet:residencySet];
 #else
 	if (residencySet != nil)
 		RGFX_UNSUPPORTED("residency sets");
@@ -6532,7 +6567,7 @@ RGFX_ANSWERS(BOOL, isMemorylessRender, NO)
 #if RgfxMakesResidencySets
 	for (NSUInteger i = 0; i < count; i++) {
 		if (residencySets[i] != nil)
-			[_commandBuffer useResidencySet:residencySets[i]];
+			[self.commandBuffer useResidencySet:residencySets[i]];
 	}
 #else
 	if (count != 0)
@@ -6586,8 +6621,7 @@ RGFX_ANSWERS(MTLDispatchType, dispatchType, _dispatchType)
 	if (_uploads != nullptr)
 		_uploads->release(_uploadCursor);
 	// Last: the buffer may go with it, and its RgfxEncoder with it.
-	_commandBuffer = nil;
-	_commandBufferHold = nil;
+	[self rgfxHoldCommandBuffer:nil];
 }
 
 - (void)setComputePipelineState:(id<MTLComputePipelineState>)state
@@ -6908,7 +6942,7 @@ RGFX_ANSWERS(MTLDispatchType, dispatchType, _dispatchType)
 {
 #if RgfxMakesResidencySets
 	if (residencySet != nil)
-		[_commandBuffer useResidencySet:residencySet];
+		[self.commandBuffer useResidencySet:residencySet];
 #else
 	if (residencySet != nil)
 		RGFX_UNSUPPORTED("residency sets");
@@ -6920,7 +6954,7 @@ RGFX_ANSWERS(MTLDispatchType, dispatchType, _dispatchType)
 #if RgfxMakesResidencySets
 	for (NSUInteger i = 0; i < count; i++) {
 		if (residencySets[i] != nil)
-			[_commandBuffer useResidencySet:residencySets[i]];
+			[self.commandBuffer useResidencySet:residencySets[i]];
 	}
 #else
 	if (count != 0)
@@ -7027,8 +7061,7 @@ struct RgfxTensorSlice {
 {
 	_enc->endEncoder();
 	// Last: the buffer may go with it, and its RgfxEncoder with it.
-	_commandBuffer = nil;
-	_commandBufferHold = nil;
+	[self rgfxHoldCommandBuffer:nil];
 }
 
 - (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
@@ -7466,7 +7499,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 	                                                                          emitEnd:NO
 	                                                                           device:_device];
 	[sub rgfxAdoptSegment:std::make_unique<RgfxEncoder>(RgfxEncoder::SegmentOf{*_enc})];
-	[sub rgfxSetCommandBuffer:_commandBuffer];
+	[sub rgfxSetCommandBuffer:self.commandBuffer];
 	[sub rgfxSetUploads:_uploads];
 	[sub rgfxSetTileWidth:_tileWidth height:_tileHeight];
 	[sub rgfxSetOpenGLPass:openGLPass(_pass)];
@@ -7502,8 +7535,7 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
 		_enc->endEncoder();
 	}
 	// Last: the buffer may go with it, and its RgfxEncoder with it.
-	_commandBuffer = nil;
-	_commandBufferHold = nil;
+	[self rgfxHoldCommandBuffer:nil];
 }
 
 RGFX_STORE_ACTIONS

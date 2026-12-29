@@ -304,8 +304,7 @@ NS_ASSUME_NONNULL_BEGIN
 	__weak id<MTLDevice> _device;
 	// Its command buffer, held from the encoder's making until its endEncoding, as Metal's encoders
 	// hold theirs (measured on the M3 Max, an AMD 5300M and an Intel 630): `_enc` is the buffer's.
-	// `_commandBuffer` answers commandBuffer, nil from the encoder's end.
-	__weak id<MTLCommandBuffer> _commandBuffer;
+	// The atomic commandBuffer property exposes that same hold, nil from the encoder's end.
 	id<MTLCommandBuffer> _Nullable _commandBufferHold;
 	uint64_t _traceId;
 	NSString *_Nullable _encLabel;

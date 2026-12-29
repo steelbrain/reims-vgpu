@@ -124,6 +124,12 @@ $(BUILD)/obj/$(ARCH)/shell/%.o: src/%.mm $(HEADERS) $(WIRE)/reims_graphics_wire.
 	@mkdir -p $(@D)
 	$(CXX) -arch $(ARCH) $(CXXFLAGS) $(OBJCXXFLAGS) $(SDK_COMPAT) $(PROTOCOL_FLAGS) -c $< -o $@
 
+# Keep the default code size for the driver as a whole. Optimize the
+# command stream writer and the Metal calls that feed it for throughput.
+$(BUILD)/obj/$(ARCH)/shell/RgfxCommandObjects.o \
+$(BUILD)/obj/$(ARCH)/core/RgfxEncoder.o \
+$(BUILD)/obj/$(ARCH)/core/RgfxSerializer.o: CXXFLAGS += -O2
+
 # What lowers a GL shader variant: these files whole, so that the variants an app keeps on disk
 # (src/RgfxGLStore.hpp) are named by a digest of them, not by the bundle's build, and stay good in
 # a bundle in which only other files changed. A file the lowering takes code from and this list
