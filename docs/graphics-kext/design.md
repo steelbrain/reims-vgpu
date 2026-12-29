@@ -5613,9 +5613,10 @@ placement heap/buffer over them.
 
 **A block is written once its import is made.** A Windows host's import of
 memory by its pointer writes the first byte of each 4 KiB page back as it found
-it, so a write to that byte meanwhile is lost, the CPU's or the GPU's (measured
-on an Intel UHD 630, with Vulkan alone; that Windows' kernel does it, and so
-for every driver, is supposed). Such a host offers no
+it, so a write to that byte meanwhile is lost, a vCPU's, a host thread's or the
+GPU's (measured on an Intel UHD 630 with Vulkan, and the CPUs' with Direct3D 12
+too, there and on Windows' software renderer; that Windows' kernel does it, and
+so for every driver, is supposed). Such a host offers no
 `IMPORT_ADDRESSES_LATER`. There:
 - the bundle's creates over the region return once the host has carried them
   out (`RgfxSerializer::regionImported`, by `PAGES_BUFFER_ADDRESS`), so nothing

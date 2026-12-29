@@ -255,7 +255,9 @@
 //! meanwhile, where a Mac keeps the write. The bytes may be none of the buffer's, as the block is
 //! whole pages: what its process keeps before the buffer in its first page is among them. A
 //! surface's pages have a hold for this (`surface_cache::shapes`, "The hold"), as a CPU writes them
-//! under IOSurface's lock; memory of a process's own is written with no lock to wait on.
+//! under IOSurface's lock; memory of a process's own is written with no lock to wait on. A vCPU's
+//! stores are lost so, as a host thread's are (**measured**, `ApiPlatform::imports_write_pages` in
+//! `platform::rt`), in a program that does little else. No app was seen to lose one.
 //!
 //! **Read-only pages blocks** (`RGFX_SURFACE_PAGES_READ_ONLY`). A block of pages its process maps
 //! read-only takes only buffers whose GPU writes are dropped ([`READ_ONLY_OPTION`]), which the

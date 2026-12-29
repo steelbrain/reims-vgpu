@@ -111,10 +111,17 @@ impl ApiPlatform for RtPlatform {
 
     /// On Windows, where the first byte of each page a driver imports by its pointer is read and
     /// written back, at every import of it (**measured** on an Intel GPU, with Vulkan alone;
-    /// `graphics::decode::surface_cache::shapes`, "The hold"). That it is Windows' kernel, as it
-    /// probes the pages for writing, and so the same for every driver, is supposed: no other
-    /// driver was measured, and every Windows host is taken to do it. So a second import of pages
-    /// undoes the GPU's writes through the first too. Not on
+    /// `graphics::decode::surface_cache::shapes`, "The hold"). It isn't that driver's doing alone:
+    /// Direct3D 12 opening a heap at the pages' address (`OpenExistingHeapFromAddress`) does it too,
+    /// on that GPU's driver and on Windows' own software renderer, so no heap of its is a way out.
+    /// **Measured** on a UHD 630, 2 s each, stores to the first bytes of 256 pages of a section
+    /// lost while the pages were imported again and again, by a WHPX vCPU and by a thread of the
+    /// host's: Vulkan 589 in 97 imports and 248 in 46; Direct3D 12 on the GPU 305 in 27 and 126 in
+    /// 10, on the software renderer 143 in 46 and 80 in 48. None was lost at a page's bytes 1 and
+    /// 64, nor at the first byte with one import kept while the GPU worked in the first page. That
+    /// it is Windows' kernel, as it probes the pages for writing, and so the same for every driver,
+    /// is still supposed: no AMD or NVIDIA driver was measured, and every Windows host is taken to
+    /// do it. So a second import of pages undoes the GPU's writes through the first too. Not on
     /// Linux: with the GPU filling pages through one import while a second of them was made, none
     /// of 18,419 rounds lost a byte on RADV (Radeon 780M) nor of 7,127 on NVIDIA's driver
     /// (RTX 2080), nor did a CPU's write during the import on either (**measured**). Not run on
