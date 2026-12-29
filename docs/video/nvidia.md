@@ -10,6 +10,31 @@ an RTX 5080 Laptop GPU answers, how each part works, and how it is tested.
 Runs are on an NVIDIA GeForce RTX 5080 Laptop GPU (driver 615.71.09, CUDA
 driver 13.4, on CachyOS) unless they say otherwise.
 
+## Short streams on Windows
+
+A warm CUDA context can still leave the first frame waiting for
+`cuvidCreateDecoder`. A series of short clips in a 160 Hz Tahoe guest on an
+RTX 5080 had seven foreground creates during a 30-second scroll. The longest
+took 31.39 ms. In a second run with a reserve, the longest video command took
+1.93 ms, down from 33.16 ms, and the longest time from accepting a decode
+through signalling its picture went from 34.20 to 3.77 ms. These measurements
+cover video work. Other contexts continued to present during those creates.
+
+`src/nvidia/nvdec/decoder/reserve.rs` observes successful requests on leased
+GPUs. Two matching small H.264 or HEVC requests within a second, with at most
+one compatible decoder left, can start one optional worker. After 80 ms the
+worker checks that the session and its owner still exist. It makes up to four
+spares for the pool. The first two match the requested size. The rest may
+use a larger compatible size actually accepted on this GPU in the preceding
+30 seconds. The driver must accept the ordinary reconfiguration before use.
+
+The pool keeps at most four unused spares globally, each with at most 8 MiB
+of estimated decode surfaces. They count against its existing 512 MiB limit
+and are evicted first. Driver bookkeeping and stream allocations are extra.
+A failed creation, a closed session or a full pool stops replenishment.
+No guest data goes to the worker. Requests keep the existing validation,
+picture error, landing and signalling paths, including on a miss.
+
 ## What is here
 
 | what | where |

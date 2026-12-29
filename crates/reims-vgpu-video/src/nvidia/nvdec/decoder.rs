@@ -359,6 +359,8 @@ impl Drop for Inner {
         // SAFETY: the stream is taken once, here, as the decoder goes.
         let stream = unsafe { ManuallyDrop::take(&mut self.stream) };
         let made = Made {
+            #[cfg(windows)]
+            spare: false,
             gpu: Arc::clone(&self.gpu),
             nvdec: self.nvdec,
             spec: self.spec,
@@ -380,6 +382,8 @@ impl Drop for Inner {
 /// A decoder's handle, with what a decoder taking it needs: kept as its last
 /// user goes ([`keep`]), or destroyed.
 struct Made {
+    #[cfg(windows)]
+    spare: bool,
     gpu: Arc<Gpu>,
     nvdec: &'static Nvdec,
     spec: DecoderSpec,
@@ -470,6 +474,15 @@ pub(crate) static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 /// Decoders made (`cuvidCreateDecoder`), process-wide, for the tests.
 #[cfg(test)]
 pub(crate) static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Spares still available on this exact device, for the hardware test.
+#[cfg(all(windows, test))]
+pub(crate) fn spare_count(gpu: &Gpu) -> usize {
+    KEPT.lock()
+        .iter()
+        .filter(|d| d.spare && d.gpu.context() == gpu.context())
+        .count()
+}
 
 /// Destroys every kept decoder, for a test that starts from none.
 #[cfg(test)]
@@ -583,7 +596,8 @@ fn over_budget(bytes: &[u64], budget: u64) -> usize {
         .count()
 }
 
-/// Keeps `made`, and destroys the kept decoders longest kept past the budget.
+/// Keeps the returned decoder. Evict unused spares first, then the oldest
+/// decoders of real streams until the pool fits its budget.
 fn keep(made: Made) {
     let gone: Vec<Made> = {
         let mut kept = KEPT.lock();
@@ -620,6 +634,9 @@ fn pick_on_gpu(
         .collect();
     pick(on_gpu.iter().map(|&(_, spec)| spec), want).map(|at| on_gpu[at].0)
 }
+
+#[cfg(windows)]
+mod reserve;
 
 /// An NVDEC decoder.
 pub(crate) struct Decoder {
@@ -695,6 +712,8 @@ impl Decoder {
                 Ok(()) => {
                     #[cfg(test)]
                     TAKEN.fetch_add(1, Ordering::Relaxed);
+                    #[cfg(windows)]
+                    reserve::requested(&source, &gpu, *spec, output);
                     return Ok(Self::of(made, size, source));
                 }
                 Err(e) => {
@@ -704,6 +723,19 @@ impl Decoder {
                 }
             }
         }
+        let made = Self::make(gpu, nvdec, spec, output)?;
+        #[cfg(windows)]
+        reserve::requested(&source, &made.gpu, *spec, output);
+        Ok(Self::of(made, (spec.width, spec.height), source))
+    }
+
+    /// Make a fresh decoder for an already checked format and specification.
+    fn make(
+        gpu: Arc<Gpu>,
+        nvdec: &'static Nvdec,
+        spec: &DecoderSpec,
+        output: SurfaceFormat,
+    ) -> Result<Made, Error> {
         let surfaces = spec.surfaces.clamp(1, MAX_SURFACES);
         let width = c_ulong::from(spec.width);
         let height = c_ulong::from(spec.height);
@@ -735,19 +767,17 @@ impl Decoder {
         #[cfg(test)]
         MADE.fetch_add(1, Ordering::Relaxed);
         let size = (spec.width, spec.height);
-        Ok(Self::of(
-            Made {
-                gpu,
-                nvdec,
-                spec: DecoderSpec { surfaces, ..*spec },
-                output,
-                target: size,
-                handle,
-                stream,
-            },
-            size,
-            source,
-        ))
+        Ok(Made {
+            #[cfg(windows)]
+            spare: false,
+            gpu,
+            nvdec,
+            spec: DecoderSpec { surfaces, ..*spec },
+            output,
+            target: size,
+            handle,
+            stream,
+        })
     }
 
     /// The decoder over `made`, made or kept, for pictures of `size`, no
@@ -755,6 +785,8 @@ impl Decoder {
     /// was had from.
     fn of(made: Made, size: (u32, u32), source: GpuSource) -> Self {
         let Made {
+            #[cfg(windows)]
+                spare: _,
             gpu,
             nvdec,
             spec,

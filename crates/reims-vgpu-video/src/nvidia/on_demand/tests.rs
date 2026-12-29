@@ -230,7 +230,11 @@ fn a_context_goes_with_its_owner_or_with_the_last_lease_after_it() {
     assert_eq!(host.open.load(Ordering::SeqCst), 0, "idle");
     let gpu = on_demand(&host, hour, |_| {});
     let lease = gpu.lease();
+    #[cfg(windows)]
+    assert!(lease.has_owner());
     drop(gpu);
+    #[cfg(windows)]
+    assert!(!lease.has_owner());
     assert!(lease.gpu().is_ok(), "held by a session");
     drop(lease);
     assert_eq!(host.open.load(Ordering::SeqCst), 0, "its last lease");
