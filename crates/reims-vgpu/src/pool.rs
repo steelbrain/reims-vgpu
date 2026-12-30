@@ -315,6 +315,18 @@ pub const TAKE_WAIT_CODES: [(&str, &str); 5] = [
 /// allocation: the waits end with it, but no trace names the holder. So a take on a thread of its
 /// own holds the display up all the same.
 ///
+/// Pieces of 1 MiB for the guest's short takes would hardly spare a make. In three starts of a
+/// macOS 26 guest to a desktop with a browser, on a 780M (**measured**, 12-29), its processes took
+/// 106 to 135 MiB: 24 takes of at most 1 MiB, 12 MiB in all, less than one piece; 8 of 2 to
+/// 8 MiB, 34 MiB; 3 to 6 of a little over 4 MiB, 13 to 25 MiB; and 3 or 4 of 16 MiB. A process's
+/// slabs double from 128 KiB to 16 MiB (the guest bundle's `RgfxSlabs`), and a take lies in one
+/// piece, as the guest makes one heap over it, so only a guest that asked for less at a time would
+/// keep every allocation under 2 MiB. Two ways could with pieces as they are, neither measured:
+/// memory of our own that the GPU imports (`HostMemoryBlocks`), its pages taken before the
+/// driver's lock is, though each import has a lock of its own at every submit, NVIDIA's driver
+/// takes none, and a load would have to take it again at its GPU address; or, in rt, one range of
+/// addresses bound to 16 allocations of 1 MiB (Vulkan's sparse binding).
+///
 /// On a Radeon 780M a growth of 256 MiB (rt's take, the host's add and its populate) took at
 /// most 10.5, 2.3 and 76.0 ms, and a boot with a desktop, a browser, video and two 3D benchmarks
 /// took nothing longer than 16 MiB and carved at most 73 MiB at once outside the benchmarks
