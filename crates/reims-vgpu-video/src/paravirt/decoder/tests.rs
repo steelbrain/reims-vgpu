@@ -1524,7 +1524,9 @@ fn an_invalidated_decoder_answers_frames_with_no_decoder() {
 /// is out: its `Demt`, the surface's release and its `dfrm` reply come first.
 #[test]
 fn a_finish_is_answered_once_every_frame_before_it_is_out() {
-    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
+    // The ordering of the replies matters here. Time spent off CPU during
+    // the quiet check must not cost the guest its deadline for dfin.
+    let (guest, _time) = Guest::on_virtual_time();
     guest.start(&avcc(&SPS, 4));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");
