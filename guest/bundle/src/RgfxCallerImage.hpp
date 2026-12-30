@@ -26,8 +26,12 @@ template <bool (*Is)(const char *path, const char *symbol)> bool rgfxCalledBy(co
 	// Each slot holds an address and its answer, the address shifted by one over the answer's bit:
 	// a user address leaves the top bit free. Two threads that fill one slot each store a whole
 	// answer, and an address that finds another's in its slot is looked up again.
-	static std::atomic<uintptr_t> kept[64];
-	std::atomic<uintptr_t> &slot = kept[(address ^ (address >> 6)) % (sizeof(kept) / sizeof(kept[0]))];
+	// As many slots as leave room for every caller of one kind: two that share a slot and ask in turn
+	// are looked up each time, a few microseconds each (measured: the dozen places Metal's table of
+	// formats asks from for one format, in 64 slots).
+	constexpr unsigned kSlotBits = 10;
+	static std::atomic<uintptr_t> kept[1u << kSlotBits];
+	std::atomic<uintptr_t> &slot = kept[(uint64_t(address) * 0x9e3779b97f4a7c15u) >> (64 - kSlotBits)];
 	const uintptr_t was = slot.load(std::memory_order_relaxed);
 	if (was != 0 && was >> 1 == address)
 		return (was & 1) != 0;
