@@ -4202,14 +4202,21 @@ HVF's entitlement.
 
 Under KVM the VM's bundle also carries `firmware/ambrosia/kvm.plist`'s
 `Kernel` > `Patch`, after the VM's own (`crates/reims-ctl/src/prebuilt.rs`).
-macOS's kernel sets up each GIC redistributor with a pre-indexed store, which
-neither KVM's in-kernel vGIC nor QEMU completes, so without the patch the
-guest panics early in its boot; the file's comment says what the patch writes
-and in which releases' kernels it was found. A kernel the patch no longer
-fits stops at Ambrosia with `boot failed: Kernel.Patch for com.apple.kernel
-replaced 0 matches, not the 1 it requires`.
-HVF and TCG take the store as it is, and their VMs' bundles have no such
-patch.
+It has two patches, and the file's comment says what each writes and in which
+releases' kernels it was found:
+- macOS's kernel sets up each GIC redistributor with a pre-indexed store, which
+  neither KVM's in-kernel vGIC nor QEMU completes, so without the patch the
+  guest panics early in its boot. A kernel the patch no longer fits stops at
+  Ambrosia with `boot failed: Kernel.Patch for com.apple.kernel replaced 0
+  matches, not the 1 it requires`.
+- The kernel asks the CPU whether it can write to a page, and reads the answer
+  without the `isb` that Arm requires between the two. On a Cortex-A720 it then
+  reads the answer to the question before, and panics with `Kernel data abort`,
+  as when Finder copies an app from a disk image. A kernel the patch no longer
+  fits boots without it.
+
+HVF and TCG take the store as it is, and we know of no such panic there, so
+their VMs' bundles have neither patch.
 
 The bundle's entries for Graft, ReimsGraphics and RgfxGate are marked
 `Early`, which has the kernel register them before user space.
@@ -4862,9 +4869,9 @@ firmware/ambrosia/check-boot.sh -f <Ambrosia>/target/ambrosia.bin \
 ```
 
 On an arm64 Linux host the same check runs under KVM: `config-bundle KVM=1`
-adds `kvm.plist`'s patch (above) to the bundle, and `check-boot.sh -k`
+adds `kvm.plist`'s patches (above) to the bundle, and `check-boot.sh -k`
 boots it with `-accel kvm`, and stops before the boot where the bundle
-lacks the patch.
+lacks one of them.
 
 - **The bundle.** `config-bundle` writes `build/Config.cpio`: the module's
   `config.plist`, whose `Kernel` > `Patch` refuses Intel programs, with a

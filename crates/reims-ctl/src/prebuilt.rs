@@ -138,8 +138,8 @@ pub static AMBROSIA_CONFIG: &[u8] = include_bytes!("../../../firmware/ambrosia/c
 
 /// What an arm64 VM's configuration adds under KVM, `firmware/ambrosia/kvm.plist`: its
 /// `Kernel > Patch` alone, which rewrites the pre-indexed store macOS's kernel sets up each GIC
-/// redistributor with, which KVM's in-kernel vGIC can't take (the file says why and where it was
-/// measured).
+/// redistributor with, which KVM's in-kernel vGIC can't take, and adds an `isb` that kernel leaves
+/// out, without which it panics on a Cortex-A720 (the file says why and where each was measured).
 pub static AMBROSIA_KVM: &[u8] = include_bytes!("../../../firmware/ambrosia/kvm.plist");
 
 /// The kernel command line of an arm64 VM's first boot ([`crate::first_boot`]), its bundle's
@@ -1161,13 +1161,13 @@ mod tests {
         assert_eq!(kernel.unwrap()["Patch"], plist::Value::Array(patches));
     }
 
-    /// A VM on KVM boots with kvm.plist's patch for macOS's GIC setup, after the VM's own
-    /// patches; on HVF and TCG its bundle has none of it.
+    /// A VM on KVM boots with kvm.plist's patches, for macOS's GIC setup and for the `isb` its
+    /// kernel leaves out, after the VM's own; on HVF and TCG its bundle has none of them.
     #[test]
-    fn a_vm_on_kvm_boots_with_the_gic_patch() {
-        let gic = kvm_patches().unwrap();
-        assert_eq!(gic.len(), 1);
-        let p = gic[0].as_dictionary().unwrap();
+    fn a_vm_on_kvm_boots_with_kvm_plist_s_patches() {
+        let kvm = kvm_patches().unwrap();
+        assert_eq!(kvm.len(), 2);
+        let p = kvm[0].as_dictionary().unwrap();
         assert_eq!(p["Identifier"].as_string(), Some("com.apple.kernel"));
         assert_eq!(
             p["Find"].as_data(),
@@ -1189,11 +1189,26 @@ mod tests {
         );
         assert_eq!(p["Expect"].as_signed_integer(), Some(1));
 
+        // The second has the `isb` between the question and the read of its answer, in as many
+        // instructions, and a kernel without that code still boots.
+        let p = kvm[1].as_dictionary().unwrap();
+        assert_eq!(p["Identifier"].as_string(), Some("com.apple.kernel"));
+        let [find, replace] = ["Find", "Replace"].map(|k| p[k].as_data().unwrap());
+        let (at, isb, mrs) = (
+            0xd508_7820_u32.to_le_bytes(), // at s1e1w, x0
+            0xd503_3fdf_u32.to_le_bytes(), // isb
+            0xd538_7401_u32.to_le_bytes(), // mrs x1, par_el1
+        );
+        assert!(find.starts_with(&[at, mrs].concat()));
+        assert!(replace.starts_with(&[at, isb, mrs].concat()));
+        assert_eq!(find.len(), replace.len());
+        assert!(!p.contains_key("Expect"));
+
         let d = scratch("kvm-patches");
         std::fs::create_dir_all(&d).unwrap();
         let none = d.join("config.cpio");
         assert!(patches(&none, false).unwrap().is_empty());
-        assert_eq!(patches(&none, true).unwrap(), gic);
+        assert_eq!(patches(&none, true).unwrap(), kvm);
 
         let mut own = plist::Dictionary::new();
         own.insert("Identifier".into(), "com.example.kext".into());
@@ -1214,7 +1229,7 @@ mod tests {
         .unwrap();
         let mut want = vec![plist::Value::Dictionary(own)];
         assert_eq!(patches(&file, false).unwrap(), want);
-        want.extend(gic);
+        want.extend(kvm);
         assert_eq!(patches(&file, true).unwrap(), want);
         let patched = patches(&file, true).unwrap();
         let bundle = members(
