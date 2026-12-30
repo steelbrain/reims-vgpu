@@ -996,10 +996,8 @@ mod tests {
     #[test]
     fn more_memory_than_the_accelerator_takes_is_refused() {
         let env = Env::new("engine-memory");
-        env.set(
-            "REIMS_CTL_QEMU",
-            &stand_in(&env, "q", "swift\\ntcg\\n", NOT_15),
-        );
+        let qemu = stand_in(&env, "q", "swift\\ntcg\\n", NOT_15);
+        env.set("REIMS_CTL_QEMU", &qemu);
         let mut vm = vm_with(&env, "27.3");
         let mut older = vm_with(&env, "15.6");
         let most = ROOTSTOCK_MEMORY_MAX_MIB;
