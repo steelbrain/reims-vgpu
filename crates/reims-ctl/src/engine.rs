@@ -1016,7 +1016,7 @@ mod tests {
         let most = ROOTSTOCK_MEMORY_MAX_MIB;
         vm.config.memory_mib = most;
         assert!(check_memory(&vm, LINUX).is_ok());
-        (vm.config.memory_mib, older.config.memory_mib) = (48 << 10, 48 << 10);
+        (vm.config.memory_mib, older.config.memory_mib) = (256 << 10, 256 << 10);
         let name = vm.name().to_owned();
         std::fs::write(vm.dir.join("aux.img"), "").unwrap();
         let starts = |vm: &Vm| crate::runtime::preflight(vm, LINUX);
@@ -1024,15 +1024,15 @@ mod tests {
             assert_eq!(
                 refused.unwrap_err().to_string(),
                 format!(
-                    "{name} has 48 GB of memory, and arm64 VMs take at most 32 GB for now: lower \
-                     Memory in its settings, or run reims-ctl set {name} --memory 32G"
+                    "{name} has 256 GB of memory, and arm64 VMs take at most 192 GB for now: lower \
+                     Memory in its settings, or run reims-ctl set {name} --memory 192G"
                 )
             );
         }
         assert!(check_memory(&older, LINUX).is_ok());
-        assert_eq!(crate::vm::parse_size_mib("32G").unwrap(), most);
+        assert_eq!(crate::vm::parse_size_mib("192G").unwrap(), most);
         if Host::current() == LINUX || Host::current() == WINDOWS {
-            let said = "Arm64 VMs take at most 32 GB for now.";
+            let said = "Arm64 VMs take at most 192 GB for now.";
             assert_eq!(memory_over(most + 1, ARM).as_deref(), Some(said));
             assert_eq!(memory_over(most, ARM), None);
             assert_eq!(memory_over(most + 1, Profile::Q35X86_64), None);
