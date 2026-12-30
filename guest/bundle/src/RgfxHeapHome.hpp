@@ -11,7 +11,7 @@
  * The rules:
  * - A heap is made in the pool, as ever. It goes to the GPU's memory as the first command
  *   buffer is posted that names it or a buffer in it, where nothing before then asked for what only
- *   the pool can give, so no byte of it was written and none is copied.
+ *   the pool can give, so no byte of it was written and none is copied: it is zeroed there.
  * - What asks (settle): a buffer's contents, its GPU address or the heap's, a texture in the heap or
  *   over a buffer in it, and an argument encoder's or an indirect command buffer's write of a buffer's
  *   identity. The heap is in the pool from then on, for good: back with its bytes, copied once the
@@ -46,8 +46,8 @@ public:
 	class Moves {
 	public:
 		virtual ~Moves() = default;
-		/// The heap, whose bytes nobody wrote yet, made in the GPU's memory, and its buffers in
-		/// it: false, with the heap in the pool as before, where it does not go there.
+		/// The heap, whose bytes nobody wrote yet, made in the GPU's memory, zeroed, and its
+		/// buffers in it: false, with the heap in the pool as before, where it does not go there.
 		virtual bool toGpu() = 0;
 		/// The heap made over its block of the pool again, and its buffers in it, with the bytes
 		/// it had in the GPU's memory.
