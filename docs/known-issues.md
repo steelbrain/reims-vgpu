@@ -466,6 +466,12 @@ the same macOS, on Rootstock and emulated, but its CPU signs nothing and every c
 working out each signature makes a VM slower. On an Apple silicon Mac, in macOS or Linux, a VM uses the
 Mac's own pointer authentication.
 
+## An Apple silicon VM on Rootstock takes at most 32 GB of memory
+
+Apple silicon (arm64) VMs take at most 32 GB for now where
+[Rootstock](https://github.com/steelbrain/rootstock) runs them, and reims-ctl doesn't start one that
+has more. Lower **Memory** in its settings, or run `reims-ctl set NAME --memory 32G`.
+
 ## An iOS simulator's first start can take several minutes on Rootstock
 
 In an Apple silicon (arm64) VM that [Rootstock](https://github.com/steelbrain/rootstock) runs, the

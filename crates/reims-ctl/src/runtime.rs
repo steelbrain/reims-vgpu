@@ -1038,7 +1038,7 @@ fn preflight_on(
     {
         bail!("{problem}");
     }
-    Ok(())
+    crate::engine::check_memory(vm, host)
 }
 
 /// The oldest Linux that runs a VM on reims-vgpu's GPU, under any accelerator; QEMU's device

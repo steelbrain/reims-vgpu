@@ -141,9 +141,10 @@ An arm64 VM takes at most 16 vCPUs, as none has been seen to start with more. On
 it help work that uses all of them, such as compiling, and fewer keep windows smooth.
 
 A new VM gets half your computer's memory, at most 16 GB. An arm64 VM that runs on Rootstock takes
-up to 4 GB more beside its own, so a new one gets half of the rest. If you give it more and that
-leaves less than 16 GB for everything else, reims-ctl says so, and the VM runs all the same. Give it
-less if the computer gets slow or the VM stops for moments.
+up to 4 GB more beside its own, so a new one gets half of the rest, and you can give it at most 32 GB
+for now. If you give a VM more than a new one gets and that leaves less than 16 GB for everything
+else, reims-ctl says so, and the VM runs all the same. Give it less if the computer gets slow or the
+VM stops for moments.
 
 Right-click a VM in the window's list to start or stop it, open its settings or delete it. **Create
 shortcut** there puts a shortcut with the VM's name on your desktop, which starts the VM without

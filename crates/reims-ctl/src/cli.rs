@@ -2793,9 +2793,9 @@ fn create_cmd(a: CreateArgs, host: Host) -> Result<()> {
     println!("created {name} in {}", paths::tilde(&vm.dir));
     // A start says it itself.
     if !a.start
-        && let Some(n) = create::memory_note(vm.config.memory_mib, vm.config.profile)
+        && let Some(n) = memory_said(&vm, host)
     {
-        println!("{name}: {n}");
+        println!("{n}");
     }
     let windows = host.os == crate::host::Os::Windows;
     if let Some(n) = firewall_note(&vm.config.network.forwards, windows) {
@@ -3235,6 +3235,16 @@ fn controller_named(q: &vm::Q35) -> String {
         None if q.installer.is_none() => format!("{now}, NVMe from its next start"),
         None => format!("{now}, NVMe from its first start after its installer is ejected"),
     }
+}
+
+/// What `create` and `set` say of a VM's memory, in a line: that it is more than the VM starts with, or
+/// that it leaves this computer too little.
+fn memory_said(vm: &Vm, host: Host) -> Option<String> {
+    let over = crate::engine::check_memory(vm, host).err();
+    over.map(|e| e.to_string()).or_else(|| {
+        let note = create::memory_note(vm.config.memory_mib, vm.config.profile)?;
+        Some(format!("{}: {note}", vm.name()))
+    })
 }
 
 /// What `create` and `set` say where they take a forward on every interface (0.0.0.0) on a Windows
@@ -3878,9 +3888,9 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
     };
     println!("{}: saved{note}", vm.name());
     if a.settings.memory.is_some()
-        && let Some(n) = create::memory_note(vm.config.memory_mib, vm.config.profile)
+        && let Some(n) = memory_said(&vm, host)
     {
-        println!("{}: {n}", vm.name());
+        println!("{n}");
     }
     if a.webcam.is_some() {
         for s in crate::webcam::follow(&vm, host)? {

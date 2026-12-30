@@ -313,7 +313,8 @@ impl Field {
         };
         if let Some(profile) = self.ram_of {
             let mib = crate::vm::parse_size_mib(text).ok()?;
-            return crate::create::memory_short(mib, profile);
+            return crate::engine::memory_over(mib, profile)
+                .or_else(|| crate::create::memory_short(mib, profile));
         }
         let (most, said) = self.over.as_ref()?;
         (text.trim().parse::<u32>().ok()? > *most).then(|| said.clone())

@@ -25,8 +25,9 @@
 //! Every other VM asks nothing, and where QEMU lists no such name, nothing is said.
 
 use crate::ask;
-use crate::host::{Arch, Host, Os, Profile};
+use crate::host::{Arch, Host, Os, Profile, ROOTSTOCK_MEMORY_MAX_MIB};
 use crate::vm::Vm;
+use anyhow::{Result, bail};
 use std::collections::HashMap;
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -185,6 +186,36 @@ pub fn commits_mib(
 ) -> Option<u64> {
     (host.os == Os::Windows && foreign(profile, host) && engine.is_some())
         .then_some(2 * memory_mib + 1024)
+}
+
+/// Refuses a start of `vm` with more memory than the accelerator of QEMU's own that would run it on
+/// `host` takes ([`ROOTSTOCK_MEMORY_MAX_MIB`]), and says how to give it less, which a create and a
+/// `set` say too. TCG takes more. A suspended VM comes back on what it was suspended on, with the
+/// memory it had, which can't change until then, so nothing is said of it.
+pub fn check_memory(vm: &Vm, host: Host) -> Result<()> {
+    let (has, name) = (vm.config.memory_mib, vm.name());
+    if has <= ROOTSTOCK_MEMORY_MAX_MIB
+        || crate::suspend::saved(vm)
+        || installed_for(vm, host).name.is_none()
+    {
+        return Ok(());
+    }
+    let most = ROOTSTOCK_MEMORY_MAX_MIB >> 10;
+    bail!(
+        "{name} has {} of memory, and arm64 VMs take at most {most} GB for now: lower Memory in its \
+         settings, or run reims-ctl set {name} --memory {most}G",
+        crate::vm::format_mib(has)
+    )
+}
+
+/// What a form notes of the `memory_mib` of a VM of `profile` that does not start with it
+/// ([`check_memory`]), as far as this process knows what runs it.
+pub fn memory_over(memory_mib: u64, profile: Profile) -> Option<String> {
+    let over = memory_mib > ROOTSTOCK_MEMORY_MAX_MIB;
+    (over && known(profile, Host::current()).own().is_some()).then(|| {
+        let most = ROOTSTOCK_MEMORY_MAX_MIB >> 10;
+        format!("Arm64 VMs take at most {most} GB for now.")
+    })
 }
 
 /// Whether what runs the CPU of a VM of `profile` on `host` can save it: KVM an x86-64 VM's, and an
@@ -957,6 +988,46 @@ mod tests {
             "{said}"
         );
         assert_eq!(asked(&env, "q").len(), 4);
+    }
+
+    /// A VM with more memory than Rootstock starts with is refused before QEMU, with what to do, and
+    /// its form notes it. One with just that much starts, and so does one on TCG, which takes more,
+    /// and a suspended one, whose memory can't change.
+    #[test]
+    fn more_memory_than_the_accelerator_takes_is_refused() {
+        let env = Env::new("engine-memory");
+        env.set(
+            "REIMS_CTL_QEMU",
+            &stand_in(&env, "q", "swift\\ntcg\\n", NOT_15),
+        );
+        let mut vm = vm_with(&env, "27.3");
+        let mut older = vm_with(&env, "15.6");
+        let most = ROOTSTOCK_MEMORY_MAX_MIB;
+        vm.config.memory_mib = most;
+        assert!(check_memory(&vm, LINUX).is_ok());
+        (vm.config.memory_mib, older.config.memory_mib) = (48 << 10, 48 << 10);
+        let name = vm.name().to_owned();
+        std::fs::write(vm.dir.join("aux.img"), "").unwrap();
+        let starts = |vm: &Vm| crate::runtime::preflight(vm, LINUX);
+        for refused in [starts(&vm), check_memory(&vm, WINDOWS)] {
+            assert_eq!(
+                refused.unwrap_err().to_string(),
+                format!(
+                    "{name} has 48 GB of memory, and arm64 VMs take at most 32 GB for now: lower \
+                     Memory in its settings, or run reims-ctl set {name} --memory 32G"
+                )
+            );
+        }
+        assert!(check_memory(&older, LINUX).is_ok());
+        assert_eq!(crate::vm::parse_size_mib("32G").unwrap(), most);
+        if Host::current() == LINUX || Host::current() == WINDOWS {
+            let said = "Arm64 VMs take at most 32 GB for now.";
+            assert_eq!(memory_over(most + 1, ARM).as_deref(), Some(said));
+            assert_eq!(memory_over(most, ARM), None);
+            assert_eq!(memory_over(most + 1, Profile::Q35X86_64), None);
+        }
+        std::fs::create_dir(vm.dir.join("suspended")).unwrap();
+        starts(&vm).unwrap();
     }
 
     /// A report doesn't say of the accelerator that runs the VM that it can't, as where the disk was
