@@ -337,7 +337,8 @@ them, and the process writes `reims-vgpu: no window: the desktop this VM's windo
 ...` once. Where the GPU does not present to the compositor's window, each no-window line ends with
 `; the desktop is drawn on DRM node <major>:<minor>`, the GPU the compositor composites on as its
 dma-buf feedback names it, which can show a window there. Where the GPU presents to the compositor,
-SDL picks the window system as it does on its own (Wayland, or XWayland where the compositor has no
+the windows open through Wayland, or where it can show each frame in turn alone, or the compositor
+draws no title bars, through SDL's own pick (Wayland, or XWayland where the compositor has no
 fifo-v1); where it does not, the windows open through X11. These lines are written whatever
 `REIMS_VGPU_LOG` says. reims-ctl's start reads them from QEMU's log, and says a VM's window is open
 only after the first; while the VM runs on, its `show` and its pane say where the window stopped or

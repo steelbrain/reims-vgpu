@@ -1126,9 +1126,15 @@ runtime's own device. The switches above apply, and `resolution=` too.
   Vulkan's per-platform question, which names no window, is not asked: a
   laptop's NVIDIA GPU beside the Intel GPU KWin composites on, in a user's
   reports, answered it yes for Wayland and no for the window's own surface,
-  and its window stayed empty. Where it presents to the compositor's window,
-  SDL picks the window system as it does on its own (Wayland, or XWayland
-  where the compositor has no fifo-v1); where it does not, the windows open
+  and its window stayed empty. Where it presents to the compositor's window
+  with the newest frame (MAILBOX or FIFO_LATEST_READY), and the compositor
+  draws title bars (xdg-decoration), the windows open through Wayland, also
+  where the compositor has no fifo-v1 (sway 1.10), so a touchpad's gestures
+  reach the guest there. Otherwise SDL picks as it does on its own (Wayland,
+  or XWayland where the compositor has no fifo-v1): with FIFO alone, as a FIFO
+  present may wait there for a window that is not shown, and with no title
+  bars, as on an older GNOME, which draws them on XWayland's windows. Where it
+  does not present to the compositor's window, the windows open
   through X11, XWayland's under a Wayland compositor, where it presents to
   the X server's window (that laptop). Where it presents to neither, no
   window opens, the guest runs headless, and QEMU's stderr says so in a
@@ -1138,9 +1144,11 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `SDL_VIDEO_DRIVER` still names its driver over the choice. One log line
   gives each answer, why each no, and the route taken.
   `test: winsys::the_window_opens_through_a_window_system_its_gpu_presents_to`,
+  `test: winsys::a_compositor_without_fifo_v1_gets_the_window_where_no_present_waits_for_it`,
   `test: winsys::a_gpu_presenting_to_x11_alone_opens_its_window_through_x11`,
   `test: reims-vgpu-vulkan::rt_platform::swapchain::a_device_whose_queue_family_a_wayland_surface_refuses_presents_to_x11_windows_alone`,
-  `manual` (a window through X11 on an NVIDIA GPU beside the compositor's)
+  `manual` (a window through X11 on an NVIDIA GPU beside the compositor's; on
+  sway 1.10 with XWayland, a window with app ID `reims-vgpu`, not an X11 one)
 - On an X11 screen of 30 bits (`DefaultDepth 30`) the window opens too, and is
   drawn at 10 bits a channel, the one format such a screen's window takes.
   `test: reims-vgpu-vulkan::swapchain::a_surface_of_10_bits_alone_is_drawn_into_at_10_bits`,

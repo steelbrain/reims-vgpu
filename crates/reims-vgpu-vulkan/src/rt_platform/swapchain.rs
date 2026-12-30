@@ -144,10 +144,10 @@ use crate::core::present_call;
 use crate::core::sync::MutexGuard;
 use crate::core::trace;
 use crate::swapchain::{
-    Acquired, COLOR_SPACE, END_WAIT_NS, Early, Fences, Frame, Present, Presents, RETIRED, Refused,
-    Refusing, Remaking, TAKE_NS, Turn, Unmade, WAIT_NS, WSI, WindowSystem, extent_for, format_of,
-    image_usage, images_for, present_mode, present_mode_name, refused, remake, shows_newest,
-    take_image, takes_turns,
+    Acquired, COLOR_SPACE, END_WAIT_NS, Early, Fences, Frame, Present, Presents, PresentsTo,
+    RETIRED, Refused, Refusing, Remaking, TAKE_NS, Turn, Unmade, WAIT_NS, WSI, WindowSystem,
+    extent_for, format_of, image_usage, images_for, present_mode, present_mode_name, refused,
+    remake, shows_newest, take_image, takes_turns,
 };
 
 use super::RtObj;
@@ -248,7 +248,8 @@ unsafe fn presents(
 
 /// [`RtSwapchain::presents_to`]'s question, on the instance whose commands `entry` and `instance`
 /// load: a surface of `system`'s window (`vkCreateWaylandSurfaceKHR` or `vkCreateXlibSurfaceKHR`),
-/// [`presents`] of it for queue family `family` of `physical`, and the surface destroyed, whatever
+/// [`presents`] of it for queue family `family` of `physical`, then the mode a swapchain over it
+/// presents with ([`present_mode`], `latest_ready` as there), and the surface destroyed, whatever
 /// the answer. Why not where it does not present, or no surface is made.
 ///
 /// # Safety
@@ -261,8 +262,9 @@ unsafe fn presents_to_window(
     instance: &ash::Instance,
     physical: vk::PhysicalDevice,
     family: u32,
+    latest_ready: bool,
     system: WindowSystem,
-) -> Result<(), Refused> {
+) -> Result<PresentsTo, Refused> {
     let surface = match system {
         WindowSystem::Wayland { display, surface } => {
             let info = vk::WaylandSurfaceCreateInfoKHR::default()
@@ -285,10 +287,16 @@ unsafe fn presents_to_window(
     };
     let api = khr::surface::Instance::new(entry, instance);
     // SAFETY: the surface just made, and the caller's physical device of its instance.
-    let answer = unsafe { presents(&api, physical, family, surface) };
+    let answer = unsafe { presents(&api, physical, family, surface) }.and_then(|_| {
+        // SAFETY: as above.
+        unsafe { api.get_physical_device_surface_present_modes(physical, surface) }
+            .map_err(|e| refused("vkGetPhysicalDeviceSurfacePresentModesKHR", e))
+    });
     // SAFETY: the surface is this call's, and nothing was made of it.
     unsafe { api.destroy_surface(surface, None) };
-    answer.map(|_| ())
+    answer.map(|modes| PresentsTo {
+        newest: shows_newest(present_mode(&modes, latest_ready)),
+    })
 }
 
 /// A wait for an image's fence, from its first call on.
@@ -592,9 +600,9 @@ impl RtSwapchain {
 
     /// Whether `device`'s queue family, the one a swapchain presents on ([`RtSwapchain::new`]),
     /// presents to `system`'s window, a window made for the question before any display's window
-    /// opens: a surface of the window made on rt's instance, asked what a swapchain over a
-    /// window's surface asks ([`presents`]), and destroyed, whatever the answer; why not where it
-    /// does not. Vulkan's per-platform question (`vkGetPhysicalDeviceWaylandPresentationSupportKHR`
+    /// opens, and whether with a mode that shows the newest frame: a surface of the window made on
+    /// rt's instance, asked what a swapchain over a window's surface asks ([`presents`],
+    /// [`present_mode`]), and destroyed, whatever the answer; why not where it does not. Vulkan's per-platform question (`vkGetPhysicalDeviceWaylandPresentationSupportKHR`
     /// and its Xlib twin), which names no window, can answer otherwise: in a user's report a
     /// laptop's NVIDIA GPU answered yes to it for the Wayland compositor, and no for a Wayland
     /// window's surface. Refused where rt's instance did not enable the window system's surface
@@ -607,7 +615,7 @@ impl RtSwapchain {
     pub unsafe fn presents_to(
         device: &RtObj<RtDevice>,
         system: WindowSystem,
-    ) -> Result<(), Refused> {
+    ) -> Result<PresentsTo, Refused> {
         let extension = match system {
             WindowSystem::Wayland { .. } => khr::wayland_surface::NAME,
             WindowSystem::Xlib { .. } => khr::xlib_surface::NAME,
@@ -629,6 +637,7 @@ impl RtSwapchain {
                 instance,
                 raw.physical_device,
                 raw.queue_family_index,
+                device.has_fifo_latest_ready(),
                 system,
             )
         }
@@ -2938,8 +2947,8 @@ mod tests {
     /// and of Xlib, which name no window; no for a Wayland window's surface and yes for an X11
     /// window's (`vkGetPhysicalDeviceSurfaceSupportKHR`, as vulkaninfo's per-surface lists showed),
     /// each surface offering `B8G8R8A8_UNORM` in `SRGB_NONLINEAR`, but [`DEEP_WINDOW`]'s, which
-    /// offers what Mesa's of a screen of 30 bits does. Its `vkGetInstanceProcAddr`, answering those
-    /// commands and no others; it counts the surfaces made and destroyed ([`FAKE_SURFACES`]).
+    /// offers what Mesa's of a screen of 30 bits does, and MAILBOX, where the other offers
+    /// FIFO_LATEST_READY. Its `vkGetInstanceProcAddr`, answering those commands and no others; it counts the surfaces made and destroyed ([`FAKE_SURFACES`]).
     unsafe extern "system" fn refusing_driver(
         _instance: vk::Instance,
         name: *const std::ffi::c_char,
@@ -3022,6 +3031,26 @@ mod tests {
             }
             vk::Result::SUCCESS
         }
+        unsafe extern "system" fn present_modes(
+            _: vk::PhysicalDevice,
+            surface: vk::SurfaceKHR,
+            count: *mut u32,
+            modes: *mut vk::PresentModeKHR,
+        ) -> vk::Result {
+            let newest = match surface.as_raw() {
+                FAKE_DEEP => vk::PresentModeKHR::MAILBOX,
+                _ => FIFO_LATEST_READY,
+            };
+            // SAFETY: the command's out pointers, `modes` of `*count` entries where given.
+            unsafe {
+                if !modes.is_null() && *count >= 2 {
+                    modes.write(vk::PresentModeKHR::FIFO);
+                    modes.add(1).write(newest);
+                }
+                count.write(2);
+            }
+            vk::Result::SUCCESS
+        }
         unsafe extern "system" fn destroy(
             _: vk::Instance,
             _: vk::SurfaceKHR,
@@ -3038,6 +3067,7 @@ mod tests {
             b"vkCreateXlibSurfaceKHR" => create_xlib as _,
             b"vkGetPhysicalDeviceSurfaceSupportKHR" => support as _,
             b"vkGetPhysicalDeviceSurfaceFormatsKHR" => formats as _,
+            b"vkGetPhysicalDeviceSurfacePresentModesKHR" => present_modes as _,
             b"vkDestroySurfaceKHR" => destroy as _,
             _ => return None,
         };
@@ -3052,7 +3082,9 @@ mod tests {
     /// window opens, it presents to no Wayland window, saying why as the swapchain does, and to
     /// X11 windows, so the windows open through X11, those of a screen of 30 bits too, whose
     /// surface offers 10 bits a channel alone; each surface the question made is destroyed, the
-    /// refused one too. Fake commands: no GPU
+    /// refused one too. The answer says whether the window is presented to with the newest frame:
+    /// not by FIFO alone, nor by FIFO_LATEST_READY on a device without its feature. Fake commands:
+    /// no GPU
     #[test]
     fn a_device_whose_queue_family_a_wayland_surface_refuses_presents_to_x11_windows_alone() {
         use ash::vk::Handle as _;
@@ -3070,24 +3102,27 @@ mod tests {
             surface: std::ptr::NonNull::dangling().as_ptr(),
         };
         let x11 = WindowSystem::Xlib { display, window };
-        let asked = |system| {
+        let asked_of = |latest_ready, system| {
             // SAFETY: the fake driver's instance and physical device; it reads none of the
             // windows' pointers.
-            unsafe { presents_to_window(&entry, &instance, physical, 0, system) }
+            unsafe { presents_to_window(&entry, &instance, physical, 0, latest_ready, system) }
         };
+        let asked = |system| asked_of(false, system);
+        let newest = |newest| Ok(PresentsTo { newest });
         assert_eq!(
             asked(wayland),
             Err(Refused(
                 "queue family 0 does not present to the window's surface".to_owned()
             ))
         );
-        assert_eq!(asked(x11), Ok(()));
+        assert_eq!(asked(x11), newest(false));
+        assert_eq!(asked_of(true, x11), newest(true));
         let window = DEEP_WINDOW;
-        assert_eq!(asked(WindowSystem::Xlib { display, window }), Ok(()));
+        assert_eq!(asked(WindowSystem::Xlib { display, window }), newest(true));
         let counted = FAKE_SURFACES
             .each_ref()
             .map(|n| n.load(std::sync::atomic::Ordering::Relaxed));
-        assert_eq!(counted, [3, 3], "surfaces made, destroyed");
+        assert_eq!(counted, [4, 4], "surfaces made, destroyed");
     }
 
     /// A swapchain that presents with FIFO_LATEST_READY, where the device and the surface have it:

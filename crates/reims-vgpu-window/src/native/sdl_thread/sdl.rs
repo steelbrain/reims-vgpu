@@ -48,8 +48,9 @@
 //! and lets it go as the window loses it. No click is needed, and nothing holds the pointer, so a
 //! click on another window leaves. The release chord lets the grab go until the window next gains
 //! the keyboard (`crate::grab`), and the display's end lets it go; each is logged with whether SDL
-//! then holds the grab. SDL 3.4.22 opens windows through XWayland on a Wayland compositor without
-//! fifo-v1 (read from its code), and cosmic-comp has none. Measured 2026-10-13 on cosmic-comp
+//! then holds the grab. Left to itself, SDL 3.4.22 opens windows through XWayland on a Wayland compositor
+//! without fifo-v1 (read from its code; `crate::winsys` names Wayland there), and cosmic-comp
+//! has none. Measured 2026-10-13 on cosmic-comp
 //! 1.9.0, nested: through either route, with the grab, its shortcuts (Super alone, Super+Q,
 //! Super+A, Alt+Tab) stay unused and their keys reach the guest, a click that focuses the window
 //! included; without it, Super+Q closes the window. Measured 2026-12-03 on KWin 6.8.3 (potluck

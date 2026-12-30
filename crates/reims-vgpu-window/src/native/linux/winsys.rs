@@ -21,7 +21,7 @@
 use std::ffi::{CStr, c_char, c_int, c_uint, c_ulong, c_void};
 use std::sync::OnceLock;
 
-use reims_vgpu_vulkan::swapchain::WindowSystem;
+use reims_vgpu_vulkan::swapchain::{PresentsTo, WindowSystem};
 
 use super::feedback::{Argument, RegistryListener, global_remove, main_device_of_surface};
 use crate::present::FrameSink;
@@ -41,16 +41,22 @@ pub(crate) fn window_system(sink: Option<&dyn FrameSink>) -> Choice {
     };
     let choice = choose(Some(asked.answers()));
     log::info!(
-        "the windows' GPU presents to a window of the Wayland compositor: {}; of the X server: \
+        "the windows' GPU presents to a window of the Wayland compositor{}: {}; of the X server: \
          {}; the windows open through {}",
-        said(asked.wayland.as_ref(), "no compositor"),
+        if asked.title_bars || asked.wayland.is_none() {
+            ""
+        } else {
+            ", which draws no title bars"
+        },
+        said(asked.wayland.as_ref(), "no compositor", true),
         if asks_x11(asked.answers().wayland) {
-            said(asked.x11.as_ref(), "no X server")
+            said(asked.x11.as_ref(), "no X server", false)
         } else {
             "not asked".to_owned()
         },
         match choice {
             Choice::Sdls => "SDL's own pick",
+            Choice::Wayland => "Wayland",
             Choice::X11 => "X11",
             Choice::Neither => "neither, so no window opens",
             Choice::NoWindowSystem => "none, as there is no window system, so no window opens",
@@ -59,11 +65,13 @@ pub(crate) fn window_system(sink: Option<&dyn FrameSink>) -> Choice {
     choice
 }
 
-/// An answer as the log says it: `yes`, `no (why)`, or `absent` where the session has no such
-/// window system.
-fn said(answer: Option<&Result<(), String>>, absent: &str) -> String {
+/// An answer as the log says it: `yes`, and how where `how` is asked for, `no (why)`, or `absent`
+/// where the session has no such window system.
+fn said(answer: Option<&Result<PresentsTo, String>>, absent: &str, how: bool) -> String {
     match answer {
-        Some(Ok(())) => "yes".to_owned(),
+        Some(Ok(PresentsTo { newest: true })) if how => "yes, the newest frame".to_owned(),
+        Some(Ok(_)) if how => "yes, each frame in turn".to_owned(),
+        Some(Ok(_)) => "yes".to_owned(),
         Some(Err(why)) => format!("no ({why})"),
         None => absent.to_owned(),
     }
@@ -73,9 +81,11 @@ fn said(answer: Option<&Result<(), String>>, absent: &str) -> String {
 /// it; `None` for one the session does not have, or was not asked about.
 struct Asked {
     /// The Wayland compositor's window.
-    wayland: Option<Result<(), String>>,
+    wayland: Option<Result<PresentsTo, String>>,
+    /// Whether the compositor draws its windows' title bars ([`Answers::title_bars`]).
+    title_bars: bool,
     /// The X server's window, asked only where the GPU does not present to the compositor's.
-    x11: Option<Result<(), String>>,
+    x11: Option<Result<PresentsTo, String>>,
 }
 
 impl Asked {
@@ -83,6 +93,8 @@ impl Asked {
     fn answers(&self) -> Answers {
         Answers {
             wayland: self.wayland.as_ref().map(Result::is_ok),
+            title_bars: self.title_bars,
+            newest: matches!(self.wayland, Some(Ok(PresentsTo { newest: true }))),
             x11: self.x11.as_ref().map(Result::is_ok),
         }
     }
@@ -96,10 +108,12 @@ fn answers(sink: &dyn FrameSink) -> Option<Asked> {
     let mut ask = |system| {
         let answer = sink.presents_to(system);
         asked &= answer.is_some();
-        answer.unwrap_or(Ok(()))
+        answer.unwrap_or(Ok(PresentsTo { newest: false }))
     };
     // Each connection and window is live, and this thread's own, during its question.
-    let wayland = with_wayland(|display, surface| {
+    let mut title_bars = false;
+    let wayland = with_wayland(|display, surface, draws| {
+        title_bars = draws;
         let answer = ask(WindowSystem::Wayland { display, surface });
         if answer.is_err() {
             // The GPU the compositor composites on, which can show a window there, for the
@@ -116,7 +130,11 @@ fn answers(sink: &dyn FrameSink) -> Option<Asked> {
     } else {
         None
     };
-    asked.then_some(Asked { wayland, x11 })
+    asked.then_some(Asked {
+        wayland,
+        title_bars,
+        x11,
+    })
 }
 
 /// Opens `name`, a library SDL opens too, for the process: `None` where it is not installed.
@@ -280,9 +298,10 @@ fn xlib_calls() -> Option<Xlib> {
 }
 
 /// `ask` with a connection to the session's Wayland compositor (`WAYLAND_DISPLAY`'s) and a
-/// `wl_surface` of it ([`with_surface`]), made for it and destroyed after, whatever it answers:
-/// `None` where there is no compositor to connect to, or no surface is made.
-fn with_wayland<T>(ask: impl FnOnce(*mut c_void, *mut c_void) -> T) -> Option<T> {
+/// `wl_surface` of it ([`with_surface`]), made for it and destroyed after, whatever it answers, and
+/// whether the compositor draws title bars: `None` where there is no compositor to connect to, or
+/// no surface is made.
+fn with_wayland<T>(ask: impl FnOnce(*mut c_void, *mut c_void, bool) -> T) -> Option<T> {
     let calls = wayland_calls()?;
     // SAFETY: libwayland-client's call; NULL connects to the session's compositor.
     let display = unsafe { (calls.connect)(std::ptr::null()) };
@@ -296,7 +315,16 @@ fn with_wayland<T>(ask: impl FnOnce(*mut c_void, *mut c_void) -> T) -> Option<T>
     answer
 }
 
-/// A global listed: `wl_compositor`'s name and version kept.
+/// What the compositor lists that the question looks for.
+#[derive(Clone, Copy, Default)]
+struct Listed {
+    /// `wl_compositor`'s name and version.
+    compositor: Option<(u32, u32)>,
+    /// xdg-decoration, by which a compositor that draws title bars says so, and SDL asks for one.
+    decoration: bool,
+}
+
+/// A global listed: what [`Listed`] looks for is kept.
 unsafe extern "C" fn global(
     data: *mut c_void,
     _registry: *mut c_void,
@@ -304,16 +332,13 @@ unsafe extern "C" fn global(
     interface: *const c_char,
     version: u32,
 ) {
-    // SAFETY: `data` is the `Option<(u32, u32)>` the listener was added with, which outlives the
-    // registry; `interface` is the event's string.
-    let (listed, interface) = unsafe {
-        (
-            &mut *data.cast::<Option<(u32, u32)>>(),
-            CStr::from_ptr(interface),
-        )
-    };
+    // SAFETY: `data` is the `Listed` the listener was added with, which outlives the registry;
+    // `interface` is the event's string.
+    let (listed, interface) = unsafe { (&mut *data.cast::<Listed>(), CStr::from_ptr(interface)) };
     if interface == c"wl_compositor" {
-        *listed = Some((name, version));
+        listed.compositor = Some((name, version));
+    } else if interface == c"zxdg_decoration_manager_v1" {
+        listed.decoration = true;
     }
 }
 
@@ -322,10 +347,10 @@ static REGISTRY_LISTENER: RegistryListener = RegistryListener {
     global_remove,
 };
 
-/// `ask` with `display` and a `wl_surface` of it, given no role: the registry, `wl_compositor`
-/// bound, the surface made, and each destroyed after the question, whatever it answers, and on
-/// every path that made it. `None` where the round trip fails, the compositor lists no
-/// `wl_compositor`, or a request makes no proxy.
+/// `ask` with `display`, a `wl_surface` of it, given no role, and whether the compositor draws
+/// title bars: the registry, `wl_compositor` bound, the surface made, and each destroyed after the
+/// question, whatever it answers, and on every path that made it. `None` where the round trip
+/// fails, the compositor lists no `wl_compositor`, or a request makes no proxy.
 ///
 /// # Safety
 ///
@@ -333,10 +358,10 @@ static REGISTRY_LISTENER: RegistryListener = RegistryListener {
 unsafe fn with_surface<T>(
     calls: &Wayland,
     display: *mut c_void,
-    ask: impl FnOnce(*mut c_void, *mut c_void) -> T,
+    ask: impl FnOnce(*mut c_void, *mut c_void, bool) -> T,
 ) -> Option<T> {
     // The registry listener's data: it outlives the registry, destroyed before this returns.
-    let mut listed: Option<(u32, u32)> = None;
+    let mut listed = Listed::default();
     let mut args = [Argument {
         o: std::ptr::null_mut(),
     }];
@@ -362,9 +387,10 @@ unsafe fn with_surface<T>(
             (&raw mut listed).cast(),
         );
         ((calls.roundtrip)(display) >= 0)
-            .then_some(listed)
+            .then_some(listed.compositor)
             .flatten()
     };
+    let ask = |display, surface| ask(display, surface, listed.decoration);
     let mut answer = None;
     if let Some((name, version)) = found {
         let version = version.min(COMPOSITOR_VERSION);

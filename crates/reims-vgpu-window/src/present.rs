@@ -60,7 +60,7 @@ use std::time::Duration;
 
 use ash::vk;
 use reims_vgpu_vulkan::core::platform::os::MonoTime;
-pub use reims_vgpu_vulkan::swapchain::WindowSystem;
+pub use reims_vgpu_vulkan::swapchain::{PresentsTo, WindowSystem};
 
 use crate::handle::{DrawnCursor, DrawnOverlay, ImagePlace};
 use crate::native::now;
@@ -182,9 +182,10 @@ pub trait FrameSink: Send + Sync {
     /// Whether the GPU the sink presents from presents to `system`'s window, a window of a window
     /// system of the host's session made for the question, asked before any display's window
     /// opens (on Linux, which window system a window opens through: `crate::winsys`): what the
-    /// sink's swapchain asks of a window's surface, asked of a surface of that window. Why not
-    /// where it does not; `None` where the sink has no GPU to ask.
-    fn presents_to(&self, system: WindowSystem) -> Option<Result<(), String>> {
+    /// sink's swapchain asks of a window's surface, asked of a surface of that window, and whether
+    /// its frames there show the newest ([`PresentsTo`]). Why not where it does not; `None` where the
+    /// sink has no GPU to ask.
+    fn presents_to(&self, system: WindowSystem) -> Option<Result<PresentsTo, String>> {
         let _ = system;
         None
     }

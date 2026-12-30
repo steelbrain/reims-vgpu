@@ -358,7 +358,7 @@ fn start_video_through(choice: Choice) -> bool {
     let none = match choice {
         Choice::Neither => Some(PRESENTS_TO_NEITHER),
         Choice::NoWindowSystem => Some(NO_WINDOW_SYSTEM),
-        Choice::Sdls | Choice::X11 => None,
+        Choice::Sdls | Choice::Wayland | Choice::X11 => None,
     };
     if let Some(why) = none {
         log::warn!("SDL's video does not start: {why}, so no window opens");
@@ -407,6 +407,10 @@ fn driver_note(driver: &str, wayland_session: bool, choice: Choice) -> &'static 
     match (driver, wayland_session, choice) {
         ("x11", true, Choice::X11) => {
             ", through XWayland: the GPU presents to the X server and not to the Wayland \
+             compositor"
+        }
+        ("x11", true, Choice::Wayland) => {
+            ", through XWayland: SDL_VIDEO_DRIVER names it, or SDL did not open the Wayland \
              compositor"
         }
         ("x11", true, _) => {
@@ -1059,6 +1063,8 @@ pub(in crate::native) mod tests {
     fn x11_in_a_wayland_session_says_xwayland() {
         assert!(driver_note("x11", true, Choice::Sdls).contains("no fifo-v1"));
         assert!(driver_note("x11", true, Choice::X11).contains("not to the Wayland compositor"));
+        assert!(driver_note("x11", true, Choice::Wayland).contains("SDL_VIDEO_DRIVER names it"));
+        assert_eq!(driver_note("wayland", true, Choice::Wayland), "");
         assert_eq!(driver_note("x11", false, Choice::Sdls), "");
         assert_eq!(driver_note("x11", false, Choice::X11), "");
         assert_eq!(driver_note("wayland", true, Choice::Sdls), "");

@@ -123,7 +123,9 @@ pub use config::{
 };
 pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, ImagePlace, PixelRect, Window};
 pub use keys::{guest_resumed, guest_started};
-pub use present::{Drawn, Look, PresentTimes, Presenter, Screened, VulkanTarget, WindowSystem};
+pub use present::{
+    Drawn, Look, PresentTimes, Presenter, PresentsTo, Screened, VulkanTarget, WindowSystem,
+};
 pub use screens::HostScreen;
 pub use touch::{HALF_HEIGHT as TOUCH_HALF_HEIGHT, HALF_WIDTH as TOUCH_HALF_WIDTH};
 

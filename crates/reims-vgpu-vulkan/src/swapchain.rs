@@ -509,6 +509,14 @@ pub enum WindowSystem {
     },
 }
 
+/// How a GPU presents to a window it was asked about ([`WindowSystem`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresentsTo {
+    /// With a mode that shows the newest frame ([`shows_newest`]), so that no present waits for the
+    /// window system to show the one before it, as a window it does not show would have it do.
+    pub newest: bool,
+}
+
 /// Why a swapchain is not made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused(pub String);

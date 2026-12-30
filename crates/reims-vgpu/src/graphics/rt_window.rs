@@ -109,8 +109,8 @@ use reims_vgpu_vulkan::rt_platform::window_frames::WindowFrames;
 use reims_vgpu_vulkan::rt_platform::window_times;
 use reims_vgpu_vulkan::swapchain::{Acquired, Present, Refused};
 use reims_vgpu_window::{
-    Drawn, DrawnCursor, DrawnOverlay, FrameSink, ImagePlace, PresentTimes, Presenter, Screened,
-    VulkanTarget, WindowSystem,
+    Drawn, DrawnCursor, DrawnOverlay, FrameSink, ImagePlace, PresentTimes, Presenter, PresentsTo,
+    Screened, VulkanTarget, WindowSystem,
 };
 
 use super::late_frames::{Points, Route};
@@ -262,7 +262,7 @@ impl FrameSink for RtScanoutSink {
     /// Whether rt's device presents to `system`'s window, a window the window crate made for the
     /// question (the module doc, "The window system"), and why not where it does not; not once
     /// the device is known lost, which presents nothing.
-    fn presents_to(&self, system: WindowSystem) -> Option<Result<(), String>> {
+    fn presents_to(&self, system: WindowSystem) -> Option<Result<PresentsTo, String>> {
         if self.draw.device.is_lost() {
             return Some(Err("the GPU's device is lost".to_owned()));
         }
