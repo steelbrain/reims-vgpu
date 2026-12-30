@@ -596,6 +596,14 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 	const bool managed = (options & MTLResourceStorageModeMask) == MTLResourceStorageModeManaged;
 	const bool sharesALine = pointer != nullptr && writable && region->hasPagesBlocks() &&
 	                         rgfxSharesALine(pointer, length);
+	if (sharesALine) {
+		static std::atomic<bool> logged;
+		if (!logged.exchange(true))
+			rgfxLogLine(@"RGFX: a no-copy buffer of %lu bytes shares a 64-byte line with other memory "
+			            @"of the program's: the GPU works on a copy, merged back at each completion "
+			            @"(the process's first; the shadows' totals count them)",
+			            static_cast<unsigned long>(length));
+	}
 	const bool stale = pointer != nullptr && writable && rgfxShadowsWriteInFlight(pointer, length);
 	if (sharesALine || stale) {
 		const unsigned kind = length <= kRgfxSmallNoCopy ? 0 : 1;
