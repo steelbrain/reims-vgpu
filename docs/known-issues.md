@@ -863,6 +863,22 @@ that reports an Apple GPU family. Our virtual GPU doesn't report one, because it
 only once it can do everything that family promises. Intel Mac guests aren't affected: Preview
 shows 3D models there.
 
+## Live Text finds no text on an Apple silicon guest running macOS 27
+
+On an Apple silicon (arm64) guest running macOS 27, you can't select or copy the text in a photo or
+a screenshot. Live Text finds none, and an app that reads text with macOS's accurate recognition
+gets none either, without an error. macOS 27 on Apple silicon runs that recognition only on a Neural
+Engine, which our virtual machines don't have. We saw this on macOS 27.0.1 and 27.2.1. On Apple
+silicon guests with macOS 14.6.1, 15.6.1 and 26.6.2, and on an Intel Mac guest with 26.7.2, it reads
+the text.
+
+## Some textures are missing on an Apple silicon guest with an NVIDIA or AMD GPU
+
+On an Apple silicon (arm64) guest, things can be black or missing in an app that draws in 3D. In
+Maps, we saw two buildings in Berlin all black from close up, on an NVIDIA RTX 2080. Such apps can
+bring their textures in compressed formats that Apple's GPUs read, such as ASTC and ETC2. NVIDIA's
+and AMD's graphics cards can't read them, and our virtual GPU doesn't unpack them yet.
+
 ## A Cycles render on the GPU never starts in Blender 3.6
 
 With an AMD or Intel GPU, a render with Cycles on the graphics card in Blender 3.6 waits for ever
@@ -870,12 +886,17 @@ instead of starting. This happens with the nightly builds from December 25 to De
 the weekly release of December 28 (2026-12-28.5b25cbd). The weekly release of December 22 doesn't
 have the problem. We haven't tried those builds with an NVIDIA GPU, so you may see it there too.
 
-The nightly release of December 29 (2026-12-29.18e7a27) fixes it. To get it before the next weekly
-release, run `reims-ctl update --channel nightly`, then shut the VM down and start it again. The
-first GPU render of a scene prepares Blender's GPU programs and can take several minutes to begin,
-longer while your computer is busy. Later renders of that scene start much sooner, also after you
-quit Blender and open it again. If you stay on an affected build, render on the processor: in
-Blender's Render Properties, set "Device" to "CPU".
+With an AMD GPU, the nightly release of December 29 (2026-12-29.18e7a27) fixes it. We rendered a
+scene with the fix on a Radeon 780M. To get it before the next weekly release, run
+`reims-ctl update --channel nightly`, then shut the VM down and start it again. The first GPU render
+of a scene prepares Blender's GPU programs and can take several minutes to begin, longer while your
+computer is busy. Later renders of that scene start much sooner, also after you quit Blender and
+open it again. If you stay on an affected build, render on the processor: in Blender's Render
+Properties, set "Device" to "CPU".
+
+With an Intel GPU, render on the processor with every build. When we last tried a GPU render, in
+November on an Iris Xe under Linux, the host's graphics driver needed more memory to prepare most of
+Blender's largest GPU programs than we let it take. We haven't tried on an Intel GPU since.
 
 ## An app that computes on the GPU could show garbage or hang on an Intel or AMD GPU
 
@@ -1514,6 +1535,11 @@ A guest reaches the machines on your network through QEMU, so your Mac may ask w
 app you started the VM from, can find devices on your local network. If you don't allow it, the
 guest may reach the internet but not your file server or your router's page. You can change the
 answer in System Settings, under Privacy & Security, then Local Network. We haven't tried this yet.
+
+### Shapes drawn as a wireframe are filled
+
+Where an app asks for the edges of its shapes alone, as a wireframe view in a 3D app can, you see
+the shapes filled. Mesa's driver for the Mac can't draw them as edges.
 
 ### Opening apps copies more than on Linux
 
