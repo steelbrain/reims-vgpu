@@ -5539,28 +5539,29 @@ The host counts it (`pipeline-finish-failed`), logs the first of the process,
 keeps no answer of its key for the next runs, and the VM goes on.
 
 **Messages in blocks.** The kext posts no message of a process's over 16 KiB on
-ring 0, half the ring. Most messages have a size of their own, but the length
-of some is the process's to choose: a render, mesh render or compute pipeline's
+ring 0, half the ring. Most messages have a size of their own, but the length of
+some is the process's to choose: a render, mesh render or compute pipeline's
 create names every function linked to it, with its constants, and its dynamic
 libraries; a `FUNCTION_HANDLE_CREATE` carries a function's constants, an
 `ARGUMENT_LAYOUT` its descriptors or constants, and a `RATE_MAP_CREATE` or
 `RATE_MAP_RESET` each layer's samples. An app may link hundreds of functions to
-one pipeline. Where the host offers `MESSAGE_IN_BLOCK`, the bundle puts such a message, once it is over 16 KiB, in
-a block of its own process's and posts a `MESSAGE_IN_BLOCK` (ring 0, `0x244`)
-that says where it lies, what type and `obj_id` it has, and for an
-`ARGUMENT_LAYOUT` which span its answer goes to. The kext admits the reference
-as the message it says it stands for, checks that the process holds both spans,
-and waits for the answer that message has. The host reads the block once, as
-the process's lane carries the reference out, behind the block's grant and
-ahead of its release, so the bundle frees the block when its call returns. From
-then on the message is one the ring carried: it is answered with the
-reference's `seqno`, and a snapshot records it whole. The host takes no message
-over 4 MiB, none outside one block of the sender's, and none that says another
-type, length, `obj_id` or answer span than its reference; each of these is
-refused as a message of its type too short to read, so a process that waits
-gets its answer. A pipeline create whose linked functions share bytes of the
-message, or a rate map whose layers do, is malformed, so no message makes the
-host read more than its own length.
+one pipeline. Where the host offers `MESSAGE_IN_BLOCK`, the bundle puts such a
+message, once it is over 16 KiB, in a block of its own process's and posts a
+`MESSAGE_IN_BLOCK` (ring 0, `0x244`) that says where it lies, what type and
+`obj_id` it has, and for an `ARGUMENT_LAYOUT` which span its answer goes to. The
+kext admits the reference as the message it says it stands for, checks that the
+process holds both spans, and waits for the answer that message has. The host
+reads the block once, as the process's lane carries the reference out, behind
+the block's grant and ahead of its release, so the bundle frees the block when
+its call returns. From then on the message is one the ring carried: it is
+answered with the reference's `seqno`, and a snapshot records it whole. The host
+takes no message over 4 MiB, none outside one block of the sender's, and none
+that says another type, length, `obj_id` or answer span than its reference; each
+of these is refused as a message of its type too short to read, so a process
+that waits gets its answer. A pipeline create whose linked functions share bytes
+of the message, or a rate map whose layers do, is malformed, so no message makes
+the host read more than its own length.
+
 Every message of the bundle's goes through one type, `RgfxKextMessage`
 (`guest/bundle/src`), which picks the ring or a block. One that can go neither
 way, as the kext or the host is older, the region is full or it is over 4 MiB,
