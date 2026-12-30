@@ -14916,6 +14916,224 @@ lacks {part}"
         assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
+    /// On `P`, one command buffer of two passes that draw alike, into a BGRA8 target each of
+    /// `COMPOSITE_SIZE` square, cleared to black: a blended quad over all but the border's texels,
+    /// then `opaque`'s triangles over the whole target in one colour, a constant, then another
+    /// blended quad over the first. The quads sample their colours from linear textures, `last`
+    /// says which of the two is drawn last, and nothing here was drawn with before. The first
+    /// wrong texel of each target is the error.
+    ///
+    /// Each colour is premultiplied. Over the opaque (0, 1/4, 1/2, 1), the quad of
+    /// (1/2, 0, 0, 1/2) makes (1/2, 1/8, 1/4, 1), and that of (0, 1/2, 1/4, 1/2) makes
+    /// (0, 5/8, 1/2, 1).
+    fn blends_over_an_opaque_draw<P: crate::platform::ApiPlatform>(
+        opaque: &[[f32; 2]],
+        last: usize,
+    ) -> Result<(), String> {
+        use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
+        use reims_vgpu_vulkan::core::platform::render::{
+            Draw, Instances, RenderCmd, RenderEncoder as _, RenderStage, Vertices,
+        };
+        use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+        use reims_vgpu_vulkan::core::platform::types::{ClearColor, NsRange};
+        use reims_vgpu_vulkan::core::platform::values::{AttachmentDesc, RenderPassDesc};
+        const BGRA8: u64 = 80;
+        const OPAQUE: [f32; 4] = [0.0, 0.25, 0.5, 1.0];
+        // Each quad's colour, and what it makes over the opaque one.
+        const QUADS: [[[f32; 4]; 2]; 2] = [
+            [[0.5, 0.0, 0.0, 0.5], [0.5, 0.125, 0.25, 1.0]],
+            [[0.0, 0.5, 0.25, 0.5], [0.0, 0.625, 0.5, 1.0]],
+        ];
+        let size = (COMPOSITE_SIZE, COMPOSITE_SIZE);
+        let platform = P::process();
+        let device = platform.metal_device(None).unwrap();
+        let pipeline = |fragment, color| {
+            let vertex = super::draw_cost::fixture::<P>(&device, "render_vbuf");
+            let fragment = super::draw_cost::fixture::<P>(&device, fragment);
+            let desc = FullRenderPipelineDesc {
+                fields: RenderFields {
+                    colors: vec![(0, color)],
+                    ..RenderFields::default()
+                },
+                ..FullRenderPipelineDesc::new(&vertex, Some(&fragment))
+            };
+            (device.new_render_pipeline_state_full(&desc))
+                .unwrap()
+                .unwrap()
+        };
+        let blended = pipeline("render_ftex", super::draw_cost::over(BGRA8));
+        let stored = pipeline(
+            "render_flat",
+            ColorAttachmentDesc {
+                pixel_format: BGRA8,
+                ..ColorAttachmentDesc::default()
+            },
+        );
+        let targets: [P::Texture; 2] = std::array::from_fn(|_| {
+            let desc = platform.texture_descriptor(&TextureDesc {
+                pixel_format: BGRA8,
+                width: size.0,
+                height: size.1,
+                // `ShaderRead | RenderTarget`, in Private memory.
+                usage: 1 | 4,
+                resource_options: Some(2 << 4),
+                ..TextureDesc::default()
+            });
+            device.new_texture(&desc).unwrap()
+        });
+        // Of RGBA16F, over a Shared buffer.
+        let sources = QUADS.map(|[colour, _]| {
+            let texels = vec![colour.map(exact_half); 32 * 16];
+            let desc = platform.texture_descriptor(&TextureDesc {
+                pixel_format: 115,
+                width: 32,
+                height: 16,
+                ..TextureDesc::default()
+            });
+            (shared_buffer::<P>(&device, texels.as_bytes()).new_texture(&desc, 0, 32 * 8)).unwrap()
+        });
+        let sampler = linear_sampler::<P>(&device);
+        let quad = shared_quad([1, size.0 - 1, 1, size.1 - 1], size);
+        let quad = shared_buffer::<P>(&device, quad.as_bytes());
+        let corners: Vec<[f32; 4]> = opaque.iter().map(|&[x, y]| [x, y, 0.0, 1.0]).collect();
+        let corners = shared_buffer::<P>(&device, corners.as_bytes());
+        let colour = shared_buffer::<P>(&device, OPAQUE.as_bytes());
+
+        let made = device
+            .new_command_queue()
+            .unwrap()
+            .command_buffer()
+            .unwrap();
+        for target in &targets {
+            let pass = made
+                .render_encoder(&RenderPassDesc::of_color(AttachmentDesc {
+                    // `MTLLoadActionClear`.
+                    load_action: 2,
+                    clear: ClearColor {
+                        alpha: 1.0,
+                        ..ClearColor::default()
+                    },
+                    ..AttachmentDesc::color(target)
+                }))
+                .unwrap();
+            let draw = |state, positions, primitive_type, count| {
+                let bind = |buffer, index| RenderCmd::SetVertexBuffer {
+                    buffer: Some(buffer),
+                    offset: 0,
+                    index,
+                };
+                for cmd in [
+                    RenderCmd::SetRenderPipelineState {
+                        pipeline_state: Some(state),
+                    },
+                    bind(positions, 0),
+                    bind(&colour, 1),
+                    RenderCmd::Draw(Draw {
+                        primitive_type,
+                        vertices: Vertices::Run { start: 0, count },
+                        instances: Instances::One,
+                    }),
+                ] {
+                    pass.encode(cmd).go_on();
+                }
+            };
+            let blend = |source| {
+                pass.encode(RenderCmd::SetFragmentTexture {
+                    texture: Some(source),
+                    index: 0,
+                })
+                .go_on();
+                // `MTLPrimitiveTypeTriangleStrip`.
+                draw(&blended, &quad, 4, 4);
+            };
+            pass.encode(RenderCmd::SetSamplerStates {
+                stage: RenderStage::Fragment,
+                samplers: &[Some(&sampler)],
+                range: NsRange::new(0, 1),
+            })
+            .go_on();
+            pass.encode(RenderCmd::SetFragmentBuffer {
+                buffer: Some(&colour),
+                offset: 0,
+                index: 0,
+            })
+            .go_on();
+            blend(&sources[1 - last]);
+            // `MTLPrimitiveTypeTriangle`.
+            draw(&stored, &corners, 3, opaque.len() as u64);
+            blend(&sources[last]);
+            pass.encode(RenderCmd::EndEncoding).go_on();
+        }
+        made.commit().unwrap();
+        made.wait_until_completed();
+        assert!(made.error().is_none(), "{:?}", made.error());
+
+        let mut wrong = Vec::new();
+        for (n, target) in targets.iter().enumerate() {
+            let texels =
+                kernel_reads::<P>(&device, "read_texels_float", target, size, (None, None));
+            wrong.extend((0u64..).zip(&texels).find_map(|(at, texel)| {
+                let (x, y) = (at % size.0, at / size.0);
+                let within = (1..size.0 - 1).contains(&x) && (1..size.1 - 1).contains(&y);
+                let want = if within { QUADS[last][1] } else { OPAQUE };
+                // The target rounds the opaque colour and the blend each to a code.
+                let off = (texel.iter().zip(want)).any(|(t, w)| (t - w).abs() > 1.0 / 255.0);
+                off.then(|| format!("target {n}: texel ({x}, {y}) is {texel:?}, not {want:?}"))
+            }));
+        }
+        match wrong.is_empty() {
+            true => Ok(()),
+            false => Err(wrong.join(", ")),
+        }
+    }
+
+    /// On the Vulkan platform, a blended draw lies over the opaque draw before it in its pass, not
+    /// over what the blended draw before that one left: in 80 command buffers over small targets,
+    /// the opaque draw one triangle or two.
+    ///
+    /// Mesa's RADV shades a draw whose fragment function takes nothing that varies from fragment to
+    /// fragment two by two pixels at a time, and on an integrated Radeon of the RDNA 3 generation
+    /// such a draw between two blended ones was lost at a few texels, with no barrier between the
+    /// three. So the opaque draw's colour is a constant here: with an interpolated one this test
+    /// can't fail. The loss was far more frequent where the quads sampled linear textures and no
+    /// pipeline, buffer or texture had been used before, so each step makes its own, after a wait
+    /// that lets the card come to rest
+    #[test]
+    fn on_vulkan_a_blended_draw_lies_over_the_opaque_draw_before_it() {
+        // Over the whole target, the two triangles share the quads' diagonal.
+        let shapes: [(&str, &[[f32; 2]]); 2] = [
+            ("one triangle", &[[-1.0, -1.0], [3.0, -1.0], [-1.0, 3.0]]),
+            (
+                "two triangles",
+                &[
+                    [-1.0, 1.0],
+                    [1.0, 1.0],
+                    [-1.0, -1.0],
+                    [1.0, 1.0],
+                    [1.0, -1.0],
+                    [-1.0, -1.0],
+                ],
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (shape, opaque) in shapes {
+            for step in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(4));
+                let done =
+                    blends_over_an_opaque_draw::<reims_vgpu_vulkan::RtPlatform>(opaque, step % 2);
+                if let Err(e) = done {
+                    failed.push(format!("{shape}, step {step}: {e}"));
+                }
+            }
+        }
+        let wrong = failed.len();
+        assert!(
+            failed.is_empty(),
+            "{wrong} of 80 steps:\n{}",
+            failed.join("\n")
+        );
+    }
+
     /// WindowServer's mipmapped tiled texture under the x86 Macs' feature profile (macOS 26): 54
     /// x 54 BGRA8Unorm of 6 levels, usage `ShaderRead`, over a 16384-byte Shared buffer at 256
     /// bytes a row, whose 40 bytes past each row's texels are padding.
