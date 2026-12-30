@@ -117,6 +117,11 @@ pub(crate) use host_os::allocate_aliasable;
 /// (`os/macos/hints.rs`, "The wake path").
 #[cfg(target_os = "macos")]
 pub use host_os::ask_wake_slice;
+/// Maps the pages of a mapping of the GPU's memory before anybody writes there, on Linux, where a
+/// first touch beside a make of the driver's can hold every thread of the process that asks for
+/// the address space (`os/linux/first_touch.rs`).
+#[cfg(target_os = "linux")]
+pub(crate) use host_os::fault_in;
 /// Asks for the wake slice for the process's threads of a name, on Linux (`os/linux/hints.rs`).
 #[cfg(target_os = "linux")]
 pub(crate) use host_os::give_wake_slice;

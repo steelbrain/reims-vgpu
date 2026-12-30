@@ -68,6 +68,11 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     /// sel: contents
     /// The buffer's CPU address; core reads and writes through it (never NULL-checked).
     fn contents(&self) -> HostPtr;
+    /// No Metal counterpart: has the host map the pages of [`Self::contents`] now, so that no later
+    /// read or write of them waits for the driver to: for a buffer nobody uses yet, while no other
+    /// thread has the platform make memory. Changes no byte. Nothing by default, and nothing on a
+    /// host whose mappings are whole from the start.
+    fn map_pages(&self) {}
     /// sel: didModifyRange:
     fn did_modify_range(&self, range: NsRange);
     /// No Metal counterpart: `didModifyRange:` of a buffer no other byte of which changed since

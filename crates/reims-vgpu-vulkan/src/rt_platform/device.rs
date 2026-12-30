@@ -2790,15 +2790,17 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// free one, and tells of its end by its bytes alone: idle, as no block lies in it. A take
     /// lowers them before it answers, so memory taken before this call is not counted as ready. Where
     /// rt makes none, as for want of memory, this waits `within`.
-    fn wait_shared_ready(&self, within: std::time::Duration) {
+    fn wait_shared_ready(&self, within: std::time::Duration) -> bool {
         let clock = crate::os::OsClock::new();
         let began = clock.now_mono();
         let unit = rt::MemoryClass::Shared.block_len();
-        while self.rt().counters().gauges().shared_idle_bytes < unit
-            && clock.now_mono().saturating_duration_since(began) < within
-        {
+        while self.rt().counters().gauges().shared_idle_bytes < unit {
+            if clock.now_mono().saturating_duration_since(began) >= within {
+                return false;
+            }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        true
     }
 
     /// rt's `Device::settle_managed_copies`.

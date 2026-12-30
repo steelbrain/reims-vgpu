@@ -235,7 +235,7 @@
 //!   Nothing makes one after, and none is let go of. A VM's load makes all four before the guest
 //!   runs, where the device had any as the VM was saved ([`Caches::make_pieces_now`]): the
 //!   guest's first copies would make them at once, and a driver may hold its submissions for the
-//!   whole of each make. A copy that finds none idle once all four are
+//!   whole of each make. It has their pages mapped too ([`Caches::map_pieces`]). A copy that finds none idle once all four are
 //!   kept makes a scratch piece of the length it needs on its own thread, let go of once its copy
 //!   is done. A copy out whose bytes take more than two pieces
 //!   circulates two ([`Rounds`]): it moves its bytes a piece's length at a time, each round
@@ -10515,6 +10515,19 @@ impl<P: Platform> Caches<P> {
             (Arc::clone(&state.spares), Arc::clone(&state.now))
         };
         spares.make_all(device, &timed);
+    }
+
+    /// Has the host map the pages of the staged copies' idle kept pieces ([`Buffer::map_pages`]), so
+    /// that no copy's first write to one waits for the driver: for a VM's load, once nothing makes
+    /// memory and before the guest runs.
+    pub(crate) fn map_pieces(&self) {
+        let spares = Arc::clone(&self.lock().spares);
+        let idle: Vec<P::Buffer> = (spares.kept.lock().idle.iter())
+            .map(Handle::clone_ref)
+            .collect();
+        for piece in &idle {
+            piece.map_pages();
+        }
     }
 
     /// Has the images of large surfaces' shapes made ahead of their asks from now on, each make

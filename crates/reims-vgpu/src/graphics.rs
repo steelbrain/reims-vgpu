@@ -2995,8 +2995,14 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             if snap.live_values.copy_pieces {
                 control.decoder().make_staging_pieces_now(&control.device);
             }
-            if blocks {
-                control.device.wait_shared_ready(SHARED_READY_WITHIN);
+            let ready = !blocks || control.device.wait_shared_ready(SHARED_READY_WITHIN);
+            // Last, as nothing makes memory now: on Linux a page's first touch beside a make can hold
+            // up every thread that asks for the address space, the vCPUs among them, until the make
+            // ends. In 37 resumes on a Radeon 780M the vCPUs stood so three times, for 68 to 80 ms,
+            // about when the first copies wrote into these pieces (measured, 12-30). Left to those
+            // copies where the platform still makes memory: a touch would wait for that make.
+            if snap.live_values.copy_pieces && ready {
+                control.decoder().map_staging_pieces();
             }
 
             log::info!(

@@ -2708,6 +2708,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches.make_pieces_now(device);
     }
 
+    /// Has the pages of those pieces mapped, before the guest runs
+    /// ([`surface_cache::Caches::map_pieces`]).
+    pub(crate) fn map_staging_pieces(&self) {
+        self.surface_caches.map_pieces();
+    }
+
     /// Has the images of large IOSurfaces made ahead of the messages that name them, on a thread
     /// of their own, each make under the device's reset `gate` (`surface_cache::images_ahead`):
     /// set once, at the device's make, after [`Self::set_surface_shapes`] and before any surface is

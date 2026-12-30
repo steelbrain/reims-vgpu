@@ -3854,6 +3854,17 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
         self.host_contents()
     }
 
+    /// Of a buffer rt maps the bytes of, a touch of each stretch the kernel maps at once
+    /// (`crate::os`'s `fault_in`), on Linux. Of any other, nothing.
+    #[cfg(target_os = "linux")]
+    fn map_pages(&self) {
+        let rt = self.rt.get();
+        if let Some((first, rt)) = rt.and_then(|rt| Some((rt.contents()?, rt))) {
+            // SAFETY: rt keeps the buffer's bytes mapped while the buffer lives.
+            unsafe { crate::os::fault_in(first, rt.length()) };
+        }
+    }
+
     /// Of a Managed buffer, rt's, which copies the range into its device copy at the next commit,
     /// or the whole of a short buffer whose device copy the GPU wrote nothing of (rt's
     /// `Buffer::did_modify_range`), as an AMD Mac does
@@ -5429,12 +5440,56 @@ mod tests {
         let unit = rt::MemoryClass::Shared.block_len();
         let scratch = || (device.new_scratch_buffer_of_length(unit, 0)).expect("a scratch buffer");
         let taken: Vec<_> = (0..4).map(|_| scratch()).collect();
-        device.wait_shared_ready(std::time::Duration::from_secs(10));
+        assert!(device.wait_shared_ready(std::time::Duration::from_secs(10)));
         assert!(device.rt().counters().gauges().shared_idle_bytes >= unit);
         let made = pool_allocations_here();
         let next = scratch();
         assert_eq!(pool_allocations_here(), made, "the next take makes nothing");
         drop((taken, next));
+    }
+
+    /// Once its pages are mapped, a write to each page of a scratch buffer waits for nothing: on the
+    /// GPU the test holds, in 16 MiB nobody touched, it faults on fewer than one page in 64, where a
+    /// driver that maps 16 at a fault takes one in 16. Such a fault beside a make of the driver's can
+    /// hold every vCPU (`os/linux/first_touch.rs`). No claim for a CPU device, whose memory is the
+    /// process's own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_scratch_buffer_s_mapped_pages_take_writes_without_a_fault_on_vulkan() {
+        const PAGE: usize = 4 << 10;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let raw = device.rt().raw();
+        // SAFETY: the instance and physical device are rt's, read only, while the device lives.
+        let properties =
+            unsafe { (raw.instance).get_physical_device_properties(raw.physical_device) };
+        if properties.device_type == ash::vk::PhysicalDeviceType::CPU {
+            return;
+        }
+        let faults = || {
+            // SAFETY: `rusage` is plain numbers, all zeros valid, and the call fills it.
+            unsafe {
+                let mut usage: libc::rusage = std::mem::zeroed();
+                assert_eq!(libc::getrusage(libc::RUSAGE_THREAD, &mut usage), 0);
+                usage.ru_minflt + usage.ru_majflt
+            }
+        };
+        let len = rt::MemoryClass::Shared.block_len();
+        let piece = (device.new_scratch_buffer_of_length(len, 0)).expect("a scratch buffer");
+        piece.map_pages();
+        let first = piece.contents().as_ptr::<u8>();
+        assert!(!first.is_null());
+        let before = faults();
+        for at in (0..len.to_usize()).step_by(PAGE) {
+            // SAFETY: a byte of the buffer, which nothing else uses.
+            unsafe { first.add(at).write_volatile(1) };
+        }
+        let took = faults() - before;
+        let pages = len.to_usize() / PAGE;
+        assert!(
+            took < i64::try_from(pages / 64).unwrap(),
+            "{took} faults over {pages} pages"
+        );
     }
 
     /// On the GPU the test holds: a scratch buffer is a Shared buffer of the length asked,

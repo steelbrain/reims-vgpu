@@ -46,6 +46,9 @@ pub const MAKE_MEMORY: &str = "makeMemory (deferred buffer)";
 /// Metal's names it.
 pub const MODIFIED_ONLY: &str = "didModifyRange: (no other byte)";
 
+/// The name the fake logs [`Buffer::map_pages`] under, which no selector of Metal's names.
+pub const MAP_PAGES: &str = "contents (its pages mapped)";
+
 /// The name the fake logs and scripts each view [`Texture::retarget_views`] moves under, on the
 /// view, with the image it moves onto and its resource index: no selector of Metal's names it.
 pub const RETARGET: &str = "retargetOnto:resourceIndex: (no Metal counterpart)";
@@ -281,6 +284,11 @@ impl GpuResource<FakePlatform> for Fk<kind::Texture> {
 impl Buffer<FakePlatform> for Fk<kind::Buffer> {
     fn contents(&self) -> HostPtr {
         self.buffer(|m| m.contents)
+    }
+
+    /// Logged as [`MAP_PAGES`]; the fake's bytes are plain memory.
+    fn map_pages(&self) {
+        self.set_logged(MAP_PAGES, vec![])
     }
 
     fn gpu_wrote(&self) -> bool {

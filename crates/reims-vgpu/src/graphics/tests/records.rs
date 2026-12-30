@@ -18,7 +18,9 @@ use reims_vgpu_graphics::wire::{RGFX_CMD_VIDEO_SESSION_CREATE, RgfxVideoSessionC
 use reims_vgpu_vulkan::core::platform::made_again;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::testkit::impls::device::SCRATCH_BUFFER;
-use reims_vgpu_vulkan::core::testkit::impls::resource::{CONTENTS_PIECE, KEPT_ADDRESSES};
+use reims_vgpu_vulkan::core::testkit::impls::resource::{
+    CONTENTS_PIECE, KEPT_ADDRESSES, MAP_PAGES,
+};
 use reims_vgpu_vulkan::core::testkit::{GuestRam, HeldCall, Step};
 
 /// Blocks at addresses that go up from [`BASE`], with bytes, each taken again at its address:
@@ -1798,7 +1800,8 @@ fn an_iosurface_comes_back_with_its_device_cache_and_is_shown_again() {
 
 /// The four pieces of 16 MiB a device's staged copies keep are all made before its load ends, and so
 /// before the guest runs, where the device had any as the VM was saved: the load waits for the last
-/// one's make. A VM whose surfaces were never copied comes back with none
+/// one's make, and then has the pages of each mapped, which a first copy's write would else have the
+/// driver do beside the guest. A VM whose surfaces were never copied comes back with none
 #[test]
 fn a_load_makes_the_copies_pieces_before_the_guest_runs() {
     use reims_vgpu_graphics::ops::blit::{
@@ -1880,6 +1883,13 @@ fn a_load_makes_the_copies_pieces_before_the_guest_runs() {
         assert!(opened.load(Ordering::SeqCst), "the load waits for the last");
     });
     assert_eq!(made(&next), [Some(16 << 20); 4]);
+    let calls = next.platform.call_log().since(0);
+    let of = |sel| calls.iter().filter(move |call| call.sel == sel);
+    let pieces: BTreeSet<_> = of(MAP_PAGES).map(|call| call.obj).collect();
+    assert_eq!((of(MAP_PAGES).count(), pieces.len()), (4, 4), "each once");
+    let last_made = of(SCRATCH_BUFFER).map(|call| call.seq).max();
+    let first_mapped = of(MAP_PAGES).map(|call| call.seq).min();
+    assert!(first_mapped > last_made, "mapped once nothing is made");
 }
 
 /// A display comes back with its colour, and the stage the guest had sent some parts of takes its

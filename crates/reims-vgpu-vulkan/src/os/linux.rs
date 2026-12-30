@@ -3,14 +3,15 @@
 //! table names (`files`), dma-bufs of host memory lent to the device (`device_lend`), what
 //! the window system's Vulkan extensions take here (`crate::os`'s `wsi`: the surface
 //! extensions), the heap a heavy pipeline make left free handed back to Linux (`heap_trim`),
-//! and the program's code kept in memory (`code`). No Objective-C runs here, so core's autorelease
-//! pools do nothing.
+//! the program's code kept in memory (`code`), and the pages of the GPU's memory mapped ahead of
+//! their first use (`first_touch`). No Objective-C runs here, so core's autorelease pools do nothing.
 
 mod budget;
 mod clock;
 mod code;
 mod device_lend;
 mod dma_buf;
+mod first_touch;
 mod heap_trim;
 mod hints;
 mod import;
@@ -35,6 +36,7 @@ pub use device_lend::{
 pub(crate) use device_lend::{dma_buf_of_members, dma_bufs_of_host, runs_behind, through_dma_bufs};
 #[cfg(test)]
 pub(crate) use dma_buf::scattered::Scattered;
+pub(crate) use first_touch::fault_in;
 pub(crate) use hints::give_wake_slice;
 pub use hints::{WAKE_SLICE_NS, ask_wake_slice};
 #[cfg(test)]
