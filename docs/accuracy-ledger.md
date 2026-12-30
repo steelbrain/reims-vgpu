@@ -442,15 +442,22 @@ is refused elsewhere (`Translation-SubgroupOperations`): metal2vulkan measured K
 the M3 Max and the UHD 630's Windows driver without it, and RADV, ANV, NVIDIA and lavapipe with
 it.
 
-A residency set, which only arm64 guests make, tells the host of its textures over an IOSurface and
-its buffers over the app's own memory, and of nothing else it holds (read from code). Its buffers
-need no telling, as the GPU reaches them by address, and its indirect command buffers are
-`rt-unbuilt-icb`'s. Three kinds of texture that a shader reaches through a handle, with neither
-`useResource:usage:` nor `useHeap:`, differ from Metal's, with nothing refused or counted. In a
-format the device has no storage images of (an sRGB, a 5-bit or a shared-exponent one), a write is
-lost and a read answers zeros. A render target the device keeps in a layout of its own is read in
-that layout, which Vulkan leaves undefined. And a heap's texture placed over another resource's
-bytes, first reached so, may be read before the GPU has made it ready.
+A residency set, which only arm64 guests make, tells the host of what it holds that the host works
+on only where a command buffer names it (read from code): its textures over an IOSurface, its
+buffers over the app's own memory, and its Managed buffers as they join it and at each
+`didModifyRange:` (`RgfxResidentChanges.hpp`). A texture over a buffer whose texels the device keeps
+in an image of their own (rows it doesn't take, or an app's own memory on a GPU with memory of its
+own), reached through a set and a handle alone, reads old bytes over a Shared buffer, and a kernel's
+write of one never reaches the buffer (measured on an RTX 2080 in a macOS 27.3 guest,
+`guest/bundle/tools/residency_probe.m`). `useResource:usage:` in the encoder makes both right by the
+runtime's rule for its copies (read from code). The rest needs no telling, as the GPU reaches it by
+address, and its indirect command buffers are `rt-unbuilt-icb`'s. Three kinds of texture that a
+shader reaches through a handle, with neither `useResource:usage:` nor `useHeap:`, differ from
+Metal's, with nothing refused or counted. In a format the device has no storage images of (an sRGB,
+a 5-bit or a shared-exponent one), a write is lost and a read answers zeros. A render target the
+device keeps in a layout of its own is read in that layout, which Vulkan leaves undefined. And a
+heap's texture placed over another resource's bytes, first reached so, may be read before the GPU
+has made it ready.
 
 A compute pipeline state whose kernel calls through a visible function table is made, whether the
 kernel takes its table at a buffer index or from an argument buffer, and its handles and tables are

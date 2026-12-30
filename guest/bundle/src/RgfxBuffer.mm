@@ -19,12 +19,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
+#include <vector>
 
 #include "RgfxLog.hpp"
 #include "RgfxEncoder.hpp"
 #include "RgfxManagedLayout.hpp"
 #include "RgfxMemoryShadow.hpp"
 #include "RgfxRegion.hpp"
+#include "RgfxResidentChanges.hpp"
 #include "RgfxSerializer.hpp"
 #include "RgfxSlabs.hpp"
 
@@ -308,6 +310,11 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 	// Held while the buffer's escape note is posted (rgfxNoteEscape:), so a thread whose act
 	// comes while another's posts it returns only once it has gone. No post path takes it.
 	os_unfair_lock _escapeLock;
+	// The changes of the residency sets it is committed to, once for each (rgfxJoin:), under the
+	// lock, and whether there is one, read with no lock.
+	os_unfair_lock _setsLock;
+	std::vector<std::shared_ptr<RgfxResidentChanges>> _sets;
+	bool _inSets;
 }
 
 + (instancetype)bufferWithLength:(NSUInteger)length
@@ -839,6 +846,7 @@ RGFX_ANSWERS(std::shared_ptr<RgfxMemoryShadow>, rgfxShadow, _shadow)
 		_length = length;
 		_options = options;
 		_drawLock = OS_UNFAIR_LOCK_INIT;
+		_setsLock = OS_UNFAIR_LOCK_INIT;
 		_contents = nullptr;
 		_ownsContents = YES;
 		// A Private buffer's bytes are the GPU's alone: `contents` answers NULL, as Metal
@@ -869,6 +877,7 @@ RGFX_ANSWERS(std::shared_ptr<RgfxMemoryShadow>, rgfxShadow, _shadow)
 		_length = length;
 		_options = options;
 		_drawLock = OS_UNFAIR_LOCK_INIT;
+		_setsLock = OS_UNFAIR_LOCK_INIT;
 		_contents = contents; // into the region, or the caller's no-copy pages
 		_ownsContents = NO;
 		_hostDeallocator = [deallocator copy];
@@ -1043,6 +1052,41 @@ RGFX_RESOURCE_SPI
 	if (_shadow != nullptr)
 		_shadow->syncIn();
 	_serializer->bufferDidModifyRange([self rgfxObjId], range.location, range.length);
+	// A command buffer that reaches it through a residency set alone names it for the host to take
+	// the range (RgfxResidentChanges.hpp): listed once the host was told, so the one that finds it
+	// is committed after the range.
+	if (__atomic_load_n(&_inSets, __ATOMIC_ACQUIRE)) {
+		os_unfair_lock_lock(&_setsLock);
+		for (const std::shared_ptr<RgfxResidentChanges> &set : _sets)
+			set->changed(self);
+		os_unfair_lock_unlock(&_setsLock);
+	}
+}
+
+- (BOOL)rgfxHasGPUCopy
+{
+	return [self storageMode] == MTLStorageModeManaged && !_ownsContents && _serializer != nullptr &&
+	       ![self.device hasUnifiedMemory];
+}
+
+- (void)rgfxJoin:(const std::shared_ptr<RgfxResidentChanges> &)set
+{
+	os_unfair_lock_lock(&_setsLock);
+	_sets.push_back(set);
+	__atomic_store_n(&_inSets, true, __ATOMIC_RELEASE);
+	set->changed(self);
+	os_unfair_lock_unlock(&_setsLock);
+}
+
+- (void)rgfxLeave:(const std::shared_ptr<RgfxResidentChanges> &)set
+{
+	os_unfair_lock_lock(&_setsLock);
+	const auto at = std::find(_sets.begin(), _sets.end(), set);
+	if (at != _sets.end())
+		_sets.erase(at);
+	__atomic_store_n(&_inSets, !_sets.empty(), __ATOMIC_RELEASE);
+	set->left(self);
+	os_unfair_lock_unlock(&_setsLock);
 }
 
 RGFX_ANSWERS(BOOL, rgfxOverPagesItself, _pagesRegion != nullptr && _overPagesItself)

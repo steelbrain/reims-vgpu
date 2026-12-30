@@ -2683,6 +2683,35 @@ void test_no_copy_write_backs_land_at_the_take()
 	}
 }
 
+#if RgfxMakesResidencySets
+// App memory under a no-copy buffer that only a residency set names: a command buffer that uses the
+// set takes what the CPU wrote into the GPU's copy at its commit, and what the GPU wrote is in the
+// memory as the buffer completes, as for one whose encoders name the buffer.
+void test_no_copy_bytes_of_a_residency_set()
+{
+	@autoreleasepool {
+		Queue q(true, 3);
+		NoCopyBuffer app(q);
+		RgfxResidencySet *set = [[RgfxResidencySet alloc] initWithDevice:nil descriptor:nil];
+		[set addAllocation:app.b];
+		[set commit];
+		Driven driven({&q});
+		app.p[0x20] = 0x42;
+		id<MTLCommandBuffer> cb = [q.queue commandBuffer];
+		[cb useResidencySet:set];
+		[[cb computeCommandEncoder] endEncoding];
+		[cb commit];
+		const uint64_t seqno = nextSeqno(q);
+		CHECK(app.block[0x20] == 0x42);
+		std::memset(app.block + 0x100, 0x77, 0x10); // a kernel's write through the address
+		hostComplete(q, *driven.kext, seqno, cb);
+		[cb waitUntilCompleted];
+		CHECK(app.p[0x100] == 0x77 && app.p[0x10f] == 0x77 && app.p[0x110] == 0x11);
+		CHECK(app.p[0x20] == 0x42);
+	}
+}
+#endif
+
 // A command buffer that waited by an event for one of another queue may have its completion taken
 // first. What the other wrote in app memory under a no-copy buffer is in the memory all the same
 // once the waiter is seen complete, as on Metal, where the memory is the buffer: the waiter's
@@ -4840,6 +4869,9 @@ void rgfxQueueTests(const char *self)
 	test_buffers_let_go_give_their_blocks_back();
 	test_in_place_writes_retire_at_the_take();
 	test_no_copy_write_backs_land_at_the_take();
+#if RgfxMakesResidencySets
+	test_no_copy_bytes_of_a_residency_set();
+#endif
 	test_a_waiter_s_end_writes_back_what_the_buffer_it_waited_for_wrote();
 	test_a_mid_buffer_signal_wakes_a_cpu_wait_before_the_buffer_ends();
 	test_a_waiter_s_end_raises_the_events_it_waited_for();

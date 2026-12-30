@@ -26,6 +26,7 @@
 
 class RgfxMemoryShadow;
 class RgfxRegion;
+class RgfxResidentChanges;
 class RgfxSerializer;
 class RgfxSlabs;
 #endif
@@ -191,6 +192,17 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
 /// (the host holds none of it) nor app memory a shadow copies in. 0 for any other, whose
 /// didModifyRange: tells the host what it must, or nothing.
 - (uint64_t)rgfxRangeObjId;
+
+#ifdef __cplusplus
+/// Whether the GPU reads a copy of its own of the buffer, which takes the CPU's bytes at a command
+/// buffer that names it: a Managed one on a GPU with memory of its own.
+- (BOOL)rgfxHasGPUCopy;
+
+/// A residency set whose changes `set` lists holds the buffer, one with a GPU copy, from its commit
+/// on, until rgfxLeave: of it: the buffer is listed there now, and at each didModifyRange: of it.
+- (void)rgfxJoin:(const std::shared_ptr<RgfxResidentChanges> &)set;
+- (void)rgfxLeave:(const std::shared_ptr<RgfxResidentChanges> &)set;
+#endif
 
 /// Whether the buffer is one a BUFFER_OVER_PAGES made over the app's own pages
 /// (bufferOverPagesOf), a Shared one: a texture over it is posted answered

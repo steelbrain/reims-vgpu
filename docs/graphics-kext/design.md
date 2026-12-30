@@ -6505,6 +6505,15 @@ a texture's a Shared buffer of the slabs where the device takes
   which the runtime announces. `BUFFER_DID_MODIFY_RANGE` is the platform's
   `didModifyRange:` of the range, and a blit's synchronize of the buffer the
   platform's own.
+  The runtime takes a range at the commit of a command buffer whose encoders
+  name the buffer, as a discrete Mac GPU does. A residency set's buffer is
+  reached by its address with nothing naming it, so on the arm64 device a
+  command buffer that uses a set, or is committed to a queue that holds one,
+  names in a compute pass after its last encoder each Managed buffer that
+  joined the set or was told changed since a buffer named it
+  (`RgfxResidentChanges.hpp`). It names it written, so that later ranges go
+  over alone and undo no write of a kernel's beside them. A commit asks a
+  set's list for its count and walks nothing where it is empty.
 - **A texture** takes its form from the platform's answer of whether the GPU
   shares the CPU's memory:
   - **Shared memory:** one copy. A one-level 2D texture of one slice and

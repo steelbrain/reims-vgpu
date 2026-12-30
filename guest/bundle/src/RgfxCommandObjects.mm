@@ -82,6 +82,7 @@ std::atomic<uint64_t> gRgfxGpuNsPending{0};
 #include "RgfxObjectModel.hpp"
 #include "RgfxRegion.hpp"
 #include "RgfxReplyReader.hpp"
+#include "RgfxResidentChanges.hpp"
 #include "RgfxRingWriter.hpp"
 #include "RgfxSerializer.hpp"
 #include "RgfxSubmittedWaits.hpp"
@@ -671,6 +672,18 @@ uint32_t rgfxResourceKind(__unsafe_unretained id<MTLResource> res)
 	return kept - 1u;
 }
 
+#if RgfxMakesResidencySets
+/// Whether `texture`'s usage lets a shader write it: ShaderWrite, or Unknown, which allows every use.
+bool rgfxShadersMayWrite(__unsafe_unretained id<MTLTexture> texture)
+{
+	const MTLTextureUsage usage = texture.usage;
+	return usage == MTLTextureUsageUnknown || (usage & MTLTextureUsageShaderWrite) != 0;
+}
+
+/// The most resources an op of rgfxNameResidentBytes names.
+constexpr size_t kResidentsPerOp = 1024;
+#endif
+
 /// The level of `t` whose size is `other`'s first level's, in `*level`; false where none is.
 bool rgfxLevelMatching(id<MTLTexture> t, id<MTLTexture> other, NSUInteger *level)
 {
@@ -1133,9 +1146,10 @@ constexpr NSUInteger kRgfxDefaultBackgroundGpuPriority = 2;
 - (dispatch_group_t)rgfxCommittedGroup;
 /// Whether its command buffers profile from their start (setProfilingEnabled:, MTLCommandQueueSPI).
 - (BOOL)isProfilingEnabled;
-/// The residency sets it holds (addResidencySet:), once each, as they are now: nil where none,
-/// as on the x86 device, which makes none (RgfxMakesResidencySets).
-- (nullable NSArray *)rgfxResidencySets;
+#if RgfxMakesResidencySets
+/// Adds the residency sets of ours it holds (addResidencySet:), once each, as they are now.
+- (void)rgfxAddResidencySets:(std::vector<RgfxResidencySet *> &)sets;
+#endif
 @end
 
 #if RgfxMakesResidencySets
@@ -1898,15 +1912,16 @@ RGFX_ANSWERS(std::shared_ptr<RgfxReplyReader>, sharedReplyReader, _ownedReader)
 #endif
 }
 
-- (NSArray *)rgfxResidencySets
-{
 #if RgfxMakesResidencySets
+- (void)rgfxAddResidencySets:(std::vector<RgfxResidencySet *> &)sets
+{
 	std::lock_guard<std::mutex> hold(_stateLock);
-	return _residencySets.count != 0 ? _residencySets.allObjects : nil;
-#else
-	return nil;
-#endif
+	for (id set in _residencySets) {
+		if ([set isKindOfClass:[RgfxResidencySet class]])
+			sets.push_back(set);
+	}
 }
+#endif
 
 // --- dispatch queues and priority (MTLCommandQueue SPI WindowServer sets) -----------
 // WindowServer hands its queues the dispatch queues Metal is to run submission and
@@ -2403,6 +2418,9 @@ enum RgfxStage : unsigned {
 	// The residency sets it uses, each as many times as it was used, under `_stateLock`: made at
 	// the first use, let go once it completes (useResidencySet:).
 	NSCountedSet *_residencySets;
+	// The changes of the residency sets whose buffers it named at its commit, each with its mark
+	// (rgfxNameResidentBytes): written at the commit alone.
+	std::vector<std::pair<std::shared_ptr<RgfxResidentChanges>, uint64_t>> _namedChanges;
 	// The lock of `_residencySets` and `_userDictionary`. The buffer's own, never the object's: an
 	// app may hold @synchronized(buffer) across its commit and waitUntilCompleted while the
 	// completion thread delivers the buffer's completion (AN APP'S LOCKS, tests/queue_tests.mm). A
@@ -3083,8 +3101,12 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	[self rgfxNoteStage:kRgfxStageCommit];
 #if RgfxMakesResidencySets
 	// The IOSurfaces its residency sets and its queue's hold are among those it uses, with the
-	// sets' members as their last commits left them.
-	[self rgfxNoteResidentSurfaces];
+	// sets' members as their last commits left them. So are the changed buffers they hold.
+	const std::vector<RgfxResidencySet *> sets = [self rgfxSetsInUse];
+	if (!sets.empty()) {
+		[self rgfxNoteResidentSurfaces:sets];
+		[self rgfxNameResidentBytes:sets];
+	}
 #endif
 	// Which of the buffers it draws are drawn from their copies in the GPU's memory.
 	RgfxChooseDrawCopies(*_encoder);
@@ -3529,6 +3551,11 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 		if (afterUpload)
 			[queue rgfxNamedUpload:upload.seqno];
 		_onRing.store(true, std::memory_order_release);
+		// The buffers posted after it on its queue run after it, with the bytes it named.
+		if (_eventsAlone == 0) {
+			for (const auto &changes : _namedChanges)
+				changes.first->posted(changes.second, queue.rgfxObjId);
+		}
 	} else {
 		[queue rgfxCancelCommitOrder];
 	}
@@ -3876,6 +3903,13 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	}
 	if (_compilesCounted.exchange(false, std::memory_order_acq_rel))
 		[_queue rgfxNoteCompiled];
+	// The GPU's copies have the bytes it named, for the buffers of every queue.
+	for (const auto &changes : _namedChanges) {
+		if (msg->status == RGFX_CB_OK)
+			changes.first->ran(changes.second);
+		else
+			changes.first->failed(changes.second);
+	}
 	// The slots of its surfaces that still name it are free: a buffer that named it would wait
 	// for nothing. Where its accesses are yet to be named, they are emptied once they are.
 	if ((_surfaceSlots.fetch_or(kRgfxSlotsFinished, std::memory_order_acq_rel) &
@@ -4705,34 +4739,72 @@ RGFX_ANSWERS(uint64_t, protectionOptions, _protectionOptions)
 // where a draw or dispatch of the buffer may write a texture through an argument buffer
 // (RgfxEncoder::indirectTextureWrites), so a CPU lock waits for the buffer and the host takes the
 // write; any other, read only.
-- (void)rgfxNoteResidentSurfaces
+- (void)rgfxNoteResidentSurfaces:(const std::vector<RgfxResidencySet *> &)sets
 {
 	// A function reaches a set's texture through an argument buffer, with no use named: one whose
-	// usage lets a shader write it (ShaderWrite, or Unknown, which allows every use) is named
-	// written where a draw or dispatch of the buffer may write a texture through an argument
-	// buffer, as a texture made resident for reading is (RgfxSurfaceBindings::noteWrites).
+	// usage lets a shader write it (rgfxShadersMayWrite) is named written where a draw or dispatch
+	// of the buffer may write a texture through an argument buffer, as a texture made resident for
+	// reading is (RgfxSurfaceBindings::noteWrites).
 	const bool indirect = _encoder->indirectTextureWrites();
-	auto note = [enc = _encoder, indirect](NSArray *sets) {
-		for (id set in sets) {
-			if (![set isKindOfClass:[RgfxResidencySet class]])
-				continue;
-			for (id surface in [(RgfxResidencySet *)set rgfxSurfaces]) {
-				const MTLTextureUsage usage = [(id<MTLTexture>)surface usage];
-				if (indirect &&
-				    (usage == MTLTextureUsageUnknown || (usage & MTLTextureUsageShaderWrite) != 0))
-					rgfxIOSurfaceNoteWrite(enc, surface);
-				rgfxIOSurfaceNoteUse(enc, surface);
-			}
+	for (RgfxResidencySet *set : sets) {
+		for (id surface in [set rgfxSurfaces]) {
+			if (indirect && rgfxShadersMayWrite(surface))
+				rgfxIOSurfaceNoteWrite(_encoder, surface);
+			rgfxIOSurfaceNoteUse(_encoder, surface);
 		}
-	};
-	note([_queue rgfxResidencySets]);
-	NSArray *own = nil;
-	{
-		std::lock_guard<std::mutex> hold(_stateLock);
-		if (_residencySets.count != 0)
-			own = _residencySets.allObjects;
 	}
-	note(own);
+}
+
+// The residency sets of ours that it uses and its queue holds, each once.
+- (std::vector<RgfxResidencySet *>)rgfxSetsInUse
+{
+	std::vector<RgfxResidencySet *> sets;
+	[_queue rgfxAddResidencySets:sets];
+	const size_t queues = sets.size();
+	std::lock_guard<std::mutex> hold(_stateLock);
+	for (id set in _residencySets) {
+		if ([set isKindOfClass:[RgfxResidencySet class]] &&
+		    std::find(sets.begin(), sets.begin() + static_cast<ptrdiff_t>(queues), set) ==
+		        sets.begin() + static_cast<ptrdiff_t>(queues))
+			sets.push_back(set);
+	}
+	return sets;
+}
+
+// At its commit: names, in a pass of its own after its last encoder, what its residency sets hold
+// whose bytes the host brings to the GPU only for a command buffer whose encoders name it, ahead of
+// all that buffer's work (RgfxResidentChanges.hpp): each Managed buffer that joined a set or was
+// told changed (didModifyRange:) since a buffer named it. It is named written, so that from then on
+// the host brings over the ranges told alone: a whole buffer in their place would undo what the GPU
+// wrote beside them. The copies of app memory the sets hold sync with it, as those it names do.
+- (void)rgfxNameResidentBytes:(const std::vector<RgfxResidencySet *> &)sets
+{
+	// With no encoder, nothing of it reads them; a read or an upload of the bundle's own names all
+	// it uses.
+	if (_isCpuRead || _isUpload || _encoder->streamBytes() == 0)
+		return;
+	std::vector<id> changed;
+	for (RgfxResidencySet *set : sets) {
+		const std::shared_ptr<RgfxResidentChanges> &changes = [set rgfxChanges];
+		if (const uint64_t mark = changes->take(_queue.rgfxObjId, changed))
+			_namedChanges.emplace_back(changes, mark);
+		for (id copy in [set rgfxShadowed])
+			rgfxNoteShadowUse(_encoder, copy, true);
+	}
+	if (changed.empty())
+		return;
+	const MTLResourceUsage usage = MTLResourceUsageRead | MTLResourceUsageWrite;
+	std::vector<RgfxComputeResourceRef> named(changed.size());
+	for (size_t i = 0; i < changed.size(); i++) {
+		named[i].obj_id = rgfxUses(_encoder, changed[i], usage);
+		named[i].kind = rgfxResourceKind(changed[i]);
+	}
+	_encoder->beginComputePass();
+	for (size_t at = 0; at < named.size(); at += kResidentsPerOp)
+		_encoder->computeUseResources(
+		    &named[at], static_cast<uint32_t>(std::min(named.size() - at, kResidentsPerOp)),
+		    static_cast<uint64_t>(usage));
+	_encoder->endEncoder();
 }
 #endif
 

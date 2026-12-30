@@ -7,10 +7,15 @@
 #include <os/lock.h>
 #include <stdlib.h>
 
+#include <memory>
+
+#import "RgfxBuffer.h"
 #import "RgfxInterop.h"
 #import "RgfxResource.h"
 #import "RgfxTexture.h"
 #include "RgfxLog.hpp"
+#include "RgfxMemoryShadow.hpp"
+#include "RgfxResidentChanges.hpp"
 
 namespace {
 
@@ -53,6 +58,20 @@ bool overSurface(id allocation)
 	return RgfxIsResource(allocation) && ((RgfxResource *)allocation)->_rgfxSurfaceRoot != nil;
 }
 
+// Whether `allocation` reaches a copy of app memory that the command buffers using it sync
+// (rgfxShadowed).
+bool shadowed(id allocation)
+{
+	const std::shared_ptr<RgfxMemoryShadow> shadow = rgfxShadowOf(allocation);
+	return shadow != nullptr && shadow->syncsAtCommits();
+}
+
+// `memory` (memoryOf) where it is a Managed buffer the GPU reads a copy of, else nil.
+RgfxBuffer *withGPUCopy(id memory)
+{
+	return [memory isKindOfClass:[RgfxBuffer class]] && [memory rgfxHasGPUCopy] ? memory : nil;
+}
+
 } // namespace
 
 @implementation RgfxResidencySet {
@@ -73,6 +92,10 @@ bool overSurface(id allocation)
 	// The committed allocations over IOSurfaces (overSurface), in the order they were committed:
 	// rgfxSurfaces.
 	NSMutableOrderedSet *_surfaces;
+	// Those over copies of app memory (shadowed).
+	NSMutableOrderedSet *_shadowed;
+	// The Managed buffers among `_memory` with bytes a command buffer has yet to name.
+	std::shared_ptr<RgfxResidentChanges> _changes;
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLResidencySetDescriptor *)descriptor
@@ -86,8 +109,16 @@ bool overSurface(id allocation)
 		_removed = [NSMutableSet set];
 		_memory = [NSCountedSet set];
 		_surfaces = [NSMutableOrderedSet orderedSet];
+		_shadowed = [NSMutableOrderedSet orderedSet];
+		_changes = std::make_shared<RgfxResidentChanges>();
 	}
 	return self;
+}
+
+- (void)dealloc
+{
+	for (id memory in _memory)
+		[withGPUCopy(memory) rgfxLeave:_changes];
 }
 
 RGFX_ANSWERS(id<MTLDevice>, device, _device)
@@ -253,25 +284,31 @@ RGFX_ANSWERS(id<MTLDevice>, device, _device)
 		[dropped addObject:allocation];
 	for (id allocation in dropped) {
 		[_committed removeObject:allocation];
-		if (overSurface(allocation))
-			[_surfaces removeObject:allocation];
+		[_surfaces removeObject:allocation];
+		[_shadowed removeObject:allocation];
 		id memory = memoryOf(allocation);
 		if (memory == nil)
 			continue;
 		[_memory removeObject:memory];
-		if ([_memory countForObject:memory] == 0)
+		if ([_memory countForObject:memory] == 0) {
 			_allocatedSize -= [(id<MTLAllocation>)memory allocatedSize];
+			[withGPUCopy(memory) rgfxLeave:_changes];
+		}
 	}
 	[_removed removeAllObjects];
 	for (id allocation in _added) {
 		[_committed addObject:allocation];
 		if (overSurface(allocation))
 			[_surfaces addObject:allocation];
+		if (shadowed(allocation))
+			[_shadowed addObject:allocation];
 		id memory = memoryOf(allocation);
 		if (memory == nil)
 			continue;
-		if ([_memory countForObject:memory] == 0)
+		if ([_memory countForObject:memory] == 0) {
 			_allocatedSize += [(id<MTLAllocation>)memory allocatedSize];
+			[withGPUCopy(memory) rgfxJoin:_changes];
+		}
 		[_memory addObject:memory];
 	}
 	[_added removeAllObjects];
@@ -280,10 +317,25 @@ RGFX_ANSWERS(id<MTLDevice>, device, _device)
 
 - (NSArray *)rgfxSurfaces
 {
+	return [self rgfxListed:_surfaces];
+}
+
+- (NSArray *)rgfxShadowed
+{
+	return [self rgfxListed:_shadowed];
+}
+
+- (NSArray *)rgfxListed:(NSOrderedSet *)members
+{
 	os_unfair_lock_lock(&_lock);
-	NSArray *surfaces = _surfaces.count != 0 ? [_surfaces.array copy] : nil;
+	NSArray *listed = members.count != 0 ? [members.array copy] : nil;
 	os_unfair_lock_unlock(&_lock);
-	return surfaces;
+	return listed;
+}
+
+- (const std::shared_ptr<RgfxResidentChanges> &)rgfxChanges
+{
+	return _changes;
 }
 
 @end
