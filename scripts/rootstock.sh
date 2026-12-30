@@ -7,9 +7,9 @@
 # both.
 #
 #   scripts/rootstock.sh option SOURCE PLATFORM
-#       QEMU's configure option for it, where QEMU's source SOURCE has it for
-#       PLATFORM, linux-x86_64 or windows-x86_64: a source can have the option
-#       and stop on it on Windows.
+#       QEMU's configure option for it, where QEMU's source SOURCE has it, on
+#       the PLATFORM linux-x86_64. On windows-x86_64 none: QEMU's source has
+#       Rootstock for Windows, and our builds don't have it there yet.
 #   scripts/rootstock.sh monitor PIN SHARE
 #       Puts the monitor of the release that PIN names
 #       (crates/reims-ctl/src/rootstock.rs) into SHARE, a QEMU's share/qemu, as
@@ -26,7 +26,7 @@ none() { echo "arm64 VMs will run on TCG, which is slower: $*" >&2; exit 0; }
 
 option() {
   grep -qs "^option('rootstock'" "$1/meson_options.txt" || return 0
-  [[ $2 != windows-* || -f $1/accel/rootstock/rootstock-windows.c ]] || return 0
+  [[ $2 != windows-* ]] || return 0
   echo --enable-rootstock
 }
 

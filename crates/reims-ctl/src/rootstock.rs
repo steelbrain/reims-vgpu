@@ -44,7 +44,7 @@ mod tests {
     }
 
     /// QEMU is configured with Rootstock only where its source has the option, as it ends on one it
-    /// doesn't know, and on Windows only where it has the part for Windows, as it ends without it.
+    /// doesn't know, and on Windows not at all yet, whatever its source has.
     #[test]
     fn a_qemu_without_the_option_is_not_given_it() {
         let env = Env::new("rootstock-option");
@@ -60,7 +60,7 @@ mod tests {
         let accel = env.root.join("accel/rootstock");
         std::fs::create_dir_all(&accel).unwrap();
         std::fs::write(accel.join("rootstock-windows.c"), "").unwrap();
-        assert_eq!(on("windows-x86_64"), "--enable-rootstock");
+        assert_eq!(on("windows-x86_64"), "");
         assert_eq!(option(), "--enable-rootstock");
     }
 
