@@ -6989,12 +6989,16 @@ void test_rate_map_messages()
 	std::memcpy(&q, asker.asked.data(), sizeof(q));
 	CHECK(q.buffer_obj_id == 0x77 && q.at == 4);
 
-	// A descriptor past half the control ring is asked nothing.
+	// One past what the control ring takes is asked as any (RgfxKextMessage finds it a block); one
+	// longer than any message may be is asked nothing.
 	const uint32_t calls = asker.calls;
 	shape.layers[0].horizontal_count = 4096;
 	shape.layers[0].vertical_count = 2;
 	shape.layers[0].samples.assign(4098, 1.0f);
-	CHECK(ser.createRateMap(shape, &state).status == kRgfxNoAnswer && asker.calls == calls);
+	CHECK(ser.createRateMap(shape, &state).status == RGFX_STATUS_REFUSED);
+	CHECK(asker.calls == calls + 1 && asker.asked.size() > kRgfxRingMessageMax);
+	shape.layers[0].samples.assign(RGFX_MESSAGE_IN_BLOCK_MAX / sizeof(float), 1.0f);
+	CHECK(ser.createRateMap(shape, &state).status == kRgfxNoAnswer && asker.calls == calls + 1);
 	CHECK(!ring.next(&h, &bytes));
 }
 
@@ -7496,12 +7500,20 @@ void test_argument_layout_queries()
 	CHECK(ser.argumentLayoutOfDescriptors(d, 2, 0x10000, 4096) == kRgfxNoAnswer);
 	asker.answers = false;
 	CHECK(ser.argumentLayoutOfDescriptors(d, 2, 0x10000, 4096) == kRgfxNoAnswer);
-	// Larger than the control ring takes: not asked.
+	// Larger than the control ring takes: asked as any (RgfxKextMessage finds it a block). Longer than
+	// any message may be: not asked.
+	asker.answers = true;
+	asker.answerType = RGFX_EVT_COMPLETE;
+	asker.status = RGFX_STATUS_OK;
 	std::vector<RgfxArgumentDescriptor> many(ring.dataSize / sizeof(RgfxArgumentDescriptor));
 	const int calls = asker.calls;
 	CHECK(ser.argumentLayoutOfDescriptors(many.data(), static_cast<uint32_t>(many.size()), 0x10000,
+	                                      4096) == RGFX_STATUS_OK);
+	CHECK(asker.calls == calls + 1);
+	many.resize(RGFX_MESSAGE_IN_BLOCK_MAX / sizeof(RgfxArgumentDescriptor) + 1);
+	CHECK(ser.argumentLayoutOfDescriptors(many.data(), static_cast<uint32_t>(many.size()), 0x10000,
 	                                      4096) == kRgfxNoAnswer);
-	CHECK(asker.calls == calls);
+	CHECK(asker.calls == calls + 1);
 }
 
 // A layout answer parses into its tree, and an index lands where Metal's encoder puts it: in
