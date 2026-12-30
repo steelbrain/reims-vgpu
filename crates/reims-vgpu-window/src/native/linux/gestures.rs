@@ -1,7 +1,7 @@
 //! A touchpad's gestures as a Wayland compositor tells its client of them
 //! (`zwp_pointer_gestures_v1`), beside what SDL takes of them. SDL 3.4.22 listens to the pinch and
 //! passes on its scale alone (read from its code, `src/video/wayland/SDL_waylandevents.c`); this
-//! hears how far a pinch turned ([`around`]), and that fingers came to rest on the touchpad
+//! hears how far a pinch turned ([`Gestures::around`]), and that fingers came to rest on the touchpad
 //! ([`Told::Rests`]), which the protocol sends for a client to stop what it coasts, and swipes of
 //! three fingers and more ([`Told::Swipe`] and what follows it), of which SDL takes nothing.
 //!
@@ -14,7 +14,7 @@
 //! to, on SDL's connection, by the calls the other readers of it make (`super::feedback`). They
 //! are on the connection's default queue, which SDL dispatches as it pumps its events on the UI
 //! thread, so what they say is in the order of SDL's own events. SDL makes no event of them, so
-//! each asks the UI thread for a pass, which takes them ([`take`]). The protocol's text is the
+//! each asks the UI thread for a pass, which takes them ([`Gestures::take`]). The protocol's text is the
 //! source for what each event means (wayland-protocols, `pointer-gestures-unstable-v1.xml`). A
 //! compositor that lists no such global tells of none.
 

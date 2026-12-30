@@ -907,8 +907,7 @@ impl Input {
     }
 
     /// Ends the guest's gesture where one is under way: coasting on where the fingers lifted at a
-    /// time, `lifted`, and were moving.
-    /// Whether it coasts.
+    /// time, `lifted`, and were moving. Whether it coasts.
     fn end_swipe(&mut self, lifted: Option<u64>) -> bool {
         let Some(swipe) = self.swipe.take() else {
             return false;

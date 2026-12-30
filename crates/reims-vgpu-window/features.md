@@ -908,8 +908,8 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   scroll. A sideways gesture that the guest's trackpad doesn't take (below)
   moves pages and coasts, but the guest gets it as no gesture, so a page
   doesn't stretch sideways and a browser doesn't go back. Through XWayland, on
-  an X server's other touchpad drivers and on a Windows without the touchpad's calls the guest's scrolling is the distance
-  alone, Windows' own coasting included (docs/known-issues.md; design.md,
+  an X server's other touchpad drivers and on a Windows without the touchpad's
+  calls the guest's scrolling is the distance alone, Windows' own coasting included (docs/known-issues.md; design.md,
   "Scrolling", has each host's source). On an X server this is read from the
   code: no touchpad has been tried there.
   `test: native::linux::fingers::the_fingers_lift_once_all_they_scrolled_has_stopped`,
