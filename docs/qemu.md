@@ -2123,8 +2123,12 @@ Why no other way:
 - On Windows QEMU's one backend for it is `tap`, which needs OpenVPN's driver.
 
 A suspended VM comes back on the same command, so on the same bridge, with a new tap device. The guest
-knows nothing of the time between, in which the host may have changed networks, so reims-ctl takes its
-card's link down for a second (QMP `set_link`), on which the guest asks for its address again.
+knows nothing of the time between, in which the host may have changed networks, so reims-ctl takes the
+link of each of its cards down for a second (QMP `set_link`), bridged or not. macOS gives its address up
+0.1 s after a link went and asks for one again (**read**, `bootp`'s `ipconfigd.c` of macOS 11 to 26). A
+VM that isn't bridged has lost its connections by then: libslirp saves none of them
+(`slirp_state_save`), and a program that only waits would not hear of it (**read**). The forwards of
+its ports are the new QEMU's own.
 
 Measured on 2026-12-29 with macOS 15.8.5:
 - In a Linux VM that stood for the host, NetworkManager 1.58.1, with a made-up iPhone on its network:

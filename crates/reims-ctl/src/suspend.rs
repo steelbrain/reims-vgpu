@@ -2250,6 +2250,33 @@ fn write_record(file: &Path, r: &Record) -> Result<()> {
         .with_context(|| format!("write {}", crate::paths::tilde(file)))
 }
 
+/// Has the guest brought back on the command `args` look at its network anew: the cable of each of
+/// its cards goes out and back in, on which macOS gives its address up and asks for one. The guest
+/// knows nothing of the time between, in which a bridged VM's address may have become another's. A VM
+/// behind this computer has lost its connections: QEMU's network keeps none in a state (libslirp's
+/// `slirp_state_save`), and a program that only waits for news would go on waiting. The ports
+/// forwarded to the guest are the new QEMU's own.
+fn back_on_the_network(args: &[String], q: &mut Qmp) {
+    let cards: Vec<&str> = (args.windows(2).filter(|w| w[0] == "-netdev"))
+        .filter_map(|w| w[1].split(',').find_map(|o| o.strip_prefix("id=")))
+        .collect();
+    let mut cables = |up: bool| {
+        let mut taken = false;
+        for name in &cards {
+            let link = json!({ "name": name, "up": up });
+            taken |= q.execute("set_link", Some(link)).is_ok();
+        }
+        taken
+    };
+    if cables(false) {
+        std::thread::sleep(CABLE_OUT);
+    }
+    cables(true);
+}
+
+/// How long the cables are out then: long enough for the guest to see it.
+const CABLE_OUT: Duration = Duration::from_secs(1);
+
 impl Saved {
     /// Whether the VM ran with no window.
     pub fn headless(&self) -> bool {
@@ -2334,7 +2361,7 @@ impl Saved {
     /// Once the guest runs on.
     fn back(&self, vm: &Vm, q: &mut Qmp) {
         crate::usb::put_back(vm, q);
-        crate::bridge::back_on_the_network(&self.record.args, q);
+        back_on_the_network(&self.record.args, q);
         // The guest has every byte of it; what does not go now goes at the next start.
         let _ = steps::remove_dir_all(vm.dir.join(USED));
     }

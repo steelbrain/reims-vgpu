@@ -332,28 +332,6 @@ pub fn goes_back(vm: &Vm, host: Host, args: &[String]) -> Result<()> {
 /// What a card's netdev on a bridge begins with.
 const NETDEV: &str = "bridge,id=net0,";
 
-/// Has the guest that was brought back on the command `args` look at its network anew, where that
-/// is a bridge: the host may be on another network by now, or the guest's address another's. Its
-/// cable goes out and back in, on which macOS asks for an address.
-pub fn back_on_the_network(args: &[String], q: &mut crate::qmp::Qmp) {
-    if !args.iter().any(|a| a.starts_with(NETDEV)) {
-        return;
-    }
-    let mut cable = |up: bool| {
-        q.execute(
-            "set_link",
-            Some(serde_json::json!({ "name": "net0", "up": up })),
-        )
-    };
-    if cable(false).is_ok() {
-        std::thread::sleep(CABLE_OUT);
-    }
-    let _ = cable(true);
-}
-
-/// How long the cable is out then: long enough for the guest to see it.
-const CABLE_OUT: std::time::Duration = std::time::Duration::from_secs(1);
-
 /// What is told of the forwards of a VM on `network` as it is bridged: they are kept and not made.
 pub fn forwards_note(network: &crate::vm::Network) -> Option<String> {
     let has = network.ssh_port.is_some() || !network.forwards.is_empty();

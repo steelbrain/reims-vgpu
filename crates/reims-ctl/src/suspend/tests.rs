@@ -1735,6 +1735,56 @@ fn a_start_killed_before_it_connects_is_finished_by_the_next() {
     assert!(saved(&vm));
 }
 
+/// A guest that is brought back has the cable of each of its cards pulled and put back once it runs,
+/// bridged or behind this computer, whose connections went with the QEMU that had them; a VM with
+/// no network has none to pull, an arm64 one's card on nothing among them
+#[test]
+fn a_vm_brought_back_has_its_cables_out_for_a_moment() {
+    let env = Env::new("suspend-cables");
+    let vm = vm(&env);
+    let card = "virtio-net-pci,netdev=net0,id=net0";
+    let user = "user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:2326-:22";
+    let none: [&str; 0] = [];
+    for (tag, args, cards) in [
+        (
+            "user",
+            &["-netdev", user, "-device", card][..],
+            &["net0"][..],
+        ),
+        ("bridge", &["-netdev", "bridge,id=net0,br=br0"], &["net0"]),
+        (
+            "two",
+            &["-netdev", user, "-netdev", "user,id=mine"],
+            &["net0", "mine"],
+        ),
+        (
+            "arm",
+            &["-nic", "none", "-device", "virtio-net-pci,id=net0"],
+            &none,
+        ),
+    ] {
+        leave_suspended(&vm);
+        let mut s = open(&vm).unwrap();
+        s.record.args.extend(args.iter().map(ToString::to_string));
+        let pulled = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&pulled);
+        let fake = Fake::new(&format!("sus-cables-{tag}"), move |command, args| {
+            if command == "set_link" {
+                let name = args["name"].as_str().unwrap().to_string();
+                log.lock().unwrap().push((name, args["up"] == true));
+            }
+            (command == "query-migrate").then(|| Ok(json!({ "status": "completed" })))
+        });
+        s.finish_load(&vm, &mut fake.connect()).unwrap();
+        let said = fake.said();
+        let ran = said.iter().position(|c| c == "cont").unwrap();
+        assert!(!said[..ran].iter().any(|c| c == "set_link"), "{said:?}");
+        let each = |up| cards.iter().map(move |c| (c.to_string(), up));
+        let expected: Vec<_> = each(false).chain(each(true)).collect();
+        assert_eq!(*pulled.lock().unwrap(), expected, "{tag}");
+    }
+}
+
 /// A state that changed on the disk is never given to a guest: its load fails, saying that it is
 /// damaged, though QEMU tells only of a state that broke off, and one that was cut short is refused
 /// before QEMU runs. Both are kept, with the way to boot the VM fresh, which then boots
