@@ -395,6 +395,35 @@ static NSString *behindHeld(void)
 	return all("a", a.contents, 17, 5);
 }
 
+// A command buffer that waits for the CPU writes the heap and ends; then, while nothing waits, later ones
+// on two queues go on with what it wrote; then one waits again, and the CPU asks while it does.
+static NSString *goesOnAfterHeld(void)
+{
+	HEAP(h, 2); BUFFER(a, h); BUFFER(b, h);
+	id<MTLSharedEvent> e = [g_dev newSharedEvent];
+	id<MTLCommandBuffer> held = [g_q commandBuffer], later = [g_q commandBuffer], last = [g_q commandBuffer];
+	id<MTLCommandBuffer> other = [[g_dev newCommandQueue] commandBuffer];
+	[held encodeWaitForEvent:e value:1];
+	blit(held, filled(70), a); step(held, a, 1);
+	[held commit];
+	e.signaledValue = 1;
+	TRY(ended("the held", held));
+	step(later, a, 2); blit(later, a, b);
+	[later commit];
+	TRY(ended("the later", later));
+	step(other, b, 4);
+	[last encodeWaitForEvent:e value:2];
+	step(last, a, 5);
+	[other commit]; [last commit];
+	void *p = a.contents;
+	TRY(are("a while one waits", p, 70, 3, 0, 1));
+	e.signaledValue = 2;
+	TRY(ended("the other queue's", other));
+	TRY(ended("the last", last));
+	TRY(all("a", p, 70, 8));
+	return all("b", b.contents, 70, 7);
+}
+
 // It stands behind one that is enqueued and committed only after the ask.
 static NSString *behindEnqueued(void)
 {
@@ -1317,7 +1346,7 @@ static const Case kCases[] = {
 	{"gpu-only", gpuOnly}, {"read-after", readAfter}, {"fill-before", fillBefore}, {"fill-between", fillBetween},
 	{"ask-while-running", askWhileRunning}, {"ask-from-threads", askFromThreads}, {"handler-reads", handlerReads},
 	{"handler-asks-later-runs", handlerAsksLaterRuns}, {"scheduled-asks", scheduledAsks}, {"event-after-ask", eventAfterAsk},
-	{"behind-held", behindHeld}, {"behind-enqueued", behindEnqueued}, {"held-by-other-queue", heldByOtherQueue},
+	{"behind-held", behindHeld}, {"goes-on-after-held", goesOnAfterHeld}, {"behind-enqueued", behindEnqueued}, {"held-by-other-queue", heldByOtherQueue},
 	{"signal-not-yet-committed", signalNotYetCommitted}, {"shared-with-held-queue", sharedWithHeldQueue}, {"raced-by-held", racedByHeld},
 	{"half-way", halfWay},
 	{"encoded-first", encodedFirst}, {"encoded-first-asked", encodedFirstAsked}, {"ask-while-encoding", askWhileEncoding},
