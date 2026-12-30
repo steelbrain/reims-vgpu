@@ -467,6 +467,15 @@ the same macOS, on Rootstock and emulated, but its CPU signs nothing and every c
 working out each signature makes a VM slower. On an Apple silicon Mac, in macOS or Linux, a VM uses the
 Mac's own pointer authentication.
 
+## On an older Intel processor, a program in an Apple silicon VM may read macOS's own memory
+
+On an Intel processor with the flaw called Meltdown (most from before 2019), a program in an Apple
+silicon (arm64) VM that [Rootstock](https://github.com/steelbrain/rootstock) runs may be able to read
+memory that belongs to that VM's macOS and not to the program. It can't reach the host or other VMs
+this way. Rootstock's log says when a processor doesn't report itself free of the flaw: the file
+`logs/qemu.log` in the VM's folder then has a line with "this CPU does not say that it is free of
+Meltdown". We know this from how Rootstock works, and haven't tried such an attack.
+
 ## An iOS simulator's first start can take several minutes on Rootstock
 
 In an Apple silicon (arm64) VM that [Rootstock](https://github.com/steelbrain/rootstock) runs, the
