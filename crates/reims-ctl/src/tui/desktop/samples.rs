@@ -151,7 +151,7 @@ pub fn doctor(other: &[&'static str]) -> Vec<&'static str> {
          llvmpipe (LLVM 22.1.0, 256 bits) (cpu, lvp_icd.json)",
         "ok   usb: 3 devices to pass through (reims-ctl usb)",
         "ok   desktop session: found",
-        "ok   reims-util: /home/ada/.local/bin/reims-util (reims-util 2026-12-29.09b5153)",
+        "ok   reims-util: /home/ada/.local/bin/reims-util (reims-util 2026-12-30.18fa104)",
     ];
     for l in &mut lines {
         if let Some(o) = other.iter().find(|o| what(o) == what(l)) {
