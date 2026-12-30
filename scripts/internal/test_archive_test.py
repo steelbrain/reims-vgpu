@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -122,6 +123,44 @@ echo "job $2 is queued"
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertIn("was cancelled before it began", ran.stdout + ran.stderr)
         self.assertIn("build: first has room", ran.stdout + ran.stderr)
+
+    def test_a_machine_that_a_lane_holds_is_left_to_it(self):
+        """Refused, a job goes to the next place, or waits where there is none; one that waited there already as the
+        hold was set is taken back."""
+        shutil.copy(HERE / "hold.py", self.main / "scripts/internal")
+        self.put(self.main / "scripts/internal/dispatch.sh", DISPATCH.replace("echo '", """
+[ ! -e "$SAID/$$.sent" ] || case " $* " in *node=held*)
+  if [ ! -e "$SAID/let-go" ]; then
+    rm "$SAID/$$.sent"; echo refused >> "$SAID/refused"; [ "$(wc -l < "$SAID/refused")" -lt 5 ] || : > "$SAID/let-go"
+    echo "dispatch: refused: held is held by lane early until 02:30 (land.hold). Send yours" >&2; exit 64
+  fi ;; esac
+echo '"""))
+        self.put(self.root / "bin/potluck", """#!/bin/sh
+echo "$*" >> "$SAID/asked"
+[ "$1" = wait ] && echo "     Summary [ 1.000s] 1 test run: 1 passed, 0 skipped"
+[ "$1" = why ] || exit 0
+grep -qa node=later "$SAID/${2#j-}.sent" && { echo "job $2 is queued"; exit 0; }
+echo "job $2 is running"
+""")
+        end = (datetime.now().astimezone() + timedelta(hours=1)).isoformat(timespec="seconds")
+        self.git(self.main, "config", "land.hold", f"later early {end}")
+        said = self.root / "said"
+        for places, left in (("held,free", 0), ("held", 4), ("later,free", 0)):
+            shutil.rmtree(said, ignore_errors=True)
+            said.mkdir()
+            if places == "later,free":  # its dispatch took it a moment before the hold
+                self.put(said / "let-go", "")
+            ran = subprocess.run([self.main / "scripts/internal/test-archive.sh", "--build-on", places, "10de:1e87/c"],
+                                 env={**self.env, "ASKS_AGAIN": "0"}, capture_output=True, text=True, cwd=self.main)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            refused = said / "refused"
+            if left:
+                self.assertEqual(len(refused.read_text().splitlines()), 5)
+                self.assertIn("build: waits: held is held by lane early until 02:30", ran.stdout + ran.stderr)
+            elif places == "held,free":
+                self.assertEqual(len(refused.read_text().splitlines()), 1)
+        self.assertIn("is taken back: later is held by lane early", ran.stdout + ran.stderr)
+        self.assertEqual((said / "asked").read_text().count("cancel "), 1)
 
     def test_a_checkout_that_is_named_is_taken(self):
         self.assertEqual(self.carried(self.main, CARRY="/other@0123")[:2], (0, [["/other@0123"]] * 3))

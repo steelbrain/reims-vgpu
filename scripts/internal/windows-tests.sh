@@ -257,20 +257,27 @@ if [ "${packages[*]}" = "$default_packages" ] && git merge-base --is-ancestor HE
 fi
 
 # dispatch NAME OPTIONS... -- JOB-ARGS...: queues a job and prints its id. potluck's dispatch
-# returns once the job's workspace starts, so it runs in the background while the id is read.
+# returns once the job's workspace starts, so it runs in the background while the id is read. Where
+# a lane holds the machine (hold.py), it asks again until it is let go.
 dispatch() {
   local name=$1; shift
   local opts=()
   while [ "$1" != -- ]; do opts+=("$1"); shift; done
   shift
-  scripts/internal/dispatch.sh --json "${common[@]}" --label "leg=$name" "${opts[@]}" \
-    -- bash scripts/internal/windows-tests.sh "$@" > "$out/$head-$name.dispatch" 2>&1 &
-  local id=
-  for _ in $(seq 1 120); do
-    id=$(grep -oE '"job":"[^"]+"' "$out/$head-$name.dispatch" | head -1 | cut -d'"' -f4)
-    [ -n "$id" ] && break
-    grep -qE '"error"|^error' "$out/$head-$name.dispatch" && break
-    sleep 1
+  local id= told=
+  while :; do
+    scripts/internal/dispatch.sh --json "${common[@]}" --label "leg=$name" "${opts[@]}" \
+      -- bash scripts/internal/windows-tests.sh "$@" > "$out/$head-$name.dispatch" 2>&1 &
+    for _ in $(seq 1 120); do
+      id=$(grep -oE '"job":"[^"]+"' "$out/$head-$name.dispatch" | head -1 | cut -d'"' -f4)
+      [ -n "$id" ] && break
+      grep -qE '"error"|^error|^dispatch: refused' "$out/$head-$name.dispatch" && break
+      sleep 1
+    done
+    [ -z "$id" ] && grep -q '(land\.hold)' "$out/$head-$name.dispatch" || break
+    [ -n "$told" ] || echo "windows-tests: $name waits: $(sed 's/^dispatch: refused: //' "$out/$head-$name.dispatch")" >&2
+    told=yes
+    sleep "${ASKS_AGAIN:-60}"
   done
   [ -n "$id" ] || { echo "windows-tests: $name was not queued:" >&2; cat "$out/$head-$name.dispatch" >&2; return 1; }
   echo "$id"

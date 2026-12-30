@@ -87,7 +87,8 @@ Linux GPUs' tests leave that kind out and say so, and the Mac's legs go to any. 
 dispatch.sh, which sends none to a machine of land.never: that names those that take no job of ours, or `none`.
 A leg waits where dispatch.sh refuses it, as the machine takes one job of ours at a time (land.onejob), or a
 number of those without a card (land.atmost). Where that number is 0, only legs with a card go there. land.cpus
-names the CPUs that a job may have on a machine.
+names the CPUs that a job may have on a machine. A machine that a lane holds (hold.py, land.hold) is left to it: its
+legs go to another machine or wait, and those that wait there already as the hold is set are taken back.
 land.macdriver "DIRECTORY@COMMIT" is a repository to carry to the Mac with KosmicKrisp in it
 (scripts/internal/mac-tests.sh), where Homebrew's mesa is not installed. land.streams is a directory every
 Linux machine has, where the conformance suite keeps its streams between runs
@@ -111,6 +112,10 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True  # beside this script, in a checkout that jobs are sent from
+from hold import against  # noqa: E402
 
 KINDS = {"mac": "macos gpu=apple", "linux": "linux", "lints": "linux", "amd": "linux gpu=amd", "conformance": "linux gpu=amd"}
 
@@ -235,7 +240,7 @@ RULES = [(re.compile(pattern), legs) for pattern, legs in (
     # The records of the prebuilt ROM and kext sets, which prove that they build, and README.md.
     (r"^(guest/|firmware/|README\.md$)", ("lints",)),
     # This script and those beside it, whose tests xtask's run.
-    (r"^scripts/internal/(land|dispatch|without-card|tidy_disk|keep_qemu|dev[-_]env|mini[-_]base|test[-_]archive|windows[-_](gpu|tests))", ("lints",)),
+    (r"^scripts/internal/(land|dispatch|hold|without-card|tidy_disk|keep_qemu|dev[-_]env|mini[-_]base|test[-_]archive|windows[-_](gpu|tests))", ("lints",)),
 )]
 # Paths that ask for no leg by themselves. A path neither here nor in a rule takes every library leg.
 NONE = re.compile(r"^(docs/|os/|assets/|scripts/|\.github/|LICENSES?|vendor/qemu$|\.git[a-z]+$|[^/]+\.md$"
@@ -608,16 +613,26 @@ def free(words, ram, nodes):
 
 
 def machines_named(kind, repo):
-    """The words of each machine that git's configuration names for KIND, but for a leg that holds no card, those
-    that take only jobs with one (land.atmost of 0): dispatch.sh would refuse it there, however long it waited.
+    """The words of each machine that git's configuration names for KIND, but those that a lane holds, and for a leg
+    that holds no card, those that take only jobs with one (land.atmost of 0): dispatch.sh would refuse it there.
     All of them where that leaves none, so that its refusal is the leg's."""
     def values(name):
         return [v.split() for v in git("config", "--get-all", name, cwd=repo, check=False).stdout.splitlines()]
 
     cards_alone = {f"node={v[0]}".lower() for v in values("land.atmost") if v[1:] == ["0"]}
     machines = values(f"land.{kind}")
-    return [m for m in machines if any(w.startswith("gpu=") for w in m)
+    take = [m for m in machines if any(w.startswith("gpu=") for w in m)
             or not cards_alone & {w.lower() for w in m}] or machines
+    return [m for m in take if not held(m, repo)] or take
+
+
+def held(words, repo, lane="land"):
+    """Who else than LANE holds the machine that WORDS names, as a sentence, or None."""
+    node = next((w.removeprefix("node=") for w in words if w.startswith("node=")), None)
+    try:
+        return against(node, lane, repo) if node else None
+    except ValueError:
+        return None  # dispatch.sh says so of each job
 
 
 def machines_of(kind, repo):
@@ -740,9 +755,10 @@ KACHE = re.compile(r"^kache: the existing OUT_DIR for \S+ links to a sealed buil
                    r"|^\s*error: daemon compilation did not complete; the compiler will not be run again locally", re.M)
 
 
-# What dispatch.sh says of a machine that has as many jobs of ours as it takes at a time (land.onejob, land.atmost),
-# and the seconds until the leg asks again.
-FULL, ASKS_AGAIN = re.compile(r"^dispatch: refused: .*\(land\.(?:onejob|atmost)\), and (.*? there)\.", re.M), 15
+# What dispatch.sh says of a machine that has as many jobs of ours as it takes at a time (land.onejob, land.atmost), or
+# that a lane holds (land.hold), and the seconds until the leg asks again.
+FULL, ASKS_AGAIN = re.compile(r"^dispatch: refused: (?:.*\(land\.(?:onejob|atmost)\), and (.*? there)"
+                              r"|(.* is held by .*) \(land\.hold\))\.", re.M), 15
 
 
 GREEN = "green"  # the directory beside the landings' with what Landing.record() names
@@ -758,6 +774,7 @@ class Landing:
         self.stopping = threading.Event()
         self.lock = threading.Lock()
         self.live = set()
+        self.back = set()  # the jobs taken back from a machine that a lane holds
         self.repeat, self.folded = None, []
         self.ctl = ctl_tests()
 
@@ -777,6 +794,7 @@ class Landing:
             text = f'PATH="$PATH:{tools}"\n{text}'
         log = self.out / f"{tip[:12]}-{name}-{number}.log"
         again = f"-{int(time.time())}" if name in self.options.again else retry
+        again += f"-b{len(self.back)}" if self.back else ""
         (self.out / f"{tip[:12]}-{name}.on").write_text(" ".join(words))
         carry = (driver(self.repo) if "mac-tests.sh build" in text else []) + [
             x for named in self.runtime for x in ("--carry", named)]
@@ -791,6 +809,7 @@ class Landing:
             key = hashlib.sha256(" ".join([*words, text]).encode()).hexdigest()[:8]
             return self.send([*dispatch_line(leg, step, words, self.options.priority), *extra, *carry,
                               "--key", f"land-{tip[:12]}-{name}-{number}-{key}{again}", "--label", f"land={name}",
+                              "--label", f"lane=land-{name}",
                               "--", "bash", "-lc", text], log.with_suffix(f".dispatch{copy}"))
 
         job, sent = send(words)
@@ -798,18 +817,19 @@ class Landing:
         while not job:
             said = log.with_suffix(".dispatch").read_text()
             log.write_text(said)
-            ahead = FULL.search(said)
-            if not ahead:
+            refused = FULL.search(said)
+            if not refused:
                 return 2, log, None
+            ahead = refused[1] or refused[2]
             # A leg's first step may go to another machine of its kind, which has no such turn to wait for.
             other = place(leg.kind, max(s.ram for s in leg.steps), self.repo, full=[words])[0]
             moves = number == 1 and other != words and any(w.startswith("node=") for w in other)
             if moves:
-                say(f"{name}: goes to {' '.join(other)}: {ahead[1]}")
+                say(f"{name}: goes to {' '.join(other)}: {ahead}")
                 words = other
                 (self.out / f"{tip[:12]}-{name}.on").write_text(" ".join(words))
-            elif ahead[1] != told:
-                told = ahead[1]
+            elif ahead != told:
+                told = ahead
                 say(f"{name}: waits for its turn: {told}")
             if self.stopping.wait(1 if moves else ASKS_AGAIN):
                 return 130, log, None
@@ -828,11 +848,14 @@ class Landing:
                 break
             if code != 3:
                 break
+            self.take_back(name, job, words)
             if time.time() - told > 900 and self.waits(job):
                 told = time.time()
                 self.tell_wait(name, job, asked)
         with self.lock:
             self.live.discard(job)
+        if job in self.back and not self.stopping.is_set():
+            return self.job(name, number, leg, step, words, extra, body, retry)
         with open(log, "w") as f:
             subprocess.run(["potluck", "logs", job], stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         why = "was cancelled or lost its machine" if code in (125, 130) else None
@@ -873,7 +896,7 @@ class Landing:
             say(f"{name}: queued on {len(copies)} machines: {', '.join(f'{j} ({w[0]})' for j, w in copies.items())}")
         asked = told = time.time()
         while not self.stopping.is_set():
-            states = {job: self.state(job) for job in copies}
+            states = {job: "cancelled" if self.take_back(name, job, copies[job]) else self.state(job) for job in copies}
             started = [job for job in copies if states[job] not in ("queued", "cancelled")]
             if started or all(state == "cancelled" for state in states.values()):
                 break
@@ -891,6 +914,14 @@ class Landing:
         if started and len(copies) > 1:
             say(f"{name}: {job} started ({copies[job][0]})")
         return job, copies[job]
+
+    def take_back(self, name, job, words):
+        """Whether JOB, for the machine WORDS names, waits there while a lane holds it: it is cancelled then."""
+        if job not in self.back and (by := held(words, self.repo, f"land-{name}")) and self.waits(job):
+            say(f"{name}: job {job} is taken back: {by}")
+            self.back.add(job)
+            self.drop(job)
+        return job in self.back
 
     def drop(self, job):
         subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
@@ -1568,7 +1599,7 @@ def windows(main, out, url):
         with open(out / "windows-tests.log", "w") as f:
             return subprocess.run(["bash", "scripts/internal/windows-tests.sh"], cwd=out / "tree", stdout=f,
                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                  env={**os.environ, "OUT": str(out)}).returncode
+                                  env={**os.environ, "OUT": str(out), "LANE": "land-windows"}).returncode
 
 
 def note_green(out, landing, plan):

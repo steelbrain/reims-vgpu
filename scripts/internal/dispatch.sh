@@ -71,6 +71,13 @@
 #
 # A job with a card has the first N, and one without the N after them.
 #
+# A machine that a lane measures on is held for it, for 3 hours at most:
+#
+#   scripts/internal/hold.py NAME LANE 90m
+#
+# Until then every job for that machine is refused, a small one or one in a workspace there among them, but those
+# whose label lane= names the lane. hold.py keeps that in git's configuration, as land.hold.
+#
 # A machine whose owner runs VMs there, which our jobs are not to slow or heat, is one value each, the machine
 # and the Celsius that its CPU's package may have:
 #
@@ -89,14 +96,14 @@ own() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$here" "$@"; }
 settings() { own config --get-all "$1"; }
 
 never=$(settings land.never) || refuse "git's configuration of $here names no land.never (or none): the machines that take no job of ours"
-nodes=() gpus=() system='' exclusive='' drivers='' ram='' key='' workspace=''
+nodes=() gpus=() system='' exclusive='' drivers='' ram='' key='' workspace='' lane=''
 options=()
 while [ $# -gt 0 ]; do
   value=
   case $1 in
     --) break ;;
-    --on=* | --workspace=* | --gpu=* | --env=* | --ram=* | --key=*) value=${1#*=} ;;
-    --on | --workspace | --gpu | --env | --ram | --key) value=${2:-} ;;
+    --on=* | --workspace=* | --gpu=* | --env=* | --ram=* | --key=* | --label=*) value=${1#*=} ;;
+    --on | --workspace | --gpu | --env | --ram | --key | --label) value=${2:-} ;;
   esac
   case $1 in
     --on | --on=*)
@@ -115,11 +122,12 @@ while [ $# -gt 0 ]; do
     --exclusive) exclusive=yes ;;
     --ram | --ram=*) ram=$value ;;
     --key | --key=*) key=$value ;;
+    --label | --label=*) case $value in lane=*) lane=${value#lane=} ;; esac ;;
     --env | --env=*) case $value in VK_DRIVER_FILES=*) drivers=own ;; esac ;;
   esac
   options+=("$1")
   case $1 in
-    --on | --workspace | --gpu | --env | --ram | --key)
+    --on | --workspace | --gpu | --env | --ram | --key | --label)
       [ $# -gt 1 ] && shift && options+=("$1")
       ;;
   esac
@@ -145,6 +153,12 @@ for node in "${nodes[@]}"; do
     refuse "$node takes no job of ours (land.never)"
   fi
 done
+if settings land.hold > /dev/null; then
+  for node in "${nodes[@]}"; do
+    said=$("$here/hold.py" --against "$node" "$lane") || refuse "land.hold does not say who holds $node"
+    [ -z "$said" ] || refuse "$said (land.hold). Send yours to another machine, or again then"
+  done
+fi
 
 # there NODE ONE MOST: "small" where this job is, why NODE does not take it now, or nothing. ONE says that
 # land.onejob names NODE, MOST is its number in land.atmost, and either may be empty.

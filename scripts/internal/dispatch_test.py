@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """dispatch.sh: which jobs it refuses, and the cards and drivers that a job it sends is shown. A stand-in for
-potluck notes what it was given, and made-up reports stand in for Windows'. xtask's tests run it."""
+potluck notes what it was given, and made-up reports stand in for Windows'. hold.py: which machines a lane holds,
+and until when. xtask's tests run it."""
 
 import json
 import os
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -48,7 +50,7 @@ class Dispatch(unittest.TestCase):
                      "VK_ICD_FILENAMES"):
             self.env.pop(name, None)
         # The script goes by the settings of the checkout it lies in.
-        for name in ("dispatch.sh", "without-card.sh", "windows-gpu-job.sh", "yield-job.sh"):
+        for name in ("dispatch.sh", "hold.py", "without-card.sh", "windows-gpu-job.sh", "yield-job.sh"):
             shutil.copy(HERE / name, self.root)
         self.git("init", "-q")
         self.git("config", "--add", "land.never", "theirs")
@@ -229,6 +231,73 @@ class Dispatch(unittest.TestCase):
         for value in ("plain", "plain 00", "plain two"):
             self.git("config", "--replace-all", "land.atmost", value)
             self.assertIn("land.atmost gives plain no number", self.refused("--on", "node=plain", "--", "true"))
+
+    def hold(self, *words):
+        """(hold.py's exit code, what it printed, what it said of a refusal)."""
+        ran = subprocess.run([self.root / "hold.py", *words], cwd=self.root, env=self.env, capture_output=True, text=True)
+        return ran.returncode, ran.stdout, ran.stderr
+
+    def holds(self):
+        return subprocess.run(["git", "config", "--get-all", "land.hold"], cwd=self.root, env=self.env,
+                              capture_output=True, text=True).stdout.splitlines()
+
+    def test_a_held_machine_takes_its_lanes_jobs_alone(self):
+        """Three jobs of ours started beside another lane's measurement in one night (12-30)."""
+        self.has(node="desk")
+        code, said, _ = self.hold("Plain", "early", "1h30m")
+        self.assertEqual(code, 0)
+        until = re.match(r"Plain is held by lane early until (\d\d:\d\d)\.", said)[1]
+        for words in (["--on", "node=plain", "--ram", "8"], ["--on=node=plain", "--ram=100M"], ["--workspace", "plain-w3"],
+                      ["--on", "node=plain", "--gpu", "any"], ["--on", "node=plain", "--label", "lane=earlybird"],
+                      ["--on", "node=plain", "--label", "lane=late", "--label", "land=lints"]):
+            said = self.refused(*words, "--", "true")
+            self.assertEqual(said, f"dispatch: refused: Plain is held by lane early until {until} (land.hold). "
+                                   "Send yours to another machine, or again then\n")
+        for words in (["--on", "node=plain", "--label", "lane=early"], ["--on", "node=plain", "--label=lane=early-boots"],
+                      ["--on", "node=desk"]):
+            self.sent(*words, "--", "true")
+        self.assertEqual(self.hold()[1], f"Plain is held by lane early until {until}\n")
+        self.assertEqual(self.hold("--end", "plain", "early")[0], 0)
+        self.assertEqual(self.holds(), [])
+        self.sent("--on", "node=plain", "--", "true")
+
+    def test_a_hold_ends_by_itself(self):
+        self.has()
+        at = lambda minutes: (datetime.now().astimezone() + timedelta(minutes=minutes)).isoformat(timespec="seconds")
+        self.git("config", "--add", "land.hold", f"plain early {at(-1)}")
+        self.sent("--on", "node=plain", "--", "true")
+        self.assertEqual(self.hold(), (0, "", ""))
+        # The next one set removes it.
+        self.assertEqual(self.hold("desk", "late", "10m")[0], 0)
+        self.assertEqual([line.split()[:2] for line in self.holds()], [["desk", "late"]])
+        for bad in (f"plain early {at(200)}", "plain early", "plain early soon"):
+            self.git("config", "--replace-all", "land.hold", bad)
+            self.assertIn("land.hold", self.refused("--on", "node=plain", "--", "true"))
+
+    def test_a_hold_has_a_time_a_machine_and_one_lane(self):
+        self.has()
+        for time in ("", "0m", "3h1m", "181m", "4h", "soon", "90"):
+            self.assertIn("3h at most", self.hold("plain", "early", time)[2])
+        self.assertNotEqual(self.hold("plain", "early")[0], 0)
+        self.assertIn("no machine plane", self.hold("plane", "early", "1h")[2])
+        self.assertEqual(self.holds(), [])
+        self.assertEqual(self.hold("plain", "early", "3h")[0], 0)
+        self.assertEqual(self.hold("plain", "early", "5m")[0], 0)
+        self.assertEqual(len(self.holds()), 1)
+        self.assertLess(datetime.fromisoformat(self.holds()[0].split()[2]) - datetime.now().astimezone(), timedelta(minutes=6))
+        self.assertIn("plain is held by lane early", self.hold("PLAIN", "late", "5m")[2])
+        self.assertIn("lane late holds no plain", self.hold("--end", "plain", "late")[2])
+        self.assertEqual(len(self.holds()), 1)
+
+    def test_a_hold_says_which_jobs_are_there_already(self):
+        self.has("queued", more=[{}], sent_by="0123")
+        said = self.hold("desk", "early", "1h")[1].splitlines()
+        self.assertEqual(said[1:], ["  a-8 runs there already (lane=x)", "  a-7 waits there already (lane=x)"])
+        self.has("queued", on={"macos": ""})
+        self.assertEqual(self.hold("desk", "early", "1h")[1].splitlines()[1:], ["  a-7 waits there already (lane=x)"])
+        for lane, machine in ("x", "desk"), ("early", "plain"):
+            self.hold("--end", "desk", "early")
+            self.assertEqual(self.hold(machine, lane, "1h")[1].splitlines()[1:], ["  no other job runs or waits there"])
 
     def test_a_job_has_some_of_the_cpus_of_a_machine_that_overheats(self):
         """A build that asked for 16 of 24 CPUs had all of them, as potluck's --cpu is a weight."""

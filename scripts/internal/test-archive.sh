@@ -270,7 +270,7 @@ common=(--json --kill-on-stall --without-submodule vendor/qemu --priority "${PRI
 script=scripts/internal/test-archive.sh
 
 # send NAME PLACE DISPATCH-ARGS...: dispatches a job to PLACE (NODE, CARD/NODE or CARD), and leaves its
-# id in $id and what the dispatch said in $out/NAME.json.
+# id in $id and what the dispatch said in $out/NAME.json. 64 where a lane holds the machine (hold.py).
 send() {
   local name=$1 place=$2 on=(--on linux)
   shift 2
@@ -281,7 +281,7 @@ send() {
     *) on+=(--on "node=$place") ;;
   esac
   scripts/internal/dispatch.sh "${common[@]}" "${on[@]}" "$@" > "$out/$name.json" 2> "$out/$name.err" ||
-    { cat "$out/$name.json" "$out/$name.err" >&2; return 125; }
+    { ! grep -q '(land\.hold)' "$out/$name.err" || return 64; cat "$out/$name.json" "$out/$name.err" >&2; return 125; }
   id=$(sed -n 's/.*"job":"\([^"]*\)".*/\1/p' "$out/$name.json" | head -1)
   [ -n "$id" ] || { cat "$out/$name.json" "$out/$name.err" >&2; return 125; }
   say "$name: job $id"
@@ -308,21 +308,35 @@ print(own or len(places), ",".join(places))' "$1"
 # and returns its exit code, its log in $out/NAME.log and the place in $out/NAME.place. It is sent to
 # the first place, after 10 s to the others on machines that no job waits to have to itself, and after
 # a minute to every one: a job there keeps the one that waits from starting, but the machines left to
-# this one were full for that minute. A copy cancelled while it waited leaves the others waiting. Where the job
-# gave way to the machine's owner (yield-job.sh), the places left have it.
+# this one were full for that minute. A copy cancelled while it waited leaves the others waiting. A machine that a
+# lane holds is left to it, also by a copy that waits there already, and where each is held the job waits for the
+# first to be let go. Where the job gave way to the machine's owner (yield-job.sh), the places left have it.
 job() {
-  local name=$1 places at=0 n id state ids=() began=$SECONDS own to waiting
+  local name=$1 places at=0 n id state ids=() began own to waiting back=
   read -r own places <<< "$(unclaimed "$2")"
   IFS=, read -ra places <<< "$places"
   shift 2
-  send "$name" "${places[0]}" "$@" || return
+  while :; do
+    for at in "${!places[@]}"; do
+      send "$name" "${places[at]}" "$@"
+      state=$?
+      [ $state = 64 ] || break 2
+    done
+    [ -n "$back" ] || say "$name: waits: $(sed 's/^dispatch: refused: //' "$out/$name.err")"
+    back=told
+    sleep "${ASKS_AGAIN:-60}"
+  done
+  [ $state = 0 ] || return $state
+  to=${places[at]}
+  places[at]=${places[0]} places[0]=$to
+  at=0 back= began=$SECONDS
   ids=("$id")
-  while [ ${#places[@]} -gt 1 ]; do
+  while :; do
     to=1
     [ $((SECONDS - began)) -lt 10 ] || to=$own
-    [ $((SECONDS - began)) -lt 60 ] || to=${#places[@]}
+    [ $((SECONDS - began)) -lt 60 ] && [ -z "$back" ] || to=${#places[@]}
     for ((n = ${#ids[@]}; n < to; n++)); do
-      send "$name-or-$n" "${places[n]}" "$@" || id=
+      send "$name-or-$n" "${places[n]}" "$@" || { [ $? != 64 ] || back=yes; id=; }
       ids+=("$id")
     done
     waiting=$((${#places[@]} - ${#ids[@]}))
@@ -330,12 +344,24 @@ job() {
       [ -n "${ids[n]}" ] || continue
       state=$(potluck why "${ids[n]}" 2> /dev/null | sed -n "s/^job ${ids[n]} //p" | head -1)
       case $state in
-        "" | *queued*) waiting=$((waiting + 1)) ;;
+        "" | *queued*)
+          if state=$(held "${places[n]}") && [ -n "$state" ]; then
+            say "$name: job ${ids[n]} is taken back: $state"
+            potluck cancel "${ids[n]}" > /dev/null 2>&1
+            ids[n]= back=yes
+          else
+            waiting=$((waiting + 1))
+          fi
+          ;;
         *cancelled*) say "$name: job ${ids[n]} was cancelled before it began"; ids[n]= ;;
         *) at=$n; break 2 ;;
       esac
     done
-    [ $waiting -gt 0 ] || { say "$name: every copy was cancelled"; return 130; }
+    if [ $waiting = 0 ]; then
+      [ -n "$back" ] || { say "$name: every copy was cancelled"; return 130; }
+      job "$name" "$(IFS=,; echo "${places[*]}")" "$@"
+      return
+    fi
     sleep $((SECONDS - began < 60 ? 3 : 15)) # a job may wait an hour, and each look starts three programs a copy
   done
   for n in "${!ids[@]}"; do
@@ -352,6 +378,11 @@ job() {
     return
   fi
   return $state
+}
+
+# held PLACE: who else than this run's lane holds its machine.
+held() {
+  ! git config land.hold > /dev/null || scripts/internal/hold.py --against "${1##*/}" "${LANE:-test-archive}"
 }
 
 # gave_way NAME: why the job NAME was not run to its end where it gave way to the machine's owner.
@@ -408,7 +439,7 @@ for card in "${cards[@]}"; do
     failed=1
     [ -n "$summary" ] || summary="no tests ran: $(grep -a '^test-archive: ' "$out/$name.log" 2> /dev/null | tail -1)"
     echo "FAIL $card (exit $rc): $summary, log $out/$name.log"
-    [ -z "$workspace" ] || echo "     again: potluck dispatch --timeout 30m --ram ${TEST_RAM:-5} --gpu ${card%%/*} --workspace $workspace --without-submodule vendor/qemu -- bash -lc \"exec $script --job run - 1/1 -E 'test(=NAME)'\""
+    [ -z "$workspace" ] || echo "     again: scripts/internal/dispatch.sh --timeout 30m --ram ${TEST_RAM:-5} --gpu ${card%%/*} --workspace $workspace --without-submodule vendor/qemu -- bash -lc \"exec $script --job run - 1/1 -E 'test(=NAME)'\""
   fi
   sed -nE 's/^test-archive: ((skipped by|not run here|died by|repeated|kernel:).*)$/     \1/p' "$out/$name.log" 2> /dev/null
   [ -z "$workspace" ] || echo "     done with it: potluck release $workspace"

@@ -19,6 +19,7 @@ import threading
 import time
 import types
 import unittest
+from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
@@ -33,6 +34,11 @@ LIBRARY = "crates/reims-vgpu/src/lib.rs"
 CTL = "crates/reims-ctl/src/main.rs"
 WINDOW = "crates/reims-vgpu-window/src/lib.rs"
 CHEAP = ["lints"]
+
+
+def held(machine, lane="early"):
+    """land.hold's value where LANE holds MACHINE for an hour."""
+    return f"{machine} {lane} {(datetime.now().astimezone() + timedelta(hours=1)).isoformat(timespec='seconds')}"
 
 
 class Origin(unittest.TestCase):
@@ -817,7 +823,7 @@ class Behind(Origin):
 
 class Scripts(Origin):
     def test_a_landings_own_scripts_ask_for_the_lints_whose_xtask_runs_their_tests(self):
-        for name in ("land.py", "land_test.py", "dispatch.sh", "without-card.sh", "tidy_disk.py", "tidy_disk_test.py",
+        for name in ("land.py", "land_test.py", "dispatch.sh", "hold.py", "without-card.sh", "tidy_disk.py", "tidy_disk_test.py",
                      "keep_qemu.py", "keep_qemu_test.py",
                      "dev-env.sh", "dev_env_test.py", "mini-base.sh", "mini_base_test.py", "windows-tests.sh",
                      "windows_tests_test.py", "windows-gpu-job.sh", "test-archive.sh", "test_archive_test.py"):
@@ -875,6 +881,22 @@ class Place(Origin):
         # Where it is the only one, dispatch.sh's refusal is the leg's.
         self.git("config", "--add", "land.lints", "node=n0")
         self.assertEqual(place("lints"), ["node=n0"])
+
+    def test_one_that_a_lane_holds_is_left_to_it(self):
+        self.git("config", "--add", "land.nvidia", "node=n0 gpu=10de:1e87")
+        self.git("config", "--add", "land.nvidia", "node=n2 gpu=10de:2c19")
+        self.git("config", "--add", "land.hold", held("N0"))
+        place = lambda kind: self.asked([0, 0, 0], [], lambda: land.place(kind, 8, self.main))[0]
+        self.assertEqual((place("linux"), place("nvidia")), (["node=n1"], ["node=n2", "gpu=10de:2c19"]))
+        self.assertEqual(self.asked([0, 0, 0], [], lambda: land.machines_of("linux", self.main)), [["node=n1"], ["node=n2"]])
+        line, missing = self.asked([0, 0, 0], [], lambda: land.archive_line(land.LEGS["video-nvidia"], self.main))
+        self.assertEqual((line[1:4], missing), (["--build-on", "n1,n2", "10de:2c19/n2"], []))
+        # Where it is the only one, the leg waits for it.
+        self.git("config", "--add", "land.lints", "node=n0")
+        self.assertEqual(place("lints"), ["node=n0"])
+        # A landing's own hold keeps none of its legs away.
+        self.git("config", "--replace-all", "land.hold", held("n0", "land"))
+        self.assertEqual(place("linux"), ["node=n0"])
 
     def test_where_all_are_full_the_shortest_queue_takes_it(self):
         # A lane's jobs, of a lower priority, start behind the landing's.
@@ -1111,6 +1133,41 @@ class Here(unittest.TestCase):
         said = ("dispatch: refused: n0 takes 2 of our jobs without a card at a time (land.atmost), and a-1 (lane=x) runs, "
                 "a-2 (lane=y) waits there. Send yours to another machine, or again once one of them ended\n")
         self.assertEqual(land.FULL.search(said)[1], "a-1 (lane=x) runs, a-2 (lane=y) waits there")
+
+    def test_a_machine_that_a_lane_holds_is_waited_for(self):
+        said = "dispatch: refused: n0 is held by lane early until 02:30 (land.hold). Send yours to another machine, or again then\n"
+        self.assertEqual(land.FULL.search(said)[2], "n0 is held by lane early until 02:30")
+        self.assertIsNone(land.FULL.search("dispatch: refused: land.hold does not say who holds n0\n"))
+
+    def test_a_job_that_waits_on_a_machine_held_meanwhile_goes_to_another(self):
+        """A landing that ran on sent and kept its legs on a machine that another lane measured on (12-30)."""
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        landing, sent, said = self.landing(), [], []
+
+        def send(line, answer):
+            at = line[line.index("--on") + 1]
+            if sent and at == "node=n0":
+                answer.write_text("dispatch: refused: n0 is held by lane early until 02:30 (land.hold). Send yours\n")
+                return None, None
+            if not sent:
+                subprocess.run(["git", "config", "land.hold", held("n0")], cwd=self.root, check=True)
+            sent.append(line)
+            return f"a-{len(sent)}", mock.Mock()
+
+        cancelled = lambda job: f"cancel {job}" in (self.root / "potluck.said").read_text() if (
+            self.root / "potluck.said").exists() else False
+        landing.send, landing.waits = send, lambda job: job == "a-1" and not cancelled(job)
+        landing.state = lambda job: "cancelled" if cancelled(job) else "queued" if job == "a-1" else "running"
+        leg = land.LEGS["ctl-lints"]
+        with mock.patch.object(land, "machines_of", lambda *_: [["node=n0"]]), mock.patch.object(land, "say", said.append), \
+                mock.patch.object(land, "place", lambda *_, full: (["node=n1"], True)), \
+                mock.patch.object(land, "ASKS_AGAIN", 0.01):
+            self.assertEqual(landing.job("ctl-lints", 1, leg, leg.steps[0], ["node=n0"])[0], 0)
+        self.assertEqual([line[line.index("--on") + 1] for line in sent], ["node=n0", "node=n1"])
+        self.assertEqual(len({line[line.index("--key") + 1] for line in sent}), 2)
+        self.assertIn("lane=land-ctl-lints", sent[0])
+        self.assertTrue(any(line.startswith("ctl-lints: job a-1 is taken back: n0 is held by lane early") for line in said), said)
+        self.assertEqual((self.root / "potluck.said").read_text().splitlines().count("cancel a-2"), 0)
 
     def test_another_refusal_is_red_and_a_stop_ends_the_wait(self):
         for answer, stops, code in (("", False, 2), ("a runs", True, 130)):

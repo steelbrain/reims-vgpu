@@ -480,7 +480,7 @@ concurrent work.
 - **potluck is the only scheduler.** Every build, test, boot and copy on a
   machine shared with other projects is a potluck job, and what it asks for is
   the only lock and the only order: no permit, token, booking or fence beside
-  it, and no waiting for another session's word. Two full checks at once can
+  it but a lane's hold (below), and no waiting for another session's word. Two full checks at once can
   exceed a machine's RAM, so each job reserves what it takes. `--gpu` holds a
   GPU for the job, `--exclusive` gives a timing run the whole machine
   (`--hold-line` keeps later jobs from starting beside it), and `--ram`
@@ -496,6 +496,10 @@ concurrent work.
   our jobs without a GPU at a time is `land.atmost` there: a refused one goes
   to another machine, and with 0 it takes only jobs that hold a GPU. One that
   overheats gives each of our jobs so many CPUs alone, `land.cpus`.
+  A lane that measures on a machine holds it with `scripts/internal/hold.py
+  MACHINE LANE 90m`, for 3 hours at most: until then only jobs with its label
+  `lane=LANE` go there, and landings take another machine or wait. It is the one
+  booking beside potluck, and binds our jobs alone.
 - **Stop only the processes you started**, by their pids.
 
 ## Conventions

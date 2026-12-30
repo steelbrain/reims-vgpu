@@ -87,7 +87,10 @@ starts none.
 - potluck alone decides what runs when. A job says what it needs (a GPU, its
   RAM, the whole machine) and how urgent it is (`--priority`: a landing's
   legs 5, a lane's jobs 3), and nobody writes permits, tokens or bookings for
-  it. Where two jobs must not meet, the dispatch says so.
+  it. Where two jobs must not meet, the dispatch says so. A lane whose
+  measurement no other job of ours may start beside holds the machine for
+  it, `scripts/internal/hold.py MACHINE LANE 90m`, and ends the hold
+  (`--end MACHINE LANE`) as its last job ends.
 - A job that asks for no `--gpu` finds no Vulkan driver and no CUDA card, as
   `dispatch.sh` starts it, so a test in it that needs a card fails at once. A
   card that no job may touch is one value of git's `land.never-gpu`: a job with

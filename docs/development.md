@@ -71,6 +71,9 @@ scripts/internal/           what developing the project runs
                             and to no machine that takes no job of ours; one
                             that asks for no GPU is shown none
                             (dispatch_test.py is its test, as land.py's)
+  hold.py                   holds a machine for one lane's measurement, for 3
+                            hours at most: dispatch.sh sends it no other job
+                            (dispatch_test.py tests it too)
   mac-lints.sh              clippy for the Mac, and reims-ctl's
                             lints for the Mac, Windows and arm64 Linux, on Linux
   conformance.sh            the video decoders' conformance suite in a job,

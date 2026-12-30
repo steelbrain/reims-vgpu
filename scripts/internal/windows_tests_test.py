@@ -25,6 +25,40 @@ TOOLS = {
 }
 
 
+class Sent(unittest.TestCase):
+    """What the script does where it was started, which runs no Windows of its own."""
+
+    def test_a_job_waits_for_a_machine_that_a_lane_holds(self):
+        with tempfile.TemporaryDirectory() as made:
+            root = Path(made).resolve()
+            env = {**os.environ, "PATH": f"{root}/bin:{os.environ['PATH']}", "OUT": f"{root}/out", "ASKS_AGAIN": "0",
+                   "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+            for name in ("GIT_DIR", "GIT_WORK_TREE", "MINIBASE", "KEY", "LANE"):
+                env.pop(name, None)
+            for name in ("AUTHOR", "COMMITTER"):
+                env[f"GIT_{name}_NAME"], env[f"GIT_{name}_EMAIL"] = "Test", "test@example.invalid"
+            tree = root / "tree"
+            files = {root / "bin/potluck": "echo '     Summary: potluck'", tree / "scripts/internal/dispatch.sh": f"""
+                echo "$*" >> '{root}/asked'
+                [ "$(wc -l < '{root}/asked')" -ge 3 ] ||
+                  {{ echo "dispatch: refused: win is held by lane early until 02:30 (land.hold). Send yours" >&2; exit 64; }}
+                echo '{{"job":"a-1"}}'"""}
+            for path, body in files.items():
+                path.parent.mkdir(parents=True)
+                path.write_text(f"#!/bin/sh\n{body}\n")
+                path.chmod(0o755)
+            (tree / "scripts/internal/windows-tests.sh").write_bytes((HERE / "windows-tests.sh").read_bytes())
+            (tree / "Cargo.toml").write_text("")
+            for git in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "a tree"]):
+                subprocess.run(["git", *git], cwd=tree, env=env, check=True)
+            ran = subprocess.run(["bash", "scripts/internal/windows-tests.sh", "ctl"], cwd=tree, env=env,
+                                 capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertEqual(len((root / "asked").read_text().splitlines()), 3)
+            self.assertEqual(ran.stderr.count("ctl waits: win is held by lane early until 02:30"), 1)
+            self.assertIn("windows-tests: tests a-1", ran.stdout)
+
+
 class Left(unittest.TestCase):
     def job(self, tests, *words):
         """The exit code of a job whose tests are the shell command TESTS, reims-ctl's or what WORDS ask for, and
