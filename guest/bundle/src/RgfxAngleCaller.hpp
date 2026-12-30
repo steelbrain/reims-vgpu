@@ -19,14 +19,32 @@
  * Managed one. The releases between, macOS 13 to 15's, are taken to do as those on both sides of
  * them. What would not be heard is an ANGLE that keeps the pointer `contents` answered and writes
  * through it later with neither question.
+ *
+ * Where ANGLE lies: in a library of its own in WebKit, as in Chromium until Chrome 152, since which
+ * Chromium links it into the framework that holds the rest of the browser (its 31c546c72d62, July
+ * 2026). The product names that framework, so it is known by its process: ANGLE runs in Chromium's
+ * GPU process, which every product starts with --type=gpu-process. The helper app of that process
+ * says less, as Chrome 159 runs it from another than "Helper (GPU)". And that an image holds ANGLE
+ * does not say whose a buffer is: an app may link ANGLE beside a Metal renderer of its own, as
+ * Godot's does, whose writes were not read.
+ *
+ * Beside ANGLE, the framework makes buffers there for Dawn and Skia, and neither draws from a
+ * Shared one on a GPU with memory of its own: Dawn's Shared buffers are the mappable ones, which
+ * only copies may use unless the GPU shares the CPU's memory, and Skia's are Managed or Private on
+ * a GPU of no Apple family. What it holds for machine learning makes Shared ones too, and draws
+ * nothing. All this was read from the sources of Chrome 159.0.8154.113, whose ANGLE writes as said.
  */
 
 #ifndef RGFX_ANGLE_CALLER_HPP_
 #define RGFX_ANGLE_CALLER_HPP_
 
 /// Whether the image at `path` is ANGLE's: WebKit's libANGLE-shared.dylib, or the libGLESv2.dylib
-/// of Chrome, Edge and every Electron app, wherever it lies.
-bool rgfxIsAngleImage(const char *path);
+/// of an app built on Chromium, wherever it lies; and in Chromium's GPU process (`gpuProcess`) an
+/// app's framework, the file NAME of a NAME.framework that is none of the system's.
+bool rgfxIsAngleImage(const char *path, bool gpuProcess);
+
+/// Whether `argv`, a process's arguments up to a null, are those of Chromium's GPU process.
+bool rgfxIsChromiumGpuProcess(const char *const *argv);
 
 /// Whether the image that holds `returnAddress` is ANGLE's.
 bool rgfxCalledByAngle(const void *returnAddress);
