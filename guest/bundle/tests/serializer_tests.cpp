@@ -7088,6 +7088,36 @@ void test_memory_shadow()
 	CHECK(a2[2] == 22 && !a->writeBackInFlight());
 }
 
+// Which memory shares a line with bytes that are not its own (rgfxSharesALine): one that starts or
+// ends inside a line, but for a long one's last line where the rest of it is the end of the malloc
+// block made for it.
+void test_memory_that_shares_a_line()
+{
+	alignas(64) static uint8_t bytes[2 * kRgfxSmallNoCopy];
+	for (const size_t length : {size_t{64}, size_t{0x4000}, kRgfxSmallNoCopy, kRgfxSmallNoCopy + 64}) {
+		CHECK(!rgfxSharesALine(bytes, length) && !rgfxSharesALine(bytes + 64, length));
+		CHECK(rgfxSharesALine(bytes, length + 1) && rgfxSharesALine(bytes, length - 1));
+		CHECK(rgfxSharesALine(bytes + 32, length) && rgfxSharesALine(bytes + 32, length + 32));
+	}
+	// A mask of 14x14 bytes and one of 32x32, in a malloc block of their size.
+	for (const size_t length : {size_t{196}, size_t{1024}}) {
+		void *block = nullptr;
+		CHECK(posix_memalign(&block, 64, length) == 0);
+		CHECK(rgfxSharesALine(block, length) == (length % 64 != 0));
+		std::free(block);
+	}
+	// A long one: its own block's end, not the middle of a longer block.
+	const size_t length = 1000003;
+	void *block = std::malloc(length);
+	CHECK(block != nullptr);
+	if (reinterpret_cast<uintptr_t>(block) % 64 == 0) {
+		CHECK(!rgfxSharesALine(block, length));
+		CHECK(rgfxSharesALine(block, length / 2));
+		CHECK(rgfxSharesALine(static_cast<uint8_t *>(block) + 64, length - 64));
+	}
+	std::free(block);
+}
+
 // The app's memory under a no-copy buffer goes, or changes, after the make: unmapped, protected
 // from reading, or other memory mapped at its address, while the shadow syncs both ways. Each sync
 // goes on with the pages of the make, as Metal's kernel side holds them; a sync at the app's
@@ -8644,6 +8674,7 @@ int main(int argc, char **argv)
 	test_function_pointer_messages();
 	test_memory_shadow();
 	test_memory_shadow_holds_the_app_s_pages();
+	test_memory_that_shares_a_line();
 	test_argument_layout_queries();
 	test_argument_layout_parse();
 	rgfxSlabTests();

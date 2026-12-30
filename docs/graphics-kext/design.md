@@ -6078,7 +6078,9 @@ process's lies over them in place (`BUFFER_OVER_HOST_MEMORY` at their offset).
 Metal makes one over any range the process maps readable, at any alignment:
 malloc'd, `vm_allocate`d, read-only, or a file mapping (measured on an M3 Max,
 16 KiB and 4 KiB pages). Writable Shared or Managed memory the kext wires lies
-in place (`PagesBlock`, `BUFFER_OVER_PAGES`). A Managed one is a Managed buffer
+in place (`PagesBlock`, `BUFFER_OVER_PAGES`), but where it shares its first or
+last line of 64 bytes with other bytes of the program's ("A line of its own",
+below). A Managed one is a Managed buffer
 whose CPU copy is the Shared buffer over the pages (`MANAGED_BUFFER_CREATE`, as
 a slab's, above): two copies where the host's GPU has memory of its own,
 as the AMD Radeon Pro 5300M's no-copy Managed buffer is, its GPU copy filled
@@ -6133,6 +6135,26 @@ it sends that. A write the program tells nothing of never reaches the GPU, as on
 the AMD 5300M (dgpu-oracle.md Q3). The bundle counts the commits that sync each
 kind, the bytes and the time, and logs the process's totals at the info level
 within a minute of a change.
+
+**A line of its own.** Some GPUs put a whole line of 64 bytes back for a write of
+a part of it: an Iris Xe under Mesa's driver for every kind of write, in place or
+through an import alike, and a UHD 630 under Windows for a shader's stores
+(measured by metal2vulkan-runtime's `tests::line_bytes`). What a CPU stores into
+the line's other bytes while the GPU works is then replaced by what they held
+before. A program makes no-copy buffers of its malloc blocks, so those bytes can
+be another thread's new object: a mask of 14x14 bytes in a block of 224 ends in
+the line the next block starts in, and the object made there while the GPU drew
+the mask got back the first word the free block had held. So writable
+memory whose first or last line holds bytes that are not the buffer's takes a
+range of a slab, synced with it (`rgfxSharesALine`), whose write-back stores the
+buffer's own bytes alone; on every host, since no Vulkan property says which GPU
+does it. The rest of the last line counts as the buffer's own only where
+the buffer is longer than 64 KiB and that is the end of a malloc block made for its
+length. Memory the GPU's writes never reach (read-only) stays in place. The
+bundle counts these buffers and their bytes in the shadows' totals. Nothing else
+the GPU writes shares a line with a program's own allocations: a slab's ranges and
+the pools' are whole 4 KiB pages, a heap's resources lie 64 bytes apart at the
+least, and a surface has whole pages.
 
 **The memory a large no-copy buffer leaves.** The kext wires a no-copy buffer's
 pages for the buffer's life, and wired pages can be neither compressed nor

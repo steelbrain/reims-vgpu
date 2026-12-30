@@ -147,13 +147,14 @@ static inline BOOL RgfxMakesNoResourceOf(MTLResourceOptions options)
 /// process's) the host sees in place. Shared or Managed bytes the process may write, where
 /// `region` has pages blocks (RgfxRegion::acquirePages), the host sees in place too: the kext
 /// wires their pages for the buffer's life, the buffer's GPU address keeps the pointer's offset
-/// in its page, and a Managed one's CPU copy is a Shared buffer over them. Shared bytes the
-/// process maps read-only the host sees in place where the kext makes a pages block of them
-/// (RGFX_FEATURE_READ_ONLY_PAGES), a buffer of Metal's private bit 24, whose GPU writes the host
-/// drops. Read-only Managed bytes, and those the kext or the host makes no pages block of, get a
-/// range of a slab of `slabs` as a device buffer of their options does (RgfxSlabs.hpp), the GPU's
-/// copy, synced with them at the command buffers that use the buffer (RgfxMemoryShadow.hpp), and
-/// read-only Managed ones at its didModifyRange: alone where the GPU has memory of its own. A
+/// in its page, and a Managed one's CPU copy is a Shared buffer over them; but not those that
+/// share a line of memory with other bytes of the process's, which a GPU's writes could put back
+/// (rgfxSharesALine). Shared bytes the process maps read-only the host sees in place where the
+/// kext makes a pages block of them (RGFX_FEATURE_READ_ONLY_PAGES), a buffer of Metal's private bit
+/// 24, whose GPU writes the host drops. Bytes that share a line, read-only Managed ones, and those the kext or the host makes no
+/// pages block of, get a range of a slab of `slabs` as a device buffer of their options does
+/// (RgfxSlabs.hpp), the GPU's copy, synced with them at the command buffers that use
+/// the buffer (RgfxMemoryShadow.hpp), and read-only Managed ones at its didModifyRange: alone where the GPU has memory of its own. A
 /// null `pointer` is a buffer with contents of its own, zeroed, in such a range, whose
 /// deallocator gets null.
 ///

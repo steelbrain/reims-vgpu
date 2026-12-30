@@ -20325,7 +20325,7 @@ void test_no_copy_buffers_in_place()
 	const MTLResourceOptions shared = MTLResourceStorageModeShared;
 	vm_address_t app = 0;
 	CHECK(vm_allocate(mach_task_self(), &app, 0x40000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
-	uint8_t *p = reinterpret_cast<uint8_t *>(app) + 0x1123;
+	uint8_t *p = reinterpret_cast<uint8_t *>(app) + 0x1140;
 	std::atomic<int> freedState{0};
 	std::atomic<int> *freed = &freedState;
 	size_t releasedBefore = 0;
@@ -20342,7 +20342,7 @@ void test_no_copy_buffers_in_place()
 		                                           device:nil
 		                                       serializer:&f.ser];
 		CHECK(b != nil && [b contents] == p && b.length == 0x14000 && [b rgfxShadow] == nullptr);
-		// The pages its bytes meet, 0x123 into the first: as the x86 Macs answer (oracle_bundle
+		// The pages its bytes meet, 0x140 into the first: as the x86 Macs answer (oracle_bundle
 		// nocopy.off16 answers 8192 for 4096 bytes 16 into a page).
 		CHECK(b.allocatedSize == 0x15000);
 		CHECK(pages.asked.size() == 1 && std::get<0>(pages.asked[0]) == p &&
@@ -20353,8 +20353,8 @@ void test_no_copy_buffers_in_place()
 		// The buffer its BUFFER_OVER_PAGES made: a texture over it is posted to wait for its answer.
 		CHECK([b rgfxOverPagesItself] && ![b rgfxAsksOfTextures]);
 		CHECK(create.block_offset == pages.offset && create.block_size == pages.size);
-		CHECK(create.offset == 0x123 && create.gpu_address == b.gpuAddress);
-		CHECK(b.gpuAddress % 0x1000 == 0x123 && b.gpuAddress >= RGFX_CONTEXT_VA_BASE);
+		CHECK(create.offset == 0x140 && create.gpu_address == b.gpuAddress);
+		CHECK(b.gpuAddress % 0x1000 == 0x140 && b.gpuAddress >= RGFX_CONTEXT_VA_BASE);
 		expectAddressNote(f.control, b);
 		releasedBefore = blocks.released.size();
 	}
@@ -20388,7 +20388,7 @@ void test_no_copy_buffers_in_place()
 		CHECK(pages.asked.size() == 1 && std::get<0>(pages.asked[0]) == p &&
 		      std::get<2>(pages.asked[0]));
 		auto over = expectMessage<RgfxBufferOverPages>(f.control, RGFX_CMD_BUFFER_OVER_PAGES);
-		CHECK(over.obj_id != managed.rgfxObjId && over.length == 0x2000 && over.offset == 0x123);
+		CHECK(over.obj_id != managed.rgfxObjId && over.length == 0x2000 && over.offset == 0x140);
 		CHECK(over.block_offset == pages.offset && over.block_size == pages.size);
 		CHECK((over.options & MTLResourceStorageModeMask) == MTLResourceStorageModeShared &&
 		      (over.options & MTLResourceCPUCacheModeMask) == MTLResourceCPUCacheModeWriteCombined);
@@ -20405,7 +20405,7 @@ void test_no_copy_buffers_in_place()
 		CHECK(madeWhole.zero.zero_from == 0x2000);
 		CHECK((made.options & MTLResourceStorageModeMask) == MTLResourceStorageModeManaged &&
 		      (made.options & MTLResourceCPUCacheModeMask) == MTLResourceCPUCacheModeWriteCombined);
-		CHECK(made.gpu_address == managed.gpuAddress && managed.gpuAddress % 0x1000 == 0x123 &&
+		CHECK(made.gpu_address == managed.gpuAddress && managed.gpuAddress % 0x1000 == 0x140 &&
 		      managed.gpuAddress != over.gpu_address);
 		MTLTextureDescriptor *td =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
@@ -20548,7 +20548,7 @@ void test_no_copy_buffers_in_place()
 			CHECK(mm.create.obj_id == m.rgfxObjId && mm.create.cpu_buffer_obj_id == over.obj_id);
 			CHECK(![m rgfxOverPagesItself]);
 			CHECK(mm.create.gpu_address == over.gpu_address && m.gpuAddress == over.gpu_address &&
-			      m.gpuAddress % 0x1000 == 0x123);
+			      m.gpuAddress % 0x1000 == 0x140);
 			CHECK(f.ids.privatePicksLive() == picksBefore);
 			buffer = m.rgfxObjId;
 			copy = over.obj_id;
@@ -20617,6 +20617,105 @@ void test_no_copy_buffers_in_place()
 	}
 	drainRing(f.control);
 	vm_deallocate(mach_task_self(), app, 0x40000);
+	}
+	CHECK(!RgfxMemoryShadow::anyLive());
+}
+
+// A no-copy buffer whose first or last line of memory holds other bytes of the program's
+// (rgfxSharesALine), as an icon's mask of 14x14 bytes in a malloc block of 224 does, never lies in
+// place, though the region has pages blocks: some GPUs put a whole line back for a write of a part
+// of it, and with it what the CPU stored into the next block meanwhile. It takes a shadow, whose
+// write-back stores the buffer's own bytes alone. Beside it, one that fills its lines, and
+// read-only memory, which no GPU write reaches, lie in place.
+void test_no_copy_buffers_that_share_a_line_are_copied()
+{
+	@autoreleasepool {
+	QueueFixture f;
+	(void)expectQueueCreate(f.control);
+	std::vector<uint8_t> mem(RGFX_ALLOCATIONS_OFFSET + 0x200000, 0xff);
+	RgfxRegion region(mem.data(), mem.size());
+	BlockLog blocks;
+	region.setBlockSource(&BlockLog::alloc, &BlockLog::release, &blocks);
+	RgfxRegionSlabSource slabSource(region, f.ser);
+	RgfxSlabs slabs(slabSource);
+	struct Pages {
+		int asked = 0;
+		static bool block(void *c, const void *, uint64_t, uint32_t, uint64_t *offset,
+		                  uint64_t *size, uint64_t *gpuAddress)
+		{
+			static_cast<Pages *>(c)->asked++;
+			*offset = RGFX_ALLOCATIONS_OFFSET + 0x100000;
+			*size = 0x1000;
+			*gpuAddress = 0;
+			return true;
+		}
+	} pages;
+	region.setPagesBlockSource(&Pages::block, &pages);
+	vm_address_t app = 0;
+	CHECK(vm_allocate(mach_task_self(), &app, 0x10000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
+	uint8_t *p = reinterpret_cast<uint8_t *>(app);
+	std::memset(p, 0x11, 0x8000);
+	auto noCopy = [&](void *ptr, NSUInteger length, MTLResourceOptions options) {
+		return [RgfxBuffer bufferWithBytesNoCopy:ptr
+		                                  length:length
+		                                 options:options
+		                             deallocator:nil
+		                               maxLength:0
+		                                  region:&region
+		                                   slabs:&slabs
+		                                  device:nil
+		                              serializer:&f.ser];
+	};
+	const size_t slot = 224, mask = 14 * 14;
+	for (const MTLResourceOptions options :
+	     {MTLResourceStorageModeShared, MTLResourceStorageModeManaged}) {
+		@autoreleasepool {
+			const uint64_t made = rgfxShadowCounts().lines[0];
+			RgfxBuffer *b = noCopy(p, mask, options);
+			CHECK(b != nil && [b contents] == p && b.length == mask);
+			CHECK([b rgfxShadow] != nullptr && [b rgfxShadow]->writable() && pages.asked == 0);
+			CHECK(rgfxShadowCounts().lines[0] == made + 1);
+			id<MTLCommandBuffer> cb = [f.queue commandBuffer];
+			id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+			[blit fillBuffer:b range:NSMakeRange(0, mask) value:0x77];
+			[blit endEncoding];
+			[cb commit];
+			// Another thread takes the next slot while the GPU works.
+			std::memset(p + slot, 0x33, 16);
+			std::vector<uint8_t> wrote(mask, 0x77);
+			[b rgfxShadow]->writeBack();
+			CHECK(p[0] == 0x11); // the GPU has written nothing yet
+			CHECK(!blocks.allocated.empty());
+			uint8_t *end = mem.data() + mem.size();
+			uint8_t *copy = std::search(mem.data() + blocks.allocated[0], end, p, p + mask);
+			CHECK(copy != end);
+			std::memcpy(copy, wrote.data(), mask);
+			RgfxCbComplete done = cbComplete(f.nextSeqno(), ((RgfxResource *)cb).rgfxObjId);
+			CHECK(f.completion.postFromHost(&done, sizeof(done)));
+			[cb waitUntilCompleted];
+			CHECK(std::memcmp(p, wrote.data(), mask) == 0 && p[mask] == 0x11);
+			CHECK(p[slot] == 0x33 && p[slot + 15] == 0x33 && p[slot + 16] == 0x11);
+			std::memset(p, 0x11, 2 * slot);
+		}
+		// Off a line's start, though its end is a line's; and whole lines, in place.
+		@autoreleasepool {
+			RgfxBuffer *off = noCopy(p + slot, 0x100 - slot % 0x40, options);
+			CHECK(off != nil && [off rgfxShadow] != nullptr && pages.asked == 0);
+			RgfxBuffer *whole = noCopy(p + 0x140, 0x1c0, options);
+			CHECK(whole != nil && [whole rgfxShadow] == nullptr && pages.asked == 1);
+			drainRing(f.control);
+		}
+		pages.asked = 0;
+		drainRing(f.control);
+	}
+	CHECK(vm_protect(mach_task_self(), app + 0x8000, 0x4000, false, VM_PROT_READ) == KERN_SUCCESS);
+	@autoreleasepool {
+		RgfxBuffer *read = noCopy(p + 0x8000, mask, MTLResourceStorageModeShared);
+		CHECK(read != nil && [read rgfxShadow] == nullptr && pages.asked == 1);
+		drainRing(f.control);
+	}
+	drainRing(f.control);
+	vm_deallocate(mach_task_self(), app, 0x10000);
 	}
 	CHECK(!RgfxMemoryShadow::anyLive());
 }
@@ -21116,7 +21215,7 @@ void test_no_copy_buffers_lie_at_the_host_s_address()
 	region.setPagesBlockSource(&Pages::block, &pages);
 	vm_address_t app = 0;
 	CHECK(vm_allocate(mach_task_self(), &app, 0x10000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
-	uint8_t *p = reinterpret_cast<uint8_t *>(app) + 0x123;
+	uint8_t *p = reinterpret_cast<uint8_t *>(app) + 0x140;
 	std::memset(reinterpret_cast<uint8_t *>(app), 0x5a, 0x10000);
 	auto noCopy = [&](void *ptr, NSUInteger length, MTLResourceOptions options) {
 		return [RgfxBuffer bufferWithBytesNoCopy:ptr
@@ -21134,8 +21233,8 @@ void test_no_copy_buffers_lie_at_the_host_s_address()
 		RgfxBuffer *shared = noCopy(p, 0x3000, MTLResourceStorageModeShared);
 		CHECK(shared != nil && [shared contents] == p && pages.asked == 1);
 		auto one = expectMessage<RgfxBufferOverPages>(f.control, RGFX_CMD_BUFFER_OVER_PAGES);
-		CHECK(one.obj_id == shared.rgfxObjId && one.offset == 0x123);
-		CHECK(one.gpu_address == view + 0x123 && shared.gpuAddress == view + 0x123);
+		CHECK(one.obj_id == shared.rgfxObjId && one.offset == 0x140);
+		CHECK(one.gpu_address == view + 0x140 && shared.gpuAddress == view + 0x140);
 		expectAddressNote(f.control, shared);
 		RgfxBuffer *again = noCopy(p, 0x3000, MTLResourceStorageModeShared);
 		auto two = expectMessage<RgfxBufferOverPages>(f.control, RGFX_CMD_BUFFER_OVER_PAGES);
@@ -21149,7 +21248,7 @@ void test_no_copy_buffers_lie_at_the_host_s_address()
 		    expectMessage<RgfxManagedBufferCreateWhole>(f.control, RGFX_CMD_MANAGED_BUFFER_CREATE)
 		        .create;
 		CHECK(managed != nil && pages.asked == 1 && over.cpu_buffer_obj_id == three.obj_id);
-		CHECK(three.gpu_address == view + 0x123);
+		CHECK(three.gpu_address == view + 0x140);
 		CHECK(over.gpu_address == managed.gpuAddress && managed.gpuAddress >= RGFX_CONTEXT_VA_BASE);
 		// Other bytes, in a block given no address: a pick of the process's.
 		pages.view = 0;
@@ -21157,7 +21256,7 @@ void test_no_copy_buffers_lie_at_the_host_s_address()
 		auto four = expectMessage<RgfxBufferOverPages>(f.control, RGFX_CMD_BUFFER_OVER_PAGES);
 		CHECK(picked != nil && pages.asked == 2 && four.block_offset != one.block_offset);
 		CHECK(picked.gpuAddress >= RGFX_CONTEXT_VA_BASE && four.gpu_address == picked.gpuAddress &&
-		      picked.gpuAddress % 0x1000 == 0x123);
+		      picked.gpuAddress % 0x1000 == 0x140);
 	}
 	CHECK(eventually([&] { return blocks.released.size() == 2; }));
 	drainRing(f.control);
@@ -21234,7 +21333,7 @@ void test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_f
 	f.ser.setManagedAtCopy(true);
 	vm_address_t app = 0;
 	CHECK(vm_allocate(mach_task_self(), &app, 0x10000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
-	uint8_t *p = reinterpret_cast<uint8_t *>(app) + 0x123;
+	uint8_t *p = reinterpret_cast<uint8_t *>(app) + 0x140;
 	std::memset(reinterpret_cast<uint8_t *>(app), 0x5a, 0x10000);
 	auto noCopy = [&](void *ptr, NSUInteger length, MTLResourceOptions options) {
 		return [RgfxBuffer bufferWithBytesNoCopy:ptr
@@ -21252,12 +21351,12 @@ void test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_f
 		RgfxBuffer *shared = noCopy(p, 0x3000, MTLResourceStorageModeShared);
 		CHECK(shared != nil && [shared contents] == p && pages.asked == 1);
 		auto one = expectMessage<RgfxBufferOverPages>(f.control, RGFX_CMD_BUFFER_OVER_PAGES);
-		CHECK(one.obj_id == shared.rgfxObjId && one.offset == 0x123 && one.gpu_address == 0);
+		CHECK(one.obj_id == shared.rgfxObjId && one.offset == 0x140 && one.gpu_address == 0);
 		CHECK(host.asked.empty());
-		host.at[shared.rgfxObjId] = view + 0x123;
-		CHECK(shared.gpuAddress == view + 0x123 && host.asked.size() == 1 &&
+		host.at[shared.rgfxObjId] = view + 0x140;
+		CHECK(shared.gpuAddress == view + 0x140 && host.asked.size() == 1 &&
 		      host.asked[0] == shared.rgfxObjId);
-		CHECK(shared.gpuAddress == view + 0x123 && host.asked.size() == 1);
+		CHECK(shared.gpuAddress == view + 0x140 && host.asked.size() == 1);
 		// A texture over it, 0x100 in, rows 0x100 bytes apart: no ask of its own.
 		MTLTextureDescriptor *desc =
 		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
@@ -21280,10 +21379,10 @@ void test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_f
 		RgfxBuffer *again = noCopy(p, 0x3000, MTLResourceStorageModeShared);
 		auto two = expectMessage<RgfxBufferOverPages>(f.control, RGFX_CMD_BUFFER_OVER_PAGES);
 		CHECK(again != nil && pages.asked == 1 && two.block_offset == one.block_offset);
-		CHECK(two.obj_id == again.rgfxObjId && two.gpu_address == 0 && two.offset == 0x123);
+		CHECK(two.obj_id == again.rgfxObjId && two.gpu_address == 0 && two.offset == 0x140);
 		CHECK(again.gpuAddress == 0 && host.asked.size() == 2);
-		host.at[again.rgfxObjId] = view + 0x123;
-		CHECK(again.gpuAddress == view + 0x123 && host.asked.size() == 3 &&
+		host.at[again.rgfxObjId] = view + 0x140;
+		CHECK(again.gpuAddress == view + 0x140 && host.asked.size() == 3 &&
 		      host.asked[2] == again.rgfxObjId);
 		expectAddressNote(f.control, again);
 		// Managed: its copy at 0, and it too, with no address asked of either.
@@ -21308,14 +21407,14 @@ void test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_f
 		                                             serializer:&f.ser];
 		CHECK(shown != nil && shown.gpuResourceID._impl != 0 && host.asked.size() == 3);
 		// The app's read asks for the Managed buffer's own, once.
-		host.at[managed.rgfxObjId] = view + 0x123;
-		CHECK(managed.gpuAddress == view + 0x123 && host.asked.size() == 4 &&
+		host.at[managed.rgfxObjId] = view + 0x140;
+		CHECK(managed.gpuAddress == view + 0x140 && host.asked.size() == 4 &&
 		      host.asked[3] == managed.rgfxObjId);
-		CHECK(managed.gpuAddress == view + 0x123 && host.asked.size() == 4);
+		CHECK(managed.gpuAddress == view + 0x140 && host.asked.size() == 4);
 		drainRing(f.control);
 		// An argument encoder that writes one asks before the word is in the argument buffer.
 		RgfxBuffer *encoded = noCopy(p, 0x3000, MTLResourceStorageModeManaged);
-		host.at[encoded.rgfxObjId] = view + 0x123;
+		host.at[encoded.rgfxObjId] = view + 0x140;
 		ArgReply reply;
 		reply.layout(8, 8).member(0, RGFX_ARGUMENT_BUFFER, 0, 8);
 		const auto layout = reply.bytes();
@@ -21334,7 +21433,7 @@ void test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_f
 		CHECK(host.asked.size() == 1 && host.asked[0] == encoded.rgfxObjId);
 		uint64_t word = 0;
 		std::memcpy(&word, args.contents, sizeof(word));
-		CHECK(word == view + 0x123 + 16);
+		CHECK(word == view + 0x140 + 16);
 	}
 	CHECK(eventually([&] { return blocks.released.size() == 1; }));
 	drainRing(f.control);
@@ -30537,6 +30636,7 @@ int main(int argc, char **argv)
 		test_read_only_managed_memory_goes_to_the_block_where_the_gpu_reads_it();
 		test_no_copy_buffers_past_max_buffer_length_are_nil();
 		test_no_copy_buffers_in_place();
+		test_no_copy_buffers_that_share_a_line_are_copied();
 		test_a_texture_over_pages_the_device_refuses_is_nil();
 		test_a_texture_over_bytes_the_cpu_writes_is_made_before_they_are();
 		test_a_no_copy_buffer_the_guest_has_no_memory_for_is_nil();
