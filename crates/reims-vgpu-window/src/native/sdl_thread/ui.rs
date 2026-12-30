@@ -468,9 +468,8 @@ fn serve(started: bool) {
                 crate::sdl::shell::fingers_lifted(unsafe { SDL_GetTicksNS() }, after);
             }
             for told in super::super::gestures_told() {
-                let super::super::Told::Rests(surface) = told;
                 // SAFETY: SDL's clock.
-                crate::sdl::shell::fingers_rest(surface, unsafe { SDL_GetTicksNS() });
+                crate::sdl::shell::gesture_told(told, unsafe { SDL_GetTicksNS() });
             }
             // SAFETY: SDL's clock.
             crate::sdl::shell::rested(unsafe { SDL_GetTicksNS() });

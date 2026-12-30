@@ -23,8 +23,10 @@ mod windows;
 // its compositor composites on, its names for the release chord's keys in the title, and on Linux
 // the rates a screen's DRM connector lists and an X11 window's resize steps.
 #[cfg(target_os = "linux")]
+pub(crate) use linux::Told;
+#[cfg(target_os = "linux")]
 use linux::{
-    HOST_OS, Told, ask_x11_steps, compositor_device, connector_rates, direct_plane, fingers_lifted,
+    HOST_OS, ask_x11_steps, compositor_device, connector_rates, direct_plane, fingers_lifted,
     fingers_scrolled, gestures_told, is_surface_of, listen_to_fingers, pinch_around, present_times,
     wayland_dnd_event, wayland_dnd_pass, wayland_dnd_wait, window_system, x11_dnd_event,
     x11_dnd_pass, x11_dnd_wait, x11_fingers_event,

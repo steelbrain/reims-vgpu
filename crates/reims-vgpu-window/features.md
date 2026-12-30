@@ -956,6 +956,21 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   `test: native::sdl_thread::input::the_shell_s_gestures_follow_the_shell_s_keys`, `manual` (an
   x86-64 guest on a Windows host: three fingers up open Mission Control, and Task View after the
   release chord)
+- Under Wayland, where the compositor passes on a swipe of three fingers or four, one that begins over
+  the image is as many on the guest's trackpad, while the guest gets the shell's keys, for Mission
+  Control and spaces. It lifts them with the host's, or as the window loses the keyboard or gives the
+  shell's keys back. On GNOME, whose shell acts on such swipes over any window, the window doesn't ask
+  for them. A finger more or less ends the gesture under way, of two fingers too, before the next one
+  begins. No real touchpad has been tried, nor which desktops pass swipes on.
+  `test: native::sdl_thread::input::a_swipe_is_as_many_fingers_on_the_guest_s_trackpad`,
+  `test: native::sdl_thread::input::a_swipe_that_is_not_the_guest_s_leaves_its_trackpad_alone`,
+  `test: native::sdl_thread::input::a_swipe_ends_with_the_shell_s_keys`,
+  `test: native::sdl_thread::input::a_third_finger_ends_the_gesture_of_two`,
+  `test: native::sdl_thread::input::a_finger_less_ends_the_swipe`,
+  `test: native::linux::fingers::a_swipe_is_told_to_its_end`,
+  `test: native::linux::fingers::a_shell_s_swipes_are_not_asked_for`,
+  `test: native::linux::gestures::gnome_s_swipes_are_its_shell_s`, `manual` (a touchpad on a Linux
+  host)
 - On Linux, under Wayland and on an X server that tells of a touchpad's pinch, one that begins over
   the image is two fingers on the same trackpad of the guest's, as far apart as the host's have come,
   so apps zoom by it. Under Wayland they turn around each other as far as the host's too.
@@ -1005,8 +1020,8 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   `test: native::macos::view::the_view_takes_the_trackpad_s_events`,
   `test: touch::a_mac_s_finger_is_where_its_trackpad_has_it`, `manual` (a trackpad on a Mac)
 - The guest has that trackpad, and its settings a Trackpad page, only where the
-  host has a touchpad: a precision touchpad on Windows, on Linux one that has scrolled or pinched
-  over the window, and on a Mac one that fingers rested on, pinched or twisted on there.
+  host has a touchpad: a precision touchpad on Windows, on Linux one that has scrolled, pinched
+  or swiped over the window, and on a Mac one that fingers rested on, pinched or twisted on there.
   `test: native::sdl_thread::input::the_guest_hears_once_of_the_host_s_touchpad`,
   `test: reims-vgpu-graphics::device::tests::motion::a_host_s_touchpad_has_the_guest_make_its_trackpad`
 - Where the scroller is not up, a touchpad turns the mouse's wheel one notch

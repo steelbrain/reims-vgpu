@@ -69,6 +69,8 @@ use crate::grab::{self, KeyboardChange};
 use crate::handle::Window;
 use crate::input::ToHost;
 use crate::keys::CAPS_LOCK;
+#[cfg(target_os = "linux")]
+use crate::native::Told;
 
 /// The guest's mode a window is sized for before the guest sets one or the display offers one.
 pub(crate) const DEFAULT_MODE: (u16, u16) = (1920, 1080);
@@ -959,13 +961,32 @@ pub(crate) fn fingers_lifted(now: u64, after: Option<u32>) {
     }
 }
 
-/// Fingers came to rest on the touchpad, at `now` in ns, with the pointer over `surface`: what the
-/// guest of the window it is coasts stops.
+/// What the compositor said of the fingers on the touchpad (`super::os`'s listener), at `now` in ns,
+/// goes to the window it is for: one that says where the pointer is, to that window; the rest of a
+/// swipe to each, as only the one whose swipe it is takes it.
 #[cfg(target_os = "linux")]
-pub(crate) fn fingers_rest(surface: *mut std::ffi::c_void, now: u64) {
-    let ids = each_open(|s| (!s.closed && os::has_surface(s, surface)).then(|| s.window.id()));
+pub(crate) fn gesture_told(told: Told, now: u64) {
+    let over = match told {
+        Told::Rests(over) | Told::Swipe { over, .. } => Some(over),
+        Told::Swiped { .. } | Told::SwipeEnded { .. } => None,
+    };
+    let ids = each_open(|s| {
+        let is_its = over.is_none_or(|over| os::has_surface(s, over));
+        (!s.closed && is_its).then(|| s.window.id())
+    });
     for id in ids {
-        with_shell(id, |shell| shell.input.fingers_rest(now));
+        with_shell(id, |shell| {
+            match told {
+                Told::Rests(_) => shell.input.fingers_rest(now),
+                Told::Swipe { fingers, at, .. } => {
+                    let over = os::pointer_at(shell);
+                    shell.input.swipe_begins(fingers, at, &over);
+                }
+                Told::Swiped { by, at } => shell.input.swiped(by, at),
+                Told::SwipeEnded { at } => shell.input.swipe_ends(at),
+            }
+            shell.flush();
+        });
     }
 }
 

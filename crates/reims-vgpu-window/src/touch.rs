@@ -111,6 +111,8 @@ pub(crate) const ROW_PAD: (i32, i32) = (2 * HALF_WIDTH, 2 * HALF_HEIGHT);
 /// libinput counts a touchpad's movement at 1000 units an inch and gives 0.9 x 0.2968 of each
 /// (`touchpad_constant_filter`, read from its code, 1.15 to 1.29), whatever the pointer's speed is
 /// set to, which a compositor passes on where the person set no scrolling speed of their own.
+/// A swipe of three fingers and more counts as much up to 130 mm a second and more above it, times
+/// the pointer's speed setting (`touchpad_accel_profile_linear`).
 const ROW_UNIT: f64 = 2540.0 / 1000.0 / (0.9 * 0.2968);
 
 /// How far apart a row's fingers are, and how far against their way from the middle of the trackpad

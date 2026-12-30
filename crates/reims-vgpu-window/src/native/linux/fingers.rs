@@ -20,15 +20,15 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::OnceLock;
 
 use sdl3_sys::everything::{
-    SDL_GetPointerProperty, SDL_GetWindowProperties, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER,
-    SDL_Window,
+    SDL_GetPointerProperty, SDL_GetTicksNS, SDL_GetWindowProperties,
+    SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, SDL_Window,
 };
 
 use super::feedback::{
     Argument, BIND, Client, Interface, RegistryListener, client, global_remove, library,
     own_registry,
 };
-use super::gestures::{Gestures, Told};
+use super::gestures::{Gestures, Side, Told, shell_swipes};
 
 /// The version both are bound at: the first with `axis_source`, `axis_stop` and `frame`, and
 /// before 8, which sends other events for a wheel's clicks.
@@ -194,9 +194,9 @@ struct Listener {
     /// pointer it gains again is another one, and this one says no more.
     pointer: *mut c_void,
     fingers: Fingers,
-    /// The pointer's gestures, where the compositor lists them, and how they ask for a pass.
+    /// The pointer's gestures, where the compositor lists them, and the window's side of them.
     gestures: Option<*mut Gestures>,
-    pass: fn(),
+    side: Side,
 }
 
 /// A listener not looked for yet, or looked for: `None` where there is none to have.
@@ -233,7 +233,7 @@ unsafe extern "C" fn global(
         let this = listener(data);
         if CStr::from_ptr(interface) == c"zwp_pointer_gestures_v1" && this.gestures.is_none() {
             let client = this.calls.client;
-            this.gestures = Gestures::bind(client, registry, name, version, this.pass);
+            this.gestures = Gestures::bind(client, registry, name, version, this.side);
             if let (Some(gestures), false) = (this.gestures, this.pointer.is_null()) {
                 Gestures::listen(gestures, this.pointer);
             }
@@ -432,7 +432,13 @@ unsafe fn start(window: *mut SDL_Window) -> Option<Box<Listener>> {
     // SAFETY: SDL's live display. The two round trips, of the listener's queue alone, bring the seat,
     // then its pointer.
     unsafe {
-        let this = made(display, super::super::sdl_thread::make_a_pass)?;
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let side = Side {
+            pass: super::super::sdl_thread::make_a_pass,
+            now: || SDL_GetTicksNS(),
+            shell_swipes: shell_swipes(&desktop),
+        };
+        let this = made(display, side)?;
         for _ in 0..2 {
             (this.calls.client.roundtrip_queue)(display, this.queue);
         }
@@ -440,13 +446,13 @@ unsafe fn start(window: *mut SDL_Window) -> Option<Box<Listener>> {
     }
 }
 
-/// A listener on `display`, its registry asked for and nothing read yet, whose gestures ask for a
-/// pass by `pass`: `None` where a step has no answer.
+/// A listener on `display`, its registry asked for and nothing read yet, whose gestures are
+/// told to `side`: `None` where a step has no answer.
 ///
 /// # Safety
 ///
 /// `display` is a live connection.
-unsafe fn made(display: *mut c_void, pass: fn()) -> Option<Box<Listener>> {
+unsafe fn made(display: *mut c_void, side: Side) -> Option<Box<Listener>> {
     let calls = calls()?;
     let client = calls.client;
     // SAFETY: the caller's connection, with an event queue and proxies of this listener's own; the
@@ -460,7 +466,7 @@ unsafe fn made(display: *mut c_void, pass: fn()) -> Option<Box<Listener>> {
             pointer: std::ptr::null_mut(),
             fingers: Fingers::default(),
             gestures: None,
-            pass,
+            side,
         });
         let data = (&raw mut *this).cast::<c_void>();
         (client.add_listener)(registry, (&raw const REGISTRY_LISTENER).cast(), data);
@@ -604,13 +610,19 @@ mod tests {
     }
 
     /// A listener over a compositor the test stands for (`super::super::plane`), whose seat has a
-    /// pointer and which lists the pointer's gestures at `version`; and a surface of the
-    /// connection's.
-    fn heard(version: u32) -> (FarEnd, Box<Listener>, *mut c_void) {
+    /// pointer and which lists the pointer's gestures at `version`, and whose shell acts on swipes
+    /// itself where `shell_swipes`; and a surface of the connection's. The window's clock stands
+    /// at 1 s.
+    fn heard(version: u32, shell_swipes: bool) -> (FarEnd, Box<Listener>, *mut c_void) {
         let mut far = FarEnd::new();
         let surface = far.parent();
+        let side = Side {
+            pass: || {},
+            now: || 1_000_000_000,
+            shell_swipes,
+        };
         // SAFETY: the far end's live connection, which outlives the listener.
-        let this = unsafe { made(far.display, || {}) }.expect("a listener");
+        let this = unsafe { made(far.display, side) }.expect("a listener");
         far.flush();
         far.requests();
         let registry = far.id("registry");
@@ -641,7 +653,7 @@ mod tests {
     /// they rest over
     #[test]
     fn a_compositor_s_events_are_heard() {
-        let (mut far, mut this, surface) = heard(3);
+        let (mut far, mut this, surface) = heard(3, false);
         let (pointer, over) = (far.id("pointer"), far.id("parent"));
         far.event(pointer, 6, &[Wire::U(FINGER)]);
         far.event(pointer, 4, &[Wire::U(1000), Wire::U(1), Wire::U(256)]);
@@ -686,9 +698,60 @@ mod tests {
     #[test]
     fn a_compositor_with_no_hold_is_asked_for_none() {
         for (version, holds) in [(1, false), (2, false), (3, true)] {
-            let (far, _this, _) = heard(version);
+            let (far, _this, _) = heard(version, false);
             assert!(far.has("pinch"));
             assert_eq!(far.has("hold"), holds, "version {version}");
+        }
+    }
+
+    /// A swipe is told from its beginning to its end, each distance by the compositor's own times on
+    /// the window's clock, also over the wrap of the compositor's, and a cancelled one ends too
+    #[test]
+    fn a_swipe_is_told_to_its_end() {
+        let (mut far, mut this, over) = heard(3, false);
+        let (swipe, surface) = (far.id("swipe"), far.id("parent"));
+        let part = |value: f64| Wire::U(((value * 256.0) as i32).cast_unsigned());
+        let from = u32::MAX - 3;
+        for (cancelled, fingers) in [(0, 3), (1, 4)] {
+            let begin = [
+                Wire::U(1),
+                Wire::U(from),
+                Wire::U(surface),
+                Wire::U(fingers),
+            ];
+            far.event(swipe, 0, &begin);
+            far.event(swipe, 1, &[Wire::U(4), part(1.5), part(-2.0)]);
+            far.event(swipe, 2, &[Wire::U(2), Wire::U(14), Wire::U(cancelled)]);
+            dispatched(&mut far, &this);
+            // SAFETY: the listener's own, which only this thread refers to.
+            let told = unsafe { &mut *this.gestures.expect("the gestures") }.take();
+            let ms = |ms: u64| 1_000_000_000 + ms * 1_000_000;
+            assert_eq!(
+                told,
+                [
+                    Told::Swipe {
+                        over,
+                        fingers,
+                        at: ms(0)
+                    },
+                    Told::Swiped {
+                        by: (1.5, -2.0),
+                        at: ms(8)
+                    },
+                    Told::SwipeEnded { at: ms(18) },
+                ]
+            );
+        }
+        this.fingers.left();
+    }
+
+    /// Swipes that the desktop's shell acts on are not asked for, and the other gestures are
+    #[test]
+    fn a_shell_s_swipes_are_not_asked_for() {
+        for shell_swipes in [false, true] {
+            let (far, _this, _) = heard(3, shell_swipes);
+            assert_eq!(far.has("swipe"), !shell_swipes);
+            assert!(far.has("pinch") && far.has("hold"));
         }
     }
 }

@@ -2,7 +2,13 @@
 //! (`zwp_pointer_gestures_v1`), beside what SDL takes of them. SDL 3.4.22 listens to the pinch and
 //! passes on its scale alone (read from its code, `src/video/wayland/SDL_waylandevents.c`); this
 //! hears how far a pinch turned ([`around`]), and that fingers came to rest on the touchpad
-//! ([`Told::Rests`]), which the protocol sends for a client to stop what it coasts.
+//! ([`Told::Rests`]), which the protocol sends for a client to stop what it coasts, and swipes of
+//! three fingers and more ([`Told::Swipe`] and what follows it), of which SDL takes nothing.
+//!
+//! A compositor's shell keeps the gestures it acts on itself, or passes them on. GNOME's acts on
+//! swipes whatever window is under them, so they are not asked for there ([`shell_swipes`]): the
+//! guest would do something of its own beside it. Other desktops' are asked for, and come where the
+//! compositor sends them.
 //!
 //! The objects are this module's own, made for the seat's pointer that `super::fingers` listens
 //! to, on SDL's connection, by the calls the other readers of it make (`super::feedback`). They
@@ -19,6 +25,7 @@ use super::feedback::{Argument, BIND, Client, Interface, Message, Table};
 /// The version the global is bound at, at most: the first with the hold.
 const VERSION: u32 = 3;
 /// `zwp_pointer_gestures_v1`'s requests' opcodes.
+const GET_SWIPE: u32 = 0;
 const GET_PINCH: u32 = 1;
 const GET_HOLD: u32 = 3;
 /// The first version with `get_hold_gesture`.
@@ -47,6 +54,12 @@ static MANAGER_METHODS: Table<[Message; 4]> = Table([
 /// The one request of a swipe, a pinch and a hold.
 static DESTROY: Table<[Message; 1]> = Table([message(c"destroy", c"")]);
 
+static SWIPE_EVENTS: Table<[Message; 3]> = Table([
+    message(c"begin", c"uuou"),
+    message(c"update", c"uff"),
+    message(c"end", c"uui"),
+]);
+
 static PINCH_EVENTS: Table<[Message; 3]> = Table([
     message(c"begin", c"uuou"),
     message(c"update", c"uffff"),
@@ -73,10 +86,20 @@ const fn interface(
 }
 
 static MANAGER: Table<Interface> = interface(c"zwp_pointer_gestures_v1", &MANAGER_METHODS.0, &[]);
+static SWIPE: Table<Interface> =
+    interface(c"zwp_pointer_gesture_swipe_v1", &DESTROY.0, &SWIPE_EVENTS.0);
 static PINCH: Table<Interface> =
     interface(c"zwp_pointer_gesture_pinch_v1", &DESTROY.0, &PINCH_EVENTS.0);
 static HOLD: Table<Interface> =
     interface(c"zwp_pointer_gesture_hold_v1", &DESTROY.0, &HOLD_EVENTS.0);
+
+/// `zwp_pointer_gesture_swipe_v1_listener`.
+#[repr(C)]
+struct SwipeListener {
+    begin: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32, *mut c_void, u32),
+    update: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, i32, i32),
+    end: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32, i32),
+}
 
 /// `zwp_pointer_gesture_pinch_v1_listener`.
 #[repr(C)]
@@ -93,6 +116,12 @@ struct HoldListener {
     end: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u32, i32),
 }
 
+static SWIPE_LISTENER: SwipeListener = SwipeListener {
+    begin: swipe_begin,
+    update: swipe_update,
+    end: swipe_end,
+};
+
 static PINCH_LISTENER: PinchListener = PinchListener {
     begin: pinch_begin,
     update: pinch_update,
@@ -105,10 +134,40 @@ static HOLD_LISTENER: HoldListener = HoldListener {
 };
 
 /// What the compositor says of the fingers on the touchpad.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Told {
     /// Fingers rest on it, still, with the pointer over this `wl_surface`.
     Rests(*mut c_void),
+    /// `fingers` of them, three or more, begin to move together at `at`, in ns on the window's clock,
+    /// with the pointer over the `wl_surface` `over`.
+    Swipe {
+        over: *mut c_void,
+        fingers: u32,
+        at: u64,
+    },
+    /// They went `by`, right and down, in the units of a scroll's distance.
+    Swiped { by: (f64, f64), at: u64 },
+    /// They lifted, or go on as another gesture.
+    SwipeEnded { at: u64 },
+}
+
+/// The window's side of the gestures: how they ask for a pass and what time it is there.
+#[derive(Clone, Copy)]
+pub(super) struct Side {
+    /// Asks the UI thread for a pass.
+    pub(super) pass: fn(),
+    /// Its clock, in ns.
+    pub(super) now: fn() -> u64,
+    /// Whether the desktop's shell acts on swipes itself ([`shell_swipes`]).
+    pub(super) shell_swipes: bool,
+}
+
+/// Whether the shell of `desktop`, the session's `XDG_CURRENT_DESKTOP`, acts on a swipe of three
+/// fingers or four over any window: GNOME's does, also under a desktop that names itself first.
+pub(super) fn shell_swipes(desktop: &str) -> bool {
+    desktop
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("GNOME"))
 }
 
 /// The global, and what its objects have said.
@@ -116,9 +175,10 @@ pub(super) struct Gestures {
     client: &'static Client,
     manager: *mut c_void,
     version: u32,
-    /// Asks the UI thread for a pass.
-    pass: fn(),
+    side: Side,
     told: Vec<Told>,
+    /// When the swipe under way began: on the compositor's clock, in ms, and on the window's, in ns.
+    swipe_began: (u32, u64),
     /// How far the last pinch has turned since it began, in degrees with the clock.
     around: f64,
 }
@@ -135,7 +195,7 @@ impl Gestures {
         registry: *mut c_void,
         name: u32,
         version: u32,
-        pass: fn(),
+        side: Side,
     ) -> Option<*mut Gestures> {
         let version = version.min(VERSION);
         let mut args = [
@@ -167,8 +227,9 @@ impl Gestures {
             client,
             manager,
             version,
-            pass,
+            side,
             told: Vec::new(),
+            swipe_began: (0, 0),
             around: 0.0,
         })))
     }
@@ -188,6 +249,15 @@ impl Gestures {
                 &PINCH,
                 (&raw const PINCH_LISTENER).cast(),
             );
+            if !(*this).side.shell_swipes {
+                Gestures::make(
+                    this,
+                    pointer,
+                    GET_SWIPE,
+                    &SWIPE,
+                    (&raw const SWIPE_LISTENER).cast(),
+                );
+            }
             if (*this).version >= HOLD_SINCE {
                 Gestures::make(
                     this,
@@ -248,7 +318,15 @@ impl Gestures {
     /// `told`, for the UI thread's next pass.
     fn tell(&mut self, told: Told) {
         self.told.push(told);
-        (self.pass)();
+        (self.side.pass)();
+    }
+
+    /// The compositor's `time` in the swipe under way, on the window's clock.
+    fn at(&self, time: u32) -> u64 {
+        let (began, there) = self.swipe_began;
+        // A clock that went back says nothing.
+        let ms = time.wrapping_sub(began).cast_signed().max(0);
+        there + u64::from(ms.cast_unsigned()) * 1_000_000
     }
 }
 
@@ -266,6 +344,49 @@ unsafe fn gestures<'a>(data: *mut c_void) -> &'a mut Gestures {
 /// A `wl_fixed_t`.
 fn fixed(value: i32) -> f64 {
     f64::from(value) / 256.0
+}
+
+unsafe extern "C" fn swipe_begin(
+    data: *mut c_void,
+    _swipe: *mut c_void,
+    _serial: u32,
+    time: u32,
+    over: *mut c_void,
+    fingers: u32,
+) {
+    // SAFETY: `data` is the gestures' ([`gestures`]).
+    let this = unsafe { gestures(data) };
+    let at = (this.side.now)();
+    this.swipe_began = (time, at);
+    this.tell(Told::Swipe { over, fingers, at });
+}
+
+unsafe extern "C" fn swipe_update(
+    data: *mut c_void,
+    _swipe: *mut c_void,
+    time: u32,
+    dx: i32,
+    dy: i32,
+) {
+    // SAFETY: `data` is the gestures' ([`gestures`]).
+    let this = unsafe { gestures(data) };
+    let (by, at) = ((fixed(dx), fixed(dy)), this.at(time));
+    this.tell(Told::Swiped { by, at });
+}
+
+/// Its fingers lifted, or the compositor cancelled it, as it does where a finger more or less makes
+/// another gesture of it.
+unsafe extern "C" fn swipe_end(
+    data: *mut c_void,
+    _swipe: *mut c_void,
+    _serial: u32,
+    time: u32,
+    _cancelled: i32,
+) {
+    // SAFETY: `data` is the gestures' ([`gestures`]).
+    let this = unsafe { gestures(data) };
+    let at = this.at(time);
+    this.tell(Told::SwipeEnded { at });
 }
 
 unsafe extern "C" fn pinch_begin(
@@ -313,4 +434,26 @@ unsafe extern "C" fn ended(
     _time: u32,
     _cancelled: i32,
 ) {
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GNOME's shell is told by its name among the session's desktops, as its own and as another's
+    /// base
+    #[test]
+    fn gnome_s_swipes_are_its_shell_s() {
+        for (desktop, shell) in [
+            ("GNOME", true),
+            ("ubuntu:GNOME", true),
+            ("Budgie:gnome", true),
+            ("KDE", false),
+            ("sway:wlroots", false),
+            ("GNOME-Like", false),
+            ("", false),
+        ] {
+            assert_eq!(shell_swipes(desktop), shell, "{desktop}");
+        }
+    }
 }
