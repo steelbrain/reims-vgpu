@@ -107,7 +107,8 @@ file's Properties): 850 MB after two starts of a macOS
 26.6.2 VM. It is in no snapshot or bug report, needs no clearing after a macOS update, and goes when
 you delete the VM with its files. A copy of the folder made on Windows can take the file's whole size,
 so leave it out. You can delete it while the VM is shut down, not suspended; the next
-start then translates everything again.
+start then translates everything again. So does the first start after an update that brings a new
+Rootstock, and it takes longer for that once.
 
 ### From a VM you have in UTM
 
@@ -148,7 +149,7 @@ GPU, audio and logs, change its installer, print the exact QEMU command it runs,
 with the host's details into Downloads for a bug report. A VM asking for more vCPUs than the host
 has threads gets one for each thread.
 
-An arm64 VM takes at most 16 vCPUs, as none has been seen to start with more. On a PC, more vCPUs in
+An arm64 VM takes at most 16 vCPUs for now, as we haven't run one with more. On a PC, more vCPUs in
 it help work that uses all of them, such as compiling, and fewer keep windows smooth.
 
 A new VM gets half your computer's memory, at most 16 GB. An arm64 VM that runs on Rootstock takes

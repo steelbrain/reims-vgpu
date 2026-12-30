@@ -563,10 +563,11 @@ pub enum Profile {
     VmappleArm64,
 }
 
-/// The most vCPUs an arm64 VM is given, and starts with: the most that one has been seen to boot
-/// with. QEMU's board numbers more of them as Apple's device tree does, but the release of Rootstock
-/// that is pinned ([`crate::rootstock`]) takes no more. An arm64 VM seen to boot with more raises this
-/// number alone, up to the board's own most, 32.
+/// The most vCPUs an arm64 VM is given, and starts with: the most that one of ours has been seen to
+/// boot with. QEMU's board numbers more of them as Apple's device tree does and tells Rootstock's
+/// monitor so, and by the notes of the release that is pinned ([`crate::rootstock`]) macOS 27.3 comes
+/// up there with 18, 20 and 24. An arm64 VM of ours seen to boot with more raises this number alone, up
+/// to the board's own most, 32.
 pub const ARM64_CPUS_MAX: u32 = 16;
 
 /// The most memory, in MiB, that an arm64 VM starts with on Rootstock ([`crate::engine::check_memory`]).
