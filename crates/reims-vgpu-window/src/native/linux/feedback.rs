@@ -457,6 +457,16 @@ pub(super) unsafe fn wayland_of(window: *mut SDL_Window) -> Option<(*mut c_void,
     Some((display, surface))
 }
 
+/// Whether `surface` is SDL's `window`'s, on Wayland.
+///
+/// # Safety
+///
+/// `window` is SDL's live window.
+pub(crate) unsafe fn is_surface_of(window: *mut SDL_Window, surface: *mut c_void) -> bool {
+    // SAFETY: the caller's.
+    unsafe { wayland_of(window) }.is_some_and(|(_, its)| its == surface)
+}
+
 /// An event queue of the caller's own on `display`, and a registry whose events, and those of all
 /// that is made from it, come to that queue; `None` where a step has no answer, with nothing left
 /// made. Both are the caller's to destroy.

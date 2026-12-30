@@ -2199,6 +2199,7 @@ pub(super) mod tests {
         disconnect: unsafe extern "C" fn(*mut c_void),
         prepare_read: unsafe extern "C" fn(*mut c_void) -> c_int,
         read_events: unsafe extern "C" fn(*mut c_void) -> c_int,
+        dispatch_pending: unsafe extern "C" fn(*mut c_void) -> c_int,
     }
 
     impl FarCalls {
@@ -2225,6 +2226,10 @@ pub(super) mod tests {
                         *mut c_void,
                         unsafe extern "C" fn(*mut c_void) -> c_int,
                     >(sym(c"wl_display_read_events")),
+                    dispatch_pending: std::mem::transmute::<
+                        *mut c_void,
+                        unsafe extern "C" fn(*mut c_void) -> c_int,
+                    >(sym(c"wl_display_dispatch_pending")),
                 }
             }
         }
@@ -2370,6 +2375,11 @@ pub(super) mod tests {
                     ("zwp_linux_dmabuf_v1", GET_SURFACE_FEEDBACK) => {
                         Some((args[0], "feedback".to_owned()))
                     }
+                    ("wl_seat", 0) => Some((args[0], "pointer".to_owned())),
+                    ("zwp_pointer_gestures_v1", n) => {
+                        let made = ["swipe", "pinch", "release", "hold"][n as usize];
+                        Some((args[0], made.to_owned()))
+                    }
                     ("wp_presentation", PRESENT_FEEDBACK) => {
                         self.asks.push(args[1]);
                         None
@@ -2382,6 +2392,11 @@ pub(super) mod tests {
                 out.push((name, opcode));
             }
             out
+        }
+
+        /// Whether a request made the object the test names `name`.
+        pub(in super::super) fn has(&self, name: &str) -> bool {
+            self.names.values().any(|n| n == name)
         }
 
         /// The id of the object the test names `name`.
@@ -2418,6 +2433,12 @@ pub(super) mod tests {
             message.extend(((size << 16) | opcode).to_ne_bytes());
             message.extend(body);
             self.end.write_all(&message).expect("written");
+        }
+
+        /// Hands over the events on the connection's default queue, as SDL's pump does.
+        pub(in super::super) fn dispatch(&self) {
+            // SAFETY: the live connection.
+            assert!(unsafe { (self.calls.dispatch_pending)(self.display) } >= 0);
         }
 
         /// Reads what the far end wrote into the connection's queues, as SDL's reads do for the

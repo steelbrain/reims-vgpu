@@ -50,7 +50,7 @@ pub(crate) const REST: GuestTouch = GuestTouch {
 pub(crate) const REST_MS: u32 = 500;
 
 /// How far apart a pinch's fingers begin on the guest's trackpad where the host tells only by how
-/// much they have come apart ([`apart`]): it can go to four times that and an eighth of it.
+/// much they have come apart ([`turned`]): it can go to four times that and an eighth of it.
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 const PINCH: f64 = 4000.0;
 
@@ -84,18 +84,12 @@ impl Touchpad {
     }
 }
 
-/// The two fingers of a pinch that are `scale` times as far apart as they began. macOS zooms by about
-/// how many times farther apart its trackpad's fingers are: 2.3 times where they went to 2.4 times as
-/// far (measured, 14.8.9).
+/// The two fingers of a pinch that are `scale` times as far apart as they began, turned by `degrees`
+/// against the clock about the trackpad's middle since they began beside each other. macOS zooms by
+/// about how many times farther apart its trackpad's fingers are: 2.3 times where they went to 2.4 times
+/// as far (measured, 14.8.9). As far apart as they would leave the trackpad, they stay at its edge.
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
-pub(crate) fn apart(scale: f64) -> [GuestTouch; 2] {
-    turned(scale, 0.0)
-}
-
-/// [`apart`]'s two fingers, turned by `degrees` against the clock about the trackpad's middle since
-/// they began beside each other. As far apart as they would leave the trackpad, they stay at its edge.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
-fn turned(scale: f64, degrees: f64) -> [GuestTouch; 2] {
+pub(crate) fn turned(scale: f64, degrees: f64) -> [GuestTouch; 2] {
     let (up, right) = if degrees.is_finite() { degrees } else { 0.0 }
         .to_radians()
         .sin_cos();
@@ -407,7 +401,7 @@ mod tests {
                 assert_ne!((on[0].x, on[0].y), (on[1].x, on[1].y));
             }
         }
-        assert_eq!(turned(1.0, f64::NAN), apart(1.0));
+        assert_eq!(turned(1.0, f64::NAN), turned(1.0, 0.0));
     }
 
     /// A pinch and a twist told apart are one gesture, from the first's beginning to the last's end,
@@ -582,7 +576,7 @@ mod tests {
     #[test]
     fn a_pinch_s_fingers_stay_on_the_trackpad() {
         let half = |scale| {
-            let [left, right] = apart(scale);
+            let [left, right] = turned(scale, 0.0);
             assert_eq!((left.x, left.y, right.y), (-right.x, 0, 0));
             right.x
         };

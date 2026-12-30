@@ -935,8 +935,8 @@ pub(crate) fn settle() {
     }
 }
 
-/// How long the UI thread may wait at `now`, in ms, while a touchpad's gesture is under way in a
-/// window's guest: none where none is.
+/// How long the UI thread may wait at `now`, in ms, while a touchpad's gesture is under way over a
+/// window, or a finger rests on its guest's trackpad: none where none is.
 #[cfg(target_os = "linux")]
 pub(crate) fn swipe_wait(now: u64) -> Option<i32> {
     each_open(|s| s.input.swipe_wait(now)).into_iter().min()
@@ -956,6 +956,25 @@ pub(crate) fn fingers_lifted(now: u64, after: Option<u32>) {
             shell.input.fingers_lifted(told.unwrap_or(now));
             shell.flush();
         });
+    }
+}
+
+/// Fingers came to rest on the touchpad, at `now` in ns, with the pointer over `surface`: what the
+/// guest of the window it is coasts stops.
+#[cfg(target_os = "linux")]
+pub(crate) fn fingers_rest(surface: *mut std::ffi::c_void, now: u64) {
+    let ids = each_open(|s| (!s.closed && os::has_surface(s, surface)).then(|| s.window.id()));
+    for id in ids {
+        with_shell(id, |shell| shell.input.fingers_rest(now));
+    }
+}
+
+/// The finger that stopped what a guest coasted lifts, where it has rested long enough at `now`.
+#[cfg(target_os = "linux")]
+pub(crate) fn rested(now: u64) {
+    let ids = each_open(|s| s.input.swipe_wait(now).map(|_| s.window.id()));
+    for id in ids {
+        with_shell(id, |shell| shell.input.rested(now));
     }
 }
 

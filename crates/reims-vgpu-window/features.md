@@ -958,9 +958,17 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   release chord)
 - On Linux, under Wayland and on an X server that tells of a touchpad's pinch, one that begins over
   the image is two fingers on the same trackpad of the guest's, as far apart as the host's have come,
-  so apps zoom by it.
+  so apps zoom by it. Under Wayland they turn around each other as far as the host's too.
   `test: native::sdl_thread::input::a_pinch_over_the_image_is_two_fingers_on_the_guest_s_trackpad`,
+  `test: native::sdl_thread::input::a_pinch_that_turns_turns_the_guest_s_fingers`,
+  `test: native::linux::fingers::a_compositor_s_events_are_heard`,
   `test: touch::a_pinch_s_fingers_stay_on_the_trackpad`, `manual` (a touchpad on a Linux host)
+- Under Wayland, where the compositor says that fingers came to rest on the touchpad, they stop what
+  the guest coasts from the last swipe, on its scroller or its trackpad.
+  `test: native::sdl_thread::input::fingers_that_rest_stop_what_the_guest_coasts`,
+  `test: native::linux::fingers::a_compositor_s_events_are_heard`,
+  `test: native::linux::fingers::a_compositor_with_no_hold_is_asked_for_none`, `manual` (a touchpad on
+  a Linux host)
 - On Linux, under Wayland and on an X server whose touchpad is on libinput, a swipe of two fingers that
   begins over the image and more sideways than up or down is two fingers on that trackpad too, which go
   as far as the host's until they lift, so a browser follows it back and forward, and the guest coasts

@@ -616,6 +616,13 @@ pub(crate) fn left_button_held() -> bool {
     (held & SDL_BUTTON_LMASK).0 != 0
 }
 
+/// Whether `surface` is the window's, on Wayland.
+#[cfg(target_os = "linux")]
+pub(crate) fn has_surface(shell: &Shell, surface: *mut std::ffi::c_void) -> bool {
+    // SAFETY: the shell's live window, on the thread SDL's video runs on.
+    unsafe { super::super::is_surface_of(shell.sdl, surface) }
+}
+
 /// Whether a window waits for the person's drag to end before it takes whole steps ([`settle`]).
 #[cfg(target_os = "linux")]
 pub(crate) fn settling(shell: &Shell) -> bool {
@@ -1091,7 +1098,9 @@ pub(crate) fn input_event(shell: &mut Shell, kind: u32, event: &SDL_Event) -> bo
                 // SDL's header calls it the change since the last event; it passes on what Wayland
                 // and the X server give, the change since the pinch began (SDL 3.4.22's
                 // `handle_pinch_update` and `X11_HandleXinput2Event`).
-                shell.input.pinched(f64::from(pinch.scale), time_us);
+                // How far they turned SDL leaves out, and Wayland's compositor tells with the clock.
+                let turned = -super::super::pinch_around();
+                shell.input.pinched(f64::from(pinch.scale), turned, time_us);
             } else {
                 shell.input.lift_fingers();
             }

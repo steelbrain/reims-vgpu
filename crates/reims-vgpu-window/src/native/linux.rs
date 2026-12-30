@@ -8,13 +8,14 @@
 //! on the timelines of `syncobj`), which a window's render thread asks for (`direct_plane`), when a
 //! Wayland compositor showed the window's frames (`presentation`, `present_times`), where a
 //! touchpad's scrolling is in its gesture on Wayland (`fingers`) and on an X server
-//! (`x11_fingers`), files dragged into and out of a window on an X server (`x11_dnd`) or a
+//! (`x11_fingers`), a touchpad's gestures as a Wayland compositor tells of them (`gestures`), files dragged into and out of a window on an X server (`x11_dnd`) or a
 //! Wayland compositor (`wayland_dnd`), and Linux's names for the release chord's keys in the
 //! title ([`HOST_OS`]).
 
 mod connectors;
 mod feedback;
 mod fingers;
+mod gestures;
 mod plane;
 mod presentation;
 mod syncobj;
@@ -26,8 +27,12 @@ mod x11_steps;
 mod xlib;
 
 pub(super) use connectors::connector_rates;
+pub(super) use feedback::is_surface_of;
 pub(super) use feedback::main_device_of as compositor_device;
-pub(super) use fingers::listen as listen_to_fingers;
+pub(super) use fingers::{
+    around as pinch_around, listen as listen_to_fingers, told as gestures_told,
+};
+pub(crate) use gestures::Told;
 pub(super) use plane::plane_of as direct_plane;
 pub(super) use presentation::times_of as present_times;
 pub(super) use wayland_dnd::{
