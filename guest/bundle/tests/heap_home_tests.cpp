@@ -9,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -433,7 +434,7 @@ void test_homes_under_load()
 		CHECK(first.home->serial() < second.home->serial());
 		Heap *const heaps[] = {&first, &second};
 		constexpr int kThreads = 4, kCommits = 24;
-		std::atomic<uint32_t> want[2] = {0, 0};
+		std::atomic<uint32_t> want[2] = {0, 0}, pooled[2] = {0, 0}; // commits, and those in the pool
 
 		// The host: one thread that runs what was committed, in order, and never waits for an app.
 		struct Work {
@@ -474,6 +475,8 @@ void test_homes_under_load()
 						if (w.names[i]) {
 							w.entered[i] = heaps[i]->commit(mayWait);
 							want[i]++;
+							if (w.entered[i] == Place::pool)
+								pooled[i]++;
 							// In the pool the CPU's bytes are the GPU's: its work is seen at once.
 							if (w.entered[i] == Place::settled)
 								heaps[i]->add(Place::settled, w.word);
@@ -497,15 +500,30 @@ void test_homes_under_load()
 			over = true;
 		}
 		moved.notify_one();
-		for (int i = 0; i < 2; i++) {
-			heaps[i]->home->settle();
+		// The bytes in the pool, and where they are too few, how it came.
+		const auto counted = [&](int i, uint32_t least, const char *when) {
 			uint32_t got = 0;
 			for (const std::atomic<uint32_t> &word : heaps[i]->pool)
 				got += word;
-			CHECK(got == want[i]);
-			CHECK(heaps[i]->toGpus <= 1 && heaps[i]->toShareds <= 1);
+			if (got < least || got > want[i])
+				std::fprintf(stderr,
+				             "heap %d of round %d, %s: %u of %u commits counted, at least %u wanted, "
+				             "%u ran in the pool; moves %d out, %d back\n",
+				             i, round, when, got, want[i].load(), least, pooled[i].load(),
+				             heaps[i]->toGpus.load(), heaps[i]->toShareds.load());
+			return got >= least && got <= want[i];
+		};
+		// An ask waits for what runs with the heap in the GPU's memory. A command buffer that entered
+		// it in the pool, as one that may wait was there first, may still run: it is seen at its end.
+		for (int i = 0; i < 2; i++) {
+			heaps[i]->home->settle();
+			CHECK(counted(i, want[i] - pooled[i], "asked for"));
 		}
 		host.join();
+		for (int i = 0; i < 2; i++) {
+			CHECK(counted(i, want[i], "all done"));
+			CHECK(heaps[i]->toGpus <= 1 && heaps[i]->toShareds <= 1);
+		}
 	}
 }
 
