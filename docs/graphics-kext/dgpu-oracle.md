@@ -606,8 +606,10 @@ the M3 asserts for compressed and depth ones. `minimumLinearTextureAlignmentForP
 for the same 64 values on both, 46 of the SDK's formats and 18 it has no name for, and ends the
 process at every other (compressed, depth and stencil, else MTLPixelFormatInvalid; D24S8 and X24S8
 are depth on AMD, Invalid on Intel); ours does the same, D24S8 as Intel. The M3 Max answers 175
-values and ends at others; an arm64 guest's device answers as it does (Q34). Our device makes ASTC and the packed formats (m2v),
-which no x86 Mac does; with no Apple family claimed, frameworks should not ask for them.
+values and ends at others; an arm64 guest's device answers as it does (Q34). Our device makes the packed formats (m2v),
+which no x86 Mac does, and ASTC, ETC2 and EAC where the host's GPU has them (ASTC and ETC2 on Intel's Iris Xe and UHD 770, neither
+on NVIDIA or AMD); the runtime refuses them elsewhere. With no Apple family claimed, frameworks should not ask for them, but an
+arm64 guest's Maps makes ASTC 8x8 textures all the same.
 
 **Relaxation: none** for performance. One answer helps the host, and the lane gives it, as a
 choice inside the envelope *(class 2)*: `maxBufferLength` at most three quarters of
