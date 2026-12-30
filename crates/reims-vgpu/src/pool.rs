@@ -311,9 +311,11 @@ pub const TAKE_WAIT_CODES: [(&str, &str); 5] = [
 /// with 5 free blocks of 2 MiB a submit stood for 96 ms, in `drm_exec_lock_obj`, and a first touch
 /// of mapped GPU memory for 93, in `ttm_bo_vm_reserve`, while a page fault on ordinary memory and
 /// an `mmap` took 0.2 ms at most (**measured**, 12-29, a 780M, kernel 7.3.8). Both places wait for
-/// a lock on GPU memory, most likely the one of the process's GPU address space, held by the
-/// allocation: the waits end with it, but no trace names the holder. So a take on a thread of its
-/// own holds the display up all the same.
+/// the reservation of the root of the process's GPU address space. RADV marks memory that is
+/// neither exported nor imported `VM_ALWAYS_VALID`, and for such memory amdgpu's create call holds
+/// that reservation while it gathers the pages (**read** in Mesa 26.3.2 and Linux 7.3); the waits
+/// end with the allocation (**measured**). So a take on a thread of its own holds the display up
+/// all the same.
 ///
 /// Pieces of 1 MiB for the guest's short takes would hardly spare a make. In three starts of a
 /// macOS 26 guest to a desktop with a browser, on a 780M (**measured**, 12-29), its processes took
