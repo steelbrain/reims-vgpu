@@ -1234,6 +1234,15 @@ def freeze(repo, main, url, branches, after):
     return out, base
 
 
+def refuse_empty(repo, main, base, branches):
+    """Stops where one of BRANCHES has no commit that BASE lacks: its work is elsewhere, and the others would land
+    without it."""
+    for branch in branches:
+        commit = git("rev-parse", "--verify", f"{branch}^{{commit}}", cwd=repo)
+        if not any(line.startswith("+") for line in git("cherry", base, commit, cwd=main).splitlines()):
+            stop(f"{branch}, at {commit[:12]}, adds nothing to {base[:12]}: was it moved? Leave it out, or put it back")
+
+
 def not_its_own(main, out):
     """Why the worktree in the landing's directory OUT is not as freeze() made it, on the landing's branch; None
     where it is, or where none is there."""
@@ -1706,6 +1715,7 @@ def call():
     checked = git("rev-parse", "--verify", f"{o.checked}^{{commit}}", cwd=main_checkout) if o.checked else None
     done = noted(main_checkout, checked) if checked else []
     out, base = freeze(repo, main_checkout, url, o.branches, after)
+    refuse_empty(repo, main_checkout, base, o.branches)
     landing = Landing(repo, out, o, base)
     tree = landing.tree
     say(f"frozen: {landing.head()} on {base[:12]}, {out}")

@@ -707,6 +707,29 @@ class RedRun(Origin):
         self.assertEqual(self.push(), (2, later))
 
 
+class Empty(Origin):
+    """A branch that adds nothing to what is on origin, beside one that does."""
+
+    def refused(self, *words):
+        said = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(said):
+            self.land(*words)
+        self.assertEqual(self.runs, [])
+        self.assertEqual(self.git("ls-remote", self.origin, "development").split()[0],
+                         self.git("rev-parse", "origin/development"))
+        return said.getvalue()
+
+    def test_one_that_was_reset_stops_the_landing_with_its_name(self):
+        self.git("branch", "mend", "origin/development")
+        self.assertIn("mend, at ", self.refused("--push", "--fixes-ci", "mend", "change"))
+        self.assertEqual(list(self.main.glob(f"target/land/*/{land.MENDS}")), [])
+
+    def test_so_does_one_whose_commit_landed_already(self):
+        self.assertEqual(self.land("--push", "change"), 0)
+        self.git("fetch", "-q", "origin")
+        self.assertIn("change, at ", self.refused("change"))
+
+
 class Behind(Origin):
     """What a landing's Windows run, which ends after the push, leaves for the next one."""
 
