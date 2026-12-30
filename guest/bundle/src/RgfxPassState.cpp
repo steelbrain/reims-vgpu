@@ -387,7 +387,7 @@ const char *RgfxEncoder::cut(RgfxEncoder &rest)
 				return why;
 		} else if (begin.tag == RGFX_OP_ENCODER_BEGIN_COMPUTE ||
 		           begin.tag == RGFX_OP_ENCODER_BEGIN_BLIT) {
-			rest.opened();
+			rest.opened(begin.tag);
 			std::memcpy(rest.reserve(begin.len), encoder, begin.len);
 		} else {
 			return "its encoder is of another kind";

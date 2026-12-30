@@ -6517,7 +6517,11 @@ a texture's a Shared buffer of the slabs where the device takes
   sends no pieces, whose passes would go before it. It names the buffer
   written, so that later ranges go
   over alone and undo no write of a kernel's beside them. A commit asks a
-  set's list for its count and walks nothing where it is empty.
+  set's list for its count and walks nothing where it is empty. A texture over
+  a buffer in no heap, which the runtime may keep in an image of its own, takes its copies
+  only for an encoder that declares it: each compute and render encoder
+  declares those of the sets its buffer uses, as it begins, and those of a set
+  that comes to the buffer while it is open.
 - **A texture** takes its form from the platform's answer of whether the GPU
   shares the CPU's memory:
   - **Shared memory:** one copy. A one-level 2D texture of one slice and

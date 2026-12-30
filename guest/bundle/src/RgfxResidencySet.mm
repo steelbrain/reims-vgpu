@@ -4,6 +4,7 @@
 
 #import "RgfxResidencySet.h"
 
+#include <atomic>
 #include <os/lock.h>
 #include <stdlib.h>
 
@@ -58,6 +59,19 @@ bool overSurface(id allocation)
 	return RgfxIsResource(allocation) && ((RgfxResource *)allocation)->_rgfxSurfaceRoot != nil;
 }
 
+// Whether `allocation` is a texture over a buffer, or a view of one, whose texels the host may keep
+// in an image of their own (rgfxOverBuffers): not a texture buffer, which every GPU reads in place,
+// nor one over a heap's buffer. Another of the heap's textures may lie over the same bytes, and a
+// declaration that one is written would have the runtime take the other's contents as gone.
+bool overBuffer(id allocation)
+{
+	if (![allocation isKindOfClass:[RgfxTexture class]] || overSurface(allocation))
+		return false;
+	RgfxTexture *texture = allocation;
+	id<MTLBuffer> under = texture.buffer;
+	return under != nil && under.heap == nil && texture.textureType != MTLTextureTypeTextureBuffer;
+}
+
 // Whether `allocation` reaches a copy of app memory that the command buffers using it sync
 // (rgfxShadowed).
 bool shadowed(id allocation)
@@ -92,7 +106,11 @@ RgfxBuffer *withGPUCopy(id memory)
 	// The committed allocations over IOSurfaces (overSurface), in the order they were committed:
 	// rgfxSurfaces.
 	NSMutableOrderedSet *_surfaces;
-	// Those over copies of app memory (shadowed).
+	// Those over buffers (overBuffer), as a list made at the commit that changed them, and its mark
+	// (rgfxOverBuffers:); and those over copies of app memory (shadowed).
+	NSMutableOrderedSet *_overBuffers;
+	NSArray *_overList;
+	uint64_t _overMark;
 	NSMutableOrderedSet *_shadowed;
 	// The Managed buffers among `_memory` with bytes a command buffer has yet to name.
 	std::shared_ptr<RgfxResidentChanges> _changes;
@@ -109,6 +127,7 @@ RgfxBuffer *withGPUCopy(id memory)
 		_removed = [NSMutableSet set];
 		_memory = [NSCountedSet set];
 		_surfaces = [NSMutableOrderedSet orderedSet];
+		_overBuffers = [NSMutableOrderedSet orderedSet];
 		_shadowed = [NSMutableOrderedSet orderedSet];
 		_changes = std::make_shared<RgfxResidentChanges>();
 	}
@@ -274,7 +293,11 @@ RGFX_ANSWERS(id<MTLDevice>, device, _device)
 
 - (void)commit
 {
+	static std::atomic<uint64_t> marks{0};
+	NS_VALID_UNTIL_END_OF_SCOPE NSArray *listed = nil; // let go after the lock too
 	os_unfair_lock_lock(&_lock);
+	const NSUInteger overs = _overBuffers.count;
+	NSUInteger joined = 0;
 	// The allocations the commit drops, let go after the lock, and as it returns: an autoreleased
 	// list (NSSet's allObjects) would keep them until the caller's pool drains, where the M3 Max's
 	// set lets them go at its commit (oracle_residency's hold case).
@@ -285,6 +308,7 @@ RGFX_ANSWERS(id<MTLDevice>, device, _device)
 	for (id allocation in dropped) {
 		[_committed removeObject:allocation];
 		[_surfaces removeObject:allocation];
+		[_overBuffers removeObject:allocation];
 		[_shadowed removeObject:allocation];
 		id memory = memoryOf(allocation);
 		if (memory == nil)
@@ -300,6 +324,10 @@ RGFX_ANSWERS(id<MTLDevice>, device, _device)
 		[_committed addObject:allocation];
 		if (overSurface(allocation))
 			[_surfaces addObject:allocation];
+		if (overBuffer(allocation)) {
+			[_overBuffers addObject:allocation];
+			joined++;
+		}
 		if (shadowed(allocation))
 			[_shadowed addObject:allocation];
 		id memory = memoryOf(allocation);
@@ -312,12 +340,27 @@ RGFX_ANSWERS(id<MTLDevice>, device, _device)
 		[_memory addObject:memory];
 	}
 	[_added removeAllObjects];
+	if (joined != 0 || _overBuffers.count != overs) {
+		listed = _overList;
+		_overList = _overBuffers.count != 0 ? [_overBuffers.array copy] : nil;
+	}
+	if (joined != 0)
+		_overMark = marks.fetch_add(1, std::memory_order_relaxed) + 1;
 	os_unfair_lock_unlock(&_lock);
 }
 
 - (NSArray *)rgfxSurfaces
 {
 	return [self rgfxListed:_surfaces];
+}
+
+- (NSArray *)rgfxOverBuffers:(uint64_t *)mark
+{
+	os_unfair_lock_lock(&_lock);
+	NSArray *listed = _overList;
+	*mark = _overMark;
+	os_unfair_lock_unlock(&_lock);
+	return listed;
 }
 
 - (NSArray *)rgfxShadowed

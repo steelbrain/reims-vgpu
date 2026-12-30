@@ -3,7 +3,7 @@
  * a Mac. A shader reaches the set's allocations by the addresses and resource ids an argument
  * buffer holds, and no encoder names them, so each case fails where the driver does its work only
  * for a resource an encoder names. A line a case, PASS or FAIL with the words that were wrong and
- * the first of them; exits 1 where one failed.
+ * the first of them, or KNOWN for one that fails for a reason written down; exits 1 where one failed.
  *
  *   residency_probe        the cases
  *   residency_probe cost   what a commit takes beside sets of many allocations, none changed
@@ -29,6 +29,7 @@ static NSString *const kSource =
      "struct Read { texture2d<uint, access::read> t; };\n"
      "struct Sampled { texture2d<float> t; };\n"
      "struct Write { texture2d<uint, access::write> t; };\n"
+     "struct Both { texture2d<uint, access::write> t; device uint *at; };\n"
      "kernel void copy(constant Words &a [[buffer(0)]], device uint *b [[buffer(1)]],\n"
      "                 uint i [[thread_position_in_grid]]) { b[i] = a.at[i]; }\n"
      "kernel void nested(constant Outer &a [[buffer(0)]], device uint *b [[buffer(1)]],\n"
@@ -46,7 +47,10 @@ static NSString *const kSource =
      "  float2(i % 64, i / 64) + 0.5)); }\n"
      "kernel void texput(constant Write &a [[buffer(0)]], constant uint &v [[buffer(1)]],\n"
      "                   uint i [[thread_position_in_grid]])\n"
-     "{ a.t.write(uint4(v), uint2(i % 64, i / 64)); }\n";
+     "{ a.t.write(uint4(v), uint2(i % 64, i / 64)); }\n"
+     "kernel void aside(constant Both &a [[buffer(0)]], constant uint &v [[buffer(1)]],\n"
+     "                  uint i [[thread_position_in_grid]])\n"
+     "{ if (v == 0) a.t.write(uint4(v), uint2(i % 64, i / 64)); else a.at[i] = v; }\n";
 
 static id<MTLDevice> dev;
 static id<MTLLibrary> library;
@@ -176,6 +180,25 @@ static void judge(const char *name, const uint32_t *got, NSUInteger words, uint3
 static void judgeAll(const char *name, id<MTLBuffer> got, NSUInteger words, uint32_t value)
 {
 	judge(name, got.contents, words, value, 0, 0, 0);
+}
+
+// A case known to fail, for the reason `why`: as judgeAll, but its failure is none of the run's, and
+// its pass is said, as the reason may be gone.
+static void judgeKnown(const char *name, id<MTLBuffer> got, NSUInteger words, uint32_t value,
+                       const char *why)
+{
+	const uint32_t *at = got.contents;
+	NSUInteger wrong = 0;
+	for (NSUInteger i = 0; i < words; i++)
+		wrong += at[i] != value;
+	if (wrong != 0) {
+		printf("residency: %s: KNOWN: %lu of %lu words wrong: %s\n", name, (unsigned long)wrong,
+		       (unsigned long)words, why);
+		return;
+	}
+	printf("residency: %s: NOW RIGHT, on a GPU that reads such rows in the buffer or for good: judge "
+	       "it as the others where it is for good. It was known as: %s\n",
+	       name, why);
 }
 
 static const char *titled(const char *what, NSUInteger bytes)
@@ -524,6 +547,47 @@ static void overBuffers(NSUInteger pitch)
 		ends(cb);
 		judgeAll([NSString stringWithFormat:@"another texture over that %s", mode].UTF8String, out,
 		         4096, 0x81818181);
+		// A kernel that writes no texture at all writes the buffer by its address.
+		cb = [queue commandBuffer];
+		run(cb, @"put", addressOf(under), nil, 0x84848484, words);
+		run(cb, @"copy", addressOf(under), out, 0, 4096);
+		ends(cb);
+		judgeAll([NSString stringWithFormat:@"a %s written by a kernel of no texture", mode].UTF8String,
+		         out, 4096, 0x84848484);
+		// A kernel that could write the texture writes the buffer by its address instead.
+		id<MTLBuffer> both = idOf(over);
+		((uint64_t *)both.contents)[1] = under.gpuAddress;
+		cb = [queue commandBuffer];
+		run(cb, @"aside", both, nil, 0x82828282, words);
+		run(cb, @"copy", addressOf(under), out, 0, 4096);
+		ends(cb);
+		// Known where the texels lie apart from the buffer, on a GPU that doesn't read rows of 320.
+		NSString *aside = [NSString stringWithFormat:@"a %s written by its address", mode];
+		if (pitch == 256)
+			judgeAll(aside.UTF8String, out, 4096, 0x82828282);
+		else
+			judgeKnown(aside.UTF8String, out, 4096, 0x82828282,
+			           "the runtime can't tell that a kernel wrote the buffer and not the texture, and "
+			           "copies the texture's texels back over it (docs/accuracy-ledger.md)");
+		// The set comes to the command buffer once its encoder began.
+		id<MTLBuffer> late = shared(words * 4);
+		d.storageMode = MTLStorageModeShared;
+		id<MTLTexture> lately = [late newTextureWithDescriptor:d offset:0 bytesPerRow:pitch];
+		fill(late, 0, words, 0x83838383);
+		cb = [[dev newCommandQueue] commandBuffer];
+		memset(out.contents, 0x33, out.length);
+		id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+		[e setComputePipelineState:pipeline(@"samples")];
+		[e setBuffer:idOf(lately) offset:0 atIndex:0];
+		[e setBuffer:out offset:0 atIndex:1];
+		[cb useResidencySet:setOf(@[ lately ])];
+		[e dispatchThreads:MTLSizeMake(4096, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+		[e endEncoding];
+		ends(cb);
+		judgeAll([NSString stringWithFormat:@"a texture of %lu bytes a row, its set given late",
+		                                    (unsigned long)pitch]
+		             .UTF8String,
+		         out, 4096, 0x83838383);
 	}
 }
 
@@ -546,7 +610,7 @@ static int byTime(const void *a, const void *b)
 static void cost(const char *name, id<MTLResidencySet> set)
 {
 	enum { TURNS = 1000 };
-	static uint64_t commit[2][TURNS], whole[2][TURNS];
+	static uint64_t encode[2][TURNS], commit[2][TURNS], whole[2][TURNS];
 	id<MTLCommandQueue> queues[2] = {[dev newCommandQueue], [dev newCommandQueue]};
 	[queues[1] addResidencySet:set];
 	id<MTLBuffer> in = shared(4096), args = addressOf(in), out = shared(4096);
@@ -559,26 +623,30 @@ static void cost(const char *name, id<MTLResidencySet> set)
 		for (int with = 0; with < 2; with++) {
 			@autoreleasepool {
 				id<MTLCommandBuffer> cb = [queues[with] commandBuffer];
+				const uint64_t begun = mach_absolute_time();
 				run(cb, @"copy", args, out, 0, 64);
 				const uint64_t from = mach_absolute_time();
 				[cb commit];
 				const uint64_t back = mach_absolute_time();
 				[cb waitUntilCompleted];
+				encode[with][turn] = from - begun;
 				commit[with][turn] = back - from;
 				whole[with][turn] = mach_absolute_time() - from;
 			}
 		}
 	}
-	double at[4];
+	double at[6];
 	for (int with = 0; with < 2; with++) {
+		qsort(encode[with], TURNS, sizeof(uint64_t), byTime);
+		at[4 + with] = micros(encode[with][TURNS / 2]);
 		qsort(commit[with], TURNS, sizeof(uint64_t), byTime);
 		qsort(whole[with], TURNS, sizeof(uint64_t), byTime);
 		at[with] = micros(commit[with][TURNS / 2]);
 		at[2 + with] = micros(whole[with][TURNS / 2]);
 	}
-	printf("residency: cost, %s: commit %.1f us, without the set %.1f; to the end %.1f us, "
-	       "without %.1f\n",
-	       name, at[1], at[0], at[3], at[2]);
+	printf("residency: cost, %s: an encoder %.1f us, without the set %.1f; the commit %.1f us, "
+	       "without %.1f; to the end %.1f us, without %.1f\n",
+	       name, at[5], at[4], at[1], at[0], at[3], at[2]);
 }
 
 static void costs(bool joinsAlone)
@@ -634,16 +702,18 @@ static void costs(bool joinsAlone)
 	                                                   mipmapped:NO];
 	d.usage = MTLTextureUsageShaderRead;
 	d.storageMode = MTLStorageModeShared;
-	for (NSUInteger pitch = 256; pitch <= 320; pitch += 64) {
-		NSMutableArray *overs = [NSMutableArray new];
-		for (int i = 0; i < 1000; i++)
-			[overs addObject:[shared(pitch * 64) newTextureWithDescriptor:d
-			                                                       offset:0
-			                                                  bytesPerRow:pitch]];
-		cost([NSString stringWithFormat:@"a set of 1,000 textures over Shared buffers, %lu bytes a row",
-		                                (unsigned long)pitch]
-		         .UTF8String,
-		     setOf(overs));
+	for (int count = 10; count <= 1000; count *= 100) {
+		for (NSUInteger pitch = 256; pitch <= 320; pitch += 64) {
+			NSMutableArray *overs = [NSMutableArray new];
+			for (int i = 0; i < count; i++)
+				[overs addObject:[shared(pitch * 64) newTextureWithDescriptor:d
+				                                                       offset:0
+				                                                  bytesPerRow:pitch]];
+			cost([NSString stringWithFormat:@"a set of %d textures over Shared buffers, %lu bytes a row",
+			                                count, (unsigned long)pitch]
+			         .UTF8String,
+			     setOf(overs));
+		}
 	}
 	for (int round = 0; round < 3; round++) {
 		cost("an empty set", setOf(@[]));

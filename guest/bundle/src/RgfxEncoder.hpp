@@ -270,6 +270,8 @@ public:
 	/// Whether an encoder is open on the stream: a begin op written and its end not yet. The
 	/// command buffer's event calls end the process then, as Metal's do.
 	bool encoderOpen() const { return m_encoderOpen; }
+	/// The begin op of the open encoder (RGFX_OP_ENCODER_BEGIN_*), 0 where none is open.
+	uint32_t openEncoderOp() const { return m_encoderOpen ? m_encoderOp : 0; }
 
 	// --- video ops (RGFX_OP_VIDEO_*, group 4) ----------------------------------
 
@@ -680,9 +682,10 @@ private:
 	/// Cuts the open render pass, at `pass`, for cut(), and answers as it does.
 	const char *cutRenderPass(uint8_t *pass, RgfxEncoder &rest);
 	/// An encoder opens with the next op.
-	void opened()
+	void opened(uint32_t op)
 	{
 		m_encoderOpen = true;
+		m_encoderOp = op;
 		m_encoderAt = streamBytes();
 	}
 	/// Room for `bytes` more of the prefix, before the ops: the ops move up where the room the
@@ -869,6 +872,7 @@ private:
 	uint32_t m_renderStateSet = 0;
 	// Whether an encoder is open (encoderOpen).
 	bool m_encoderOpen = false;
+	uint32_t m_encoderOp = 0; // openEncoderOp
 	bool m_renders = false; // renders
 	// Where the latest encoder's ops begin in the stream (streamBytes), and what the stream has
 	// before its own first op (hasOps).

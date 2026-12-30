@@ -10,7 +10,8 @@
  * only where a command buffer names it: each texture over an IOSurface, so that the surface's copy
  * or device cache takes the CPU's writes before the GPU reads it through the set (rgfxSurfaces),
  * each Managed buffer changed since one named it (rgfxChanges) and each copy of app memory
- * (rgfxShadowed). What the set answers is what the M3 Max's answers
+ * (rgfxShadowed). And each of its encoders declares each texture over a buffer (rgfxOverBuffers).
+ * What the set answers is what the M3 Max's answers
  * (docs/graphics-kext/dgpu-oracle.md, Q31; measured: macOS 27.0.1, tools/oracle/oracle_residency):
  *  - It holds its allocations as three groups: the committed ones, the adds since the last
  *    commit (none of them committed), and the committed ones a remove since then marks. An add
@@ -90,6 +91,14 @@ NS_ASSUME_NONNULL_BEGIN
 /// (rgfxIOSurfaceNoteUse): it names a cached surface to the host (RGFX_OP_SURFACE_USE) and syncs
 /// a copy, where nothing else the buffer encodes may name the surface.
 - (nullable NSArray *)rgfxSurfaces;
+
+/// As rgfxSurfaces, the committed allocations that are textures over a buffer in no heap, or views of
+/// one, but for a texture buffer: nil for none. The host may keep such a texture's texels in an image of its
+/// own, and copies between the two only for an encoder that declares the texture, so each compute and
+/// render encoder of a command buffer that uses the set declares them (rgfxDeclareOverBuffers).
+/// Whether it keeps them so depends on the GPU, the shape and the memory the buffer lies in, and the
+/// host does not say. `*mark` is a number of this set's alone that changes as such a texture joins.
+- (nullable NSArray *)rgfxOverBuffers:(uint64_t *)mark;
 
 /// As rgfxSurfaces, the committed allocations that lie over the GPU's copy of app memory
 /// (RgfxMemoryShadow.hpp): a command buffer that uses the set syncs each.

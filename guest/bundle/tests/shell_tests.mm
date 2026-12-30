@@ -29595,6 +29595,175 @@ void test_resident_bytes()
 	}
 	drainRing(rig.control);
 }
+
+// A texture over a buffer that a residency set holds is declared to each compute and render encoder of
+// a buffer that uses the set, as the encoder begins or as the set comes to it: the host copies between
+// the buffer and an image of the texture's own only for an encoder that declares it, so a kernel read
+// old texels and what it wrote never reached the buffer. An encoder of a set with none declares nothing.
+void test_resident_textures_over_buffers()
+{
+	QueueRig &rig = *new QueueRig();
+	RgfxCommandQueue *queue = rig.queueMade(true);
+	std::vector<uint8_t> &memory = *new std::vector<uint8_t>(16 * 0x1000);
+	RgfxBuffer *buffer = [RgfxBuffer bufferOverHostMemoryWithContents:memory.data()
+	                                                     regionOffset:0x10000
+	                                                           length:0x4000
+	                                                          options:MTLResourceStorageModeShared
+	                                                      deallocator:nil
+	                                                           device:nil
+	                                                       serializer:&rig.ser];
+	CHECK(buffer != nil);
+	auto textureOf = [&](NSUInteger offset, MTLTextureUsage usage) {
+		MTLTextureDescriptor *td =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+		                                                       width:16
+		                                                      height:4
+		                                                   mipmapped:NO];
+		td.storageMode = MTLStorageModeShared;
+		td.usage = usage;
+		id<MTLTexture> made = [buffer newTextureWithDescriptor:td offset:offset bytesPerRow:256];
+		CHECK(made != nil);
+		return made;
+	};
+	auto idOf = [](id resource) { return ((RgfxResource *)resource).rgfxObjId; };
+	const uint64_t reads = MTLResourceUsageRead;
+	const uint64_t both = MTLResourceUsageRead | MTLResourceUsageWrite;
+	// Each begin op, with the ids and usages declared before the encoder's end.
+	struct Pass {
+		uint16_t begin;
+		std::vector<std::pair<uint64_t, uint64_t>> declared;
+		bool operator==(const Pass &o) const { return begin == o.begin && declared == o.declared; }
+	};
+	auto passesOf = [&](id<MTLCommandBuffer> cb) {
+		drainRing(rig.control);
+		[cb commit];
+		RgfxMsgHeader h = {};
+		std::vector<uint8_t> bytes;
+		CHECK(rig.submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
+		RgfxCommandBuffer cbh = {};
+		std::memcpy(&cbh, bytes.data(), sizeof(cbh));
+		std::vector<Pass> passes;
+		OpWalk walk(bytes.data() + RGFX_COMMAND_BUFFER_OPS_OFFSET, cbh.op_bytes);
+		while (!walk.done()) {
+			uint16_t tag = 0;
+			uint32_t len = 0;
+			const uint8_t *body = nullptr;
+			size_t bodyLen = 0;
+			CHECK(walk.next(&tag, &len, &body, &bodyLen));
+			if (tag == RGFX_OP_ENCODER_BEGIN_COMPUTE || tag == RGFX_OP_ENCODER_BEGIN_RENDER ||
+			    tag == RGFX_OP_ENCODER_BEGIN_BLIT)
+				passes.push_back({tag, {}});
+			if (tag == RGFX_OP_COMPUTE_USE_RESOURCES) {
+				CHECK(passes.back().begin == RGFX_OP_ENCODER_BEGIN_COMPUTE);
+				RgfxComputeOpUseResources use = {};
+				std::memcpy(&use, body, sizeof(use));
+				for (uint32_t i = 0; i < use.count; i++) {
+					RgfxComputeResourceRef e = {};
+					std::memcpy(&e, body + sizeof(use) + i * sizeof(e), sizeof(e));
+					passes.back().declared.emplace_back(e.obj_id, use.usage);
+				}
+			}
+			if (tag == RGFX_OP_RENDER_USE_RESOURCES) {
+				CHECK(passes.back().begin == RGFX_OP_ENCODER_BEGIN_RENDER);
+				RgfxOpUseResources use = {};
+				std::memcpy(&use, body, sizeof(use));
+				for (uint32_t i = 0; i < use.count; i++) {
+					RgfxResourceBinding e = {};
+					std::memcpy(&e, body + sizeof(use) + i * sizeof(e), sizeof(e));
+					passes.back().declared.emplace_back(e.obj_id, use.usage);
+				}
+			}
+		}
+		RgfxCbComplete done = cbComplete(h.seqno, idOf(cb));
+		CHECK(rig.completion.postFromHost(&done, sizeof(done)));
+		CHECK(rig.reader.pump() == 1);
+		return passes;
+	};
+	const uint16_t compute = RGFX_OP_ENCODER_BEGIN_COMPUTE, render = RGFX_OP_ENCODER_BEGIN_RENDER,
+	               blit = RGFX_OP_ENCODER_BEGIN_BLIT;
+	@autoreleasepool {
+		id<MTLTexture> read = textureOf(0, MTLTextureUsageShaderRead);
+		id<MTLTexture> write =
+		    textureOf(0x400, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+		id<MTLTexture> target =
+		    textureOf(0x800, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
+		MTLTextureDescriptor *td =
+		    [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+		                                                           width:64
+		                                                 resourceOptions:MTLResourceStorageModeShared
+		                                                           usage:MTLTextureUsageShaderRead];
+		id<MTLTexture> texels = [buffer newTextureWithDescriptor:td offset:0 bytesPerRow:256];
+		CHECK(texels != nil);
+		// One over a heap's buffer, whose bytes another of the heap's textures may take.
+		MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
+		hd.size = 0x10000;
+		hd.storageMode = MTLStorageModePrivate;
+		RgfxHeap *heap = [RgfxHeap heapWithDescriptor:hd device:nil serializer:&rig.ser];
+		id<MTLBuffer> placed = [heap newBufferWithLength:4096 options:MTLResourceStorageModePrivate];
+		MTLTextureDescriptor *pd =
+		    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+		                                                       width:16
+		                                                      height:4
+		                                                   mipmapped:NO];
+		pd.storageMode = MTLStorageModePrivate;
+		pd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+		id<MTLTexture> inHeap = [placed newTextureWithDescriptor:pd offset:0 bytesPerRow:256];
+		CHECK(placed.heap == heap && inHeap != nil);
+		RgfxResidencySet *set = [[RgfxResidencySet alloc] initWithDevice:nil descriptor:nil];
+		[queue addResidencySet:set];
+		[set addAllocation:buffer];
+		[set addAllocation:texels];
+		[set addAllocation:inHeap];
+		[set addAllocation:heap];
+		[set commit];
+		// A set with no such texture: no encoder declares anything.
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		[[cb computeCommandEncoder] endEncoding];
+		CHECK(passesOf(cb) == (std::vector<Pass>{{compute, {}}}));
+		for (id<MTLTexture> one in @[ read, write, target ])
+			[set addAllocation:one];
+		[set commit];
+		// Every compute and render encoder declares them, each with what a shader may do with it, and
+		// a pass's attachment is the pass's. A blit names what it copies itself.
+		const std::pair<uint64_t, uint64_t> readOnly{idOf(read), reads}, writable{idOf(write), both},
+		    drawn{idOf(target), reads};
+		cb = [queue commandBuffer];
+		[[cb computeCommandEncoder] endEncoding];
+		[[cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent] endEncoding];
+		[[cb blitCommandEncoder] endEncoding];
+		MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+		pass.colorAttachments[0].texture = target;
+		pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+		pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+		[[cb renderCommandEncoderWithDescriptor:pass] endEncoding];
+		[[cb parallelRenderCommandEncoderWithDescriptor:pass] endEncoding];
+		CHECK(passesOf(cb) == (std::vector<Pass>{{compute, {readOnly, drawn, writable}},
+		                                         {compute, {readOnly, drawn, writable}},
+		                                         {blit, {}},
+		                                         {render, {readOnly, writable}},
+		                                         {render, {readOnly, writable}}}));
+		// A set given to the buffer, or to its open encoder, is declared there for what comes after,
+		// and by the next encoder with it. One the queue holds too is declared once at a begin.
+		[queue removeResidencySet:set];
+		cb = [queue commandBuffer];
+		id<MTLComputeCommandEncoder> kernel = [cb computeCommandEncoder];
+		[cb useResidencySet:set];
+		[kernel endEncoding];
+		[queue addResidencySet:set];
+		[[cb computeCommandEncoder] endEncoding];
+		[queue removeResidencySet:set];
+		CHECK(passesOf(cb) == (std::vector<Pass>{{compute, {readOnly, drawn, writable}},
+		                                         {compute, {readOnly, drawn, writable}}}));
+		// One that left the set is declared no more.
+		[set removeAllAllocations];
+		[set commit];
+		[queue addResidencySet:set];
+		cb = [queue commandBuffer];
+		[[cb computeCommandEncoder] endEncoding];
+		CHECK(passesOf(cb) == (std::vector<Pass>{{compute, {}}}));
+	}
+	drainRing(rig.control);
+}
 #endif
 
 // How far the test has moved the bundle's clock of uptime (clock_gettime_nsec_np) ahead, which
@@ -30325,6 +30494,7 @@ int main(int argc, char **argv)
 		test_iosurface_cached();
 #if RgfxMakesResidencySets
 		test_resident_bytes();
+		test_resident_textures_over_buffers();
 #endif
 		test_iosurface_nil_is_logged();
 		test_queue_ends_after_its_buffers();
