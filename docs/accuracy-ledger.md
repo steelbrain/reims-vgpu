@@ -375,14 +375,19 @@ fails and any other change of the stencil beside a `Replace`; and as the state i
 colours, a blend of two sources, a logic operation, mesh pipelines whose function writes the
 stencil alone, and indirect command buffers. The draws added are counted (`rt-stencil-bit-draws`).
 
-On a Radeon of the RDNA 3 generation under Mesa's RADV, a blended draw, a draw without blending and
-a blended draw over the same pixels, with no barrier between them, can leave a few pixels where the
-last blended over what lay there before the second (metal2vulkan's measurements, with a plain Vulkan
-program on an integrated one whose clock was low; whether the driver or the card does it is open).
-RADV clears a small colour target of one sample by such a draw. A pass that begins with a clear
-waits for the blended draws before it on every RADV device since metal2vulkan 8b666ee684. The three
-draws inside one pass can still come out so, where the second covers a few hundred pixels at most
-and its fragments read no texture and no memory. Metal keeps their order.
+Mesa's RADV shades a draw whose fragment function takes nothing that varies from fragment to
+fragment two by two pixels at a time. On a Radeon of the RDNA 3 generation, such a draw without
+blending between two blended ones over the same pixels, with no barrier between them, could be lost
+at a few texels: the last blended over what lay there before it. metal2vulkan measured it with a
+plain Vulkan program on an integrated one whose clock was low, and our test draws it through the
+runtime (`on_vulkan_a_blended_draw_lies_over_the_opaque_draw_before_it`). Since metal2vulkan
+0cc00d61a1, every fragment function is shaded pixel by pixel on every RADV device, and the draw
+stays; its fragment functions' SPIR-V is new there, so the driver compiled every pipeline with one
+once more after that update. RADV clears a small colour target of one sample by a draw of its own of
+that kind, which nothing outside the driver can change. A pass that begins with a clear waits there
+for the blended draws before it, and still its clear can be lost at a few texels: in 2 of 32,000
+steps of metal2vulkan's program, where nearly every step lost it without the wait. Metal keeps the
+order of all of them.
 
 Since metal2vulkan 3369f2f19a, the runtime takes a device without Vulkan's `dualSrcBlend`.
 There the function computes a `BGR10_XR` blend whose colour's destination factor is the source's
