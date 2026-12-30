@@ -61,7 +61,8 @@ fn device_thread_started() {
     reims_vgpu_vulkan::os::ask_wake_slice();
 }
 
-/// [`standby::start`]: `body` on a thread named `name` that was born before, where one stands ready.
+/// [`reims_vgpu_vulkan::core::work::standby::start`]: `body` on a thread named `name` that was born
+/// before, where one stands ready.
 /// For work a guest may wait for, off its wake path: the thread asks for no CPU slice of its own.
 pub(crate) use reims_vgpu_vulkan::core::work::standby::start as start_waited;
 

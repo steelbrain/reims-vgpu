@@ -11,7 +11,7 @@
 //!
 //! **How.** While a device lives ([`keep_ready`]), [`READY`] threads of a driver's stack stand
 //! parked, born and with their thread-local variables registered
-//! ([`super::thread::register_thread_locals`]). Work goes to one of them, which takes its name, runs
+//! ([`super::thread`]'s `register_thread_locals`). Work goes to one of them, which takes its name, runs
 //! it and ends, as a thread of its own would; a keeper thread then starts the next in its place,
 //! which nothing waits for. Where none stands ready, more work having come at once than that or the
 //! loader's lock being held for longer than they last, the work gets a new thread, as it always did.
