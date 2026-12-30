@@ -7040,9 +7040,16 @@ fn a_create_too_large_for_the_ring_is_taken_from_its_block() {
         let bytes = next_event(&mut guest, answer);
         let (header, rest) = RgfxMsgHeader::read_from_prefix(&bytes).unwrap();
         assert_eq!(header.seqno, guest.seqno, "{message_type:#x}");
-        if answer != RGFX_EVT_COMPLETE {
+        // The reflection alone names its object: the others' status comes first.
+        let status = if answer == RGFX_EVT_PIPELINE_REFLECTION {
             assert_eq!(rest[..8], obj(1, 12).to_le_bytes(), "{message_type:#x}");
-        }
+            RgfxPipelineReflection::read_from_bytes(&bytes)
+                .unwrap()
+                .status
+        } else {
+            u32::from_le_bytes(rest[..4].try_into().unwrap())
+        };
+        assert_ne!(status, RGFX_STATUS_OK, "{message_type:#x}");
     }
     assert_eq!(device.decoder_object_count(), 2);
 }

@@ -12833,10 +12833,14 @@ lacks {part}"
         );
         let at = offset as usize;
         let (first, _) = RgfxLinkedFunction::read_from_prefix(&bytes[at..]).unwrap();
-        // Each names the message's own first bytes as its constants.
+        // Each names the message's own first bytes as its constants, more bytes than a record has.
+        let constant_count = 2;
+        assert!(
+            constant_count * size_of::<RgfxFunctionConstant>() > size_of::<RgfxLinkedFunction>()
+        );
         let shared = RgfxLinkedFunction {
             constants_offset: 0,
-            constant_count: 1,
+            constant_count: constant_count as u32,
             ..first
         };
         let count = 256;
