@@ -679,9 +679,6 @@ bool rgfxShadersMayWrite(__unsafe_unretained id<MTLTexture> texture)
 	const MTLTextureUsage usage = texture.usage;
 	return usage == MTLTextureUsageUnknown || (usage & MTLTextureUsageShaderWrite) != 0;
 }
-
-/// The most resources an op of rgfxNameResidentBytes names.
-constexpr size_t kResidentsPerOp = 1024;
 #endif
 
 /// The level of `t` whose size is `other`'s first level's, in `*level`; false where none is.
@@ -1147,6 +1144,8 @@ constexpr NSUInteger kRgfxDefaultBackgroundGpuPriority = 2;
 /// Whether its command buffers profile from their start (setProfilingEnabled:, MTLCommandQueueSPI).
 - (BOOL)isProfilingEnabled;
 #if RgfxMakesResidencySets
+/// Whether it holds a residency set (addResidencySet:).
+- (BOOL)rgfxHoldsSets;
 /// Adds the residency sets of ours it holds (addResidencySet:), once each, as they are now.
 - (void)rgfxAddResidencySets:(std::vector<RgfxResidencySet *> &)sets;
 #endif
@@ -1913,6 +1912,12 @@ RGFX_ANSWERS(std::shared_ptr<RgfxReplyReader>, sharedReplyReader, _ownedReader)
 }
 
 #if RgfxMakesResidencySets
+- (BOOL)rgfxHoldsSets
+{
+	std::lock_guard<std::mutex> hold(_stateLock);
+	return _residencySets.count != 0;
+}
+
 - (void)rgfxAddResidencySets:(std::vector<RgfxResidencySet *> &)sets
 {
 	std::lock_guard<std::mutex> hold(_stateLock);
@@ -2795,6 +2800,12 @@ RGFX_ANSWERS(RgfxEncoder *, rgfxBuilder, _encoder)
 
 - (void)rgfxSendsPieces
 {
+	// What its queue's residency sets hold is named ahead of its first op, which only the commit
+	// knows (rgfxNameResidentBytes).
+#if RgfxMakesResidencySets
+	if ([_queue rgfxHoldsSets])
+		return;
+#endif
 	_encoder->setPieces([_queue rgfxPiecesIn:[_queue rgfxBodyPool]]);
 }
 
@@ -4705,6 +4716,8 @@ RGFX_ANSWERS(uint64_t, protectionOptions, _protectionOptions)
 	if (_residencySets == nil)
 		_residencySets = [NSCountedSet set];
 	[_residencySets addObject:residencySet];
+	if (_encoder != nullptr)
+		_encoder->sendNoMorePieces(); // as rgfxSendsPieces
 #else
 	if (residencySet != nil)
 		RGFX_UNSUPPORTED("residency sets");
@@ -4721,6 +4734,8 @@ RGFX_ANSWERS(uint64_t, protectionOptions, _protectionOptions)
 			_residencySets = [NSCountedSet set];
 		for (; i < count && residencySets[i] != nil; i++)
 			[_residencySets addObject:residencySets[i]];
+		if (_encoder != nullptr)
+			_encoder->sendNoMorePieces(); // as rgfxSendsPieces
 	}
 	if (i < count)
 		rgfxRaiseAtNilSet(YES); // the sets before the nil one are used, as before it
@@ -4771,10 +4786,12 @@ RGFX_ANSWERS(uint64_t, protectionOptions, _protectionOptions)
 	return sets;
 }
 
-// At its commit: names, in a pass of its own after its last encoder, what its residency sets hold
+// At its commit: names, in a pass of its own ahead of its first encoder, what its residency sets hold
 // whose bytes the host brings to the GPU only for a command buffer whose encoders name it, ahead of
 // all that buffer's work (RgfxResidentChanges.hpp): each Managed buffer that joined a set or was
-// told changed (didModifyRange:) since a buffer named it. It is named written, so that from then on
+// told changed (didModifyRange:) since a buffer named it. First, as the host may carry out a long
+// buffer in parts, each a buffer of its own to the runtime: named in the last one, the bytes came
+// after what read them, and over what the GPU wrote. It is named written, so that from then on
 // the host brings over the ranges told alone: a whole buffer in their place would undo what the GPU
 // wrote beside them. The copies of app memory the sets hold sync with it, as those it names do.
 - (void)rgfxNameResidentBytes:(const std::vector<RgfxResidencySet *> &)sets
@@ -4799,12 +4816,12 @@ RGFX_ANSWERS(uint64_t, protectionOptions, _protectionOptions)
 		named[i].obj_id = rgfxUses(_encoder, changed[i], usage);
 		named[i].kind = rgfxResourceKind(changed[i]);
 	}
-	_encoder->beginComputePass();
-	for (size_t at = 0; at < named.size(); at += kResidentsPerOp)
-		_encoder->computeUseResources(
-		    &named[at], static_cast<uint32_t>(std::min(named.size() - at, kResidentsPerOp)),
-		    static_cast<uint64_t>(usage));
-	_encoder->endEncoder();
+	// Its queue held no set as the buffer was made, and none came to it before the pieces went.
+	static char site;
+	if (_encoder->piecedBytes() != 0 && rgfxLogFirst(&site))
+		rgfxLogLine(@"RGFX: a residency set came to a command buffer whose first passes had gone to "
+		            @"the host: they may read what a Managed buffer of the set held before");
+	_encoder->prependPassNaming(named.data(), named.size(), static_cast<uint64_t>(usage));
 }
 #endif
 

@@ -6509,9 +6509,13 @@ a texture's a Shared buffer of the slabs where the device takes
   name the buffer, as a discrete Mac GPU does. A residency set's buffer is
   reached by its address with nothing naming it, so on the arm64 device a
   command buffer that uses a set, or is committed to a queue that holds one,
-  names in a compute pass after its last encoder each Managed buffer that
+  names in a compute pass ahead of its first encoder each Managed buffer that
   joined the set or was told changed since a buffer named it
-  (`RgfxResidentChanges.hpp`). It names it written, so that later ranges go
+  (`RgfxResidentChanges.hpp`). First, as the host may commit a long buffer in
+  parts ("A command buffer in parts"), and a range named in a later one comes
+  after what the ones before it read and wrote. So a queue that holds a set
+  sends no pieces, whose passes would go before it. It names the buffer
+  written, so that later ranges go
   over alone and undo no write of a kernel's beside them. A commit asks a
   set's list for its count and walks nothing where it is empty.
 - **A texture** takes its form from the platform's answer of whether the GPU

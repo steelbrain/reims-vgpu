@@ -17476,6 +17476,25 @@ void test_command_buffer_in_pieces()
 			CHECK(seen.messages == 1 && seen.pieces.empty() && seen.before == 0);
 			complete(g, whole, seen.seqno);
 		}
+#if RgfxMakesResidencySets
+		// None on a queue that holds a residency set, nor more from the buffer that is given one: what
+		// the set's members owe is named ahead of the first op, at the commit.
+		RgfxResidencySet *set = [[RgfxResidencySet alloc] initWithDevice:nil descriptor:nil];
+		id<MTLCommandBuffer> given = [f.queue commandBuffer];
+		encode(given, 1000);
+		CHECK(take(f).pieces.size() == 1);
+		[given useResidencySet:set];
+		encode(given, 2000);
+		CHECK(take(f).pieces.empty());
+		[given commit];
+		complete(f, given, take(f).seqno);
+		[f.queue addResidencySet:set];
+		id<MTLCommandBuffer> held = [f.queue commandBuffer];
+		encode(held, 2000);
+		CHECK(take(f).pieces.empty());
+		[held commit];
+		complete(f, held, take(f).seqno);
+#endif
 	}
 }
 
@@ -29415,7 +29434,8 @@ void test_resident_bytes()
 		uint64_t seqno;
 		Names names;
 	};
-	// Commits `cb`; what its last pass names, which is the only thing in that pass.
+	// Commits `cb`; what its first pass names, which is the only thing in that pass: the host may run
+	// a long buffer in parts, and a part before the names' would read what the buffers held before.
 	auto send = [&](id<MTLCommandBuffer> cb) {
 		drainRing(rig.control);
 		[cb commit];
@@ -29427,16 +29447,18 @@ void test_resident_bytes()
 		Sent sent = {cb, h.seqno, {}};
 		OpWalk walk(bytes.data() + RGFX_COMMAND_BUFFER_OPS_OFFSET, cbh.op_bytes);
 		uint16_t before = 0;
+		int encoders = 0;
 		while (!walk.done()) {
 			uint16_t tag = 0;
 			uint32_t len = 0;
 			const uint8_t *body = nullptr;
 			size_t bodyLen = 0;
 			CHECK(walk.next(&tag, &len, &body, &bodyLen));
-			CHECK(sent.names.empty() || tag == RGFX_OP_COMPUTE_USE_RESOURCES ||
+			encoders += tag == RGFX_OP_ENCODER_BEGIN_COMPUTE || tag == RGFX_OP_ENCODER_BEGIN_BLIT;
+			CHECK(before != RGFX_OP_COMPUTE_USE_RESOURCES || tag == RGFX_OP_COMPUTE_USE_RESOURCES ||
 			      tag == RGFX_OP_ENCODER_END);
 			if (tag == RGFX_OP_COMPUTE_USE_RESOURCES) {
-				CHECK(before == RGFX_OP_ENCODER_BEGIN_COMPUTE || !sent.names.empty());
+				CHECK(encoders == 1 && (before == RGFX_OP_ENCODER_BEGIN_COMPUTE || !sent.names.empty()));
 				RgfxComputeOpUseResources use = {};
 				std::memcpy(&use, body, sizeof(use));
 				for (uint32_t i = 0; i < use.count; i++) {

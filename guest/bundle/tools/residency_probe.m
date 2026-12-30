@@ -284,6 +284,38 @@ static void buffers(NSUInteger bytes)
 	judgeAll(titled("the GPU's write, synchronized", bytes), data, words, 0x33333333);
 }
 
+// Command buffers long enough to be carried out in parts: what the CPU changed is there for the first
+// part, and what a kernel wrote in it stays, though the CPU changed the same bytes before.
+static void parts(NSUInteger bytes)
+{
+	const NSUInteger words = bytes / 4, half = words / 2;
+	id<MTLBuffer> out = shared(bytes), data = managed(bytes), args = addressOf(data);
+	id<MTLBuffer> aside = shared(4096), asideArgs = addressOf(aside);
+	id<MTLCommandQueue> queue = [dev newCommandQueue];
+	[queue addResidencySet:setOf(@[ data, aside ])];
+	for (uint32_t turn = 0; turn < 4; turn++) {
+		const bool writes = turn % 2 != 0;
+		fill(data, 0, words, 0x91919191 + turn);
+		changed(data, 0, words);
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		if (writes)
+			run(cb, @"put", args, nil, 0xa1a1a1a1 + turn, half);
+		else
+			run(cb, @"copy", args, out, 0, words);
+		for (int i = 0; i < 2000; i++)
+			run(cb, @"put", asideArgs, nil, (uint32_t)i, 64);
+		if (writes)
+			run(cb, @"copy", args, out, 0, words);
+		ends(cb);
+		judge([NSString stringWithFormat:@"%s, turn %u (%lu KiB)",
+		                                 writes ? "a long command buffer whose kernel writes what the CPU did"
+		                                        : "a long command buffer that reads first",
+		                                 turn + 1, (unsigned long)(bytes >> 10)]
+		          .UTF8String,
+		      out.contents, words, 0x91919191 + turn, 0, writes ? half : 0, 0xa1a1a1a1 + turn);
+	}
+}
+
 static void indirect(void)
 {
 	const NSUInteger words = 16384;
@@ -640,6 +672,8 @@ int main(int argc, char **argv)
 		}
 		buffers(64 << 10);
 		buffers(16 << 20);
+		parts(64 << 10);
+		parts(16 << 20);
 		indirect();
 		ownTexture();
 		overBuffers(256);

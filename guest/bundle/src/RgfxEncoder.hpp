@@ -494,6 +494,13 @@ public:
 	/// encoders wrote in each Managed upload chunk, RgfxUploadArena::tellWritten) before the op
 	/// stream's first op, as prependCommitOrder does; nothing where `count` is 0.
 	void prependUploadsWritten(const RgfxUploadWritten *written, size_t count);
+	/// Puts a compute pass that declares the `count` resources `named` with `usage`, and does nothing
+	/// else, before the op stream's first op, as prependCommitOrder does; nothing where `count` is 0.
+	/// The host carries out a long buffer in parts, each on the GPU before the next is recorded, so
+	/// what all of them need is in the first.
+	void prependPassNaming(const RgfxComputeResourceRef *named, size_t count, uint64_t usage);
+	/// No op from here goes to the host before the message (setPieces).
+	void sendNoMorePieces() { endPieces(); }
 	/// Where the device's word holds RGFX_FEATURE_GUEST_TIMES: the finished stream starts with
 	/// RGFX_OP_GUEST_TIMES (the last op put first, by finish), the buffer made at `beganNs`, the
 	/// guest's clock (rgfxGuestClockNs), committed as noteCommitted says, and posted as its message

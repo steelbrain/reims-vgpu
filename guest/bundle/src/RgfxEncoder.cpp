@@ -438,6 +438,29 @@ void RgfxEncoder::prependUploadsWritten(const RgfxUploadWritten *written, size_t
 	std::memcpy(at + RGFX_OP_BODY_OFFSET, written, count * sizeof(RgfxUploadWritten));
 }
 
+void RgfxEncoder::prependPassNaming(const RgfxComputeResourceRef *named, size_t count, uint64_t usage)
+{
+	if (count == 0)
+		return;
+	constexpr size_t kPerOp = 1024;
+	constexpr size_t kUse = RGFX_OP_BODY_OFFSET + sizeof(RgfxComputeOpUseResources);
+	const size_t ops = (count + kPerOp - 1) / kPerOp;
+	uint8_t *at = prependRoom(2 * RGFX_OP_BODY_OFFSET + ops * kUse + count * sizeof(*named));
+	putHeader(at, RGFX_OP_ENCODER_BEGIN_COMPUTE, RGFX_OP_BODY_OFFSET);
+	at += RGFX_OP_BODY_OFFSET;
+	for (size_t from = 0; from < count; from += kPerOp) {
+		RgfxComputeOpUseResources use = {};
+		use.count = static_cast<uint32_t>(std::min(count - from, kPerOp));
+		use.usage = usage;
+		const size_t bytes = use.count * sizeof(*named);
+		putHeader(at, RGFX_OP_COMPUTE_USE_RESOURCES, kUse + bytes);
+		std::memcpy(at + RGFX_OP_BODY_OFFSET, &use, sizeof(use));
+		std::memcpy(at + kUse, named + from, bytes);
+		at += kUse + bytes;
+	}
+	putHeader(at, RGFX_OP_ENCODER_END, RGFX_OP_BODY_OFFSET);
+}
+
 bool RgfxEncoder::prependGuestTimes()
 {
 	if (!m_timesPending)
