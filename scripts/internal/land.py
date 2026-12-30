@@ -356,7 +356,8 @@ class Plan:
         for name in self.legs:
             leg = LEGS[name]
             if name in folded:
-                print(f"\n{name} (with tests-gpus, on its card)")
+                own = getattr(leg, "at_rest", False)
+                print(f"\n{name} (with tests-gpus, on {'an empty machine of land.atrest' if own else 'its card'})")
                 continue
             if isinstance(leg, Archive):
                 suite = {"repeat": self.repeat, "folded": folded} if name == "tests-gpus" else {}
