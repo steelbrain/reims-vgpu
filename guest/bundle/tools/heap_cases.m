@@ -476,6 +476,13 @@ static NSString *racedByHeld(void)
 	id<MTLCommandQueue> other = [g_dev newCommandQueue];
 	id<MTLBuffer> x = filled(58), from = filled(59);
 	for (int round = 0; round < 150; round++) @autoreleasepool {
+		// One more heap that nobody asks for each time: a process that asks for most of its heaps' bytes
+		// may be taken for one that always does.
+		id<MTLHeap> spare = [g_dev newHeapWithDescriptor:shape(2 * BYTES, MTLHeapTypeAutomatic)];
+		id<MTLCommandBuffer> first = [g_q commandBuffer];
+		blit(first, from, in(spare));
+		[first commit];
+		TRY(ended("the spare heap's", first));
 		HEAP(h, 2); BUFFER(a, h); BUFFER(b, h);
 		id<MTLSharedEvent> e = [g_dev newSharedEvent];
 		id<MTLCommandBuffer> held = [other commandBuffer], cb = [g_q commandBuffer];
