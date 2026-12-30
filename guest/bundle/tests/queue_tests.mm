@@ -749,10 +749,46 @@ void test_a_handler_asks_while_a_later_buffer_runs()
 	}
 }
 
-// What keeps a Shared heap in the pool for good, no message sent: an ask before the first commit that
-// names it (a buffer's contents or address, the heap's address), a command buffer that may wait for
-// the app (behind one enqueued and not committed, for an event not at its value, or while another
-// queue's buffer waits for one), a heap past half
+// A Shared heap whose first command buffer waited for the app's event stays in the pool for it, and goes
+// to the GPU's memory at the first commit once that one ended, with the bytes it wrote.
+void test_a_shared_heap_goes_once_nothing_waits()
+{
+	@autoreleasepool {
+		SharedHeaps &h = *new SharedHeaps();
+		RgfxHeap *heap = h.heap();
+		id<MTLBuffer> a = [heap newBufferWithLength:256 options:MTLResourceStorageModeShared];
+		RgfxEvent *event = [RgfxEvent eventWithDevice:nil serializer:&h.q.ser];
+		id<MTLCommandBuffer> waits = [h.q.queue commandBuffer];
+		[waits encodeWaitForEvent:event value:1];
+		id<MTLBlitCommandEncoder> blit = [waits blitCommandEncoder];
+		[blit fillBuffer:a range:NSMakeRange(0, 4) value:1];
+		[blit endEncoding];
+		h.drain();
+		[waits commit];
+		const uint64_t s1 = nextSeqno(h.q);
+		CHECK(h.quiet());
+		hostComplete(h.q, *h.driven.kext, s1, waits);
+		[waits waitUntilCompleted];
+
+		id<MTLCommandBuffer> next = h.fills(a);
+		const std::vector<uint8_t> copy = h.commits(next);
+		const uint64_t from = h.whole(heap, MTLStorageModeShared);
+		h.made(heap, RGFX_CMD_HEAP_CREATE, MTLStorageModePrivate);
+		const uint64_t to = h.whole(heap, MTLStorageModePrivate);
+		h.placed(heap, {idOf(a)}, MTLStorageModePrivate);
+		for (const uint64_t &id : {from, to}) {
+			const auto *named = reinterpret_cast<const uint8_t *>(&id);
+			CHECK(std::search(copy.begin(), copy.end(), named, named + sizeof(id)) != copy.end());
+		}
+		hostComplete(h.q, *h.driven.kext, nextSeqno(h.q), next);
+		[next waitUntilCompleted];
+	}
+}
+
+// What keeps a Shared heap in the pool, no message sent: an ask before the first commit that names it
+// (a buffer's contents or address, the heap's address), a command buffer that may wait for the app
+// (behind one enqueued and not committed, for an event not at its value, or while another queue's
+// buffer waits for one), a heap past half
 // of the memory the device recommends, and a device whose memory is the CPU's too.
 void test_what_keeps_a_shared_heap_in_the_pool()
 {
@@ -4763,6 +4799,7 @@ void rgfxQueueTests(const char *self)
 	test_a_shared_heap_lies_in_the_gpus_memory_until_it_is_asked();
 	test_a_handler_asks_while_a_later_buffer_runs();
 	test_what_keeps_a_shared_heap_in_the_pool();
+	test_a_shared_heap_goes_once_nothing_waits();
 	test_a_process_that_reads_its_heaps_back_keeps_them_in_the_pool(); // the last to move one
 	test_encoder_keeps_its_buffer_until_it_ends();
 	test_encoder_spi_members();

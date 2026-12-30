@@ -3181,7 +3181,7 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 }
 
 // The Shared heaps it names go to the GPU's memory, or are in it, while it runs, but where it may
-// wait for the app: then they are in the pool for good (RgfxHeapHome.hpp). It may where any command
+// wait for the app: then they are in the pool while it runs (RgfxHeapHome.hpp). It may where any command
 // buffer of the process is held (rgfxPost), itself among them: the host runs it after those of other
 // queues before it that use a tracked resource it uses. It counts itself (`post`) before it looks, and a
 // held one counts itself before it waits for such posts, so one of the two sees the other: this one
@@ -3200,7 +3200,7 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	if (mayWait)
 		post.end();
 	for (const std::shared_ptr<RgfxHeapHome> &home : homes) {
-		if (home->enter(mayWait))
+		if (home->enter(mayWait) != RgfxHeapHome::Place::settled)
 			_heapHomes.push_back(home);
 	}
 }

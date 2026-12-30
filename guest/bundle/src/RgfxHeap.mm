@@ -103,7 +103,7 @@ public:
 	// recommends a process keeps in the GPU's memory, and everything the process holds, the heap
 	// among it, within all of it: so on a card with little memory a heap stays where it is. And only
 	// in a process that leaves most of its heaps there.
-	bool toGpu() override
+	bool toGpu(bool written) override
 	{
 		if (readsHeapsBack())
 			return false;
@@ -115,6 +115,12 @@ public:
 			return false;
 		}
 		m_counted = true;
+		// Over all of the block the heap lies in now, which it keeps past the heap's making again.
+		RgfxBuffer *const before = written ? whole(m_options) : nil;
+		if (written && before == nil) {
+			leaveGpu();
+			return false;
+		}
 		const RgfxCreated made =
 		    m_serializer->makeHeapAgain(m_heap, m_size, gpuOptions(m_options), m_type);
 		if (made.obj_id == 0) {
@@ -125,7 +131,7 @@ public:
 		pick = made.sharesAddress ? 0 : made.gpu_address;
 		// What the heap's bytes come back from, made while the heap can still stay where it is.
 		m_whole = whole(gpuOptions(m_options));
-		if (m_whole == nil || !zero(m_whole)) {
+		if (m_whole == nil || !(written ? copied(before, m_whole, false) : zero(m_whole))) {
 			m_whole = nil;
 			leaveGpu();
 			makeOverPool();
@@ -142,7 +148,14 @@ public:
 		// past the heap's making again.
 		makeOverPool();
 		makeBuffers(false);
-		copy(m_whole, whole(m_options));
+		if (!copied(m_whole, whole(m_options), true)) {
+			// The device is gone: all that the copy needs was there before, its place among it.
+			static std::atomic<bool> logged{false};
+			if (!logged.exchange(true))
+				rgfxLogLine(@"RGFX: the %llu bytes of a Shared heap did not come back from the GPU's "
+				            @"memory: the device is gone",
+				            static_cast<unsigned long long>(m_size));
+		}
 		m_whole = nil;
 		leaveGpu();
 		gHeapsBack.fetch_add(1);
@@ -228,27 +241,17 @@ private:
 		return rgfxMakeCopy(device, cb, false);
 	}
 
-	void copy(RgfxBuffer *from, RgfxBuffer *to)
+	// Whether the heap's bytes went from `from` to `to`, waited for; for the CPU where `reads`.
+	bool copied(RgfxBuffer *from, RgfxBuffer *to, bool reads)
 	{
 		id<MTLDevice> device = m_device;
 		id<MTLCommandBuffer> cb = [rgfxCopyQueue(device) commandBuffer];
-		if (cb != nil && from != nil && to != nil) {
-			id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-			[blit copyFromBuffer:from
-			         sourceOffset:0
-			             toBuffer:to
-			    destinationOffset:0
-			                 size:rounded()];
-			[blit endEncoding];
-			if (rgfxMakeCopy(device, cb, true))
-				return;
-		}
-		// The device is gone: all that the copy needs was there before, its place among it.
-		static std::atomic<bool> logged{false};
-		if (!logged.exchange(true))
-			rgfxLogLine(@"RGFX: the %llu bytes of a Shared heap did not come back from the GPU's "
-			            @"memory: the device is gone",
-			            static_cast<unsigned long long>(m_size));
+		if (cb == nil || from == nil || to == nil)
+			return false;
+		id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+		[blit copyFromBuffer:from sourceOffset:0 toBuffer:to destinationOffset:0 size:rounded()];
+		[blit endEncoding];
+		return rgfxMakeCopy(device, cb, reads);
 	}
 
 	RgfxSerializer *const m_serializer;

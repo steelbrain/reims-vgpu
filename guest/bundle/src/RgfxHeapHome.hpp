@@ -9,9 +9,11 @@
  * ever asked for (measured: macOS 27.3 and 26.6.2, arm64, on an RX 7900 XTX host).
  *
  * The rules:
- * - A heap is made in the pool, as ever. It goes to the GPU's memory as the first command
- *   buffer is posted that names it or a buffer in it, where nothing before then asked for what only
- *   the pool can give, so no byte of it was written and none is copied: it is zeroed there.
+ * - A heap is made in the pool, as ever. It goes to the GPU's memory as a command buffer is
+ *   posted that names it or a buffer in it, the first one unless that may wait for the app (below),
+ *   where nothing before then asked for what only the pool can give. No byte of it was written by the
+ *   first, and none is copied: it is zeroed there. By a later one, it goes once none in flight names
+ *   it, with the bytes the GPU wrote.
  * - What asks (settle): a buffer's contents, its GPU address or the heap's, a texture in the heap or
  *   over a buffer in it, and an argument encoder's or an indirect command buffer's write of a buffer's
  *   identity. The heap is in the pool from then on, for good: back with its bytes, copied once the
@@ -19,7 +21,8 @@
  *   and the GPU share the bytes from the first moment the CPU may reach them, as Metal's Shared
  *   storage has it, and nothing is ever kept in step between two copies.
  * - No command buffer in flight that names a heap in the GPU's memory waits for the app, so an ask
- *   ends once they have run: one that may wait settles the heaps it names as it is posted (enter): one
+ *   ends once they have run: one that may wait leaves the heaps it names in the pool as it is posted
+ *   (enter), and settles those in the GPU's memory, so none goes back and forth: one
  *   that waits for an event not yet at its value, and any one posted while the process has such a
  *   buffer posted, on whatever queue, since the host runs it after those where both use a tracked
  *   resource. One not yet posted, as behind one enqueued and not committed, has entered nothing.
@@ -46,9 +49,10 @@ public:
 	class Moves {
 	public:
 		virtual ~Moves() = default;
-		/// The heap, whose bytes nobody wrote yet, made in the GPU's memory, zeroed, and its
-		/// buffers in it: false, with the heap in the pool as before, where it does not go there.
-		virtual bool toGpu() = 0;
+		/// The heap made in the GPU's memory, zeroed, or with its bytes where the GPU may have
+		/// `written` some, and its buffers in it: false, with the heap in the pool as before, where
+		/// it does not go there.
+		virtual bool toGpu(bool written) = 0;
 		/// The heap made over its block of the pool again, and its buffers in it, with the bytes
 		/// it had in the GPU's memory.
 		virtual void toShared() = 0;
@@ -56,6 +60,10 @@ public:
 		/// command buffer would not end.
 		virtual bool waitsEnded() const = 0;
 	};
+
+	/// Where a command buffer runs with the heap: in the pool for good, or, counted until its
+	/// leave(), in the pool or in the GPU's memory.
+	enum class Place { settled, pool, gpu };
 
 	explicit RgfxHeapHome(Moves &moves)
 	    : m_moves(&moves), m_serial(s_serials.fetch_add(1, std::memory_order_relaxed))
@@ -90,25 +98,26 @@ public:
 	}
 
 	/// The post of a command buffer that names the heap or a buffer in it, before the host can
-	/// see the buffer: whether it runs with the heap in the GPU's memory, where the caller owes a
-	/// leave() once the host is done with it. One that `mayWait` settles the heap. A command buffer
-	/// that names several heaps enters them in the order of their serials.
-	bool enter(bool mayWait)
+	/// see the buffer: where the heap is while it runs. But for a settled heap, the caller owes a
+	/// leave() once the host is done with it. One that `mayWait` never runs with the heap in the GPU's
+	/// memory. A command buffer that names several heaps enters them in the order of their serials.
+	Place enter(bool mayWait)
 	{
 		if (settled())
-			return false;
-		if (mayWait) {
-			settle();
-			return false;
-		}
+			return Place::settled;
 		std::unique_lock<std::mutex> hold(m_lock);
 		m_wake.wait(hold, [this] { return !m_moving; });
 		if (settled())
-			return false;
-		if (!m_onGpu) {
+			return Place::settled;
+		if (mayWait && m_onGpu) {
+			hold.unlock();
+			settle();
+			return Place::settled;
+		}
+		if (!mayWait && !m_onGpu && m_inFlight == 0) {
 			m_moving = true;
 			hold.unlock();
-			const bool gone = m_moves->toGpu();
+			const bool gone = m_moves->toGpu(m_written);
 			hold.lock();
 			m_onGpu = gone;
 			m_moving = false;
@@ -116,10 +125,13 @@ public:
 				m_settled.store(true, std::memory_order_release);
 			m_wake.notify_all();
 			if (!gone)
-				return false;
+				return Place::settled;
 		}
 		m_inFlight++;
-		return true;
+		if (m_onGpu)
+			return Place::gpu;
+		m_written = true;
+		return Place::pool;
 	}
 
 	/// The host is done with a command buffer that entered.
@@ -165,7 +177,8 @@ private:
 	std::condition_variable m_wake;
 	bool m_onGpu = false;
 	bool m_moving = false;
-	uint64_t m_inFlight = 0; // the command buffers entered and not left
+	bool m_written = false;  // a command buffer ran with it in the pool; read in a move without the lock
+	uint64_t m_inFlight = 0; // the command buffers entered and not left, all with it where it is
 };
 
 #endif // RGFX_HEAP_HOME_HPP_

@@ -5839,7 +5839,10 @@ device's life, and the kext reads it once.
   `recommendedMaxWorkingSetSize` and all it holds at most the whole, and only
   by a command buffer that cannot wait for the app: one that waits for an
   event not yet at its value, and any posted while the process has such a one
-  posted, puts the heaps it names over their blocks for good. A process that
+  posted, runs with the heaps it names over their blocks. A heap that hadn't
+  gone yet goes at the next commit that names it once none before it is in
+  flight and nothing waits, with one copy of the bytes the GPU wrote; one that
+  had is back over its block for good, so none goes back and forth. A process that
   asked for eight such heaps' bytes, and for more than half of all that went,
   keeps its next heaps over their blocks. The block stays the heap's
   throughout (`RgfxHeapHome.hpp`).

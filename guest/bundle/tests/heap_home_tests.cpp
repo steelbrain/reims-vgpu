@@ -31,6 +31,8 @@ constexpr uint8_t kPoison = 0xee; // what stands where the heap is not
 // A heap of 4 words that has a place in the pool and one in the GPU's memory, and says which it is
 // in. Each move leaves poison behind, so that who goes on at the old place is seen. A move waits
 // at the gate while that is shut.
+using Place = RgfxHeapHome::Place;
+
 struct Heap : RgfxHeapHome::Moves {
 	static constexpr size_t kWords = 4;
 	std::atomic<uint32_t> pool[kWords], gpu[kWords];
@@ -70,7 +72,7 @@ struct Heap : RgfxHeapHome::Moves {
 		std::unique_lock<std::mutex> hold(gateLock);
 		gateMoved.wait(hold, [this] { return waiting != 0; });
 	}
-	bool toGpu() override
+	bool toGpu(bool written) override
 	{
 		CHECK(!moving.exchange(true));
 		CHECK(!onGpu && running == 0);
@@ -78,8 +80,8 @@ struct Heap : RgfxHeapHome::Moves {
 		toGpus++;
 		if (!refuses) {
 			for (size_t i = 0; i < kWords; i++) {
-				CHECK(pool[i] == 0); // nobody wrote it yet, so nothing is copied
-				gpu[i] = 0;
+				CHECK(written || pool[i] == 0); // said to be unwritten, it is zeroed and not copied
+				gpu[i] = written ? pool[i].load() : 0;
 				pool[i] = kPoison;
 			}
 			onGpu = true;
@@ -103,25 +105,26 @@ struct Heap : RgfxHeapHome::Moves {
 	}
 	bool waitsEnded() const override { return ended; }
 
-	/// The GPU's work of a command buffer that entered or not, `entered`: it adds one to a word at
+	/// The GPU's work of a command buffer that runs with the heap at `place`: it adds one to a word at
 	/// the place it was given at its commit.
-	void add(bool entered, size_t word)
+	void add(Place place, size_t word)
 	{
-		CHECK(onGpu == entered);
-		(entered ? gpu : pool)[word]++;
+		CHECK(onGpu == (place == Place::gpu));
+		(place == Place::gpu ? gpu : pool)[word]++;
 	}
 	/// A commit, up to where the host has it.
-	bool commit(bool mayWait = false)
+	Place commit(bool mayWait = false)
 	{
-		const bool entered = home->enter(mayWait);
-		if (entered)
+		const Place place = home->enter(mayWait);
+		if (place != Place::settled)
 			running++;
-		return entered;
+		CHECK(!mayWait || place != Place::gpu);
+		return place;
 	}
 	/// The host is done with it: `rgfxHostDone:` before any handler of the app's.
-	void done(bool entered)
+	void done(Place place)
 	{
-		if (!entered)
+		if (place == Place::settled)
 			return;
 		running--;
 		home->leave();
@@ -161,16 +164,16 @@ void test_home_goes_once_and_comes_back_once()
 	Heap h;
 	CHECK(!h.home->settled());
 	for (int i = 0; i < 3; i++) {
-		const bool entered = h.commit();
-		CHECK(entered && h.onGpu && h.toGpus == 1);
+		const Place entered = h.commit();
+		CHECK(entered == Place::gpu && h.onGpu && h.toGpus == 1);
 		h.add(entered, 1);
 		h.done(entered);
 	}
 	h.home->settle();
 	CHECK(h.home->settled() && !h.onGpu && h.toShareds == 1 && h.pool[1] == 3);
 	for (int i = 0; i < 3; i++) {
-		const bool entered = h.commit();
-		CHECK(!entered);
+		const Place entered = h.commit();
+		CHECK(entered == Place::settled);
 		h.add(entered, 1);
 		h.done(entered);
 		h.home->settle();
@@ -178,16 +181,23 @@ void test_home_goes_once_and_comes_back_once()
 	CHECK(h.toGpus == 1 && h.toShareds == 1 && h.pool[1] == 6);
 }
 
-/// One asked for its bytes before its first commit never moves, nor one whose first commit may
-/// wait for the app, nor one whose app lets it go.
+/// One asked for its bytes before its first commit never moves, nor one that only command buffers name
+/// that may wait for the app, though one that wrote it ended, nor one whose app lets it go.
 void test_home_that_never_moves()
 {
 	Heap asked, waits, gone;
 	asked.home->settle();
-	CHECK(!asked.commit());
-	CHECK(!waits.commit(true) && !waits.commit());
+	CHECK(asked.commit() == Place::settled);
+	for (int i = 0; i < 2; i++) {
+		const Place held = waits.commit(true);
+		CHECK(held == Place::pool && !waits.home->settled());
+		waits.add(held, 0);
+		waits.done(held);
+	}
+	waits.home->settle();
+	CHECK(waits.pool[0] == 2);
 	gone.home->drop();
-	CHECK(!gone.commit());
+	CHECK(gone.commit() == Place::settled);
 	for (const Heap *h : {&asked, &waits, &gone})
 		CHECK(h->home->settled() && h->toGpus == 0 && h->toShareds == 0);
 }
@@ -197,9 +207,9 @@ void test_home_refused_by_the_gpu()
 {
 	Heap h;
 	h.refuses = true;
-	CHECK(!h.commit() && h.home->settled() && h.toGpus == 1);
+	CHECK(h.commit() == Place::settled && h.home->settled() && h.toGpus == 1);
 	h.refuses = false;
-	CHECK(!h.commit() && h.toGpus == 1);
+	CHECK(h.commit() == Place::settled && h.toGpus == 1);
 	h.home->settle();
 	CHECK(h.toShareds == 0);
 }
@@ -209,8 +219,8 @@ void test_home_refused_by_the_gpu()
 void test_ask_waits_for_what_runs()
 {
 	Heap h;
-	const bool a = h.commit(), b = h.commit();
-	CHECK(a && b);
+	const Place a = h.commit(), b = h.commit();
+	CHECK(a == Place::gpu && b == Place::gpu);
 	Aside ask([&] {
 		h.home->settle();
 		CHECK(h.pool[0] == 1 && h.pool[1] == 1);
@@ -230,7 +240,7 @@ void test_ask_is_woken()
 	bool soon = false;
 	for (int tries = 0; tries < 8 && !soon; tries++) {
 		Heap h;
-		const bool runs = h.commit();
+		const Place runs = h.commit();
 		Aside ask([&] { h.home->settle(); });
 		CHECK(ask.waits());
 		const auto left = std::chrono::steady_clock::now();
@@ -245,13 +255,13 @@ void test_ask_is_woken()
 void test_commit_behind_an_ask()
 {
 	Heap h;
-	const bool first = h.commit();
+	const Place first = h.commit();
 	h.setShut(true);
 	Aside ask([&] { h.home->settle(); });
 	CHECK(ask.waits());
 	Aside commit([&] {
-		const bool entered = h.commit();
-		CHECK(!entered);
+		const Place entered = h.commit();
+		CHECK(entered == Place::settled);
 		h.add(entered, 2);
 		h.done(entered);
 	});
@@ -271,10 +281,10 @@ void test_commit_behind_an_ask()
 void test_commit_that_may_wait()
 {
 	Heap h;
-	const bool runs = h.commit();
+	const Place runs = h.commit();
 	std::atomic<bool> held{false};
 	Aside commit([&] {
-		CHECK(!h.commit(true));
+		CHECK(h.commit(true) == Place::settled);
 		held = true;
 	});
 	CHECK(commit.waits() && !held);
@@ -286,11 +296,42 @@ void test_commit_that_may_wait()
 	CHECK(h.pool[0] == 1 && h.toShareds == 1);
 }
 
+/// A heap that a command buffer kept in the pool, as that might wait for the app, goes to the GPU's
+/// memory with its bytes at the first commit once none that names it is in flight, and no sooner; and an
+/// ask while one still stands is answered at once, the heap in the pool for good.
+void test_goes_once_nothing_waits()
+{
+	Heap h, asked;
+	const Place held = h.commit(true), behind = h.commit();
+	CHECK(held == Place::pool && behind == Place::pool && h.toGpus == 0);
+	h.add(held, 0);
+	h.done(held);
+	const Place still = h.commit();
+	CHECK(still == Place::pool);
+	h.add(behind, 1);
+	h.done(behind);
+	h.add(still, 1);
+	h.done(still);
+	const Place goes = h.commit();
+	CHECK(goes == Place::gpu && h.toGpus == 1);
+	h.add(goes, 2);
+	h.done(goes);
+	h.home->settle();
+	CHECK(h.pool[0] == 1 && h.pool[1] == 2 && h.pool[2] == 1 && h.toShareds == 1);
+
+	const Place stands = asked.commit(true);
+	asked.home->settle();
+	CHECK(asked.commit() == Place::settled);
+	asked.add(stands, 0);
+	asked.done(stands);
+	CHECK(asked.commit() == Place::settled && asked.toGpus == 0 && asked.pool[0] == 1);
+}
+
 /// Asks from many threads end after one move, and see its bytes.
 void test_asks_from_many_threads()
 {
 	Heap h;
-	const bool runs = h.commit();
+	const Place runs = h.commit();
 	h.setShut(true);
 	std::deque<Aside> asks;
 	for (int i = 0; i < 8; i++)
@@ -315,8 +356,8 @@ void test_ask_while_it_goes()
 	h.setShut(true);
 	std::atomic<bool> entered{false};
 	Aside commit([&] {
-		const bool in = h.commit();
-		CHECK(in);
+		const Place in = h.commit();
+		CHECK(in == Place::gpu);
 		entered = true;
 		std::this_thread::sleep_for(std::chrono::milliseconds(30));
 		h.add(in, 0);
@@ -337,7 +378,7 @@ void test_ask_while_it_goes()
 void test_handler_asks_while_later_ones_run()
 {
 	Heap h;
-	const bool a = h.commit(), b = h.commit();
+	const Place a = h.commit(), b = h.commit();
 	std::atomic<bool> handler{false};
 	std::thread reader([&] {
 		h.add(a, 0);
@@ -358,7 +399,7 @@ void test_handler_asks_while_later_ones_run()
 void test_ask_after_the_waits_end()
 {
 	Heap h;
-	CHECK(h.commit());
+	CHECK(h.commit() == Place::gpu);
 	h.ended = true;
 	h.home->settle();
 	CHECK(h.home->settled() && h.toShareds == 1);
@@ -396,7 +437,8 @@ void test_homes_under_load()
 
 		// The host: one thread that runs what was committed, in order, and never waits for an app.
 		struct Work {
-			bool names[2], entered[2];
+			bool names[2];
+			Place entered[2];
 			size_t word;
 		};
 		std::mutex lock;
@@ -413,8 +455,8 @@ void test_homes_under_load()
 				ring.pop_front();
 				hold.unlock();
 				for (int i = 0; i < 2; i++)
-					if (w.names[i] && w.entered[i])
-						heaps[i]->add(true, w.word);
+					if (w.names[i] && w.entered[i] != Place::settled)
+						heaps[i]->add(w.entered[i], w.word);
 				for (int i = 0; i < 2; i++)
 					if (w.names[i])
 						heaps[i]->done(w.entered[i]);
@@ -427,14 +469,14 @@ void test_homes_under_load()
 				for (int n = 0; n < kCommits; n++) {
 					const unsigned which = 1 + dice() % 3; // the first, the second or both
 					const bool mayWait = dice() % 40 == 0;
-					Work w{{(which & 1) != 0, (which & 2) != 0}, {false, false}, size_t(t)};
+					Work w{{(which & 1) != 0, (which & 2) != 0}, {Place::settled, Place::settled}, size_t(t)};
 					for (int i = 0; i < 2; i++)
 						if (w.names[i]) {
 							w.entered[i] = heaps[i]->commit(mayWait);
 							want[i]++;
 							// In the pool the CPU's bytes are the GPU's: its work is seen at once.
-							if (!w.entered[i])
-								heaps[i]->add(false, w.word);
+							if (w.entered[i] == Place::settled)
+								heaps[i]->add(Place::settled, w.word);
 						}
 					{
 						std::lock_guard<std::mutex> hold(lock);
@@ -478,6 +520,7 @@ void rgfxHeapHomeTests()
 	test_ask_is_woken();
 	test_commit_behind_an_ask();
 	test_commit_that_may_wait();
+	test_goes_once_nothing_waits();
 	test_asks_from_many_threads();
 	test_ask_while_it_goes();
 	test_handler_asks_while_later_ones_run();
