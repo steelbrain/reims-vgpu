@@ -44,7 +44,7 @@
 //! gives it up and ends the VM, the way out where something is stuck. The suspend lets go of its
 //! lock only once the VM is off or runs on, so whoever waits for it can say which.
 
-use crate::host::{Host, Profile};
+use crate::host::{Host, Os, Profile};
 use crate::qmp::{Qmp, Unanswered};
 use crate::record::private_file;
 use crate::reims_util::size;
@@ -958,10 +958,17 @@ fn unsaved_cpu(vm: &Vm, host: Host) -> Option<&'static str> {
     })
 }
 
+/// Whether the interfaces have a suspend for a VM of `profile` on `host`: where [`supported`] refuses
+/// none for what runs it. What of the VM itself keeps it from one, they say as it is asked for
+/// ([`known_refusal`]).
+pub fn offered(profile: Profile, host: Host) -> bool {
+    host.os == Os::Linux && crate::engine::suspends(profile, host)
+}
+
 /// Refuses a VM this version does not suspend.
 pub fn supported(vm: &Vm, host: Host) -> Result<()> {
     let name = vm.name();
-    if !cfg!(target_os = "linux") {
+    if host.os != Os::Linux {
         bail!("suspend works only on Linux in this version");
     }
     if let Some(why) = unsaved_cpu(vm, host) {

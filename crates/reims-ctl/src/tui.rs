@@ -1985,11 +1985,10 @@ impl App {
             (false, true) => format!("{name} is suspended."),
             (false, false) => format!("{name} is not running."),
         };
-        let x86_64 = vm.config.q35.is_some();
         (vm_menu(row, true, self.host).into_iter())
             .filter(|(c, _)| match c {
-                C::Suspend => x86_64 && self.host.os == Os::Linux,
-                C::UpdateOpencore => x86_64,
+                C::Suspend => crate::suspend::offered(vm.config.profile, self.host),
+                C::UpdateOpencore => vm.config.q35.is_some(),
                 C::PowerOff | C::Delete => true,
                 _ => false,
             })
@@ -4334,9 +4333,11 @@ fn vm_menu(row: &VmRow, all: bool, host: Host) -> Vec<(VmCommand, &'static str)>
                 VmCommand::Start => ("Start VM", !running),
                 VmCommand::View => ("View screen in terminal", running),
                 VmCommand::Stop => (STOP, running),
-                VmCommand::Suspend => {
-                    ("Suspend to disk", running && x86_64 && host.os == Os::Linux)
-                }
+                VmCommand::Suspend => (
+                    "Suspend to disk",
+                    running
+                        && vm.is_some_and(|vm| crate::suspend::offered(vm.config.profile, host)),
+                ),
                 VmCommand::Resume => (
                     "Resume",
                     running && row.paused.as_ref().is_some_and(|why| why.resumes()),
@@ -5133,7 +5134,7 @@ of its own. A VM runs reims-vgpu's own GPU device unless its settings choose ano
               when its shutdown timeout ends (edit e to change it). Before macOS is up there
               is nothing to ask: a VM that has not begun to run stops at once, and one that
               has is powered off once you say so
-  z           suspend it (an x86-64 VM on a Linux host): save it to disk as it is, its open
+  z           suspend it (on an x86-64 Linux host): save it to disk as it is, its open
               apps with it, and end it; s brings it back where it was. Start it again before
               you update this computer's graphics driver
   R           resume it, where its state says it is paused, and why: where this host's disk
@@ -7299,12 +7300,28 @@ mod tests {
                 .iter()
                 .any(|it| it.0 == Usb || it.0 == Disks)
         );
-        // Only a Linux host suspends one.
-        assert!(
-            !vm_menu(&running, false, mac)
-                .iter()
-                .any(|it| it.0 == Suspend)
-        );
+        // A suspend is in the menu wherever the command takes the VM, whatever runs its CPU.
+        let mut arm64 = vm_row("a");
+        arm64.pid = Some(1);
+        arm64.vm.as_mut().unwrap().config = crate::qemu::tests::arm64_vm().config;
+        for (os, arch) in [
+            (Os::Linux, Arch::X86_64),
+            (Os::Windows, Arch::X86_64),
+            (Os::Linux, Arch::Aarch64),
+            (Os::Mac, Arch::Aarch64),
+        ] {
+            let host = Host { os, arch };
+            for row in [&running, &arm64] {
+                let vm = row.vm.as_ref().unwrap();
+                if !Profile::supported_on(host).contains(&vm.config.profile) {
+                    continue;
+                }
+                let has = vm_menu(row, false, host).iter().any(|it| it.0 == Suspend);
+                let takes = crate::suspend::supported(vm, host).is_ok();
+                assert_eq!(has, takes, "{} on {os}", vm.config.profile);
+                assert_eq!(has, host == LINUX, "{} on {os}", vm.config.profile);
+            }
+        }
         let mut broken = VmRow {
             vm: Err("parse vm.toml".into()),
             ..vm_row("t")

@@ -2167,8 +2167,8 @@ fn an_arm64_vm_s_firmware_is_kept() {
     );
 }
 
-/// An x86-64 VM is suspended with KVM and an arm64 one where QEMU emulates its CPU, both on Linux
-/// alone; what else runs a VM's CPU is refused, in the interface as at the command
+/// An x86-64 VM is suspended with KVM and an arm64 one on an x86-64 host, both on Linux alone; what
+/// else runs a VM's CPU is refused, in the interface as at the command, and no menu has it
 #[test]
 fn what_runs_a_vm_s_cpu_decides_whether_it_is_suspended() {
     use crate::host::{Arch, Os};
@@ -2180,7 +2180,8 @@ fn what_runs_a_vm_s_cpu_decides_whether_it_is_suspended() {
     let pc = on(Os::Linux, Arch::X86_64);
     for vm in [&x86, &arm64] {
         assert_eq!(unsaved_cpu(vm, pc), None);
-        assert_eq!(supported(vm, pc).is_ok(), cfg!(target_os = "linux"));
+        assert!(supported(vm, pc).is_ok());
+        assert!(offered(vm.config.profile, pc));
         assert_eq!(known_refusal(vm, pc, false), None);
     }
     let others = [
@@ -2192,6 +2193,7 @@ fn what_runs_a_vm_s_cpu_decides_whether_it_is_suspended() {
         let told = known_refusal(vm, host, false).unwrap();
         assert!(told.starts_with("t runs ") && told.contains(why), "{told}");
         assert!(supported(vm, host).is_err());
+        assert!(!offered(vm.config.profile, host));
     }
 }
 
