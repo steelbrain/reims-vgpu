@@ -854,13 +854,6 @@ line with `gets no buffer`, which says how much the host or the VM's GPU had lef
 host, close programs on the host or give the VM less memory. If it names the VM's GPU, give the VM
 more memory. Then start the program again.
 
-## Preview can stay white with a 3D model on an Apple silicon guest running macOS 27
-
-On an Apple silicon (arm64) guest running macOS 27, a 3D model, such as a `.usdz` file, may not
-appear in Preview: the window opens and stays empty. We don't know the cause yet. Quick Look shows
-the same model there (select the file in Finder and press the space bar), and so does Preview on an
-Intel Mac guest.
-
 ## Live Text finds no text on an Apple silicon guest running macOS 27
 
 On an Apple silicon (arm64) guest running macOS 27, you can't select or copy the text in a photo or
