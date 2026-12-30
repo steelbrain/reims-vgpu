@@ -469,6 +469,40 @@ static NSString *sharedWithHeldQueue(void)
 	return all("a", p, 24, 5);
 }
 
+// As above, both committed at the same moment by two threads, many times over: whichever the device
+// takes first, the ask must end before the event that lets the held one go.
+static NSString *racedByHeld(void)
+{
+	id<MTLCommandQueue> other = [g_dev newCommandQueue];
+	id<MTLBuffer> x = filled(58), from = filled(59);
+	for (int round = 0; round < 150; round++) @autoreleasepool {
+		HEAP(h, 2); BUFFER(a, h); BUFFER(b, h);
+		id<MTLSharedEvent> e = [g_dev newSharedEvent];
+		id<MTLCommandBuffer> held = [other commandBuffer], cb = [g_q commandBuffer];
+		[held encodeWaitForEvent:e value:1];
+		step(held, x, 1);
+		blit(cb, x, b); blit(cb, from, a); step(cb, a, 2);
+		__block atomic_int there = 0;
+		dispatch_semaphore_t committed = aside(^{
+			atomic_fetch_add(&there, 1);
+			while (atomic_load(&there) != 2) { }
+			for (volatile int i = 0; i < (round % 15) * 400; i++) { }
+			[held commit];
+		});
+		atomic_fetch_add(&there, 1);
+		while (atomic_load(&there) != 2) { }
+		for (volatile int i = 0; i < (round / 15) * 400; i++) { }
+		[cb commit];
+		await(committed);
+		void *p = a.contents;
+		e.signaledValue = 1;
+		TRY(ended("the held", held));
+		TRY(ended("the work", cb));
+		TRY(all("a", p, 59, 2));
+	}
+	return nil;
+}
+
 // A command buffer signals half way and waits: the CPU reads what the first half wrote, fills, and
 // lets it go on.
 static NSString *halfWay(void)
@@ -1139,7 +1173,8 @@ static const Case kCases[] = {
 	{"ask-while-running", askWhileRunning}, {"ask-from-threads", askFromThreads}, {"handler-reads", handlerReads},
 	{"handler-asks-later-runs", handlerAsksLaterRuns}, {"scheduled-asks", scheduledAsks}, {"event-after-ask", eventAfterAsk},
 	{"behind-held", behindHeld}, {"behind-enqueued", behindEnqueued}, {"held-by-other-queue", heldByOtherQueue},
-	{"signal-not-yet-committed", signalNotYetCommitted}, {"shared-with-held-queue", sharedWithHeldQueue}, {"half-way", halfWay},
+	{"signal-not-yet-committed", signalNotYetCommitted}, {"shared-with-held-queue", sharedWithHeldQueue}, {"raced-by-held", racedByHeld},
+	{"half-way", halfWay},
 	{"encoded-first", encodedFirst}, {"encoded-first-asked", encodedFirstAsked}, {"ask-while-encoding", askWhileEncoding},
 	{"never-committed", neverCommitted}, {"overlap-placed", overlapPlaced}, {"odd-size", oddSize},
 	{"aliasable", aliasable}, {"new-after-ask", newAfterAsk},
