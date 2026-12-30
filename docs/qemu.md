@@ -4307,7 +4307,8 @@ faster than a Mac's"). All of macOS then sees 24 MHz. Where the counter runs at
 24 MHz nothing is changed.
 
 **Measured** 2026-12-29 on Rootstock, whose counter can be set to 1 GHz, with
-macOS 14.6.1, 26.6.2 and 27.3; no host that counts at 1 GHz was tried, nor KVM:
+macOS 14.6.1, 26.6.2 and 27.3; we have tried no host that counts at 1 GHz, nor
+KVM:
 
 | | unchanged | with Ambrosia's change |
 |---|---|---|
@@ -4317,6 +4318,24 @@ macOS 14.6.1, 26.6.2 and 27.3; no host that counts at 1 GHz was tried, nor KVM:
 | the clock over 500 s | | 0.33 ppm off the host's counter |
 | 8 threads that read the time for 20 s | | never a step back |
 | a `mach_absolute_time` | 16 to 23 ns without the kernel | 0.2 to 0.4 microseconds |
+
+**Reported** by a user on 2026-12-30 (in issue 426), on an arm64 Linux host that
+is not an M3, under KVM, whose counter runs at 1 GHz, with macOS 27.3.1 and
+Ambrosia 0.1.7, which changed 882 of the kernel's reads and 4 settings of its
+timer:
+- a tone of 20 s lasts 20.02 s, at its pitch and without gaps, and five minutes
+  of sound have no `thread_policy_set failed`;
+- imagent and rapportd are at rest;
+- a job of Swift's delayed by 2 s runs after 2.1 s, the start of its process
+  included;
+- `hw.tbfrequency` is 24000000, and a `mach_absolute_time` takes 0.41
+  microseconds, 0.04 without the change;
+- the kernel no longer panics with "Debugger synch pending", as it did at 1 GHz
+  where the busy host kept a vCPU waiting while `spindump` ran.
+
+That host's own kernel carried a patch for KVM that can scale a guest's counter.
+It was switched off, and Ambrosia found 1 GHz. On an M3 with Linux nobody has
+confirmed the change yet.
 
 What stays as it was:
 - **A program that reads `CNTVCT_EL0` itself** sees the host's 1 GHz, as

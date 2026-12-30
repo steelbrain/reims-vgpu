@@ -334,8 +334,9 @@ On an M3 Mac that runs Linux, an Apple silicon VM had no sound and could be very
 ([issue 426](https://github.com/steelbrain/reims-vgpu/issues/426)). The processor counts time at
 1 GHz there, and macOS is made for the 24 MHz of a Mac. reims-ctl now has macOS count at 24 MHz on
 such a computer. You need to do nothing but update reims-ctl, shut the VM down and start it again. A
-suspended VM needs that too. We tried it on another kind of computer with that rate set, not on an
-M3.
+suspended VM needs that too. We tried it on another kind of computer with that rate set, and a user
+reports that sound works with it on an arm64 Linux computer that counts at 1 GHz but is not an M3.
+Nobody has confirmed it on an M3 yet.
 
 It knows the macOS versions from 14.0 to 27.3.1. On a later one it may not work, and the VM then has
 no sound and can be slow, as before: `reims-ctl start` says so, and a newer reims-vgpu may be able
