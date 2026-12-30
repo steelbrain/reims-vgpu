@@ -318,8 +318,8 @@ codes raw, does not keep. A write with blending off is made. Since metal2vulkan 
 with a `BGR10_XR_sRGB` attachment is made with its fetch and its blend, as for `BGR10_XR` below, and
 since metal2vulkan 1c5575f35c so is one with a `BGRA10_XR_sRGB` attachment, whose alpha is linear:
 the fetch decodes the attachment's signed sRGB codes, and the function blends in linear light, a
-blend whose colour term needs the blend colour or a second source refused (`Translation-Format`);
-since metal2vulkan f3f9a26e03 that
+blend whose colour term needs a second source refused (`Translation-Format`; one by the blend
+colour too, before metal2vulkan ad56a54459); since metal2vulkan f3f9a26e03 that
 blend first clamps its source and the attachment's colour to `[-0.7529, 1.2510]`, as Metal does,
 and rounds at each draw's store, where Metal keeps `half` through the pass. A pass that resolves
 into a texture of either averages the linear values, by a draw of rt's behind the pass, within 3
@@ -345,6 +345,20 @@ code). Since metal2vulkan 2d78d33a4a, a `BGR10_XR` blend with a destination colo
 reverse subtraction, refused before (`Translation-Format`), is made too: the function computes it
 over a read of the attachment, as the next blend below, on the decoded values and with a destination
 alpha of one (read from code).
+Since metal2vulkan ad56a54459, three kinds of blend refused before are made (its measurements
+against an M3 Max, and read from code). A blend by the encoder's blend colour or its alpha, on
+`BGR10_XR`, `BGRA10_XR` and their `_sRGB` twins, is computed by the function, but for a fade (the
+source times the colour and the destination times one minus it, or the other way round) on the two
+linear formats, which is the device's own: Vulkan clamps the colour to `[0, 1]` there, where Metal
+takes the format's whole range, so a fade by a colour outside it stores a code up to 439 from
+Metal's (`metal2vulkan-degrade-extended-range-blend-window`). A blend of `BGR10_XR` or `BGRA10_XR`
+that would need a second output, at an attachment other than 0 or beside another one the function
+writes, is computed by the function too. So is the colour of a blend of `RGB10A8_2P_XR10` by the
+destination's alpha, the saturated source alpha, the source's colour as the destination's factor,
+the destination's colour outside a multiply, the blend colour or a reverse subtraction. The
+function reads two planes for the destination's alpha, and overlapping fragments of one draw have no
+order through the feedback loop, so such a blend can mix an older colour with a newer alpha. A
+factor of the function's own second output stays refused (`Translation-Format`).
 Since metal2vulkan 3369f2f19a, the runtime takes a device without Vulkan's `dualSrcBlend`.
 There the function computes a `BGR10_XR` blend whose colour's destination factor is the source's
 colour or one minus it, over a read of the attachment, which the attachment feedback loop orders
