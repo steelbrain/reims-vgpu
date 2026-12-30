@@ -20654,7 +20654,6 @@ void test_no_copy_buffers_that_share_a_line_are_copied()
 	vm_address_t app = 0;
 	CHECK(vm_allocate(mach_task_self(), &app, 0x10000, VM_FLAGS_ANYWHERE) == KERN_SUCCESS);
 	uint8_t *p = reinterpret_cast<uint8_t *>(app);
-	std::memset(p, 0x11, 0x8000);
 	auto noCopy = [&](void *ptr, NSUInteger length, MTLResourceOptions options) {
 		return [RgfxBuffer bufferWithBytesNoCopy:ptr
 		                                  length:length
@@ -20669,6 +20668,8 @@ void test_no_copy_buffers_that_share_a_line_are_copied()
 	const size_t slot = 224, mask = 14 * 14;
 	for (const MTLResourceOptions options :
 	     {MTLResourceStorageModeShared, MTLResourceStorageModeManaged}) {
+		const uint8_t was = options == MTLResourceStorageModeShared ? 0x11 : 0x22;
+		std::memset(p, was, 0x8000);
 		@autoreleasepool {
 			const uint64_t made = rgfxShadowCounts().lines[0];
 			RgfxBuffer *b = noCopy(p, mask, options);
@@ -20680,11 +20681,20 @@ void test_no_copy_buffers_that_share_a_line_are_copied()
 			[blit fillBuffer:b range:NSMakeRange(0, mask) value:0x77];
 			[blit endEncoding];
 			[cb commit];
+			// A second buffer over the bytes the GPU may be writing is counted; one beside them not.
+			const uint64_t stale = rgfxShadowCounts().stale;
+			@autoreleasepool {
+				CHECK(noCopy(p + slot, 32, options) != nil && rgfxShadowCounts().stale == stale);
+				RgfxBuffer *second = noCopy(p + 8, 32, options);
+				CHECK(second != nil && rgfxShadowCounts().stale == stale + 1);
+				std::vector<RgfxShadowUse> uses{{[second rgfxShadow], false}};
+				CHECK(rgfxShadowsSyncIn(uses).empty() && rgfxShadowCounts().stale == stale + 2);
+			}
 			// Another thread takes the next slot while the GPU works.
 			std::memset(p + slot, 0x33, 16);
 			std::vector<uint8_t> wrote(mask, 0x77);
 			[b rgfxShadow]->writeBack();
-			CHECK(p[0] == 0x11); // the GPU has written nothing yet
+			CHECK(p[0] == was); // the GPU has written nothing yet
 			CHECK(!blocks.allocated.empty());
 			uint8_t *end = mem.data() + mem.size();
 			uint8_t *copy = std::search(mem.data() + blocks.allocated[0], end, p, p + mask);
@@ -20693,9 +20703,8 @@ void test_no_copy_buffers_that_share_a_line_are_copied()
 			RgfxCbComplete done = cbComplete(f.nextSeqno(), ((RgfxResource *)cb).rgfxObjId);
 			CHECK(f.completion.postFromHost(&done, sizeof(done)));
 			[cb waitUntilCompleted];
-			CHECK(std::memcmp(p, wrote.data(), mask) == 0 && p[mask] == 0x11);
-			CHECK(p[slot] == 0x33 && p[slot + 15] == 0x33 && p[slot + 16] == 0x11);
-			std::memset(p, 0x11, 2 * slot);
+			CHECK(std::memcmp(p, wrote.data(), mask) == 0 && p[mask] == was);
+			CHECK(p[slot] == 0x33 && p[slot + 15] == 0x33 && p[slot + 16] == was);
 		}
 		// Off a line's start, though its end is a line's; and whole lines, in place.
 		@autoreleasepool {

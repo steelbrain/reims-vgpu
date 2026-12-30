@@ -7106,6 +7106,14 @@ void test_memory_that_shares_a_line()
 		CHECK(rgfxSharesALine(block, length) == (length % 64 != 0));
 		std::free(block);
 	}
+	// The rest of the last line, in a block made for the length: its own where the block ends at
+	// the line's end or past it, the next block's where it ends inside the line; and another's in a
+	// block of another size, or where malloc knows none.
+	static_assert(rgfxLastLineIsItsBlocks(65600 + 1, 65664, 65664), "ends with the line");
+	static_assert(rgfxLastLineIsItsBlocks(65600 + 1, 81920, 81920), "ends past the line");
+	static_assert(!rgfxLastLineIsItsBlocks(65600 + 1, 65648, 65648), "ends inside the line");
+	static_assert(!rgfxLastLineIsItsBlocks(65600 + 1, 98304, 81920), "a longer block");
+	static_assert(!rgfxLastLineIsItsBlocks(65600 + 1, 0, 81920), "no block");
 	// A long one: its own block's end, not the middle of a longer block.
 	const size_t length = 1000003;
 	void *block = std::malloc(length);

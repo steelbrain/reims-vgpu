@@ -6151,7 +6151,13 @@ buffer's own bytes alone; on every host, since no Vulkan property says which GPU
 does it. The rest of the last line counts as the buffer's own only where
 the buffer is longer than 64 KiB and that is the end of a malloc block made for its
 length. Memory the GPU's writes never reach (read-only) stays in place. The
-bundle counts these buffers and their bytes in the shadows' totals. Nothing else
+bundle counts these buffers and their bytes in the shadows' totals. One
+difference from Metal comes with it: two buffers over the same bytes each have a
+range of their own, so what the GPU writes through one shows through the other to
+command buffers committed after the write's completed, where Metal's lie in the
+same pages. The totals count each buffer made over bytes that a command buffer in
+flight may write through such a range, and each commit that uses another range of
+them. Nothing else
 the GPU writes shares a line with a program's own allocations: a slab's ranges and
 the pools' are whole 4 KiB pages, a heap's resources lie 64 bytes apart at the
 least, and a surface has whole pages.

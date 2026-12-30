@@ -24,6 +24,7 @@ struct Totals {
 	std::atomic<uint64_t> writeBacks{0};
 	std::atomic<uint64_t> lines[2] = {};
 	std::atomic<uint64_t> lineBytes[2] = {};
+	std::atomic<uint64_t> stale{0};
 };
 
 Totals &totals()
@@ -46,13 +47,14 @@ void report(void *)
 	os_log_info(rgfxLog(),
 	            "RGFX: memory shadows, totals: writable: %llu commits, %llu write-backs, %llu "
 	            "KiB synced, %.3f ms; read-only: %llu commits, %llu KiB copied whole, %.3f ms; "
-	            "made for a shared line: %llu of %llu KiB, and %llu longer than 64 KiB of %llu KiB",
+	            "made for a shared line: %llu of %llu KiB, and %llu longer than 64 KiB of %llu KiB; "
+	            "%llu uses beside a write in flight through another",
 	            (unsigned long long)c.commits[w], (unsigned long long)c.writeBacks,
 	            (unsigned long long)(c.bytes[w] / 1024), c.ns[w] / 1e6,
 	            (unsigned long long)c.commits[r], (unsigned long long)(c.bytes[r] / 1024),
 	            c.ns[r] / 1e6, (unsigned long long)c.lines[0],
 	            (unsigned long long)(c.lineBytes[0] / 1024), (unsigned long long)c.lines[1],
-	            (unsigned long long)(c.lineBytes[1] / 1024));
+	            (unsigned long long)(c.lineBytes[1] / 1024), (unsigned long long)c.stale);
 }
 
 } // namespace
@@ -61,13 +63,10 @@ bool rgfxSharesALine(const void *memory, size_t length)
 {
 	if (reinterpret_cast<uintptr_t>(memory) % kRgfxWrittenLine != 0)
 		return true;
-	const size_t last = length % kRgfxWrittenLine;
-	if (last == 0)
+	if (length % kRgfxWrittenLine == 0)
 		return false;
-	if (length <= kRgfxSmallNoCopy)
-		return true;
-	const size_t held = malloc_size(memory); // 0 where no block starts there
-	return held != malloc_good_size(length) || held - length < kRgfxWrittenLine - last;
+	return length <= kRgfxSmallNoCopy ||
+	       !rgfxLastLineIsItsBlocks(length, malloc_size(memory), malloc_good_size(length));
 }
 
 RgfxHeldPages::RgfxHeldPages(const void *memory, size_t length, bool writable)
@@ -130,6 +129,7 @@ void rgfxShadowsNote(const RgfxShadowCounts &delta)
 		t.ns[k] += delta.ns[k];
 	}
 	t.writeBacks += delta.writeBacks;
+	t.stale += delta.stale;
 	for (unsigned k = 0; k < 2; k++) {
 		t.lines[k] += delta.lines[k];
 		t.lineBytes[k] += delta.lineBytes[k];
@@ -150,6 +150,7 @@ RgfxShadowCounts rgfxShadowCounts()
 		c.ns[k] = t.ns[k];
 	}
 	c.writeBacks = t.writeBacks;
+	c.stale = t.stale;
 	for (unsigned k = 0; k < 2; k++) {
 		c.lines[k] = t.lines[k];
 		c.lineBytes[k] = t.lineBytes[k];

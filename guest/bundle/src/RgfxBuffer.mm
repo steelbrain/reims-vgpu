@@ -596,11 +596,13 @@ static inline void RgfxAskedOf(__unsafe_unretained RgfxBuffer *buffer)
 	const bool managed = (options & MTLResourceStorageModeMask) == MTLResourceStorageModeManaged;
 	const bool sharesALine = pointer != nullptr && writable && region->hasPagesBlocks() &&
 	                         rgfxSharesALine(pointer, length);
-	if (sharesALine) {
+	const bool stale = pointer != nullptr && writable && rgfxShadowsWriteInFlight(pointer, length);
+	if (sharesALine || stale) {
 		const unsigned kind = length <= kRgfxSmallNoCopy ? 0 : 1;
 		RgfxShadowCounts made = {};
-		made.lines[kind] = 1;
-		made.lineBytes[kind] = length;
+		made.lines[kind] = sharesALine ? 1 : 0;
+		made.lineBytes[kind] = sharesALine ? length : 0;
+		made.stale = stale ? 1 : 0;
 		rgfxShadowsNote(made);
 	}
 	if (pointer != nullptr && (writable || !managed) && !sharesALine && region->hasPagesBlocks()) {
