@@ -222,16 +222,17 @@ jobs:
     timeout-minutes: 50
     env:
       # The fork's tests that build on Linux: unit tests under tests/unit, and qtests under
-      # tests/qtest, which run against this build's qemu-system-x86_64. audio-pipewire-test starts
+      # tests/qtest, each on the QEMU that tests/qtest/meson.build lists it for, qemu-system-x86_64
+      # where it lists it for more than one; a test that it lists for none fails. So a test needs no
+      # more here than its name. audio-pipewire-test starts
       # PipeWire daemons of its own, from the pipewire package below. qos-test holds the tests of
       # QEMU's devices, of which the nvme device's run and virtio-blk's stop-iothread. usb-host-test,
       # and usb-hcd-xhci-test's cases of a passed-through device, load tests/qtest/fake-libusb.so in
-      # libusb's place. sync-write-test runs a small arm64 guest, on qemu-system-aarch64, and holds
-      # QEMU's threads with ptrace().
-      # vmapple-virtio-blk-test is of the arm64 macOS guests' disk, arm-gtimer-test of their clock
-      # where QEMU emulates the CPU, and vmapple-save-test of what a save and a stop keep of the
-      # machine, all on that QEMU too. Of migration-test, only the cases of a channel that ends early
-      # run.
+      # libusb's place. sync-write-test runs a small arm64 guest and holds QEMU's threads with
+      # ptrace(). vmapple-virtio-blk-test is of the arm64 macOS guests' disk, arm-gtimer-test of
+      # their clock where QEMU emulates the CPU, vmapple-save-test of what a save and a stop keep of
+      # the machine, and vmapple-cpus-test of its CPUs' numbers. Of migration-test, only the cases of
+      # a channel that ends early run.
       FORK_TESTS: >-
         unit/test-cutils unit/test-dsound-ring unit/test-audio-rate unit/test-start-reserve
         unit/test-audio-trim unit/test-whpx-mmio unit/test-reims-pointer unit/test-reims-keys
@@ -352,17 +353,27 @@ jobs:
           targets=(tests/qtest/fake-libusb.so qemu-system-aarch64)
           for t in $FORK_TESTS; do targets+=("tests/$t"); done
           ninja "${targets[@]}"
+          # A line for each qtest and each QEMU that meson lists it for, the x86-64 one first.
+          pyvenv/bin/meson introspect --tests . > tests.json
+          listed=$(pyvenv/bin/python3 -c '
+          import json
+          tests = (t for t in json.load(open("tests.json")) if t["name"].startswith("qtest-"))
+          runs = ((t["env"]["QTEST_QEMU_BINARY"], t["name"].split("/", 1)[1]) for t in tests)
+          for qemu, test in sorted(runs, key=lambda r: not r[0].endswith("-x86_64")):
+              print("qtest/" + test, qemu)')
           failed=()
           out=$(mktemp)
           for t in $FORK_TESTS; do
             echo "::group::$t"
             cases=()
-            export QTEST_QEMU_BINARY=./qemu-system-x86_64
-            case "$t" in
-              qtest/sync-write-test | qtest/vmapple-virtio-blk-test | qtest/arm-gtimer-test | \
-              qtest/vmapple-save-test)
-                QTEST_QEMU_BINARY=./qemu-system-aarch64 ;;
-            esac
+            unset QTEST_QEMU_BINARY
+            if [[ $t == qtest/* ]]; then
+              QTEST_QEMU_BINARY=$(awk -v t="$t" '$1 == t { print $2; exit }' <<< "$listed")
+              [ -n "$QTEST_QEMU_BINARY" ] ||
+                { echo "::error::meson lists $t for no QEMU"; failed+=("$t"); continue; }
+              export QTEST_QEMU_BINARY
+              echo "on $QTEST_QEMU_BINARY"
+            fi
             wants=()
             case "$t" in
               qtest/qos-test) wants=('nvme/nvme-tests/.*' 'virtio-blk-pci-tests/stop-iothread') ;;
