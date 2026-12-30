@@ -52,9 +52,13 @@ class Dispatch(unittest.TestCase):
         # The script goes by the settings of the checkout it lies in.
         for name in ("dispatch.sh", "hold.py", "without-card.sh", "windows-gpu-job.sh", "yield-job.sh"):
             shutil.copy(HERE / name, self.root)
+        self.status()
         self.git("init", "-q")
         self.git("config", "--add", "land.never", "theirs")
         self.git("config", "--add", "land.never-gpu", "Both 10DE")
+
+    def status(self, running=(), queued=()):
+        (self.root / "status").write_text(json.dumps({"nodes": NODES, "running": [*running], "queued": [*queued]}))
 
     def git(self, *words, cwd=None):
         subprocess.run(["git", *words], cwd=cwd or self.root, env=self.env, check=True)
@@ -129,7 +133,7 @@ class Dispatch(unittest.TestCase):
             request = {**job["spec"]["request"], **asks}
             jobs["running"].append({**job, "id": f"a-{number}", "node": node, "spec": {**job["spec"], "request": request}})
         jobs[state].append(job)
-        (self.root / "status").write_text(json.dumps({"nodes": NODES, **jobs}))
+        self.status(**jobs)
 
     def test_a_persons_machine_takes_one_job_of_ours_at_a_time(self):
         self.git("config", "--add", "land.onejob", "Desk")
@@ -298,6 +302,55 @@ class Dispatch(unittest.TestCase):
         for lane, machine in ("x", "desk"), ("early", "plain"):
             self.hold("--end", "desk", "early")
             self.assertEqual(self.hold(machine, lane, "1h")[1].splitlines()[1:], ["  no other job runs or waits there"])
+
+    def test_no_job_starts_beside_one_that_measures_time(self):
+        """A build ran beside another project's measurement, as the free memory looked like leave (12-30)."""
+        at = datetime(2026, 12, 30, 2, 42).timestamp() * 1000
+
+        def job(number, on="plain", **labels):
+            return {"id": f"a-{number}", "node": None, "submitted_at": at, "started_at": None, "workspace": None, "spec": {
+                "on": {"node": on}, "workspace": None, "key": f"k{number}", "labels": labels, "priority": 3,
+                "request": {"ram_mib": 2048}, "repo": {"source": "/theirs/.git"}}}
+
+        runs = lambda *words, **labels: {**job(*words, **labels), "node": "plain", "started_at": at}
+        ours = ["--on", "node=Plain", "--label", "lane=ours"]
+        self.status([runs(7, lane="early", timed="yes")])
+        for words in ours, ["--workspace", "plain-w3"], [*ours, "--ram", "100M", "--priority", "5"]:
+            self.assertRegex(self.refused(*words, "--", "true"), r"^dispatch: refused: [Pp]lain has job a-7 of lane early, which "
+                             r"measures time and runs there since 02:42 \(timed=yes\)\. Send yours to another machine, or again "
+                             r"once it ended\n$")
+        for words in (["--on", "node=desk"], ["--on", "node=plain", "--label", "lane=early"],
+                      ["--on", "node=plain", "--label=lane=early-2"], [*ours, "--key", "k7"]):
+            self.sent(*words, "--", "true")
+        # One that waits, unless ours goes before it.
+        self.status(queued=[job(8, lane="early", timed="yes")])
+        for priority in [], ["--priority", "3"], ["--priority=2"]:
+            self.assertIn("a-8 of lane early, which measures time and waits there since 02:42",
+                          self.refused(*ours, *priority, "--", "true"))
+        self.sent(*ours, "--priority", "4", "--", "true")
+        # The label says so, whatever else is there, and one without a lane is nobody's.
+        self.status([runs(1, lane="early"), runs(2, lane="early", timed="no"), job(3, on="desk", lane="early", timed="yes")])
+        self.sent(*ours, "--", "true")
+        self.status([runs(7, timed="yes")])
+        for lane in [], ["--label", "lane=ours"]:
+            self.assertIn("a-7 of no named lane", self.refused("--on", "node=plain", *lane, "--", "true"))
+        # Agreed for one job, that one alone is passed over.
+        self.status([runs(7, lane="early", timed="yes")])
+        for beside in ["--beside", "a-7"], ["--beside=a-7"]:
+            sent = self.sent(*beside, *ours, "--", "make", "--beside", "a-7")
+            self.assertEqual((sent.count("beside=a-7"), sent[-4:]), (1, ["--", "make", "--beside", "a-7"]))
+            self.assertEqual(sent[:4], ours)
+        self.assertIn("a-7 of lane early", self.refused(*ours, "--beside", "a-8", "--", "true"))
+        for words in ["--beside", "any"], ["--beside", ""], ["--beside", "a-7", "--beside", "a-8"]:
+            self.assertIn("--beside names one job", self.refused(*words, *ours, "--", "true"))
+        self.status([runs(7, lane="early", timed="yes"), runs(9, lane="late", timed="yes")])
+        self.assertIn("a-9 of lane late", self.refused(*ours, "--beside", "a-7", "--", "true"))
+        # A status that says nothing, or something else.
+        for said in "", "{}", "error: no daemon", json.dumps({"nodes": NODES, "running": [{}], "queued": []}):
+            (self.root / "status").write_text(said)
+            self.assertIn("potluck's status can't be read", self.refused(*ours, "--beside", "a-7", "--", "true"))
+        (self.root / "status").unlink()
+        self.assertIn("potluck's status can't be read", self.refused(*ours, "--", "true"))
 
     def test_a_job_has_some_of_the_cpus_of_a_machine_that_overheats(self):
         """A build that asked for 16 of 24 CPUs had all of them, as potluck's --cpu is a weight."""

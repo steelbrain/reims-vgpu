@@ -40,8 +40,9 @@ class Sent(unittest.TestCase):
             tree = root / "tree"
             files = {root / "bin/potluck": "echo '     Summary: potluck'", tree / "scripts/internal/dispatch.sh": f"""
                 echo "$*" >> '{root}/asked'
-                [ "$(wc -l < '{root}/asked')" -ge 3 ] ||
-                  {{ echo "dispatch: refused: win is held by lane early until 02:30 (land.hold). Send yours" >&2; exit 64; }}
+                case $(wc -l < '{root}/asked' | tr -d ' ') in 1) why=land.hold ;; 2) why=timed=yes ;; *) why= ;; esac
+                [ -z "$why" ] ||
+                  {{ echo "dispatch: refused: win is held by lane early until 02:30 ($why). Send yours" >&2; exit 64; }}
                 echo '{{"job":"a-1"}}'"""}
             for path, body in files.items():
                 path.parent.mkdir(parents=True)

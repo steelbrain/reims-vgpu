@@ -499,7 +499,10 @@ concurrent work.
   A lane that measures on a machine holds it with `scripts/internal/hold.py
   MACHINE LANE 90m`, for 3 hours at most: until then only jobs with its label
   `lane=LANE` go there, and landings take another machine or wait. It is the one
-  booking beside potluck, and binds our jobs alone.
+  booking beside potluck, and binds our jobs alone. No job of ours starts beside
+  another lane's job labelled `timed=yes`, of any project: the script refuses
+  it, but where both lanes agreed on it, with `--beside JOB`. So a job that
+  measures time has that label.
 - **Stop only the processes you started**, by their pids.
 
 ## Conventions

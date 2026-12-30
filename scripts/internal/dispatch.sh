@@ -78,6 +78,15 @@
 # Until then every job for that machine is refused, a small one or one in a workspace there among them, but those
 # whose label lane= names the lane. hold.py keeps that in git's configuration, as land.hold.
 #
+# No job starts beside one that measures time, or before one that waits for its machine: a job is refused where one
+# with the label timed=yes, of another lane by its label lane= and of any project, runs, or waits with the same or
+# a higher priority. It is refused too where potluck's status can't be read. Not refused: a call that joins the job
+# of its own --key, as it sends none. Where both lanes agreed that a job may run beside the timed one,
+#
+#   --beside JOB
+#
+# names that one job, and only it is passed over; the job sent has it as its label beside=.
+#
 # A machine whose owner runs VMs there, which our jobs are not to slow or heat, is one value each, the machine
 # and the Celsius that its CPU's package may have:
 #
@@ -96,14 +105,23 @@ own() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$here" "$@"; }
 settings() { own config --get-all "$1"; }
 
 never=$(settings land.never) || refuse "git's configuration of $here names no land.never (or none): the machines that take no job of ours"
-nodes=() gpus=() system='' exclusive='' drivers='' ram='' key='' workspace='' lane=''
+nodes=() gpus=() system='' exclusive='' drivers='' ram='' key='' workspace='' lane='' priority=3 beside=''
 options=()
 while [ $# -gt 0 ]; do
   value=
   case $1 in
     --) break ;;
-    --on=* | --workspace=* | --gpu=* | --env=* | --ram=* | --key=* | --label=*) value=${1#*=} ;;
-    --on | --workspace | --gpu | --env | --ram | --key | --label) value=${2:-} ;;
+    --on=* | --workspace=* | --gpu=* | --env=* | --ram=* | --key=* | --label=* | --priority=* | --beside=*) value=${1#*=} ;;
+    --on | --workspace | --gpu | --env | --ram | --key | --label | --priority | --beside) value=${2:-} ;;
+  esac
+  case $1 in
+    --beside | --beside=*)
+      [ -z "$beside" ] && [[ $value =~ ^[A-Za-z0-9_-]+-[0-9]+$ ]] || refuse "--beside names one job, by its id: '$value'"
+      beside=$value
+      [ "$1" != --beside ] || shift
+      shift
+      continue
+      ;;
   esac
   case $1 in
     --on | --on=*)
@@ -122,12 +140,13 @@ while [ $# -gt 0 ]; do
     --exclusive) exclusive=yes ;;
     --ram | --ram=*) ram=$value ;;
     --key | --key=*) key=$value ;;
+    --priority | --priority=*) priority=$value ;;
     --label | --label=*) case $value in lane=*) lane=${value#lane=} ;; esac ;;
     --env | --env=*) case $value in VK_DRIVER_FILES=*) drivers=own ;; esac ;;
   esac
   options+=("$1")
   case $1 in
-    --on | --workspace | --gpu | --env | --ram | --key | --label)
+    --on | --workspace | --gpu | --env | --ram | --key | --label | --priority)
       [ $# -gt 1 ] && shift && options+=("$1")
       ;;
   esac
@@ -159,6 +178,14 @@ if settings land.hold > /dev/null; then
     [ -z "$said" ] || refuse "$said (land.hold). Send yours to another machine, or again then"
   done
 fi
+
+[[ $priority =~ ^[1-5]$ ]] || refuse "--priority is 1 to 5: '$priority'"
+for node in "${nodes[@]}"; do
+  said=$("$here/hold.py" --timed "$node" "$lane" "$priority" "$key" "$beside" 2> /dev/null) ||
+    refuse "potluck's status can't be read, so a job that measures time may be on $node"
+  [ -z "$said" ] || refuse "$said (timed=yes). Send yours to another machine, or again once it ended"
+done
+[ -z "$beside" ] || options+=(--label "beside=$beside")
 
 # there NODE ONE MOST: "small" where this job is, why NODE does not take it now, or nothing. ONE says that
 # land.onejob names NODE, MOST is its number in land.atmost, and either may be empty.

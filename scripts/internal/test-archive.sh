@@ -270,7 +270,7 @@ common=(--json --kill-on-stall --without-submodule vendor/qemu --priority "${PRI
 script=scripts/internal/test-archive.sh
 
 # send NAME PLACE DISPATCH-ARGS...: dispatches a job to PLACE (NODE, CARD/NODE or CARD), and leaves its
-# id in $id and what the dispatch said in $out/NAME.json. 64 where a lane holds the machine (hold.py).
+# id in $id and what the dispatch said in $out/NAME.json. 64 where a lane holds the machine (hold.py) or measures time there.
 send() {
   local name=$1 place=$2 on=(--on linux)
   shift 2
@@ -281,7 +281,7 @@ send() {
     *) on+=(--on "node=$place") ;;
   esac
   scripts/internal/dispatch.sh "${common[@]}" "${on[@]}" "$@" > "$out/$name.json" 2> "$out/$name.err" ||
-    { ! grep -q '(land\.hold)' "$out/$name.err" || return 64; cat "$out/$name.json" "$out/$name.err" >&2; return 125; }
+    { ! grep -qE '\((land\.hold|timed=yes)\)' "$out/$name.err" || return 64; cat "$out/$name.json" "$out/$name.err" >&2; return 125; }
   id=$(sed -n 's/.*"job":"\([^"]*\)".*/\1/p' "$out/$name.json" | head -1)
   [ -n "$id" ] || { cat "$out/$name.json" "$out/$name.err" >&2; return 125; }
   say "$name: job $id"

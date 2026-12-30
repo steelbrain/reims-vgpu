@@ -132,7 +132,7 @@ echo "job $2 is queued"
 [ ! -e "$SAID/$$.sent" ] || case " $* " in *node=held*)
   if [ ! -e "$SAID/let-go" ]; then
     rm "$SAID/$$.sent"; echo refused >> "$SAID/refused"; [ "$(wc -l < "$SAID/refused")" -lt 5 ] || : > "$SAID/let-go"
-    echo "dispatch: refused: held is held by lane early until 02:30 (land.hold). Send yours" >&2; exit 64
+    echo "dispatch: refused: held is held by lane early until 02:30 (${WHY:-land.hold}). Send yours" >&2; exit 64
   fi ;; esac
 echo '"""))
         self.put(self.root / "bin/potluck", """#!/bin/sh
@@ -151,7 +151,8 @@ echo "job $2 is running"
             if places == "later,free":  # its dispatch took it a moment before the hold
                 self.put(said / "let-go", "")
             ran = subprocess.run([self.main / "scripts/internal/test-archive.sh", "--build-on", places, "10de:1e87/c"],
-                                 env={**self.env, "ASKS_AGAIN": "0"}, capture_output=True, text=True, cwd=self.main)
+                                 env={**self.env, "ASKS_AGAIN": "0", "WHY": "timed=yes" if left else "land.hold"},
+                                 capture_output=True, text=True, cwd=self.main)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             refused = said / "refused"
             if left:

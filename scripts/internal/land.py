@@ -115,7 +115,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # beside this script, in a checkout that jobs are sent from
-from hold import against  # noqa: E402
+from hold import against, timed  # noqa: E402
 
 KINDS = {"mac": "macos gpu=apple", "linux": "linux", "lints": "linux", "amd": "linux gpu=amd", "conformance": "linux gpu=amd"}
 
@@ -666,8 +666,10 @@ def machine_of(job):
 
 def kept(status):
     """The machines left to a job that waits to have one alone, if it is as urgent as a landing's: each job
-    that starts there meanwhile keeps it waiting, and behind one that holds the line none starts."""
-    return {machine_of(j) for j in status["queued"] if j["spec"]["priority"] >= 5
+    that starts there meanwhile keeps it waiting, and behind one that holds the line none starts. And those on
+    which one measures time, where dispatch.sh refuses a landing's."""
+    measured = {n["facts"]["node"] for n in status["nodes"] if timed(status, n["facts"]["node"], "land", 5)}
+    return measured | {machine_of(j) for j in status["queued"] if j["spec"]["priority"] >= 5
             and (j["spec"]["request"]["exclusive"] or j["spec"].get("hold_line"))}
 
 
@@ -767,9 +769,9 @@ KACHE = re.compile(r"^kache: the existing OUT_DIR for \S+ links to a sealed buil
 
 
 # What dispatch.sh says of a machine that has as many jobs of ours as it takes at a time (land.onejob, land.atmost), or
-# that a lane holds (land.hold), and the seconds until the leg asks again.
+# that a lane holds (land.hold) or measures time on (timed=yes), and the seconds until the leg asks again.
 FULL, ASKS_AGAIN = re.compile(r"^dispatch: refused: (?:.*\(land\.(?:onejob|atmost)\), and (.*? there)"
-                              r"|(.* is held by .*) \(land\.hold\))\.", re.M), 15
+                              r"|(.* is held by .*) \(land\.hold\)|(.* measures time .*) \(timed=yes\))\.", re.M), 15
 
 
 GREEN = "green"  # the directory beside the landings' with what Landing.record() names
@@ -831,7 +833,7 @@ class Landing:
             refused = FULL.search(said)
             if not refused:
                 return 2, log, None
-            ahead = refused[1] or refused[2]
+            ahead = refused[1] or refused[2] or refused[3]
             # A leg's first step may go to another machine of its kind, which has no such turn to wait for.
             other = place(leg.kind, max(s.ram for s in leg.steps), self.repo, full=[words])[0]
             moves = number == 1 and other != words and any(w.startswith("node=") for w in other)

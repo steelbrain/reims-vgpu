@@ -14,7 +14,9 @@ It stops no job that is there already: the jobs that run or wait there and are n
 is set. Those of a landing's that wait there land.py takes back itself. It binds the jobs of this repository alone,
 and of another's that go through this checkout's dispatch.sh: other projects know nothing of it.
 
-`hold.py --against MACHINE LANE`, for the scripts beside it, says who else holds the machine, or nothing."""
+`hold.py --against MACHINE LANE`, for the scripts beside it, says who else holds the machine, or nothing. And
+`hold.py --timed MACHINE LANE PRIORITY KEY BESIDE` says which timed job of another lane, of any project, a job of
+LANE would run beside there or start before, or nothing."""
 
 import json
 import os
@@ -33,6 +35,10 @@ def git(*words, cwd=HERE, check=True):
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
     return subprocess.run(["git", *words], cwd=cwd, env=env, check=check, capture_output=True, text=True,
                           stdin=subprocess.DEVNULL).stdout
+
+
+def potluck():
+    return json.loads(subprocess.run(["potluck", "status", "--json"], check=True, stdout=subprocess.PIPE).stdout)
 
 
 def holds(cwd=HERE):
@@ -66,19 +72,41 @@ def against(machine, lane, cwd=HERE):
     return None
 
 
+def is_at(job, machine, systems):
+    """Whether JOB of potluck's status runs on MACHINE, whose systems those are, or waits for it."""
+    spec = job["spec"]
+    at = job.get("node") or spec["on"].get("node") or (spec.get("workspace") or "").rpartition("-w")[0]
+    return at.lower() == machine.lower() or not at and bool(systems & set(spec["on"]))
+
+
+def timed(status, machine, lane, priority, beside=""):
+    """The job that measures time on MACHINE for another lane than LANE, of any project, as a sentence's beginning:
+    one with the label timed=yes that runs there, or that waits there ahead of a job of PRIORITY sent now. None
+    where STATUS, potluck's, has none but the job BESIDE."""
+    systems = {n["facts"]["os"] for n in status["nodes"] if n["facts"]["node"].lower() == machine.lower()}
+    for state in "running", "queued":
+        for job in status[state]:
+            labels, owner = job["spec"]["labels"], job["spec"]["labels"].get("lane", "")
+            if labels.get("timed") != "yes" or job["id"] == beside or not is_at(job, machine, systems):
+                continue
+            if owner and is_of(lane, owner) or state == "queued" and job["spec"]["priority"] < priority:
+                continue
+            since = datetime.fromtimestamp(job["started_at" if state == "running" else "submitted_at"] / 1000)
+            return (f"{machine} has job {job['id']} of {f'lane {owner}' if owner else 'no named lane'}, which measures time "
+                    f"and {'runs' if state == 'running' else 'waits'} there since {since:%H:%M}")
+    return None
+
+
 def there(machine, lane):
     """(whether potluck has a machine of that name, a line for each job that runs or waits there and is not LANE's)."""
-    said = json.loads(subprocess.run(["potluck", "status", "--json"], check=True, stdout=subprocess.PIPE).stdout)
+    said = potluck()
     systems = {n["facts"]["os"] for n in said["nodes"] if n["facts"]["node"].lower() == machine.lower()}
     lines = []
     for state, does in ("running", "runs"), ("queued", "waits"):
         for job in said[state]:
-            spec = job["spec"]
-            at = job.get("node") or spec["on"].get("node") or (spec.get("workspace") or "").rpartition("-w")[0]
-            if not (at.lower() == machine.lower() or not at and systems & set(spec["on"])):
-                continue
-            if not is_of(spec["labels"].get("lane", ""), lane):
-                labels = " ".join(f"{k}={v}" for k, v in spec["labels"].items() if k != "sent-by")
+            labels = job["spec"]["labels"]
+            if is_at(job, machine, systems) and not is_of(labels.get("lane", ""), lane):
+                labels = " ".join(f"{k}={v}" for k, v in labels.items() if k != "sent-by")
                 lines.append(f"  {job['id']} {does} there already ({labels or 'no label'})")
     return bool(systems), lines
 
@@ -102,6 +130,11 @@ def main(words):
                 print(f"{machine} is held by lane {lane} until {end:%H:%M}")
         case ["--against", machine, lane]:
             print(against(machine, lane) or "", end="")
+        case ["--timed", machine, lane, priority, key, beside]:
+            status = potluck()
+            # A call that joins the job of its key sends none.
+            joins = key and any(job["spec"].get("key") == key for job in status["running"] + status["queued"])
+            print("" if joins else timed(status, machine, lane, int(priority), beside) or "", end="")
         case ["--end", machine, lane]:
             ended = [value for value, held, holder, _ in holds() if (held.lower(), holder) == (machine.lower(), lane)]
             for value in ended:

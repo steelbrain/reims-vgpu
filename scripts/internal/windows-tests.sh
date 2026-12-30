@@ -258,7 +258,7 @@ fi
 
 # dispatch NAME OPTIONS... -- JOB-ARGS...: queues a job and prints its id. potluck's dispatch
 # returns once the job's workspace starts, so it runs in the background while the id is read. Where
-# a lane holds the machine (hold.py), it asks again until it is let go.
+# a lane holds the machine (hold.py) or measures time there, it asks again until it is let go.
 dispatch() {
   local name=$1; shift
   local opts=()
@@ -274,7 +274,7 @@ dispatch() {
       grep -qE '"error"|^error|^dispatch: refused' "$out/$head-$name.dispatch" && break
       sleep 1
     done
-    [ -z "$id" ] && grep -q '(land\.hold)' "$out/$head-$name.dispatch" || break
+    [ -z "$id" ] && grep -qE '\((land\.hold|timed=yes)\)' "$out/$head-$name.dispatch" || break
     [ -n "$told" ] || echo "windows-tests: $name waits: $(sed 's/^dispatch: refused: //' "$out/$head-$name.dispatch")" >&2
     told=yes
     sleep "${ASKS_AGAIN:-60}"

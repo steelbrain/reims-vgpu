@@ -866,11 +866,12 @@ class Place(Origin):
         words, room = self.asked(reserved, queued, lambda: land.place("linux", 8, self.main))
         return words[0].removeprefix("node="), room
 
-    def asked(self, reserved, queued, ask):
+    def asked(self, reserved, queued, ask, running=()):
         status = {"nodes": [{"alive": True, "exclusive_job": None, "gpus_busy": [], "ram_capacity_mib": 102400,
-                             "ram_reserved_mib": ram * 1024, "facts": {"node": f"n{n}", "gpus": []}}
+                             "ram_reserved_mib": ram * 1024, "facts": {"node": f"n{n}", "os": "linux", "gpus": []}}
                             for n, ram in enumerate(reserved)],
-                  "queued": [{"spec": {"on": {"node": f"n{n}"} if n < 2 else {}, "workspace": f"n{n}-w7" if n == 2 else None,
+                  "running": [*running],
+                  "queued": [{"spec": {"on": {"node": f"n{n}"} if n < 2 else {}, "workspace": f"n{n}-w7" if n == 2 else None, "labels": {},
                                        "priority": priority, "request": {"ram_mib": ram * 1024, "exclusive": alone}}}
                              for n, ram, priority, alone in queued]}
         said = types.SimpleNamespace(stdout=json.dumps(status))
@@ -926,6 +927,14 @@ class Place(Origin):
     def test_a_leg_queues_on_none_that_a_job_has_alone(self):
         named = self.asked([99, 99, 99], [(1, 6, 5, True), (2, 6, 4, True)], lambda: land.machines_of("linux", self.main))
         self.assertEqual(named, [["node=n0"], ["node=n2"]])
+
+    def test_one_that_a_job_measures_time_on_is_left_to_it(self):
+        job = {"id": "a-1", "node": "n0", "started_at": 0, "spec": {"on": {"node": "n0"}, "labels": {"lane": "x", "timed": "yes"}}}
+        ask = lambda: (land.place("linux", 8, self.main), land.machines_of("linux", self.main))
+        self.assertEqual(self.asked([0, 0, 0], [], ask, [job]), ((["node=n1"], True), [["node=n1"], ["node=n2"]]))
+        said = ("dispatch: refused: n0 has job a-1 of lane x, which measures time and runs there since 02:42 (timed=yes). "
+                "Send yours to another machine, or again once it ended\n")
+        self.assertEqual(land.FULL.search(said)[3], "n0 has job a-1 of lane x, which measures time and runs there since 02:42")
 
     def test_one_that_a_job_waits_to_have_alone_is_left_to_it(self):
         self.assertEqual(self.place([99, 99, 0], [(0, 60, 5, False), (1, 70, 5, False), (2, 1, 5, True)]), ("n0", False))
