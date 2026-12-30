@@ -25,6 +25,7 @@
 
 use std::cell::RefCell;
 use std::cmp::Reverse;
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use metal2vulkan_runtime as rt;
@@ -97,7 +98,8 @@ impl Releases {
 
 thread_local! {
     /// The releases of the run on this thread, while one runs ([`time`]).
-    static TALLY: RefCell<Option<Releases>> = const { RefCell::new(None) };
+    static TALLY: ManuallyDrop<RefCell<Option<Releases>>> =
+        const { ManuallyDrop::new(RefCell::new(None)) };
 }
 
 /// Counts a release of `kind` and its bytes (the module's docs) where a run on this thread is

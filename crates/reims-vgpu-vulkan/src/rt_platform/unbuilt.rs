@@ -52,6 +52,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::mem::ManuallyDrop;
 
 use metal2vulkan_runtime as rt;
 
@@ -574,7 +575,8 @@ pub type Named = Vec<(&'static str, FunctionName)>;
 thread_local! {
     /// The functions the first lines written on the thread name, while a site that names them
     /// runs ([`naming_functions`]).
-    static NAMING: RefCell<Named> = const { RefCell::new(Vec::new()) };
+    static NAMING: ManuallyDrop<RefCell<Named>> =
+        const { ManuallyDrop::new(RefCell::new(Vec::new())) };
 }
 
 /// Runs `refuse` with the first line of each kind it writes on this thread naming `functions`

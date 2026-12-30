@@ -212,8 +212,8 @@ pub fn ask_wake_slice() {
         return;
     }
     let outcome = set_wake_slice(0);
-    let thread = std::thread::current();
-    let name = thread.name().unwrap_or("unnamed");
+    let name = crate::core::work::thread_name();
+    let name = name.as_deref().unwrap_or("unnamed");
     log::debug!(
         "thread {} {name} asks for the wake slice: {outcome:?} ns",
         thread_id()

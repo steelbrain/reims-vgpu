@@ -806,7 +806,7 @@ impl Helper {
         // Its place is taken here, on the caller's thread, so the helpers wait in the order they
         // were started, whatever order their threads run in.
         let place = Place::join(&run.seats.guard, run.ask.clone());
-        crate::core::work::spawn_driver("reims-vgpu.compile-helper", move || {
+        crate::core::work::standby::start("reims-vgpu.compile-helper", move || {
             let (end, footprints, said) = watch(run, (talk, answered), place, &theirs);
             theirs.state.lock().end = Some(end.clone());
             theirs.changed.notify_all();

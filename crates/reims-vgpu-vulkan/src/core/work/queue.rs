@@ -113,7 +113,10 @@ impl Shared {
     fn start_worker(this: &Arc<Shared>) {
         let me = Arc::clone(this);
         let work = Box::new(move || Shared::work(&me));
-        this.threads.spawn(this.label, DRIVER_STACK, work);
+        // A guest may wait for the block (`super::standby`).
+        if let Err((_, work)) = super::standby::hand(this.label.to_owned(), work) {
+            this.threads.spawn(this.label, DRIVER_STACK, work);
+        }
     }
 
     /// Queues `block`, starting a worker if none is alive.

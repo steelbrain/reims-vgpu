@@ -76,6 +76,21 @@ pub(crate) fn keep_thread_name() {
     }
 }
 
+/// The destructor that gives the calling thread's whole name back is registered now, not as the
+/// thread first keeps one.
+pub(crate) fn register_thread_name() {
+    KEPT.with(|_| ());
+}
+
+/// The calling thread takes `name` in place of the one it was started with, which Linux kept whole.
+pub(crate) fn name_this_thread(name: &str) {
+    if let Ok(cut) = std::ffi::CString::new(super::threads::kept_name(name)) {
+        // SAFETY: the calling thread, and a name of 15 bytes at most that ends in a NUL.
+        unsafe { libc::pthread_setname_np(libc::pthread_self(), cut.as_ptr()) };
+    }
+    keep_name(name);
+}
+
 /// The calling thread keeps `name`, its whole name, where Linux cuts it, until it ends: for a
 /// thread whose `std` name is already cut (`super::threads`).
 pub(crate) fn keep_name(name: &str) {

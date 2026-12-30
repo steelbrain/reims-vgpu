@@ -39,12 +39,17 @@ struct Start {
 unsafe extern "C-unwind" fn start(arg: *mut c_void) -> *mut c_void {
     // SAFETY: `arg` is the `Box<Start>` `spawn_pthread` leaked, taken back once, here.
     let Start { name, body } = *unsafe { Box::from_raw(arg.cast::<Start>()) };
+    name_this_thread(name);
+    body();
+    std::ptr::null_mut()
+}
+
+/// The calling thread takes `name`.
+pub(crate) fn name_this_thread(name: &str) {
     if let Ok(name) = CString::new(name) {
         // SAFETY: a NUL-terminated name; macOS names only the calling thread.
         unsafe { libc::pthread_setname_np(name.as_ptr()) };
     }
-    body();
-    std::ptr::null_mut()
 }
 
 /// `stack_size` rounded up to whole pages, as `pthread_attr_setstacksize` requires.

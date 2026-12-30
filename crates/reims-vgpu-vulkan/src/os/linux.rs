@@ -43,7 +43,9 @@ pub(crate) use hints::{own_slice, slices_of};
 pub(crate) use import::{FreshImports, imports_need_files, several_dma_bufs_refused};
 pub(crate) use import::{learn_dma_buf_granule, views_need_files, views_past_one_dma_buf};
 pub use lease::{GuestMemoryLease, lease_guest_memory};
-pub(crate) use thread_times::{keep_thread_name, thread_times};
+pub(crate) use thread_times::{
+    keep_thread_name, name_this_thread, register_thread_name, thread_times,
+};
 pub use threads::LinuxThreads;
 pub use throttle::throttled_for_heat_ms;
 pub use vcpu_clock::{each_vcpu_clock, open_vcpu_clocks};

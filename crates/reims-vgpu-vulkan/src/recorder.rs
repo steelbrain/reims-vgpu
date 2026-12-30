@@ -166,6 +166,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -296,7 +297,8 @@ thread_local! {
     static TIMES: Cell<(u64, u64, u32)> = const { Cell::new((0, 0, 0)) };
     /// The command buffers this thread committed inside its outermost call, whose writes at
     /// their completions wait for that call's record ([`release_completions`]).
-    static COMMITTED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    static COMMITTED: ManuallyDrop<RefCell<Vec<u64>>> =
+        const { ManuallyDrop::new(RefCell::new(Vec::new())) };
 }
 
 /// How many calls a thread's times wait for before they reach the counts ([`add_times`]).

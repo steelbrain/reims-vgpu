@@ -49,7 +49,8 @@
 //! Metal's create of that length allocates in its call. A context's takes are answered in its own
 //! order, one worker a context with a take in flight, so a take waits only behind its own
 //! context's earlier ones, never behind another's. A worker goes after [`WORKER_IDLE`] with no
-//! take.
+//! take. Its thread was born before the take, as a birth can wait for the disk
+//! (`reims_vgpu_vulkan::core::work::standby`).
 //!
 //! A take ends only at its answer, its context's close, the device's reset or its release: there
 //! is no timeout. A take whose context closed, or that the reset or the release ended, before its
@@ -383,7 +384,7 @@ impl PrivateBlocks {
         };
         drop(st);
         let spawned =
-            crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-private-take", move || {
+            crate::singleton::start_waited("reims-vgpu.graphics-private-take", move || {
                 hold.run(context);
             });
         if spawned.is_err() {
@@ -1251,8 +1252,7 @@ mod tests {
             length,
             holds,
             Box::new(move |taken| {
-                let name = std::thread::current().name().map(str::to_owned);
-                let _ = tx.send((taken, name));
+                let _ = tx.send((taken, reims_vgpu_vulkan::core::work::thread_name()));
             }),
         );
         rx
@@ -1277,6 +1277,29 @@ mod tests {
         match got.recv_timeout(Duration::from_secs(10)) {
             Err(RecvTimeoutError::Disconnected) => {}
             other => panic!("answered or not ended: {other:?}"),
+        }
+    }
+
+    /// A take is answered while another thread's `dlopen` reads the disk with the loader's lock
+    /// held, as NVIDIA's driver loads its compiler beside a boot's first take: the worker was born
+    /// before, and another stands ready for the next context's.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_take_does_not_wait_for_the_loader() {
+        use reims_vgpu_vulkan::core::testkit::loader;
+        use reims_vgpu_vulkan::core::work::standby;
+
+        let _ready = standby::keep_ready();
+        standby::all_ready();
+        let blocks = ledger(Some(Arc::new(Source::default())));
+        let loader = loader::hold();
+        let takes = [take(&blocks, 3, 0x1000), take(&blocks, 4, 0x1000)];
+        let got = takes.map(|got| got.recv_timeout(Duration::from_secs(10)));
+        drop(loader);
+        for got in got {
+            let (taken, name) = got.expect("the take waits for the loader");
+            assert!(taken.is_ok());
+            assert_eq!(name.as_deref(), Some(WORKER));
         }
     }
 

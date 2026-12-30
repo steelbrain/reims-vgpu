@@ -549,10 +549,9 @@ impl PoolLedger {
         // The carve may have left the headroom short, which the pool's thread looks at.
         self.shared.wake();
         let hold = ThreadHold::of(&self.shared);
-        let spawned =
-            crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-pool-take", move || {
-                hold.work(context);
-            });
+        let spawned = crate::singleton::start_waited("reims-vgpu.graphics-pool-take", move || {
+            hold.work(context);
+        });
         if spawned.is_err() {
             log::warn!("pool: no thread for context {context}'s takes: they are refused");
             let mut st = self.shared.state.lock();
@@ -1437,10 +1436,13 @@ impl ThreadHold {
 /// no thread is made, the bytes waiting wait for the next, and a take over them zeroes them.
 pub(super) fn spawn_zeroer(shared: &Arc<Shared>) {
     let hold = ThreadHold::of(shared);
-    let spawned =
-        crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-pool-zero", move || {
+    let spawned = crate::singleton::spawn_unwaited(
+        "reims-vgpu.graphics-pool-zero",
+        "a take zeroes what is not zeroed",
+        move || {
             hold.zero();
-        });
+        },
+    );
     if spawned.is_err() {
         log::warn!("pool: no thread to zero the pool ahead of its takes: the takes zero it");
         let mut st = shared.state.lock();

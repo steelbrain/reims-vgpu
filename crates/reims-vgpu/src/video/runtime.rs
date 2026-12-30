@@ -1,9 +1,9 @@
 //! A platform as the video crates' runtime ([`Runtime`]): the threads the host sessions and the
 //! backends start, and the clock their bounds and their timings are on.
 //!
-//! - **A thread** is one of the platform's ([`Threads::spawn`]), as a serial queue's worker
-//!   is: a session's thread runs the messages of its queue one at a time, as a queue's worker
-//!   runs its blocks. It is named as the video crate asks, has a worker's stack, 8 MiB
+//! - **A thread** is one that stood ready ([`standby`]), else one of the platform's
+//!   ([`Threads::spawn`]), as a serial queue's worker is: a session's thread runs the messages of
+//!   its queue one at a time, as a queue's worker runs its blocks. It is named as the video crate asks, has a worker's stack, 8 MiB
 //!   ([`DRIVER_STACK`]), as a driver's calls run on it, and takes the hints the platform gives a
 //!   queue's worker (on Linux it drops those it inherited from the thread that started it). Its
 //!   body runs marked as the library's ([`enter_ours`]), so that a panic on it ends the process
@@ -32,7 +32,7 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::os::{Clock as _, Deadline, MonoTime as CoreTime};
 #[cfg(doc)]
 use reims_vgpu_vulkan::core::platform::os::{Clock, Threads};
-use reims_vgpu_vulkan::core::work::{DRIVER_STACK, enter_ours};
+use reims_vgpu_vulkan::core::work::{DRIVER_STACK, enter_ours, standby};
 
 /// `P` as a video crate's runtime (module doc).
 pub(crate) struct PlatformRuntime<P: Platform>(Arc<P>);
@@ -46,14 +46,17 @@ impl<P: Platform> PlatformRuntime<P> {
 
 impl<P: Platform> Runtime for PlatformRuntime<P> {
     fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
-        self.0.threads().spawn(
-            name,
-            DRIVER_STACK,
-            Box::new(move || {
-                let _ours = enter_ours();
-                body();
-            }),
-        );
+        // A guest may wait for what a session's thread, or a backend's, does first.
+        if let Err((_, body)) = standby::hand(name.to_owned(), body) {
+            self.0.threads().spawn(
+                name,
+                DRIVER_STACK,
+                Box::new(move || {
+                    let _ours = enter_ours();
+                    body();
+                }),
+            );
+        }
         Ok(())
     }
 
@@ -63,7 +66,7 @@ impl<P: Platform> Runtime for PlatformRuntime<P> {
         name: &'static str,
         body: Box<dyn FnOnce() + Send>,
     ) -> std::io::Result<()> {
-        crate::singleton::spawn_off_wake_path(name, body).map(drop)
+        crate::singleton::spawn_unwaited(name, "nothing needs its work", body).map(drop)
     }
 
     fn now(&self) -> MonoTime {

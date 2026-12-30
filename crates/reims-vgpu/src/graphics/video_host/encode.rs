@@ -55,6 +55,7 @@ use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult};
 use reims_vgpu_vulkan::core::sync::Mutex;
+use reims_vgpu_vulkan::core::work::standby;
 use zerocopy::IntoBytes;
 
 use super::super::decode::{Decoded, GraphicsVideoSession, VideoDecode, VideoEncode, op_fault};
@@ -819,7 +820,7 @@ pub(crate) struct HostEncodeSession<P: Platform> {
     state: Mutex<State<P>>,
     event: P::SharedEvent,
     counts: Arc<Mutex<Counts>>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: Option<standby::Running>,
 }
 
 /// The encode thread's queue, the last value an encode answered, and the settings in force: the
@@ -858,7 +859,7 @@ impl<P: Platform> HostEncodeSession<P> {
         let thread = {
             let (event, counts, clock) =
                 (event.clone_ref(), Arc::clone(&counts), Arc::clone(&clock));
-            crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-video-encode", move || {
+            crate::singleton::start_waited("reims-vgpu.graphics-video-encode", move || {
                 encode_frames(&taken, encoder, stage, &*clock, &event, &counts, name)
             })
         };

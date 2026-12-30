@@ -29,6 +29,7 @@ use self::vm::MacVm;
 pub use hints::ask_wake_slice;
 pub(crate) use rt_driver::rt_instance;
 pub(crate) use thread_times::thread_times;
+pub(crate) use threads::name_this_thread;
 
 /// The clocks: [`clock`]'s.
 pub type OsClock = MacClock;

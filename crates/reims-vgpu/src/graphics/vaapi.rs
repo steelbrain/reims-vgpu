@@ -482,7 +482,9 @@ impl<P: Platform> VaapiVideo<P> {
              {:?}, P010 {:?}, XYUV {:?}",
             display.vendor(),
             runtime.elapsed_since(started).as_secs_f64() * 1e3,
-            std::thread::current().name().unwrap_or("unnamed"),
+            reims_vgpu_vulkan::core::work::thread_name()
+                .as_deref()
+                .unwrap_or("unnamed"),
             writes_imports.nv12(),
             writes_imports.p010(),
             writes_imports.xyuv(),

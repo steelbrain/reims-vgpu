@@ -2282,9 +2282,7 @@ impl<P: Platform> ReleasePace<P> {
         drop(state);
         let spawned = {
             let caches = Arc::clone(caches);
-            crate::singleton::spawn_off_wake_path(RELEASE_PACE_THREAD, move || {
-                ReleasePace::drain(&caches)
-            })
+            crate::singleton::start_waited(RELEASE_PACE_THREAD, move || ReleasePace::drain(&caches))
         };
         let Err(error) = spawned else {
             return;

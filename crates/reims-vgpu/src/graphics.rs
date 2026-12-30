@@ -148,7 +148,7 @@ use reims_vgpu_vulkan::core::platform::{Handle, Platform};
 use reims_vgpu_vulkan::core::present_call;
 use reims_vgpu_vulkan::core::raise::{Raise, RaiseId, RaiseResult};
 use reims_vgpu_vulkan::core::sync::Mutex;
-use reims_vgpu_vulkan::core::work::SerialQueue;
+use reims_vgpu_vulkan::core::work::{SerialQueue, standby};
 use reims_vgpu_vulkan::first_time;
 use reims_vgpu_vulkan::rt_platform::RestoreFence;
 use reims_vgpu_vulkan::rt_platform::device::serves_a_device;
@@ -760,6 +760,8 @@ pub struct GraphicsDevice<P: ApiPlatform = DefaultPlatform> {
     awaits: Awaits<P>,
     /// The guest, which what writes its memory back as it found it holds meanwhile.
     _guest: reims_vgpu_vulkan::guest_hold::Guest,
+    /// The threads that stand ready for what the guest asks, on the process's own platform.
+    _ready: Option<standby::Ready>,
 }
 
 /// What a device made to load a snapshot ([`GraphicsConfig::loads_snapshot`]) puts off until the
@@ -951,6 +953,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// (none, or one its driver refused).
     pub fn with_platform(platform: Arc<P>, config: GraphicsConfig) -> Result<Self, Error> {
         entry::run(|| {
+            // Before the GPU's driver is loaded.
+            let ready = P::is_process(&platform).then(standby::keep_ready);
             let count = display_count(&config)?;
             let pool_host = pool_host(&config)?;
             let pool_host_memory = config.pool_host_memory;
@@ -1686,6 +1690,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     video: Mutex::new(awaited_video),
                 },
                 _guest: guest,
+                _ready: ready,
             })
         })
     }

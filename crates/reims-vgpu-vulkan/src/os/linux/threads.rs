@@ -18,7 +18,7 @@ use crate::core::raise::death::{DeathId, DeathKind, fatal};
 const NAME_BYTES: usize = 15;
 
 /// `name`, cut to the bytes Linux keeps.
-fn kept_name(name: &str) -> &str {
+pub(super) fn kept_name(name: &str) -> &str {
     let mut end = name.len().min(NAME_BYTES);
     while !name.is_char_boundary(end) {
         end -= 1;

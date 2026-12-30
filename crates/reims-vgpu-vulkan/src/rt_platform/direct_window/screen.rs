@@ -6,7 +6,6 @@ use std::os::windows::io::OwnedHandle;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use metal2vulkan_runtime as rt;
@@ -23,7 +22,7 @@ use crate::core::long_waits;
 use crate::core::platform::Handle as _;
 use crate::core::sync::{Condvar, Mutex, MutexGuard};
 use crate::core::trace;
-use crate::core::work::spawn_driver;
+use crate::core::work::standby;
 use crate::rt_platform::RtObj;
 use crate::rt_platform::device::RtDevice;
 use crate::rt_platform::window_times;
@@ -211,7 +210,7 @@ struct Told {
 /// started by the first such frame.
 pub(super) struct Ahead {
     frames: Option<Sender<Drawn>>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<standby::Running>,
     told: Arc<Told>,
     /// The frames handed to it.
     handed: u64,
@@ -226,7 +225,7 @@ impl Ahead {
         let told = Arc::new(Told::default());
         let (frames, drawn) = channel();
         let (device, screen, tells) = (device.clone_ref(), Arc::clone(screen), Arc::clone(&told));
-        let thread = spawn_driver("reims-vgpu.window-ahead", move || {
+        let thread = standby::start("reims-vgpu.window-ahead", move || {
             show_all(&device, &screen, &tells, &drawn);
         })
         .map_err(|e| Refused(format!("no thread to show frames: {e}")))?;

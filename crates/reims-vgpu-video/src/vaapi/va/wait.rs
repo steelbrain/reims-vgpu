@@ -53,6 +53,7 @@
 //! (`super::calls`).
 
 use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -145,7 +146,8 @@ impl Deadline {
 
 thread_local! {
     /// The deadline of the frame in hand on this thread ([`by`]).
-    static CURRENT: RefCell<Option<Deadline>> = const { RefCell::new(None) };
+    static CURRENT: ManuallyDrop<RefCell<Option<Deadline>>> =
+        const { ManuallyDrop::new(RefCell::new(None)) };
 }
 
 /// Puts the thread's deadline back as it was, as a [`by`] ends.
@@ -154,7 +156,7 @@ struct Restore(Option<Deadline>);
 impl Drop for Restore {
     fn drop(&mut self) {
         let before = self.0.take();
-        CURRENT.with_borrow_mut(|current| *current = before);
+        CURRENT.with(|current| *current.borrow_mut() = before);
     }
 }
 
@@ -162,7 +164,7 @@ impl Drop for Restore {
 /// thread, which each of its waits and the display's calls it makes take
 /// ([`current`]).
 pub(crate) fn by<T>(deadline: &Deadline, body: impl FnOnce() -> T) -> T {
-    let before = CURRENT.with_borrow_mut(|current| current.replace(deadline.clone()));
+    let before = CURRENT.with(|current| current.replace(Some(deadline.clone())));
     let _restore = Restore(before);
     body()
 }
@@ -176,7 +178,7 @@ pub(crate) fn current(display: &Display) -> MonoTime {
 /// [`current`], on `clock`, the display's.
 pub(super) fn current_on(clock: &dyn Runtime) -> MonoTime {
     CURRENT
-        .with_borrow(|current| current.as_ref().map(|d| d.on(clock)))
+        .with(|current| current.borrow().as_ref().map(|d| d.on(clock)))
         .unwrap_or_else(|| clock.deadline_in(wait()))
 }
 
@@ -184,7 +186,7 @@ pub(super) fn current_on(clock: &dyn Runtime) -> MonoTime {
 /// the time it takes none of the deadline of the frame in hand on this thread, where one is.
 #[cfg(any(windows, test))]
 pub(super) fn leave_out<T>(clock: &dyn Runtime, body: impl FnOnce() -> T) -> T {
-    match CURRENT.with_borrow(Clone::clone) {
+    match CURRENT.with(|current| current.borrow().clone()) {
         Some(deadline) => deadline.leave_out(clock, body),
         None => body(),
     }

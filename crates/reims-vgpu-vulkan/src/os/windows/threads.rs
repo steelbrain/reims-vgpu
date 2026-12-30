@@ -11,6 +11,8 @@
 
 use std::sync::Arc;
 
+use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadDescription};
+
 use crate::core::platform::os::Threads;
 use crate::core::raise::death::{DeathId, DeathKind, fatal};
 
@@ -28,6 +30,13 @@ fn spawn_thread(name: &'static str, stack_size: usize, body: Box<dyn FnOnce() + 
             call: "CreateThread",
         })
     }
+}
+
+/// The calling thread takes `name` in place of the one it was started with.
+pub(crate) fn name_this_thread(name: &str) {
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: the calling thread, and a name that ends in a NUL.
+    let _ = unsafe { SetThreadDescription(GetCurrentThread(), wide.as_ptr()) };
 }
 
 /// The process's threads.
@@ -64,7 +73,7 @@ mod tests {
 
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, GetCurrentThreadStackLimits, GetThreadDescription,
+        GetCurrentThreadStackLimits, GetThreadDescription,
     };
 
     use super::*;

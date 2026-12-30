@@ -510,7 +510,7 @@ impl Posts {
         drop(state);
         let posts = Arc::clone(self);
         let spawned =
-            crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-shared-events", move || {
+            crate::singleton::start_waited("reims-vgpu.graphics-shared-events", move || {
                 posts.run(epoch)
             });
         if spawned.is_err() {

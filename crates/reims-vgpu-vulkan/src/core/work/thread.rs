@@ -5,13 +5,75 @@
 //! the "ours" mark the panic hook reads (6.5), the thread's own last-resort pool, and, in tests,
 //! the creator's death slot. Its body starts with no handler.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
+use std::time::Duration;
 
 use crate::core::platform::os::Threads;
+use crate::core::sync::{Condvar, Mutex};
 
 thread_local! {
     static OURS: Cell<bool> = const { Cell::new(false) };
+    /// Whether the thread did [`register_thread_locals`].
+    static REGISTERED: Cell<bool> = const { Cell::new(false) };
+    /// The name of the work a thread that stood ready took up ([`Named`]), empty on every other.
+    static NAME: ManuallyDrop<RefCell<String>> =
+        const { ManuallyDrop::new(RefCell::new(String::new())) };
+}
+
+/// Has the calling thread use, once and now, each thread-local variable with a destructor that it
+/// may use later: parking_lot's, for a thread's first wait on a lock or a condition; std's, for its
+/// first on a channel; and on Linux the one that gives the thread's whole name back
+/// (`crate::os::register_thread_name`).
+///
+/// glibc keeps such a destructor, at the first use, under the lock a `dlopen` holds until it has
+/// read its library from the disk (**read**, `__cxa_thread_atexit_impl`), on any thread, a new one
+/// or not. So each thread of ours does this as it starts ([`become_ours`]), and each of the host's
+/// and the runtime's as it first enters the library ([`enter_ours`]), rather than in the middle of
+/// what a guest waits for. A thread-local variable of ours has no destructor: what a scope puts in
+/// it the scope takes out again, and `cargo xtask check` refuses another.
+fn register_thread_locals() {
+    if REGISTERED.replace(true) {
+        return;
+    }
+    let lock = Mutex::new(());
+    // parking_lot takes the thread's own data up before it looks at the deadline, long past here.
+    let _ = Condvar::new().wait_for(&mut lock.lock(), Duration::ZERO);
+    // And std the thread's own context, for a channel with no room, whose sender still lives.
+    let (_sender, receiver) = std::sync::mpsc::sync_channel::<()>(0);
+    let _ = receiver.recv_timeout(Duration::ZERO);
+    #[cfg(target_os = "linux")]
+    crate::os::register_thread_name();
+}
+
+/// The calling thread's name: its work's, on a thread that stood ready ([`super::standby`]), whose
+/// own std's `Thread::name` answers.
+pub fn thread_name() -> Option<String> {
+    let work = NAME.with(|name| name.borrow().clone());
+    match work.is_empty() {
+        true => std::thread::current().name().map(str::to_owned),
+        false => Some(work),
+    }
+}
+
+/// A thread that stood ready has its work's name until this drops ([`thread_name`]), for the system
+/// and the pacing line too.
+pub(super) struct Named(PhantomData<*const ()>);
+
+impl Named {
+    /// The calling thread takes `name`.
+    pub(super) fn take(name: String) -> Named {
+        crate::os::name_this_thread(&name);
+        NAME.with(|own| own.replace(name));
+        Named(PhantomData)
+    }
+}
+
+impl Drop for Named {
+    fn drop(&mut self) {
+        NAME.with(|own| own.take());
+    }
 }
 
 /// Whether the current thread is ours (a named thread, a queue's worker, or inside an `rvg_`
@@ -30,6 +92,7 @@ pub struct OursGuard {
 
 /// Enters an "ours" region on this thread.
 pub fn enter_ours() -> OursGuard {
+    register_thread_locals();
     let prev = OURS.with(|o| o.replace(true));
     OursGuard {
         prev,
@@ -52,8 +115,9 @@ impl Drop for OursGuard {
 /// it, a video session's threads among them.
 pub const DRIVER_STACK: usize = 8 << 20;
 
-/// Starts a std thread named `name` that may call a driver, with [`DRIVER_STACK`]: the
-/// device's and its decoder's threads, their pools' and the compiles'. `clippy.toml` refuses
+/// Starts a std thread named `name` that may call a driver, with [`DRIVER_STACK`]: what the
+/// device's make starts, and work no guest waits for. Its birth can wait for the disk, so work a
+/// guest may wait for goes to [`super::standby::start`]. `clippy.toml` refuses
 /// `std::thread::Builder` elsewhere, so a thread with less says at its start why no driver runs
 /// on it. It is ours for its life, so a panic of `body`'s outside a refusal scope ends the
 /// process (6.5): a thread gone alone would leave what waits on it waiting for good.
@@ -116,6 +180,7 @@ pub fn spawn_named(
 /// Marks the current thread, for its whole life, as ours (6.5): a named thread, a queue's worker and a
 /// timer's thread.
 pub fn become_ours() {
+    register_thread_locals();
     OURS.with(|o| o.set(true));
 }
 

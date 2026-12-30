@@ -59,6 +59,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -697,7 +698,8 @@ pub type Holder = Rc<dyn Fn(&mut dyn FnMut())>;
 
 thread_local! {
     /// The thread's holder, while a [`Holding`] has it installed.
-    static HOLDER: RefCell<Option<Holder>> = const { RefCell::new(None) };
+    static HOLDER: ManuallyDrop<RefCell<Option<Holder>>> =
+        const { ManuallyDrop::new(RefCell::new(None)) };
 }
 
 /// Runs `wait`, a wait for a fill, inside the thread's holder where one is installed
@@ -764,7 +766,8 @@ impl fmt::Debug for Held {
 thread_local! {
     /// While a [`making`] runs on the thread: what its make's first refusal for a stage noted
     /// ([`refused_for`]), if one has.
-    static MAKING: RefCell<Option<Option<Held>>> = const { RefCell::new(None) };
+    static MAKING: ManuallyDrop<RefCell<Option<Option<Held>>>> =
+        const { ManuallyDrop::new(RefCell::new(None)) };
 }
 
 /// Runs `make`, a make of a pipeline state, and answers its answer with the fill that the make's

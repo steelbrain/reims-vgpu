@@ -205,6 +205,7 @@ use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize, NsRange};
 use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult};
 use reims_vgpu_vulkan::core::sync::{Condvar, Mutex, MutexGuard};
+use reims_vgpu_vulkan::core::work::standby;
 
 use super::decode::SurfaceTarget;
 use super::decode::output_uses::OutputUses;
@@ -2014,7 +2015,7 @@ struct State<P: Platform> {
     /// where none does, and a decode is handed over on the thread that takes it.
     waiting: Option<VecDeque<Waiting<P>>>,
     /// [`hand_on`]'s last thread.
-    hands_on: Option<std::thread::JoinHandle<()>>,
+    hands_on: Option<standby::Running>,
 }
 
 /// What a session's decoder is to be handed once its hardware is open ([`hand_on`]).
@@ -2333,10 +2334,9 @@ impl<P: Platform> HostVideoSession<P> {
             return false;
         };
         let (taking, lander) = (Arc::clone(&self.taking), Arc::clone(&self.lander));
-        let started =
-            crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-video-open", move || {
-                hand_on(&taking, &lander, &jobs, opening);
-            });
+        let started = crate::singleton::start_waited("reims-vgpu.graphics-video-open", move || {
+            hand_on(&taking, &lander, &jobs, opening);
+        });
         match started {
             Ok(thread) => {
                 state.hands_on = Some(thread);
@@ -2617,7 +2617,7 @@ struct Order {
     /// not completed so fails in its stead ([`CARRIED_CODE`]), or, where the session ends first,
     /// the guest is never told ([`UNTOLD_CODE`]).
     carried: bool,
-    threads: Vec<std::thread::JoinHandle<()>>,
+    threads: Vec<standby::Running>,
     /// The threads that wait for a turn, or are about to.
     idle: usize,
     /// The most pictures unlanded at once, and the decodes that waited for one to land as the
@@ -2669,10 +2669,9 @@ impl<P: Platform> Lander<P> {
     fn add_thread(self: &Arc<Self>) -> std::io::Result<()> {
         let mut order = self.order.lock();
         let lander = Arc::clone(self);
-        let thread =
-            crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-video-land", move || {
-                land_pictures(&lander);
-            })?;
+        let thread = crate::singleton::start_waited("reims-vgpu.graphics-video-land", move || {
+            land_pictures(&lander);
+        })?;
         order.threads.push(thread);
         order.idle += 1;
         Ok(())

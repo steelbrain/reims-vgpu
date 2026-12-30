@@ -4,6 +4,7 @@
 //!   and only dev-dependencies turn on any crate's feature of that name, so a product build cannot
 //!   name it, and has none of the video crate's test-only delays (`video_delay`);
 //! - the paths' check ([`windows_paths`]): every path git tracks checks out on Windows;
+//! - the thread-local variables' ([`thread_locals`]): none of the library's has a destructor;
 //! - README.md's ([`readme`]): it stays a short introduction, and its links lead somewhere.
 
 /// A check's result: errors fail the command.
@@ -52,6 +53,79 @@ pub fn testkit_manifests(lib: &str, manifests: &[(String, String)]) -> Report {
                     "{path}:{}: `testkit` in the default features (D50)",
                     i + 1
                 ));
+            }
+        }
+    }
+    rep
+}
+
+/// The thread-local variables of the library's that keep a destructor, by the end of their file's
+/// path and their name.
+const WITH_A_DESTRUCTOR: [(&str, &str); 2] = [
+    // Registered as a thread of ours starts (`core::work::thread`).
+    ("os/linux/thread_times.rs", "KEPT"),
+    // Windows', whose std keeps the destructors itself, under no lock of the loader's.
+    ("wake/windows.rs", "TIMER"),
+];
+
+/// The library's files that are the tests' own by the line that names them (`#[cfg(test)] mod`), and
+/// not by their path.
+const TESTS_FILES: [&str; 2] = ["src/rt_test_end.rs", "decode/fuzz.rs"];
+
+/// Checks the thread-local variables of the library's sources (path, text), but its tests': each is a
+/// `Cell`, whose value a thread leaves with no destructor to run, or lies in a `ManuallyDrop`, and
+/// what a scope puts in it the scope takes out. A destructor is registered at a thread's first use of
+/// the variable, under the lock a `dlopen` holds until the disk has given its library, so the thread
+/// could wait for the disk in the middle of a guest's call (`core::work::thread`'s
+/// `register_thread_locals`).
+pub fn thread_locals(sources: &[(String, String)]) -> Report {
+    let mut rep = Report::default();
+    for (path, text) in sources {
+        let tests_file = TESTS_FILES.iter().any(|file| path.ends_with(file));
+        if tests_file || path.contains("/tests") || path.contains("testkit") {
+            continue;
+        }
+        // Whether the line lies in a module of the tests', and in a `thread_local!`; and whether the
+        // attribute above the line, or above the `thread_local!`, is the tests'.
+        let (mut tests_module, mut inside) = (false, false);
+        let (mut tests_own, mut block_is_tests) = (false, false);
+        for (at, line) in text.lines().enumerate() {
+            if tests_module {
+                tests_module = line != "}";
+                continue;
+            }
+            if tests_own && line.contains("mod ") && line.ends_with('{') {
+                (tests_module, tests_own) = (true, false);
+                continue;
+            }
+            let line = line.trim();
+            if line.starts_with("thread_local!") {
+                (inside, block_is_tests) = (true, tests_own);
+            }
+            if inside
+                && let Some((name, rest)) =
+                    (line.split_once("static ")).and_then(|(_, of)| of.split_once(": "))
+            {
+                let kept = (WITH_A_DESTRUCTOR.iter())
+                    .any(|(file, of)| path.ends_with(file) && *of == name);
+                let of = rest.trim_start_matches("std::cell::");
+                let plain = ["Cell<", "(Cell<", "ManuallyDrop<"]
+                    .iter()
+                    .any(|plain| of.starts_with(plain));
+                if !(kept || plain || tests_own || block_is_tests) {
+                    rep.errors.push(format!(
+                        "{path}:{}: the thread-local variable {name} may have a destructor, whose \
+                         registration can wait for the disk: put it in a ManuallyDrop, and take out \
+                         what is put in it",
+                        at + 1
+                    ));
+                }
+            }
+            if line == "}" || line.ends_with(");") {
+                inside = false;
+            }
+            if !line.starts_with("//") {
+                tests_own = line.starts_with("#[cfg(") && line.contains("test");
             }
         }
     }
@@ -164,6 +238,52 @@ pub fn readme(text: &str, exists: impl Fn(&str) -> bool) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A thread-local variable that may have a destructor is refused, but in the tests and the two
+    /// that are named, each in its file.
+    #[test]
+    fn a_thread_local_with_a_destructor_is_refused() {
+        let checked = |path: &str, text: &str| {
+            let rep = thread_locals(&[(path.to_owned(), text.to_owned())]);
+            rep.errors.len()
+        };
+        let block = |of: &str| format!("thread_local! {{\n    /// It.\n    {of}\n}}\n");
+        let held = block("static A: RefCell<Option<Held>> = const { RefCell::new(None) };");
+        assert_eq!(checked("crates/a/src/a.rs", &held), 1);
+        assert_eq!(checked("crates/a/src/testkit/a.rs", &held), 0);
+        assert_eq!(checked("crates/a/src/a/tests.rs", &held), 0);
+        assert_eq!(checked("a.rs", &format!("#[cfg(test)]\n{held}")), 0);
+        assert_eq!(
+            checked("a.rs", &format!("#[cfg(test)]\nmod tests {{\n{held}}}")),
+            0
+        );
+        let after =
+            format!("#[cfg(any(test, feature = \"testkit\"))]\nmod fake {{\n    x\n}}\n{held}");
+        assert_eq!(checked("a.rs", &after), 1);
+        let two = format!("#[cfg(test)]\n{held}\n{held}");
+        assert_eq!(checked("a.rs", &two), 1);
+        assert_eq!(
+            checked(
+                "a.rs",
+                &block("static A: Cell<bool> = const { Cell::new(false) };")
+            ),
+            0
+        );
+        assert_eq!(
+            checked("a.rs", &block("static A: ManuallyDrop<RefCell<Vec<u8>>> =")),
+            0
+        );
+        assert_eq!(
+            checked(
+                "a.rs",
+                "thread_local!(static A: Held = Held::new());\nstatic B: C = D;"
+            ),
+            1
+        );
+        let kept = block("static KEPT: Kept = const { Kept(Cell::new(0)) };");
+        assert_eq!(checked("crates/a/src/os/linux/thread_times.rs", &kept), 0);
+        assert_eq!(checked("crates/a/src/os/linux/threads.rs", &kept), 1);
+    }
 
     /// This tree's README.md passes; one that grew past the limit, or links to a file that moved,
     /// fails.

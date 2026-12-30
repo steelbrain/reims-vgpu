@@ -31,6 +31,7 @@ pub fn platform() -> Arc<RtPlatform> {
             install_panic_hook();
             reims_vgpu_vulkan::core::logging::init();
             reims_vgpu_graphics::threads::on_start(device_thread_started);
+            reims_vgpu_graphics::threads::hand_to(reims_vgpu_vulkan::core::work::standby::hand);
             #[cfg(target_os = "linux")]
             log::info!(
                 "on the guest's wake path, QEMU's KVM vCPU threads and main loop and the device's \
@@ -60,12 +61,20 @@ fn device_thread_started() {
     reims_vgpu_vulkan::os::ask_wake_slice();
 }
 
-/// [`spawn_driver`] for a thread off the guest's wake path, which asks for no CPU slice of its own:
-/// it keeps its whole name for the pacing line (`reims_vgpu_vulkan::pacing`).
-pub(crate) fn spawn_off_wake_path<T: Send + 'static>(
+/// [`standby::start`]: `body` on a thread named `name` that was born before, where one stands ready.
+/// For work a guest may wait for, off its wake path: the thread asks for no CPU slice of its own.
+pub(crate) use reims_vgpu_vulkan::core::work::standby::start as start_waited;
+
+/// [`spawn_driver`] for a thread whose birth no guest waits for, off its wake path: `why` says how
+/// that is. A birth can wait for the disk (`reims_vgpu_vulkan::core::work::standby`); work a guest
+/// may wait for goes to [`start_waited`]. It keeps its whole name for the pacing line
+/// (`reims_vgpu_vulkan::pacing`).
+pub(crate) fn spawn_unwaited<T: Send + 'static>(
     name: impl Into<String>,
+    why: &'static str,
     body: impl FnOnce() -> T + Send + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<T>> {
+    debug_assert!(!why.is_empty());
     spawn_driver(name, move || {
         reims_vgpu_vulkan::pacing::name_this_thread();
         body()

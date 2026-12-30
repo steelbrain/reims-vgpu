@@ -107,9 +107,7 @@ impl Helpers {
         drop(state);
         let helpers = Arc::clone(self);
         let spawned =
-            crate::singleton::spawn_off_wake_path("reims-vgpu.graphics-helper", move || {
-                helpers.serve()
-            });
+            crate::singleton::start_waited("reims-vgpu.graphics-helper", move || helpers.serve());
         if spawned.is_err() {
             self.state.lock().threads -= 1;
             log::warn!(

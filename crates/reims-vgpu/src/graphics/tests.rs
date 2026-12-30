@@ -279,6 +279,24 @@ fn on_vulkan_the_first_device_on_the_process_s_platform_starts_the_counts_thread
     assert!(COUNTS_THREAD.is_completed());
 }
 
+/// Threads stand ready for what the guest asks while a device on the process's own platform lives,
+/// so that none is born while the guest waits (`reims_vgpu_vulkan::core::work::standby`)
+#[test]
+fn on_vulkan_threads_stand_ready_while_the_process_s_device_lives() {
+    let _device = GraphicsDevice::new(GraphicsConfig {
+        callbacks: GraphicsCallbacks {
+            raise_interrupt: Some(Arc::new(|_| {})),
+            ..GraphicsCallbacks::default()
+        },
+        window: None,
+        memory_map: None,
+        guest_arch: GuestArch::X86_64,
+        ..GraphicsConfig::default()
+    })
+    .unwrap();
+    standby::all_ready();
+}
+
 /// The host screen's rate in thousandths of a hertz, rounded; 60 Hz for a rate that is none
 #[test]
 fn a_screen_s_rate_is_kept_in_millihertz() {

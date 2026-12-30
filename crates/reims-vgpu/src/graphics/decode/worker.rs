@@ -571,7 +571,7 @@ impl Shared {
             return Err(std::io::Error::other("refused by the test"));
         }
         let shared = Arc::clone(self);
-        crate::singleton::spawn_off_wake_path(format!("{}-{index}", self.name), move || {
+        crate::singleton::start_waited(format!("{}-{index}", self.name), move || {
             work(&shared, index)
         })
         .map(drop)

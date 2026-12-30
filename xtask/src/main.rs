@@ -141,6 +141,19 @@ fn check_testkit() -> Res<bool> {
     Ok(show("testkit", &lint::testkit_manifests(&lib, &manifests)))
 }
 
+/// The library's crates' thread-local variables ([`lint::thread_locals`]). The window's are its UI
+/// thread's, which no guest waits for.
+fn check_thread_locals() -> Res<bool> {
+    let root = repo_root();
+    let mut sources = Vec::new();
+    for of in ["", "-c", "-graphics", "-video", "-vulkan"] {
+        for p in util::walk(&root.join(format!("crates/reims-vgpu{of}/src")), &[".rs"]) {
+            sources.push((util::rel(&p, &root).replace('\\', "/"), read(&p)?));
+        }
+    }
+    Ok(show("thread-locals", &lint::thread_locals(&sources)))
+}
+
 /// README.md's check ([`lint::readme`]).
 fn check_readme() -> Res<bool> {
     let root = repo_root();
@@ -426,6 +439,7 @@ fn cmd_check(args: &[String]) -> Res<bool> {
         // First, as the cheapest: a path Windows refuses stops every checkout there.
         ok &= check_paths()?;
         ok &= check_testkit()?;
+        ok &= check_thread_locals()?;
         ok &= check_readme()?;
         ok &= check_eager()?;
         ok &= header::cmd_header(&["--check".to_owned()])?;

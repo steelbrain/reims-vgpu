@@ -430,7 +430,7 @@ std ends the process where it reaches the catch's frame. The callback types stay
 
 | primitive | what it is | kept |
 |---|---|---|
-| serial queues (`reims-vgpu.display`, the display thread, among them) | `work::SerialQueue`: a `VecDeque` of blocks under a `Mutex`, run by a worker thread of the queue's own (`Threads::spawn`), which ends after 5 s idle or once the last handle is gone | blocks run one at a time in submission order. The worker is woken only when it has work, and after the lock is released |
+| serial queues (`reims-vgpu.display`, the display thread, among them) | `work::SerialQueue`: a `VecDeque` of blocks under a `Mutex`, run by a worker thread of the queue's own (7.3, "Threads that stand ready"; else `Threads::spawn`), which ends after 5 s idle or once the last handle is gone | blocks run one at a time in submission order. The worker is woken only when it has work, and after the lock is released |
 | mutexes and condition variables | `parking_lot::{Mutex, Condvar, ReentrantMutex}` | each mutex guards its own fields and nothing more; every timed wait goes through `Clock::wait_until` |
 | weak references | `std::sync::Weak` | fails to upgrade once teardown starts |
 | Metal completion handlers | `Box<dyn FnOnce + Send>` run on Metal's thread | a foreign thread: with no handler, holding none of the committer's locks |
@@ -470,6 +470,20 @@ section 5, "The locks around `raise_interrupt`", lists the locks of the library'
   places the blocks, has the host map them and gives them back.
 - A worker per serial queue while it has work (it ends after 5 s idle), the process's display
   thread among them.
+- **Threads that stand ready** (`work::standby`). A thread's birth can wait for the disk: std gives
+  each thread a thread-local variable with a destructor, and glibc keeps such a destructor under the
+  lock a `dlopen` holds while it reads its library. So work a guest may wait for is never what starts
+  a thread, as long as one of 32 (`reims-vgpu.idle`) stands parked: `standby::start` hands it over, the
+  thread takes the work's name and ends with it, and a keeper (`reims-vgpu.keep`) starts the next in
+  its place. They live from the device's make, before its driver is loaded, to the last device's end.
+  The lanes, takes, helpers, queues' service threads and video sessions' threads above are such
+  threads. What starts with the device, and work nothing waits for, starts a thread of its own and
+  says why it may (`singleton::spawn_unwaited`).
+- **Thread-local variables.** A destructor's registration takes the same lock at a thread's first use
+  of the variable. Each thread of the library's registers those of parking_lot's and std's as it
+  starts, and each of the host's and the runtime's as it first enters the library
+  (`work::thread`'s `register_thread_locals`). The library's own have none (`xtask`'s
+  `lint::thread_locals`).
 - Metal's completion threads, and the host's own threads inside a call that may call back (both
   foreign).
 - The process's main thread, the host's, where the window's AppKit side runs (D51). The library

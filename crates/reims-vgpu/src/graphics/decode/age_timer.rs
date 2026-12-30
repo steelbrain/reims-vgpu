@@ -95,8 +95,10 @@ impl AgeTimer {
         pass: impl FnMut(u64) -> ControlFlow<(), Option<u64>> + Send + 'static,
     ) -> std::io::Result<()> {
         let timer = Arc::clone(self);
-        crate::singleton::spawn_off_wake_path(name, move || timer.run(platform.as_ref(), pass))
-            .map(drop)
+        crate::singleton::spawn_unwaited(name, "a pass is due seconds later", move || {
+            timer.run(platform.as_ref(), pass)
+        })
+        .map(drop)
     }
 
     fn run<P: Platform>(
