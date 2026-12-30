@@ -514,13 +514,24 @@ We got both messages by letting lookups on the host fail. One failed lookup in t
 the download made the installer give up and start again from zero, and so did 12 seconds without a
 network. A VM now holds such a failure back for up to 30 seconds, so macOS asks again. In our test
 the installer then got through 10 to 16 seconds of failed lookups at each of these moments, and
-through a minute without a route to Apple's servers. We don't know what made the lookups fail on the
-host in the report.
+through a minute without a route to Apple's servers. On the host in the report, Tailscale's DNS
+server later answered every lookup of an Apple server with an error, where a public one answered.
+The host's DNS settings had changed by then, so this may not be what stopped the install.
 
 The installer still stops if lookups fail for longer than 30 seconds. A VM asks one DNS server: on a
 Linux host, the first IPv4 one listed in `/etc/resolv.conf`, and never the others on the list. With
 Tailscale's DNS on, that is Tailscale's, `100.100.100.100`. A VPN or a filter that always refuses a
 name still refuses it to the VM, up to 30 seconds later the first time.
+
+To check that server, put its address in place of `SERVER`:
+
+```sh
+dig @SERVER swscan.apple.com
+```
+
+If it says `status: SERVFAIL`, the VM can't look the name up either. Mend your host's DNS, or use
+another server until macOS has downloaded: `tailscale set --accept-dns=false` turns Tailscale's DNS
+off, and `--accept-dns=true` turns it on again.
 
 If an online install fails this way, make the VM with the offline installer. Your host downloads
 all of macOS first, and the install then needs no network:
