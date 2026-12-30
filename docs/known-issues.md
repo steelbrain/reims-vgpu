@@ -865,10 +865,17 @@ the text.
 
 ## Some textures are missing on an Apple silicon guest with an NVIDIA or AMD GPU
 
-On an Apple silicon (arm64) guest, things can be black or missing in an app that draws in 3D. In
-Maps, we saw two buildings in Berlin all black from close up, on an NVIDIA RTX 2080. Such apps can
-bring their textures in compressed formats that Apple's GPUs read, such as ASTC and ETC2. NVIDIA's
-and AMD's graphics cards can't read them, and our virtual GPU doesn't unpack them yet.
+On an Apple silicon (arm64) guest, things can be black or missing in an app that draws in 3D. Such
+apps can bring their textures in compressed formats that Apple's GPUs read, such as ASTC and ETC2,
+and NVIDIA's and AMD's graphics cards can't read them.
+
+From the nightly release of December 31 on, our virtual GPU unpacks ordinary ASTC textures: flat
+pictures with 8 bits a color. In Maps on macOS 27.3, two buildings in Berlin that were all black from
+close up in the map view on an NVIDIA RTX 2080 are drawn in full with it. We haven't tried an AMD
+card yet. To get it before the next weekly release, run `reims-ctl update --channel nightly`, then
+shut the VM down and start it again. An unpacked texture takes several times the memory on your
+graphics card, so an app with many of them fills the card sooner. ETC2 textures, and ASTC ones in
+HDR or on cubes, are still missing.
 
 ## A Cycles render on the GPU never starts in Blender 3.6
 
