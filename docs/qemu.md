@@ -4334,8 +4334,11 @@ timer:
   where the busy host kept a vCPU waiting while `spindump` ran.
 
 That host's own kernel carried a patch for KVM that can scale a guest's counter.
-It was switched off, and Ambrosia found 1 GHz. On an M3 with Linux nobody has
-confirmed the change yet.
+It was switched off, and Ambrosia found 1 GHz.
+
+**Reported** by another user on the same day (in issue 426), on an M3 with Linux,
+under KVM, with macOS 27.3.1: sound plays, and Activity Monitor
+shows no process that uses too much of the CPU.
 
 What stays as it was:
 - **A program that reads `CNTVCT_EL0` itself** sees the host's 1 GHz, as
