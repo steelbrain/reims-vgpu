@@ -1259,6 +1259,10 @@ int main(int argc, char **argv)
 		}
 		if (!found) { fprintf(stderr, "heap_cases: no %s; -l lists the cases\n", argv[i]); return 2; }
 	}
+	@autoreleasepool {
+		id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+		printf("heap: on %s, hasUnifiedMemory %s\n", dev.name.UTF8String ?: "no device", dev.hasUnifiedMemory ? "YES" : "NO");
+	}
 	for (int k = 0; k < CASES; k++) {
 		if (wanted ? !runs[k] : kCases[k].named) continue;
 		for (int s = 0; s < 3; s++) {
