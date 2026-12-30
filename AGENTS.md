@@ -27,7 +27,8 @@ metal2vulkan-runtime, on Vulkan on Linux, Windows and macOS hosts: on a Mac over
 Mesa's KosmicKrisp from Homebrew's `mesa`, Vulkan rather than Metal, and
 not MoltenVK, which rt's floor refuses. x86-64 VMs run on Linux and Windows
 hosts, and arm64 VMs on Ambrosia
-under HVF on arm64 Macs, KVM on arm64 Linux and TCG on other hosts. Windows
+under HVF on arm64 Macs, KVM on arm64 Linux, and on x86-64 Linux and Windows
+on Rootstock where it can run them, else under TCG. Windows
 is tested on homelab-mac-mini-2018.
 The device's video decodes run on the host's VA-API or NVDEC.
 
