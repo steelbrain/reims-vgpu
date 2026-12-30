@@ -1427,6 +1427,8 @@ sym _mach_vm_region_recurse
 sym _mach_vm_remap
 sym _madvise
 sym _malloc
+sym _malloc_good_size
+sym _malloc_size
 sym _memchr
 sym _memcmp
 sym _memcpy
