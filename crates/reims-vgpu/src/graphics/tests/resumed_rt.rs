@@ -27,7 +27,8 @@ const BOUND: Duration = Duration::from_secs(30);
 /// The objects: a Private buffer, a Shared one over an app's own pages, a Managed one over that
 /// one's bytes, a Private texture, a texture over the Managed buffer and, where a Managed buffer
 /// has two copies, another over the same bytes that the GPU never writes; then a Private texture of
-/// four samples, and one of one sample that it is resolved into.
+/// four samples, and one of one sample that it is resolved into; and a Private heap with a buffer
+/// over all of it.
 const PRIVATE: u64 = 1 << RGFX_CONTEXT_OBJ_ID_SHIFT | 10;
 const SHARED: u64 = PRIVATE + 1;
 const MANAGED: u64 = PRIVATE + 2;
@@ -36,10 +37,15 @@ const UNWRITTEN: u64 = PRIVATE + 4;
 const OVER: u64 = PRIVATE + 5;
 const MULTISAMPLE: u64 = PRIVATE + 6;
 const RESOLVED: u64 = PRIVATE + 7;
+const HEAP: u64 = PRIVATE + 8;
+const IN_HEAP: u64 = PRIVATE + 9;
 
 /// The length of the Private and the Managed buffer, and of the texture's texels.
 const LENGTH: u64 = 0x1000;
 const TEXELS: u64 = 64 * 64 * 4;
+
+/// The length of the Private heap: one of Metal's heap pages.
+const HEAP_LENGTH: u64 = 0x4000;
 
 /// The rows of the texture over the Managed buffer, 64 texels each: the buffer's whole length.
 const OVER_ROWS: u32 = 16;
@@ -139,6 +145,24 @@ fn multisample_texture(resource_id: u64) -> Vec<u8> {
     (create.desc.texture_type, create.desc.sample_count) = (4, 4);
     create.desc.options = 2 << 4;
     create.as_bytes().to_vec()
+}
+
+/// The create of [`HEAP`], a Private placement heap of [`HEAP_LENGTH`] bytes at `gpu_address`, and
+/// that of [`IN_HEAP`], the buffer over all of it.
+fn heap_and_its_buffer(gpu_address: u64) -> [Vec<u8>; 2] {
+    let heap = private_heap_at(HEAP, gpu_address, HEAP_LENGTH);
+    let (mut heap, _) = RgfxHeapCreate::read_from_prefix(&heap).unwrap();
+    heap.heap_type = 1;
+    let buffer = RgfxBufferAtOffset {
+        header: RgfxMsgHeader::of(RGFX_CMD_BUFFER_AT_OFFSET, 0, 0),
+        obj_id: IN_HEAP,
+        heap_obj_id: HEAP,
+        offset: 0,
+        length: HEAP_LENGTH,
+        options: 0x20,
+        reserved_34: 0,
+    };
+    [heap.as_bytes().to_vec(), buffer.as_bytes().to_vec()]
 }
 
 /// A `COMPUTE_PIPELINE_CREATE` of pipeline `obj_id` of the kernel `name` of `library`.
@@ -847,7 +871,8 @@ fn on_vulkan_a_take_s_answer_says_whether_its_block_for_buffers_holds_a_heap() {
 
 /// On the Vulkan platform, a suspended guest's buffers come back at their GPU addresses in a later
 /// device, with the bytes the CPU wrote and those the GPU did, and its Private texture with its
-/// texels, and so again after the resumed VM is suspended. The Managed buffer has a GPU copy of its
+/// texels, and so again after the resumed VM is suspended. So does a Private heap, whose range a
+/// load zeroes as it makes the heap again: the saved bytes come after. The Managed buffer has a GPU copy of its
 /// own on a GPU with its own memory, whose bytes no CPU ever saw, and is its CPU copy's bytes on
 /// one that shares the CPU's; the save comes while the guest's last CPU write, which it named,
 /// waits for a commit to carry it over. Of two GPU copies, the one the GPU wrote takes the bytes
@@ -878,6 +903,9 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
     let (status, block, _) = private_block(&mut vm.guest);
     assert_eq!(status, RGFX_STATUS_OK);
     vm.send(private_buffer_at(PRIVATE, block, LENGTH));
+    for create in heap_and_its_buffer(block + 0x8000) {
+        vm.send(create);
+    }
     vm.send(block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
     let first = (guest_ram::RAM - SURFACE_RAM) / page + 1;
     let mut message = surface_pages(&vm.device, page, &[(first, 2)]);
@@ -913,10 +941,12 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
         vm.send(managed_buffer(UNWRITTEN, SHARED, block + 0x4000));
     }
     vm.settled();
-    let objects = if at_copy { 7 } else { 8 };
+    let objects = if at_copy { 9 } else { 10 };
     assert_eq!(vm.device.decoder_object_count(), objects);
 
     vm.fill(PRIVATE, 0..LENGTH, 0x55);
+    assert_eq!(vm.device.decoder_gpu_address(HEAP), Some(block + 0x8000));
+    vm.fill(IN_HEAP, 0..HEAP_LENGTH, 0x5a);
     vm.fill(MANAGED, 0x800..LENGTH, 0x33);
     vm.fill(SHARED, page..2 * page, 0x22);
     vm.copy_rows(TEXTURE, 16, 8);
@@ -977,6 +1007,9 @@ fn on_vulkan_a_resumed_guest_s_memory_holds_what_the_cpu_and_the_gpu_wrote() {
         }
         assert_eq!(vm.read(SHARED, 2 * page), pages);
         assert_eq!(vm.read(PRIVATE, LENGTH), vec![0x55; LENGTH as usize]);
+        assert_eq!(vm.device.decoder_gpu_address(HEAP), Some(block + 0x8000));
+        let heap = vm.read(IN_HEAP, HEAP_LENGTH);
+        assert!(heap.iter().all(|&byte| byte == 0x5a), "the heap's bytes");
         assert!(vm.read(TEXTURE, TEXELS) == texels, "the texture's texels");
         if samples.is_ok() {
             let cleared = CLEARED.repeat(64 * 64);
