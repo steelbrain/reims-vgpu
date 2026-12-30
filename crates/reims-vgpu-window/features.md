@@ -907,8 +907,8 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   yet that its fingers lift has its gesture ended by a second without a
   scroll. A sideways gesture that the guest's trackpad doesn't take (below)
   moves pages and coasts, but the guest gets it as no gesture, so a page
-  doesn't stretch sideways and a browser doesn't go back. Through XWayland, on an X server's other touchpad drivers and on a
-  Windows without the touchpad's calls the guest's scrolling is the distance
+  doesn't stretch sideways and a browser doesn't go back. Through XWayland, on
+  an X server's other touchpad drivers and on a Windows without the touchpad's calls the guest's scrolling is the distance
   alone, Windows' own coasting included (docs/known-issues.md; design.md,
   "Scrolling", has each host's source). On an X server this is read from the
   code: no touchpad has been tried there.
@@ -988,11 +988,11 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   begins over the image and more sideways than up or down is two fingers on that trackpad too, which go
   as far as the host's until they lift, so a browser follows it back and forward, and the guest coasts
   by itself. It scrolls nothing beside that, also where the window ends it before the fingers lift, as
-  a question or the loss of the keyboard does. In an arm64 guest, which has no precise scroller, a swipe that
-  begins up or down goes there as well, so pages stretch and coast. In an x86-64 guest that one stays
-  the scroller's, as by the trackpad a slow swipe would scroll half as far. A sideways swipe scrolls as
-  before in a guest with no trackpad, or that has not heard of the touchpad yet. No real touchpad has
-  been tried.
+  a question or the loss of the keyboard does. In an arm64 guest, which has no precise scroller, a swipe
+  that begins up or down goes there as well, so pages stretch and coast. In an x86-64 guest that one
+  stays the scroller's, as by the trackpad a slow swipe would scroll half as far. A sideways swipe
+  scrolls as before in a guest with no trackpad, or that has not heard of the touchpad yet. No real
+  touchpad has been tried.
   `test: native::sdl_thread::input::a_sideways_swipe_is_two_fingers_on_the_guest_s_trackpad_and_no_scroll`,
   `test: native::sdl_thread::input::a_swipe_s_fingers_go_the_hand_s_way`,
   `test: native::sdl_thread::input::a_sideways_swipe_scrolls_where_the_guest_can_t_have_its_fingers`,

@@ -4778,9 +4778,9 @@ settings.
   own in the middle of the trackpad and moves them apart and together by as
   much (`touch::turned`). Wayland's compositor also tells how far they turned,
   which SDL 3.4.22 leaves out (read from its code) and the window hears itself
-  (`native/linux/gestures.rs`), and they turn around each other by as much. AppKit tells a Mac's window of a pinch and of a twist
-  (`magnifyWithEvent:`, `rotateWithEvent:`), and the two fingers turn as far
-  too (`touch::Turning`).
+  (`native/linux/gestures.rs`), and they turn around each other by as much.
+  AppKit tells a Mac's window of a pinch and of a twist (`magnifyWithEvent:`,
+  `rotateWithEvent:`), and the two fingers turn as far too (`touch::Turning`).
 - **Linux's swipes** are told as how far the fingers went, never where they
   are. The window puts a row of its own on this trackpad for them, which begins
   with room ahead of it and goes as far (`touch::Row`). libinput gives 0.9 x
@@ -4806,8 +4806,7 @@ settings.
     (`touchpad_accel_profile_linear`), so the guest's fingers then go farther
     than the hand.
   - *A finger more or less* makes another gesture of one under way: libinput
-    ends the first before it begins the second, 100 ms later at the earliest
-    (`DEFAULT_GESTURE_SWITCH_TIMEOUT`). The window lifts the first one's
+    ends the first before it begins the second. The window lifts the first one's
     fingers before the next one's touch, also where it hears of the second
     first, as SDL's events of a pass come before the gestures'.
 
