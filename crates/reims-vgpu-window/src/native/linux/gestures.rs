@@ -305,6 +305,20 @@ impl Gestures {
         }
     }
 
+    /// The gestures that are listened to, as the log says them.
+    pub(super) fn heard_of(&self) -> String {
+        let mut heard = "pinches".to_owned();
+        if self.version >= HOLD_SINCE {
+            heard += ", resting fingers";
+        }
+        heard += if self.side.shell_swipes {
+            "; the desktop's shell has the swipes of three fingers and more"
+        } else {
+            ", swipes of three fingers and more"
+        };
+        heard
+    }
+
     /// What was told since it was last taken, in order.
     pub(super) fn take(&mut self) -> Vec<Told> {
         std::mem::take(&mut self.told)

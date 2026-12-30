@@ -84,6 +84,84 @@ impl Touchpad {
     }
 }
 
+/// A gesture on the host's touchpad, as the log tells of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Made {
+    /// Of two fingers: on Linux one that begins as a scroll, on Windows any.
+    Two,
+    /// Of two that come apart or together, where the window system tells of it.
+    #[cfg(any(target_os = "linux", test))]
+    Pinch,
+    /// Of three fingers and more, which a desktop's shell may act on.
+    More,
+}
+
+/// Why a gesture on the host's touchpad is not on the guest's trackpad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kept {
+    /// The guest makes its trackpad only once it has heard of a touchpad.
+    NotHeard,
+    /// The guest names no trackpad: its drivers are older, or its macOS did not take the one it
+    /// made.
+    NoTrackpad,
+    /// The pointer is not over the image.
+    OffImage,
+    /// A game has the pointer.
+    Locked,
+    /// A question over the window, or the host's own drag, has the input.
+    Elsewhere,
+    /// The window has no keyboard, or gave the shell's keys back.
+    NoKeyboard,
+    /// Of five fingers or more.
+    #[cfg(any(target_os = "linux", test))]
+    TooMany,
+}
+
+/// What became of the gestures on the host's touchpad, each kind's outcome told once a window: a
+/// guest that makes nothing of a gesture says nothing, so the log tells how far it came.
+#[derive(Debug, Default)]
+pub(crate) struct Tale(Vec<(Made, Result<(), Kept>)>);
+
+impl Tale {
+    /// The log's line of a gesture that begins, `made`, and of `went`, whether it goes to the guest's
+    /// trackpad: none where one like it has been told.
+    pub(crate) fn line(&mut self, made: Made, went: Result<(), Kept>) -> Option<String> {
+        if self.0.contains(&(made, went)) {
+            return None;
+        }
+        self.0.push((made, went));
+        let made = match made {
+            Made::Two => "a gesture of two fingers",
+            #[cfg(any(target_os = "linux", test))]
+            Made::Pinch => "a pinch",
+            Made::More => "a gesture of three fingers or more",
+        };
+        let went = match went {
+            Ok(()) => "goes to the guest's trackpad",
+            Err(why) => match why {
+                Kept::NotHeard => {
+                    "is not on the guest's trackpad: the guest has yet to hear of the touchpad"
+                }
+                Kept::NoTrackpad => "is not on a trackpad of the guest's: the guest has none",
+                Kept::OffImage => {
+                    "is not on the guest's trackpad: the pointer is not over the guest's picture"
+                }
+                Kept::Locked => "is not on the guest's trackpad: a game has the pointer",
+                Kept::Elsewhere => {
+                    "is not on the guest's trackpad: a question or a drag of the host's has the input"
+                }
+                Kept::NoKeyboard => {
+                    "is not on the guest's trackpad: the window has no keyboard, or gave the host's \
+                     shortcuts back"
+                }
+                #[cfg(any(target_os = "linux", test))]
+                Kept::TooMany => "is not on the guest's trackpad: it has more than four fingers",
+            },
+        };
+        Some(format!("the touchpad: {made} {went} (told once)"))
+    }
+}
+
 /// The two fingers of a pinch that are `scale` times as far apart as they began, turned by `degrees`
 /// against the clock about the trackpad's middle since they began beside each other. macOS zooms by
 /// about how many times farther apart its trackpad's fingers are: 2.3 times where they went to 2.4 times
@@ -383,6 +461,24 @@ mod tests {
 
     fn places(told: &[GuestTouch]) -> Vec<(u32, i32, i32)> {
         told.iter().map(|t| (t.finger, t.x, t.y)).collect()
+    }
+
+    /// Each kind of gesture's outcome is told once, and another outcome of it again
+    #[test]
+    fn each_outcome_of_a_gesture_is_told_once() {
+        let mut tale = Tale::default();
+        let mut said = |made, went| tale.line(made, went);
+        let late = said(Made::Two, Err(Kept::NotHeard)).expect("the first");
+        assert!(late.contains("two fingers") && late.contains("has yet to hear"));
+        assert_eq!(said(Made::Two, Err(Kept::NotHeard)), None);
+        assert!(
+            said(Made::Two, Ok(())).is_some_and(|l| l.contains("goes to the guest's trackpad"))
+        );
+        assert!(said(Made::Pinch, Ok(())).is_some());
+        assert!(said(Made::More, Err(Kept::NoKeyboard)).is_some());
+        for made in [Made::Two, Made::Pinch] {
+            assert_eq!(said(made, Ok(())), None);
+        }
     }
 
     /// Fingers that turn go around the trackpad's middle against the clock, as far apart as they are,

@@ -961,7 +961,9 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   Control and spaces. It lifts them with the host's, or as the window loses the keyboard or gives the
   shell's keys back. On GNOME, whose shell acts on such swipes over any window, the window doesn't ask
   for them. A finger more or less ends the gesture under way, of two fingers too, before the next one
-  begins. No real touchpad has been tried, nor which desktops pass swipes on.
+  begins. Sway passes swipes on: 1.10 and 1.12, with nothing in `XDG_CURRENT_DESKTOP` and gestures
+  played to it, open and close Mission Control in macOS 15.8.5. On a laptop's own touchpad, on Sway
+  1.10, a user's guest got none of these, no pinch and no sideways swipe, for a cause not found.
   `test: native::sdl_thread::input::a_swipe_is_as_many_fingers_on_the_guest_s_trackpad`,
   `test: native::sdl_thread::input::a_swipe_that_is_not_the_guest_s_leaves_its_trackpad_alone`,
   `test: native::sdl_thread::input::a_swipe_ends_with_the_shell_s_keys`,
@@ -991,8 +993,8 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   a question or the loss of the keyboard does. In an arm64 guest, which has no precise scroller, a swipe
   that begins up or down goes there as well, so pages stretch and coast. In an x86-64 guest that one
   stays the scroller's, as by the trackpad a slow swipe would scroll half as far. A sideways swipe
-  scrolls as before in a guest with no trackpad, or that has not heard of the touchpad yet. No real
-  touchpad has been tried.
+  scrolls as before in a guest with no trackpad, or that has not heard of the touchpad yet. Played to
+  Sway 1.10, such swipes go back and forward in macOS 15.8.5's Safari.
   `test: native::sdl_thread::input::a_sideways_swipe_is_two_fingers_on_the_guest_s_trackpad_and_no_scroll`,
   `test: native::sdl_thread::input::a_swipe_s_fingers_go_the_hand_s_way`,
   `test: native::sdl_thread::input::a_sideways_swipe_scrolls_where_the_guest_can_t_have_its_fingers`,
@@ -1000,6 +1002,11 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   `test: native::sdl_thread::input::no_movement_reaches_both_the_tablet_and_the_trackpad`,
   `test: native::linux::fingers::a_lift_says_how_long_after_the_last_scroll_it_came`,
   `test: touch::a_row_s_fingers_go_as_far_as_the_hand`, `manual` (a touchpad on a Linux host)
+- The log, at info, says once which of a touchpad's gestures the Wayland compositor tells the window of
+  (`the compositor's touchpad gestures: …`), and once for each kind of gesture whether it went to the
+  guest's trackpad, or why it did not (`the touchpad: …`).
+  `test: native::linux::fingers::the_log_says_which_gestures_are_heard`,
+  `test: touch::each_outcome_of_a_gesture_is_told_once`
 - On a Mac, a pinch and a twist that begin over the image are two fingers on the same trackpad, as far
   apart and as far around each other as the Mac's have come, also where the pointer leaves the image.
   Scrolling up and down goes to the guest's tablet as before. The window losing the keyboard lifts them.

@@ -442,8 +442,19 @@ unsafe fn start(window: *mut SDL_Window) -> Option<Box<Listener>> {
         for _ in 0..2 {
             (this.calls.client.roundtrip_queue)(display, this.queue);
         }
+        log::info!("{}", heard_of(&this));
         Some(this)
     }
+}
+
+/// The log's line of what the compositor of `this` tells the window of a touchpad, once a process.
+fn heard_of(this: &Listener) -> String {
+    let gestures = match this.gestures {
+        None => "no gesture but scrolling".to_owned(),
+        // SAFETY: it lives as long as the process, and only this thread refers to it.
+        Some(gestures) => unsafe { &*gestures }.heard_of(),
+    };
+    format!("the compositor's touchpad gestures: {gestures}")
 }
 
 /// A listener on `display`, its registry asked for and nothing read yet, whose gestures are
@@ -743,6 +754,28 @@ mod tests {
             );
         }
         this.fingers.left();
+    }
+
+    /// The log says which gestures the compositor tells of, and that the desktop keeps the swipes
+    #[test]
+    fn the_log_says_which_gestures_are_heard() {
+        for (version, shell_swipes, line) in [
+            (
+                3,
+                false,
+                "pinches, resting fingers, swipes of three fingers and more",
+            ),
+            (1, false, "pinches, swipes of three fingers and more"),
+            (
+                3,
+                true,
+                "pinches, resting fingers; the desktop's shell has the swipes of three fingers and more",
+            ),
+        ] {
+            let (_far, this, _) = heard(version, shell_swipes);
+            let said = heard_of(&this);
+            assert!(said.ends_with(line), "{said}");
+        }
     }
 
     /// Swipes that the desktop's shell acts on are not asked for, and the other gestures are

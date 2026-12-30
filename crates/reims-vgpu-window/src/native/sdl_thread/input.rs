@@ -119,7 +119,7 @@ use crate::input::Guest;
 pub(crate) use crate::input::{At, ToHost};
 use crate::keys::{CAPS_LOCK, KeyEvent, Modifiers, USAGE_CAPS_LOCK};
 use crate::scroll::POINTS_PER_LINE;
-use crate::touch::{self, Touchpad};
+use crate::touch::{self, Kept, Made, Touchpad};
 
 /// What the window does after an event.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -303,6 +303,8 @@ pub(crate) struct Input {
     rests_until: Option<u64>,
     /// What the guest knows of a touchpad of the host's.
     touchpad: Touchpad,
+    /// What the log has told of the touchpad's gestures ([`Self::tells`]).
+    tale: touch::Tale,
     /// A close's question is open over the window: nothing reaches the guest (the module doc).
     question: bool,
     /// The ways a program made a key the window got since it gained the keyboard
@@ -646,14 +648,39 @@ impl Input {
         self.rests(false);
         let known = self.touchpad == Touchpad::Told;
         self.found_touchpad();
-        let takes =
-            known && !self.guest.is_locked() && at.over_image().is_some() && self.takes_touches();
+        let goes = self.goes_to_trackpad(at);
+        let takes = self.tells(Made::Two, if known { goes } else { Err(Kept::NotHeard) });
         if takes {
             self.end_swipe(None);
             self.moved(at);
             self.touches = Some(Default::default());
         }
         takes
+    }
+
+    /// Whether a gesture that begins with the pointer at `at` goes to the guest's trackpad, or why
+    /// it does not: it does over the image, where the guest has one and the input is the guest's.
+    fn goes_to_trackpad(&self, at: &At) -> Result<(), Kept> {
+        if self.is_elsewhere() {
+            Err(Kept::Elsewhere)
+        } else if self.guest.is_locked() {
+            Err(Kept::Locked)
+        } else if at.over_image().is_none() {
+            Err(Kept::OffImage)
+        } else if !self.takes_touches() {
+            Err(Kept::NoTrackpad)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Whether the gesture `made` goes to the guest's trackpad, as `went` says, whose first such
+    /// outcome is told in the log ([`touch::Tale`]).
+    fn tells(&mut self, made: Made, went: Result<(), Kept>) -> bool {
+        if let Some(line) = self.tale.line(made, went) {
+            log::info!("{line}");
+        }
+        went.is_ok()
     }
 
     /// Whether the guest has a trackpad and the input is the guest's.
@@ -674,7 +701,16 @@ impl Input {
     pub(crate) fn shell_gesture_begins(&mut self) -> bool {
         self.lift_fingers();
         self.rests(false);
-        let takes = self.takes_shell_gestures();
+        let went = if self.takes_shell_gestures() {
+            Ok(())
+        } else if self.is_elsewhere() {
+            Err(Kept::Elsewhere)
+        } else if !self.takes_touches() {
+            Err(Kept::NoTrackpad)
+        } else {
+            Err(Kept::NoKeyboard)
+        };
+        let takes = self.tells(Made::More, went);
         if takes {
             self.end_swipe(None);
             self.touches = Some(Default::default());
@@ -748,7 +784,8 @@ impl Input {
         self.rests(false);
         self.found_touchpad();
         self.moved(at);
-        if !self.guest.is_locked() && at.over_image().is_some() && self.takes_touches() {
+        let went = self.goes_to_trackpad(at);
+        if self.tells(Made::Pinch, went) {
             self.end_swipe(None);
             self.pinches = true;
             self.pinched(1.0, 0.0, time_us);
@@ -782,11 +819,16 @@ impl Input {
         }
         self.found_touchpad();
         self.moved(at);
-        if (3..=4).contains(&count)
-            && !self.guest.is_locked()
-            && at.over_image().is_some()
-            && self.shell_gesture_begins()
-        {
+        let went = match count {
+            0..=2 => return,
+            3 | 4 => self.goes_to_trackpad(at),
+            _ => Err(Kept::TooMany),
+        };
+        let begins = match went {
+            Ok(()) => self.shell_gesture_begins(),
+            Err(_) => self.tells(Made::More, went),
+        };
+        if begins {
             self.swiping = Some((count, None));
         }
     }

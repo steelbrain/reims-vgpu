@@ -4820,9 +4820,16 @@ settings.
     fingers before the next one's touch, also where it hears of the second
     first, as SDL's events of a pass come before the gestures'.
 
-  All of this is read from the code of the parties and tested with events
-  written by hand. No real touchpad has been tried, and which desktops pass
-  which gestures on has not been.
+  This is read from the code of the parties and tested with events written by
+  hand, and on Sway 1.10 (wlroots 0.18) and 1.12, headless, with gestures
+  played to it as libinput tells them and macOS 15.8.5: a pinch and a twist
+  reach Safari, sideways swipes of 400 and of 150 go back and forward there,
+  and flicks of three fingers and four, 100 up in 0.13 s, open Mission Control
+  (measured). On a laptop's own touchpad, on Sway 1.10, a user's guest scrolled
+  and got none of the others; why is not known. The window's log says at info
+  which gestures the compositor tells of, and once a kind whether one went to
+  the trackpad or why not (`touch::Tale`), and the device's warns where a guest
+  that named its trackpad names it no more.
 - **A Mac's sideways swipe** goes to this trackpad, and the rest of a Mac's
   scrolling to vmapple's tablet. By the tablet no browser follows a swipe: macOS
   takes the first step of its sideways gesture and drops the rest, and Safari

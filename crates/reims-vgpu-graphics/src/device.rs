@@ -5368,7 +5368,13 @@ impl Shared {
     /// the host has a touchpad for the trackpad among them, the guest is told.
     pub(crate) fn scroll_devices(&self, devices: u32) {
         let epoch = self.epoch.load(Ordering::Acquire);
-        self.pointer.lock().at(epoch).scroll_devices = devices;
+        let had = std::mem::replace(&mut self.pointer.lock().at(epoch).scroll_devices, devices);
+        if had & !devices & RGFX_SCROLL_DEVICE_TOUCHES != 0 {
+            log::warn!(
+                "the guest's macOS did not take the guest's trackpad: the host's touchpad scrolls \
+                 it and does no more"
+            );
+        }
         if self.touchpad.load(Ordering::Acquire) {
             self.make_trackpad(epoch);
         }
