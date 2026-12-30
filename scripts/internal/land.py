@@ -195,6 +195,9 @@ VIDEO_NVIDIA = ("package(reims-vgpu-video) & test(/^nvidia::/)"
                 " - test(/^graphics::nvidia::tests::(landing::time_each_way_a_picture_lands"
                 "|an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it"
                 "|a_4_4_4_picture_whose_pass_ends_in_an_error_fails_and_its_scratch_is_taken_again)$/)")
+# Of those over VA-API, what no Radeon runs: an encoder that rests for over a second, then a second one. That order hung
+# the video engine of a Radeon 780M, whose kernel then resets it (docs/video/bugs.md, U27). Intel's cards run it.
+NOT_ON_AMD = "test(/::a_late_frame_starts_the_session_again_once_the_gpu_is_done$/)"
 
 # rustdoc as GitHub's job of it runs it (ci.yml, linux-doc), for Linux and for Windows. Clippy reads no link of a
 # doc comment, and two changes of one night had broken ones that only this found (2026-12-30).
@@ -746,6 +749,12 @@ def with_the_suite(legs):
     return [name for name in legs if name in ("video-vaapi", "video-nvidia")] if "tests-gpus" in legs else []
 
 
+def ignored_on(kind, leg):
+    """The filter of LEG's ignored tests that a card of KIND runs."""
+    tests = leg.arguments[-1]
+    return f"({tests}) - {NOT_ON_AMD}" if kind == "amd" and tests == VIDEO_VAAPI else tests
+
+
 def archive_line(leg, repo, cards=(), repeat=None, folded=()):
     """(the call of test-archive.sh for LEG, the kinds that no machine is named for). It is given every machine
     of a kind, but where CARDS (--card) names one, that with room now first. The legs FOLDED run with it."""
@@ -766,8 +775,9 @@ def archive_line(leg, repo, cards=(), repeat=None, folded=()):
     line += ["--repeat", repeat] if repeat else []
     for other in (LEGS[name] for name in folded):
         for kind in other.kinds:
-            line += ["--ignored", f"{VENDORS[kind]}={other.arguments[-1]}"]
-    return line + (["--", *leg.arguments] if leg.arguments else []), missing
+            line += ["--ignored", f"{VENDORS[kind]}={ignored_on(kind, other)}"]
+    arguments = [*leg.arguments[:-1], ignored_on("amd" if "amd" in leg.kinds else None, leg)] if leg.arguments else []
+    return line + (["--", *arguments] if arguments else []), missing
 
 
 TEST = r"^\s+(?:TRY \d+ )?(?:{}) \[[^\]]*\] +(?:\( *\d+/\d+\) +)?(\S+) +(\S+)$"

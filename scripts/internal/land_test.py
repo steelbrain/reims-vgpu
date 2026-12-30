@@ -1013,11 +1013,18 @@ class WithTheSuite(unittest.TestCase):
                                lambda *_, **__: types.SimpleNamespace(stdout="node=a gpu=1002:1900")), \
                 mock.patch.object(land, "place", lambda *_: (["node=a"], True)):
             line, _ = land.archive_line(land.LEGS["tests-gpus"], None, folded=["video-vaapi", "video-nvidia"])
+            alone, _ = land.archive_line(land.LEGS["video-vaapi"], None)
         given = [line[n + 1].partition("=") for n, word in enumerate(line) if word == "--ignored"]
         self.assertEqual([vendor for vendor, _, _ in given], ["1002", "8086", "10de"])
         self.assertIn("test(/^vaapi::/)", given[0][2])
-        self.assertEqual(given[0][2], given[1][2])
+        # An encoder's rest and then a second one hung a Radeon's video engine (12-30): Intel's card alone runs it.
+        self.assertEqual(given[0][2], f"({given[1][2]}) - {land.NOT_ON_AMD}")
+        self.assertNotIn(land.NOT_ON_AMD, given[1][2] + given[2][2])
         self.assertIn("test(/^nvidia::/)", given[2][2])
+        self.assertIn(land.NOT_ON_AMD, alone[-1], "with a Radeon among its cards")
+        name = land.NOT_ON_AMD.partition("::")[2].partition("$")[0]
+        tests = Path(__file__).resolve().parents[2] / "crates/reims-vgpu/src/graphics/vaapi/encode/tests.rs"
+        self.assertIn(f"fn {name}(", tests.read_text(), "the test has another name now")
 
     def test_the_arms_over_the_video_crate_are_tested_with_it(self):
         """reims-vgpu's ignored tests of a video arm ran in no landing, and one was red with nobody told (12-29)."""
