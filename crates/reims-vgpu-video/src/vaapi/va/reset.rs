@@ -20,9 +20,10 @@
 //! - a destroy is not made. What it would have ended stays until the process ends: the sessions
 //!   that lived at the reset, once.
 //!
-//! A reset another process's work caused cuts the display off too, as the kernel's answer does not
-//! say whose it was. A display opened afterwards has a kernel context of its own, which is not
-//! refused (**read**, `si_create_context`), but no session moves to one.
+//! A reset another process's work caused cuts the display off too, and so does a shader the kernel
+//! stopped without one (`amdgpu_ring_soft_recovery`, which counts as a reset), as the kernel's
+//! answer does not say whose it was. A display opened afterwards has a kernel context of its own,
+//! which is not refused (**read**, `si_create_context`), but no session moves to one.
 //!
 //! No other kernel driver is asked. Mesa from 27 on makes its context robust and says itself what
 //! it lost (`super::losses`), so it is not cut off.
