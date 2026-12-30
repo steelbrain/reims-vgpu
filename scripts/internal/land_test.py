@@ -512,6 +512,26 @@ class Ctl(Origin):
         self.assertIn("-E 'test(/^install::/)'", plan.ctl)
         self.assertIn("-E 'test(/^view::/)'", self.plan("Makefile").ctl)
 
+    def test_the_tests_that_read_every_source_run_for_a_change_to_any(self):
+        self.commit("one that reads them", {"crates/reims-ctl/src/testenv.rs": 'fn a(e: &str) -> bool { (e == "rs") }\n',
+                                            "crates/reims-restore/apfs/src/tree.rs": "// none\n"})
+        plan = self.plan("crates/reims-ctl/src/suspend/tests.rs")
+        self.assertEqual(plan.legs, ["ctl-lints", "ctl-sources", "ctl-tests"])
+        self.assertIn("-E 'test(/^testenv::/)'", plan.sources)
+        self.assertNotIn("testenv", plan.ctl)
+        self.assertEqual(len(plan.sources.splitlines()), 1)
+        self.assertIn("ctl-sources", self.plan("crates/reims-restore/apfs/src/tree.rs").legs)
+        self.assertNotIn("ctl-sources", self.plan("scripts/b.sh", LIBRARY).legs)
+
+    def test_a_landing_never_leaves_those_out(self):
+        self.commit("one that reads them", {CTL: 'fn a(e: &str) -> bool { (e == "rs") }\n'})
+        for words in (("--skip", "ctl-sources=run by its author"), ("--green", "ctl-sources=n-123456")):
+            said = io.StringIO()
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(said):
+                self.land(*words, "change")
+            self.assertIn(f"{words[0]} ctl-sources: ", said.getvalue())
+            self.assertEqual(self.runs, [])
+
     def test_none_where_no_module_changed(self):
         self.assertEqual(self.plan("crates/reims-ctl/Cargo.lock", "scripts/b.sh").legs, ["ctl-lints"])
 
