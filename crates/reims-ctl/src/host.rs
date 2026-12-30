@@ -570,9 +570,13 @@ pub enum Profile {
 /// to the board's own most, 32.
 pub const ARM64_CPUS_MAX: u32 = 16;
 
+/// Where an arm64 VM's memory begins, in MiB of its addresses: QEMU's vmapple board has the devices below.
+const ARM64_MEMORY_AT_MIB: u64 = 4 << 10;
+
 /// The most memory, in MiB, that an arm64 VM starts with on Rootstock ([`crate::engine::check_memory`]).
-/// It is Rootstock's own limit, by its authors: with more, its 0.1.0-beta.6 doesn't start the VM.
-pub const ROOTSTOCK_MEMORY_MAX_MIB: u64 = 192 << 10;
+/// Rootstock refuses a machine whose memory ends above 192 GiB of its addresses. Measured: a guest
+/// starts with 188 GiB, and with 189 and more the monitor ends the start.
+pub const ROOTSTOCK_MEMORY_MAX_MIB: u64 = (192 << 10) - ARM64_MEMORY_AT_MIB;
 
 /// The rate of the counter macOS runs with on every Mac, in Hz.
 pub const MACS_COUNTER_HZ: u64 = 24_000_000;

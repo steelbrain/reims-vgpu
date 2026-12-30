@@ -1071,15 +1071,15 @@ mod tests {
             assert_eq!(
                 refused.unwrap_err().to_string(),
                 format!(
-                    "{name} has 256 GB of memory, and arm64 VMs take at most 192 GB for now: lower \
-                     Memory in its settings, or run reims-ctl set {name} --memory 192G"
+                    "{name} has 256 GB of memory, and arm64 VMs take at most 188 GB for now: lower \
+                     Memory in its settings, or run reims-ctl set {name} --memory 188G"
                 )
             );
         }
         assert!(check_memory(&older, LINUX).is_ok());
-        assert_eq!(crate::vm::parse_size_mib("192G").unwrap(), most);
+        assert_eq!(crate::vm::parse_size_mib("188G").unwrap(), most);
         if Host::current() == LINUX || Host::current() == WINDOWS {
-            let said = "Arm64 VMs take at most 192 GB for now.";
+            let said = "Arm64 VMs take at most 188 GB for now.";
             assert_eq!(memory_over(most + 1, ARM).as_deref(), Some(said));
             assert_eq!(memory_over(most, ARM), None);
             assert_eq!(memory_over(most + 1, Profile::Q35X86_64), None);
