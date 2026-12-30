@@ -205,10 +205,12 @@
 //! - **Compared a chunk at a time** (`CHUNK`, 4 KiB): at a commit, a chunk of the pages is copied
 //!   out with a raw copy, as memory the guest writes at any time is read, and compared with the
 //!   base's (the copy's where the chunk has no base, "The base"); at a completion, a chunk of the
-//!   copy is compared with the base's in place, and each word from the first block that differs
-//!   on is read again, as work still in flight may write the copy meanwhile (`first_diff_block`,
-//!   `Copied::merge_back`). Only a chunk that differs is compared a word and then a byte at a
-//!   time, and stored byte by byte where not all of a word's bytes change.
+//!   copy is compared with the base's in place. Each is compared 64 bytes at a time
+//!   (`first_diff_block`), and only a block that differs a word and then a byte at a time; at a
+//!   completion each word of such a block is read again, as work still in flight may write the copy
+//!   meanwhile (`Copied::merge_back`). A word of which not all bytes change is stored byte by byte
+//!   where the other side may have written the rest, into the pages and into a chunk of the copy
+//!   that has a base, and whole into a chunk of the copy with none.
 //! - **Writes dropped** where the copy is of pages whose GPU writes Metal drops ([`Kind::Drops`]:
 //!   pages their process maps read-only, `super::buffer`'s docs, "Read-only memory"): nothing is
 //!   ever written into the pages, and the copy has no base. A commit whose uses can write the copy
@@ -397,6 +399,9 @@ pub(super) const CHUNK: usize = 4096;
 
 /// A chunk's 8-byte words.
 const WORDS: usize = CHUNK / 8;
+
+/// The bytes of a chunk compared with no branch between them ([`first_diff_block`]).
+const BLOCK: usize = 64;
 
 /// `MTLResourceUsageRead`.
 const USAGE_READ: u64 = 1;
@@ -1800,14 +1805,8 @@ mod base {
             let Some(words) = self.words.get_mut(chunk * WORDS..(chunk + 1) * WORDS) else {
                 return false;
             };
-            // SAFETY: `words` and `bytes` are disjoint, `WORDS` `u64`s long, and
-            // `[MaybeUninit<u64>]` has `[u64]`'s layout.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    bytes.as_ptr(),
-                    words.as_mut_ptr().cast::<u64>(),
-                    WORDS,
-                );
+            for (word, &value) in words.iter_mut().zip(bytes) {
+                *word = MaybeUninit::new(value);
             }
             if let Some(given) = self.given.get_mut(chunk) {
                 *given = true;
@@ -2018,7 +2017,6 @@ impl Copied {
         let none = Ranges::EMPTY;
         let mut writes = writes.map(|(set, Room(()))| set.chunks(&none, self.len).peekable());
         let mut now = [0_u64; WORDS];
-        let mut copy_words = [0_u64; 8];
         let (mut written, mut scanned, mut made) = (0_u64, 0_u64, 0_usize);
         for chunk in chunks.flatten() {
             scanned += CHUNK.to_u64();
@@ -2026,56 +2024,52 @@ impl Copied {
             // Snapshot `home` once into our local stack buffer so every comparison and store below
             // operates on immutable local bytes with zero concurrent writers. This avoids the
             // second 4 KiB stack copy (`agreed`) when a chunk has no base (>96% of live bytes) and
-            // lets `first_diff_block` / `next_diff_block_copy` run strictly race-free 128-bit NEON
-            // on quiescent memory.
+            // lets `first_diff_block` compare memory no one writes meanwhile.
             // SAFETY: the chunk lies in the pages, mapped until the copy goes (`new`'s contract).
             unsafe { read_chunk(self.home.chunk_ptr(chunk), &mut now) };
-            let now_ptr = now.as_ptr().cast::<u8>();
             let given = base.is_given(chunk);
             let need_base = !given && writes.as_mut().is_some_and(|runs| reaches(runs, chunk));
             if let Some(was) = base.of(chunk) {
-                let was_ptr = was.as_ptr().cast::<u8>();
-                let mut off = 0usize;
-                // SAFETY: `now_ptr` and `was_ptr` are both `CHUNK`-byte 8-aligned quiescent slices.
-                while let Some(blk) = unsafe { first_diff_block(now_ptr, was_ptr, off) } {
-                    let start = blk / 8;
-                    for i in start..start + 8 {
-                        let word = now[i];
-                        let prev = was[i];
-                        if word != prev {
+                let mut from = 0;
+                // SAFETY: `now` and `was` are `CHUNK` bytes each, 8-aligned, written by no one else.
+                while let Some(block) =
+                    unsafe { first_diff_block(now.as_ptr().cast(), was.as_ptr().cast(), from) }
+                {
+                    from = block + BLOCK;
+                    let words = now.iter().zip(was.iter_mut()).enumerate();
+                    for (i, (word, was)) in words.skip(block / 8).take(BLOCK / 8) {
+                        if word != was {
                             // SAFETY: the word lies in the copy's first bytes, 8-aligned.
                             let to = unsafe { self.copy.as_ptr().add(at + 8 * i) };
                             // SAFETY: as above.
-                            written += unsafe { store(to, word, prev, None) };
-                            was[i] = word;
+                            written += unsafe { store(to, *word, *was, None) };
+                            *was = *word;
                         }
                     }
-                    off = blk + 64;
                 }
             } else {
-                // SAFETY: `copy_at` lies in the copy's first bytes, 8-aligned and quiescent for
-                // chunks with no base (no in-flight GPU writer targets this chunk).
+                // SAFETY: `copy_at` lies in the copy's first bytes, 8-aligned.
                 let copy_at = unsafe { self.copy.as_ptr().add(at) };
-                let mut off = 0usize;
-                // Single pass over `copy_at`: each 64-byte block is loaded once, skipping clean
-                // blocks and retaining differing blocks in `copy_words` so `self.copy` is never
-                // read twice.
-                // SAFETY: `copy_at` and `now_ptr` are `CHUNK`-byte 8-aligned quiescent slices.
-                while let Some(blk) =
-                    unsafe { next_diff_block_copy(copy_at, now_ptr, off, &mut copy_words) }
+                let mut from = 0;
+                // SAFETY: `now` is `CHUNK` bytes, 8-aligned, and so is the chunk at `copy_at`, which
+                // no one writes meanwhile: a use that can write it gives it its base first, under
+                // the lock held here ("The base").
+                while let Some(block) =
+                    unsafe { first_diff_block(now.as_ptr().cast(), copy_at, from) }
                 {
-                    let start = blk / 8;
-                    for (j, &was) in copy_words.iter().enumerate() {
-                        let i = start + j;
-                        let word = now[i];
+                    from = block + BLOCK;
+                    for (i, &word) in now.iter().enumerate().skip(block / 8).take(BLOCK / 8) {
+                        // SAFETY: `8 * i` lies within the chunk in `self.copy`, 8-aligned.
+                        let to = unsafe { copy_at.add(8 * i).cast::<u64>() };
+                        // SAFETY: as above.
+                        let was = unsafe { to.read() };
                         if word != was {
-                            // SAFETY: `8 * i` lies within the chunk in `self.copy`, 8-aligned, and
-                            // no in-flight GPU writer targets a chunk without a baseline.
-                            unsafe { copy_at.add(8 * i).cast::<u64>().write(word) };
+                            // The whole word, as the copy holds no byte of the GPU's to keep here.
+                            // SAFETY: as above.
+                            unsafe { to.write(word) };
                             written += changed_bytes(word ^ was);
                         }
                     }
-                    off = blk + 64;
                 }
                 if need_base {
                     #[cfg(test)]
@@ -2178,12 +2172,11 @@ impl Copied {
             };
             scanned += CHUNK.to_u64();
             let at = chunk * CHUNK;
-            // Fast path: scan `copy` against `was` in 64-byte NEON blocks so unchanged blocks skip
-            // `read_word` and `home` entirely with zero 4 KiB stack copies.
+            // Fast path: scan `copy` against `was` in 64-byte blocks, so a block that agrees skips
+            // `read_word` and `home` entirely with no 4 KiB stack copy.
             // SAFETY: `at` lies in `self.copy`, 8-byte aligned and readable (`new`'s contract).
             let copy_at = unsafe { self.copy.as_ptr().add(at) };
-            let was_ptr = was.as_ptr().cast::<u8>();
-            let mut off = 0usize;
+            let mut from = 0;
             // SAFETY: `copy_at` is the chunk's `CHUNK` bytes in the copy, 8-aligned and readable
             // until the copy goes (`new`'s contract), and `was` its base, which no one else
             // writes while the base's lock is held. The copy is not quiescent here: work still in
@@ -2195,9 +2188,10 @@ impl Copied {
             // unlike its base, so a later merge back of the chunk, at the completion of the work
             // that wrote it or of the next that can write it, writes it into the pages, as it
             // would a write that landed just after this merge.
-            while let Some(blk) = unsafe { first_diff_block(copy_at, was_ptr, off) } {
-                let start = blk / 8;
-                for (i, was) in was.iter_mut().enumerate().skip(start).take(8) {
+            while let Some(block) = unsafe { first_diff_block(copy_at, was.as_ptr().cast(), from) }
+            {
+                from = block + BLOCK;
+                for (i, was) in was.iter_mut().enumerate().skip(block / 8).take(BLOCK / 8) {
                     // SAFETY: `8 * i` lies within the chunk in `self.copy`.
                     let gpu = unsafe { read_word(copy_at.add(8 * i)) };
                     if gpu != *was {
@@ -2210,7 +2204,6 @@ impl Copied {
                         *was = gpu;
                     }
                 }
-                off = blk + 64;
             }
         }
         (written, scanned)
@@ -2279,132 +2272,51 @@ unsafe fn read_word(from: *const u8) -> u64 {
     }
 }
 
-/// Returns whether the 64 bytes at `a` and `b` match (explicit ARM64 NEON, portable `u64`
-/// fallback elsewhere).
+/// Whether the 64 bytes ([`BLOCK`]) at `a` and at `b` agree, by plain `u64` loads with no branch
+/// between them, which LLVM compiles to vector compares on x86-64 and arm64. Written by hand in
+/// NEON it was no faster on an M3 Max; written with iterators (`step_by`, `fold`) it was slower
+/// than the scan of 32-byte blocks before it, there and on a Ryzen 7 7840HS.
 ///
 /// # Safety
 ///
-/// `a` and `b` are 8-byte aligned and each points to at least 64 readable bytes.
+/// `a` and `b` are 8-byte aligned and each points to `BLOCK` readable bytes.
 #[inline]
-unsafe fn block_eq_64(a: *const u8, b: *const u8) -> bool {
-    #[cfg(target_arch = "aarch64")]
-    {
-        use std::arch::aarch64::{veorq_u8, vld1q_u8, vmaxvq_u32, vorrq_u8, vreinterpretq_u32_u8};
-        // SAFETY: caller guarantees 64 readable bytes at `a` and `b`.
+unsafe fn block_agrees(a: *const u8, b: *const u8) -> bool {
+    let mut differ = 0_u64;
+    for i in 0..BLOCK / 8 {
+        // SAFETY: the caller's; word `i` lies in the block.
         unsafe {
-            let d0 = veorq_u8(vld1q_u8(a), vld1q_u8(b));
-            let d1 = veorq_u8(vld1q_u8(a.add(16)), vld1q_u8(b.add(16)));
-            let d2 = veorq_u8(vld1q_u8(a.add(32)), vld1q_u8(b.add(32)));
-            let d3 = veorq_u8(vld1q_u8(a.add(48)), vld1q_u8(b.add(48)));
-            let any = vorrq_u8(vorrq_u8(d0, d1), vorrq_u8(d2, d3));
-            vmaxvq_u32(vreinterpretq_u32_u8(any)) == 0
+            differ |= a.add(8 * i).cast::<u64>().read() ^ b.add(8 * i).cast::<u64>().read();
         }
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        let mut diff = 0_u64;
-        for i in 0..8 {
-            // SAFETY: caller guarantees 64 readable 8-aligned bytes at `a` and `b`.
-            unsafe {
-                diff |= a.add(8 * i).cast::<u64>().read() ^ b.add(8 * i).cast::<u64>().read();
-            }
-        }
-        diff == 0
-    }
+    differ == 0
 }
 
-/// Scans two `CHUNK`-byte 8-aligned regions in 64-byte blocks starting at byte offset `from_byte`
-/// (a multiple of 64), returning the byte offset of the first differing 64-byte block, or `None`
-/// if all remaining bytes match. A commit's copy in passes quiescent memory; a completion's merge
-/// back passes a copy that work still in flight and rt's CPU writes may write as it reads it
-/// (`Copied::merge_back`), where the answer only names which 64-byte blocks are compared word by
-/// word with `read_word`.
+/// The first 64-byte block ([`BLOCK`]), by its first byte, from the block at `from` on, in which
+/// the chunks at `a` and `b` differ; `None` where they agree from there on. A commit's copy in
+/// passes memory no one else writes as it reads it: a local snapshot of the pages, the base under
+/// its lock, or a chunk of the copy with no base, which no work has written ("The base"). A
+/// completion's merge back passes a chunk of the copy that work still in flight and rt's CPU writes
+/// may write as it reads it (`Copied::merge_back`), where the answer only says which block's words
+/// are compared, each read again.
 ///
 /// # Safety
 ///
-/// `a` and `b` are 8-byte aligned and each points to `CHUNK` readable bytes; `from_byte` is a
-/// multiple of 64. Where either may be written while this runs, a racing word missed here stays
-/// unequal for a later compare.
+/// `a` and `b` are 8-byte aligned and each points to `CHUNK` readable bytes. Where either may be
+/// written while this runs, the answer may miss a word being written: the caller reads each word of
+/// the block again, and leaves a word it missed to a later compare.
 #[inline]
-unsafe fn first_diff_block(a: *const u8, b: *const u8, mut from_byte: usize) -> Option<usize> {
-    const { assert!(CHUNK.is_multiple_of(64)) };
-    while from_byte < CHUNK {
-        // SAFETY: `from_byte + 64 <= CHUNK`.
-        if !unsafe { block_eq_64(a.add(from_byte), b.add(from_byte)) } {
-            return Some(from_byte);
+unsafe fn first_diff_block(a: *const u8, b: *const u8, mut from: usize) -> Option<usize> {
+    const { assert!(CHUNK.is_multiple_of(BLOCK) && BLOCK.is_multiple_of(8)) };
+    debug_assert!(from.is_multiple_of(BLOCK));
+    while from < CHUNK {
+        // SAFETY: the block at `from` lies in the chunk at each.
+        if !unsafe { block_agrees(a.add(from), b.add(from)) } {
+            return Some(from);
         }
-        from_byte += 64;
+        from += BLOCK;
     }
     None
-}
-
-/// Scans two `CHUNK`-byte 8-aligned quiescent regions in 64-byte blocks starting at byte offset
-/// `from_byte` (a multiple of 64), returning the byte offset of the first differing 64-byte block
-/// and copying that block's 64 bytes from `a` into `out_a`, or `None` if all remaining bytes
-/// match.
-///
-/// # Safety
-///
-/// `a` and `b` are 8-byte aligned and each points to `CHUNK` readable quiescent bytes; `from_byte`
-/// is a multiple of 64.
-#[inline]
-unsafe fn next_diff_block_copy(
-    a: *const u8,
-    b: *const u8,
-    mut from_byte: usize,
-    out_a: &mut [u64; 8],
-) -> Option<usize> {
-    const { assert!(CHUNK.is_multiple_of(64)) };
-    #[cfg(target_arch = "aarch64")]
-    {
-        use std::arch::aarch64::{
-            veorq_u8, vld1q_u8, vmaxvq_u32, vorrq_u8, vreinterpretq_u32_u8, vst1q_u8,
-        };
-        while from_byte < CHUNK {
-            // SAFETY: `from_byte + 64 <= CHUNK`.
-            unsafe {
-                let a0 = vld1q_u8(a.add(from_byte));
-                let a1 = vld1q_u8(a.add(from_byte + 16));
-                let a2 = vld1q_u8(a.add(from_byte + 32));
-                let a3 = vld1q_u8(a.add(from_byte + 48));
-                let d0 = veorq_u8(a0, vld1q_u8(b.add(from_byte)));
-                let d1 = veorq_u8(a1, vld1q_u8(b.add(from_byte + 16)));
-                let d2 = veorq_u8(a2, vld1q_u8(b.add(from_byte + 32)));
-                let d3 = veorq_u8(a3, vld1q_u8(b.add(from_byte + 48)));
-                let any = vorrq_u8(vorrq_u8(d0, d1), vorrq_u8(d2, d3));
-                if vmaxvq_u32(vreinterpretq_u32_u8(any)) != 0 {
-                    let dst = out_a.as_mut_ptr().cast::<u8>();
-                    vst1q_u8(dst, a0);
-                    vst1q_u8(dst.add(16), a1);
-                    vst1q_u8(dst.add(32), a2);
-                    vst1q_u8(dst.add(48), a3);
-                    return Some(from_byte);
-                }
-            }
-            from_byte += 64;
-        }
-        None
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        while from_byte < CHUNK {
-            let mut diff = 0_u64;
-            for (i, slot) in out_a.iter_mut().enumerate() {
-                // SAFETY: `from_byte + 64 <= CHUNK`.
-                unsafe {
-                    let av = a.add(from_byte + 8 * i).cast::<u64>().read();
-                    let bv = b.add(from_byte + 8 * i).cast::<u64>().read();
-                    *slot = av;
-                    diff |= av ^ bv;
-                }
-            }
-            if diff != 0 {
-                return Some(from_byte);
-            }
-            from_byte += 64;
-        }
-        None
-    }
 }
 
 /// The chunk at `from` read into `into` with a raw copy, as memory others write at any time is
@@ -2444,6 +2356,18 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// How many of `differ`'s bytes are not 0: the bytes in which two words differ, of their
+/// exclusive or.
+#[inline]
+fn changed_bytes(differ: u64) -> u64 {
+    // Each byte's bits joined into its lowest; the bits that cross into a byte from the next one
+    // up land above the ones joined.
+    let joined = differ | (differ >> 4);
+    let joined = joined | (joined >> 2);
+    let joined = joined | (joined >> 1);
+    u64::from((joined & 0x0101_0101_0101_0101).count_ones())
+}
+
 /// Writes into the 8 bytes at `to` each byte of `new` that differs from `was`'s, and where `other`
 /// is given only those whose byte of `other` still is `was`'s: in one store where all 8 are, else
 /// byte by byte. The bytes written.
@@ -2451,27 +2375,19 @@ thread_local! {
 /// # Safety
 ///
 /// `to` is 8 writable bytes, 8-aligned.
-/// Counts nonzero bytes in `diff` using branchless SWAR bit operations.
-#[inline]
-fn changed_bytes(diff: u64) -> u64 {
-    let d = diff | (diff >> 4);
-    let d = d | (d >> 2);
-    let d = d | (d >> 1);
-    u64::from((d & 0x0101_0101_0101_0101).count_ones())
-}
-
 #[inline]
 unsafe fn store(to: *mut u8, new: u64, was: u64, other: Option<u64>) -> u64 {
-    let diff = new ^ was;
-    if diff == 0 {
+    let differ = new ^ was;
+    if differ == 0 {
         return 0;
     }
-    // Exact borrow-free SWAR check for whether every byte of `diff` is nonzero.
-    let all_nonzero = (((diff & 0x7f7f_7f7f_7f7f_7f7f).wrapping_add(0x7f7f_7f7f_7f7f_7f7f) | diff)
+    // Whether no byte of `differ` is 0: a byte's lower 7 bits and 0x7f carry into its highest where
+    // one of them is set, and never past it.
+    let every_byte = (((differ & 0x7f7f_7f7f_7f7f_7f7f).wrapping_add(0x7f7f_7f7f_7f7f_7f7f)
+        | differ)
         & 0x8080_8080_8080_8080)
         == 0x8080_8080_8080_8080;
-    let no_conflict = other.is_none_or(|o| o == was);
-    if all_nonzero && no_conflict {
+    if every_byte && other.is_none_or(|o| o == was) {
         // SAFETY: the caller's.
         unsafe { to.cast::<u64>().write(new) };
         return 8;
@@ -2864,7 +2780,7 @@ mod tests {
         assert_eq!(first(&same, &other), Some(0), "the first word");
         other[0] = 0;
         other[WORDS - 1] = 1 << 63;
-        assert_eq!(first(&same, &other), Some(CHUNK - 64), "the last word");
+        assert_eq!(first(&same, &other), Some(CHUNK - BLOCK), "the last word");
 
         let mut pages = chunks(1);
         let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("the pages")?;
@@ -3368,6 +3284,81 @@ mod tests {
         let mut kept = new.to_ne_bytes();
         kept[3] = 0x09;
         assert_eq!(word[0], u64::from_ne_bytes(kept));
+    }
+
+    /// A store answers and leaves what a loop over the bytes does, for each set of a word's bytes
+    /// changed, by a bit of each byte at a time and by all, with the other side's word as it was,
+    /// and changed in one of the bytes or in all; and so does the count of the bytes changed.
+    #[test]
+    fn a_store_does_what_a_loop_over_the_bytes_does() {
+        let was = 0x0180_7fff_00a5_4210_u64;
+        let bits = (0..8).map(|bit| 1_u8 << bit).chain([0xff]);
+        for (set, bits) in (0..256_u32).flat_map(|set| bits.clone().map(move |bits| (set, bits))) {
+            let within = |j: usize| set >> j & 1 == 1;
+            let differ = u64::from_ne_bytes(std::array::from_fn(|j| match within(j) {
+                true => bits,
+                false => 0,
+            }));
+            assert_eq!(
+                changed_bytes(differ),
+                u64::from(set.count_ones()),
+                "{differ:#x}"
+            );
+            let new = was ^ differ;
+            let one = |j: usize| was ^ (0x10 << (8 * j));
+            let others = (0..8).map(one).chain([was, !was]).map(Some);
+            for other in others.chain([None]) {
+                let mut word = [other.unwrap_or(was)];
+                let mut expected = word[0].to_ne_bytes();
+                let mut count = 0;
+                for (j, byte) in expected.iter_mut().enumerate() {
+                    if within(j) && *byte == was.to_ne_bytes()[j] {
+                        *byte = new.to_ne_bytes()[j];
+                        count += 1;
+                    }
+                }
+                // SAFETY: the word's 8 bytes, 8-aligned.
+                let written = unsafe { store(word.as_mut_ptr().cast(), new, was, other) };
+                let answer = (word[0].to_ne_bytes(), written);
+                assert_eq!(answer, (expected, count), "{new:#x} over {other:x?}");
+            }
+        }
+    }
+
+    /// A chunk whose changed words lie in blocks apart, the first and the last among them, has each
+    /// written, and no other counted: by a merge back, and by a copy in of a chunk with a base and
+    /// of one with none.
+    #[test]
+    fn each_changed_block_of_a_chunk_is_synced() -> Result<(), &'static str> {
+        let changed = [0, 7, 8, 63, 64, 248, 256, 504, WORDS - 1];
+        let change = |at: NonNull<u8>, byte: u8| {
+            for word in changed {
+                // SAFETY: inside a chunk of the copy's or of the pages', at `at`.
+                unsafe { at.as_ptr().add(8 * word + 3).write(byte) };
+            }
+        };
+        let count = changed.len().to_u64();
+        let mut pages = chunks(1);
+        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("the pages")?;
+        // SAFETY: the pages outlive the copy.
+        let copied = unsafe { copy_of(home, CHUNK, Kind::Merges) }.ok_or("a copy")?;
+        let all = || std::iter::once(0..1);
+        change(home, 0x11);
+        assert_eq!(copied.copy_in(all()).0, count, "with no base");
+        assert_eq!(bytes(copied.copy, CHUNK), bytes(home, CHUNK));
+        let room = copied.room().map_err(|_| "no memory")?;
+        assert_eq!(copied.copy_in_use(all(), Some((&Ranges::All, room))).0, 0);
+        change(home, 0x22);
+        assert_eq!(copied.copy_in(all()).0, count, "with a base");
+        assert_eq!(bytes(copied.copy, CHUNK), bytes(home, CHUNK));
+        change(copied.copy, 0x33);
+        assert_eq!(copied.merge_back(all()).0, count, "merged back");
+        assert_eq!(bytes(copied.copy, CHUNK), bytes(home, CHUNK));
+        assert_eq!(
+            (copied.copy_in(all()).0, copied.merge_back(all()).0),
+            (0, 0)
+        );
+        Ok(())
     }
 
     /// A length of no whole number of chunks takes no copy, and nor does one past the memory.
