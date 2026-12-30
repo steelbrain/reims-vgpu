@@ -36,7 +36,8 @@
  *
  * The buffers of a queue complete in its order, but a buffer of one queue that waited by an event
  * for another's may be taken first, and the app then reads what the other wrote: so its completion
- * writes back the shadows of every buffer in flight (rgfxShadowsWriteBackInFlight). A write-back
+ * writes back the shadows of every buffer in flight (rgfxShadowsWriteBackInFlight), and so does a
+ * shared event as its value rises, before the program can see it (RgfxSharedEvent.mm). A write-back
  * twice, or of a block the GPU still writes, does no harm: each moves what changed since the last.
  *
  * Memory the process maps read-only is never written back, and keeps no agreed copy: each
@@ -45,8 +46,9 @@
  * read-only memory.
  *
  * Left as Metal's differs: a GPU write shows in the memory once the completion of its command
- * buffer is taken, not as it runs (a CPU waiting on a shared event the buffer signals sees the
- * bytes as of the last completion taken); a GPU write to read-only memory shows to the work of
+ * buffer is taken, or a shared event's value rises, not as it runs (a CPU that polls a word the GPU
+ * writes in the middle of a command buffer sees the memory without what it wrote before, and must
+ * not free it on that word); a GPU write to read-only memory shows to the work of
  * its command buffer and of those in flight with it until the next commit that uses the block;
  * and a GPU write through one buffer shows through another over the same bytes only to command
  * buffers committed once its own completed, as each buffer has a block of its own, where Metal's

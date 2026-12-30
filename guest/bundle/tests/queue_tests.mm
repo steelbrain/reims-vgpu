@@ -2760,6 +2760,52 @@ void test_a_waiter_s_end_writes_back_what_the_buffer_it_waited_for_wrote()
 	}
 }
 
+// A command buffer that signals a shared event in its middle has what it wrote before in the app
+// memory under a no-copy buffer as the event's value shows, in signaledValue and in a listener's
+// block. A program may then free the memory: what its next owner writes there stays, whatever the
+// command buffer's completion writes back after.
+void test_a_shared_event_s_value_shows_what_was_written_before_it()
+{
+	@autoreleasepool {
+		Queue q(true);
+		NoCopyBuffer app(q);
+		Driven driven({&q});
+		RgfxSharedEvent *ev = [RgfxSharedEvent sharedEventWithInitialValue:0
+		                                                             device:nil
+		                                                         serializer:&q.ser];
+		id<MTLCommandBuffer> writer = [q.queue commandBuffer];
+		id<MTLBlitCommandEncoder> blit = [writer blitCommandEncoder];
+		[blit fillBuffer:app.b range:NSMakeRange(0x100, 0x10) value:0x77];
+		[blit endEncoding];
+		[writer encodeSignalEvent:ev value:1];
+		[writer commit];
+		const uint64_t sw = nextSeqno(q);
+		std::memset(app.block + 0x100, 0x77, 0x10); // what the host's fill wrote
+		CHECK(app.p[0x100] == 0x11);
+		const uint8_t *p = app.p;
+		std::atomic<int> &seen = *new std::atomic<int>(-1);
+		dispatch_semaphore_t told = dispatch_semaphore_create(0);
+		MTLSharedEventListener *listener = [[MTLSharedEventListener alloc] init];
+		[ev notifyListener:listener
+		           atValue:1
+		             block:^(id<MTLSharedEvent> e, uint64_t value) {
+			             (void)e;
+			             (void)value;
+			             seen = p[0x10f];
+			             dispatch_semaphore_signal(told);
+		             }];
+		[ev rgfxRaiseTo:1]; // the host's EVENT_SIGNALLED
+		CHECK(ev.signaledValue == 1 && app.p[0x100] == 0x77 && app.p[0x10f] == 0x77);
+		CHECK(waitFor(told, 5) == 0 && seen == 0x77);
+		CHECK(writer.status != MTLCommandBufferStatusCompleted);
+		std::memset(app.p + 0x100, 0x33, 0x20); // the memory's next owner
+		hostComplete(q, *driven.kext, sw, writer);
+		[writer waitUntilCompleted];
+		for (size_t i = 0x100; i < 0x120; i++)
+			CHECK(app.p[i] == 0x33);
+	}
+}
+
 // A command buffer let go with no completion gives back the region block its message lies in, as
 // its completion does: one posted out of line on a queue whose completion ring nothing reads.
 // Buffer after buffer reuse one block, and the queue's going gives it back to the region; one
@@ -4873,6 +4919,7 @@ void rgfxQueueTests(const char *self)
 	test_no_copy_bytes_of_a_residency_set();
 #endif
 	test_a_waiter_s_end_writes_back_what_the_buffer_it_waited_for_wrote();
+	test_a_shared_event_s_value_shows_what_was_written_before_it();
 	test_a_mid_buffer_signal_wakes_a_cpu_wait_before_the_buffer_ends();
 	test_a_waiter_s_end_raises_the_events_it_waited_for();
 	test_async_waits_run_after_their_handlers();

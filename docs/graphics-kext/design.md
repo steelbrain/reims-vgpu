@@ -6124,7 +6124,9 @@ the buffer, and back to it as one that may write it completes, before its
 completion is reported. Each side's bytes that moved since the two last agreed go
 to the other, byte by byte, so CPU and GPU writes beside each other both stand
 (`guest/bundle/src/RgfxMemoryShadow.hpp`). A GPU write shows in the memory at
-its command buffer's completion, not as it runs. Memory mapped read-only is
+its command buffer's completion, or as a shared event's value rises, before the
+program sees either, not as it runs: a CPU that polls a word the GPU writes in
+the middle of a command buffer sees the memory without what it wrote before. Memory mapped read-only is
 never written back and keeps no agreed copy: the whole of it is written into
 the range before each commit that uses it, with no compare, so the GPU's writes
 to the range are dropped at the next such commit, as Metal's are dropped. A

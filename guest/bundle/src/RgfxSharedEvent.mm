@@ -8,6 +8,7 @@
 #import "RgfxMetalPrivate.h"
 #import <objc/runtime.h>
 
+#include "RgfxMemoryShadow.hpp"
 #include "RgfxReplyReader.hpp"
 #include "RgfxRingWriter.hpp"
 #include "RgfxSerializer.hpp"
@@ -359,12 +360,19 @@ RGFX_ANSWERS(BOOL, rgfxIsAlias, _original != nil)
 // notifyListener block whose value it reached fires on its listener's queue, in registration
 // order, with the value it was registered at, as Metal's do (measured). An alias's is its
 // original's.
+//
+// A program that sees the value may take what the command buffer wrote before its signal as done,
+// and read it or free its memory, while the command buffer goes on. So what the GPU wrote so far of
+// the memory under no-copy buffers that have a copy goes back first (RgfxMemoryShadow.hpp); the
+// completion's own write-back then stores only what the GPU changed since.
 - (void)rgfxRaiseTo:(uint64_t)value
 {
 	if (_original != nil) {
 		[_original rgfxRaiseTo:value];
 		return;
 	}
+	if (RgfxShadowsInFlight::all().any.load(std::memory_order_acquire) && value > [self signaledValue])
+		rgfxShadowsWriteBackInFlight();
 	NSMutableArray<RgfxSharedEventPending *> *fired = [NSMutableArray array];
 	[_valueChanged lock];
 	if (value > _signaledValue)
