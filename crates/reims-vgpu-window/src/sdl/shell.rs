@@ -954,6 +954,28 @@ pub(crate) fn fingers_lifted(at: u64) {
     }
 }
 
+/// Raw evdev multitouch frames from Linux's touchpad reader (`super::os::poll_touchpad`).
+#[cfg(target_os = "linux")]
+pub(crate) fn evdev_fingers(fingers: &[crate::touch::Finger], pad: (i32, i32), time_us: u32) {
+    let ids = each_open(|s| {
+        (!s.closed && (s.input.takes_shell_gestures() || s.input.touches_now()))
+            .then(|| s.window.id())
+    });
+    for id in ids {
+        with_shell(id, |shell| {
+            if fingers.len() >= 2
+                && !shell.input.touches_now()
+                && !shell.input.shell_gesture_begins()
+            {
+                return;
+            }
+            if shell.input.fingers(fingers, pad, time_us).is_some() {
+                shell.flush();
+            }
+        });
+    }
+}
+
 /// The compositor took the keyboard from the window that has it with no focus change SDL reports
 /// (on X11 another client's grab, `super::os`'s module doc): its input lifts every key and button
 /// held, and what that queued goes to the host.

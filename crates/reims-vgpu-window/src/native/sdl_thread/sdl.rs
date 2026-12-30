@@ -376,6 +376,11 @@ pub(in crate::native) fn open_for(
     .staying_away_after_drops(!warps);
     #[cfg(target_os = "windows")]
     let input = input.with_touchpad(super::super::windows::touchpad_is_there());
+    #[cfg(target_os = "linux")]
+    let input = {
+        super::super::open_touchpad();
+        input.with_touchpad(super::super::touchpad_is_there())
+    };
     Some(Opened {
         sdl,
         asked: size,

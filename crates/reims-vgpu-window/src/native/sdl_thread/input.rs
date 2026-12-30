@@ -229,10 +229,10 @@ pub(crate) struct Input {
     swipe: Option<Swipe>,
     /// The gesture on the host's touchpad whose fingers are on the guest's trackpad
     /// ([`Self::gesture_begins`]).
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     touches: Option<touch::Gesture>,
     /// A finger rests on the guest's trackpad for one that touched the host's ([`Self::rests`]).
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     resting: bool,
     /// The fingers of a pinch are on the guest's trackpad ([`Self::pinch_begins`]).
     #[cfg(any(target_os = "linux", test))]
@@ -286,7 +286,7 @@ impl Input {
     }
 
     /// `self`, on a host with a touchpad where `on` ([`Self::found_touchpad`]).
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn with_touchpad(mut self, on: bool) -> Input {
         if on {
             self.found_touchpad();
@@ -451,6 +451,10 @@ impl Input {
         }
         if wheel.fingers {
             self.found_touchpad();
+            #[cfg(target_os = "linux")]
+            if self.touches_now() {
+                return;
+            }
         }
         let (Some(point), Some(_)) = (at.point, at.mode()) else {
             return;
@@ -562,14 +566,14 @@ impl Input {
     /// Whether the guest gets the touchpad's gestures the host's own shell acts on, of three fingers
     /// and four: as it gets the shell's keys, while the window has the keyboard and holds its grab
     /// ([`Self::holds_keyboard`]).
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn takes_shell_gestures(&self) -> bool {
         self.focused && self.holds_keyboard() && self.takes_touches()
     }
 
     /// Such a gesture begins, wherever the pointer is: whether the window takes it for
     /// the guest's trackpad.
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn shell_gesture_begins(&mut self) -> bool {
         self.lift_fingers();
         self.rests(false);
@@ -586,7 +590,7 @@ impl Input {
     /// lifted. Nothing where the window has ended the gesture itself. How long the guest coasts on,
     /// in ms, where they lifted and it does ([`touch::Gesture::coast`]): a finger that touches the
     /// host's touchpad meanwhile stops it ([`Self::rests`]).
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn fingers(
         &mut self,
         fingers: &[touch::Finger],
@@ -602,7 +606,7 @@ impl Input {
     /// A finger touched the host's touchpad where the guest still coasts from a gesture
     /// (`on`), or it is time to lift the finger that then rests on the guest's trackpad: the guest
     /// stops, as at any finger's touch, and makes nothing else of it.
-    #[cfg(any(target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub(crate) fn rests(&mut self, on: bool) {
         if on == self.resting || on && (self.touches_now() || self.is_elsewhere()) {
             return;
@@ -615,8 +619,8 @@ impl Input {
     }
 
     /// Whether the fingers of a gesture are on the guest's trackpad.
-    #[cfg(any(target_os = "windows", test))]
-    fn touches_now(&self) -> bool {
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
+    pub(crate) fn touches_now(&self) -> bool {
         self.touches.as_ref().is_some_and(|gesture| gesture.is_on())
     }
 
@@ -624,7 +628,7 @@ impl Input {
     /// it: they lift from the guest's trackpad.
     pub(crate) fn lift_fingers(&mut self) {
         let mut lifted = false;
-        #[cfg(any(target_os = "windows", test))]
+        #[cfg(any(target_os = "windows", target_os = "linux", test))]
         if let Some(mut gesture) = self.touches.take() {
             lifted = gesture.end().is_some();
         }
@@ -643,6 +647,10 @@ impl Input {
     /// not where they are.
     #[cfg(any(target_os = "linux", test))]
     pub(crate) fn pinch_begins(&mut self, at: &At, time_us: u32) {
+        #[cfg(target_os = "linux")]
+        if self.touches_now() {
+            return;
+        }
         self.lift_fingers();
         self.found_touchpad();
         self.moved(at);

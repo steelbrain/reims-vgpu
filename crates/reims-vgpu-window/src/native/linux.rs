@@ -18,6 +18,7 @@ mod fingers;
 mod plane;
 mod presentation;
 mod syncobj;
+mod touchpad;
 mod wayland_dnd;
 mod winsys;
 mod x11_dnd;
@@ -30,6 +31,10 @@ pub(super) use feedback::main_device_of as compositor_device;
 pub(super) use fingers::listen as listen_to_fingers;
 pub(super) use plane::plane_of as direct_plane;
 pub(super) use presentation::times_of as present_times;
+pub(super) use touchpad::{
+    has_device as touchpad_is_there, init as open_touchpad, pad_size as touchpad_size,
+    poll as poll_touchpad,
+};
 pub(super) use wayland_dnd::{
     event as wayland_dnd_event, install as wayland_dnd_install, pass as wayland_dnd_pass,
     remove as wayland_dnd_remove, wait as wayland_dnd_wait,

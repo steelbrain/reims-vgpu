@@ -463,6 +463,11 @@ fn serve(started: bool) {
         #[cfg(target_os = "linux")]
         {
             crate::sdl::shell::settle();
+            if let Some(pad) = super::super::touchpad_size() {
+                for frame in super::super::poll_touchpad() {
+                    crate::sdl::shell::evdev_fingers(&frame.fingers, pad, frame.time_us);
+                }
+            }
             if super::super::fingers_lifted() {
                 // SAFETY: SDL's clock.
                 crate::sdl::shell::fingers_lifted(unsafe { SDL_GetTicksNS() });
@@ -497,7 +502,12 @@ fn wait_in_sdl() {
         } else {
             // SAFETY: SDL's clock.
             let now = unsafe { SDL_GetTicksNS() };
-            crate::sdl::shell::swipe_wait(now).unwrap_or(WAIT_MS)
+            let swipe = crate::sdl::shell::swipe_wait(now).unwrap_or(WAIT_MS);
+            if super::super::touchpad_is_there() {
+                swipe.min(8)
+            } else {
+                swipe
+            }
         };
         let x11 = super::super::x11_dnd_wait();
         let wayland = super::super::wayland_dnd_wait();
