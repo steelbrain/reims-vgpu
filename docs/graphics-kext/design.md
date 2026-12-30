@@ -5865,6 +5865,13 @@ its kext sets that bit and the device took the feature.
   nothing and keeps no list of blocks: the host holds each against the
   context. The take happens on the thread whose create found no room, and
   only then.
+- **A block's bytes.** Neither a take nor a give zeroes a block, so it comes
+  with what another process may have left in it, and a range used again with
+  what its last object did. The host zeroes the range of each buffer and heap
+  it makes there, with a GPU fill that nothing waits for: after the work that
+  named the range's last object, whose destroy comes only once that work has
+  completed, and before every command buffer the guest posts after the create,
+  on any queue.
 - **What a block holds.** A take says what the context will place in its block,
   the `PRIVATE_TAKE`'s `holds`: `RGFX_PRIVATE_HOLDS_BUFFERS`, buffers alone, or
   `RGFX_PRIVATE_HOLDS_ANYTHING`. The bundle takes one kind for its Private

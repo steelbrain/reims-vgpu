@@ -16,7 +16,7 @@
 //! ([`HostAddresses::private`], `[2^44, 2^45)`) with no memory of its own, the take's length
 //! rounded up to [`TAKE_ALIGN`]: the platform makes each object the guest places there as it makes
 //! one at the guest's own picks, and pins it at its address. Nothing here zeroes anything: the
-//! decoder makes each Private buffer zeroed at its create.
+//! platform zeroes the range of each Private buffer and each heap as it makes it there.
 //!
 //! # What a block holds
 //!

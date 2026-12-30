@@ -66,6 +66,7 @@ pub(crate) mod heap;
 mod heaps;
 mod holders;
 pub(crate) mod icb;
+mod known_range;
 pub(crate) mod library;
 #[cfg(any(test, feature = "testkit"))]
 mod live_at_exit;

@@ -317,6 +317,7 @@ use super::copied::Kind;
 use super::descriptor::rt_texture_descriptor;
 use super::device::{OVER_ROWS, RtDevice};
 use super::diag::{Call, ImportPath, InBuffer, Made, Shape};
+use super::known_range::{Bytes, KnownRange};
 use super::texture::{self, RtTexture, refused_metal};
 use super::tiled::{self, Tiled};
 use super::unbuilt::{Unbuilt, refuse, rt_refused, rt_refused_nil};
@@ -1577,15 +1578,15 @@ pub(super) enum Naming {
     Bytes(HostPtr),
 }
 
-/// The known block of `class` that holds the `length` bytes at GPU address `pin` and is the one
-/// `naming` names, and their offset in it.
+/// The `length` bytes at GPU address `pin`, where a known block of `class` holds them that is the
+/// one `naming` names.
 pub(super) fn known_at(
     device: &RtObj<RtDevice>,
     pin: u64,
     length: u64,
     class: rt::MemoryClass,
     naming: Naming,
-) -> Option<(rt::Block, u64)> {
+) -> Option<KnownRange> {
     let known = device.known_blocks();
     let (block, offset) = known.at(pin, length)?;
     let named = match naming {
@@ -1595,7 +1596,7 @@ pub(super) fn known_at(
             first.and_then(|first| first.checked_add(offset)) == Some(at.addr().to_u64())
         }
     };
-    (block.class == class && named).then_some((block, offset))
+    (block.class == class && named).then(|| KnownRange::new(block, offset, length))
 }
 
 /// The buffer at `pin` of `length` bytes and options `o`, where the range lies in the known block
@@ -1615,7 +1616,8 @@ fn in_known(
         Storage::Managed => return None,
     };
     let named = Naming::Block(pin.block?);
-    let (block, offset) = known_at(device, pin.at, length, class, named)?;
+    let range = known_at(device, pin.at, length, class, named)?;
+    let (block, offset) = range.kept(Bytes::WrittenByTheMake);
     match device.rt().new_buffer(block.id, offset, length, zero_from) {
         // In a copy's block, the buffer holds the copy and syncs it, as the copy's own buffer
         // does (the module's docs, "A copy at the refusal point").
@@ -1816,9 +1818,13 @@ fn no_copy(
     let (shared, private) = (rt::MemoryClass::Shared, rt::MemoryClass::Private);
     let copy = pin.filter(|_| two_copies).and_then(|pin| {
         let named = Naming::Block(pin.block?);
-        known_at(device, pin.at, length, private, named)
+        let range = known_at(device, pin.at, length, private, named)?;
+        Some(range.kept(Bytes::WrittenByTheMake))
     });
-    let at = |pin: Pin| known_at(device, pin.at, length, shared, Naming::Bytes(first));
+    let at = |pin: Pin| {
+        let range = known_at(device, pin.at, length, shared, Naming::Bytes(first))?;
+        Some(range.kept(Bytes::TheObjects))
+    };
     // Whether the block was known before this make: not a copy made for it.
     let (block, offset, deallocator, known) = match pin.filter(|_| !two_copies).and_then(at) {
         Some((block, offset)) => (block, offset, Some(Arc::clone(slot)), true),

@@ -5,10 +5,11 @@
 //! **Its block.** A heap pinned at a GPU address (`setPinnedGPUAddress:`) inside the block the
 //! device knows ([`KnownBlocks`](super::KnownBlocks)) of its storage mode that its descriptor names
 //! (core's `HeapDesc::pin_block`, a block the guest's process that made it holds) is that range of
-//! the block, at the pinned address, its bytes the block's as they are (the block's owner and the
-//! guest zero them); one over the host's memory only where the memory is the block's own mapping
-//! there, a pin's address alone naming no block (`super::buffer`'s docs, "A pinned address"). Any
-//! other heap of the device's takes a block of its own (rt's `take_block`), its bytes zeroed as
+//! the block, at the pinned address, a Private one's bytes zeroed as it is made
+//! (`super::known_range`): the block's last owner left its bytes there, another process's perhaps,
+//! and Metal's new heaps read zero (measured on an M3 Max). One over the host's memory is a range of
+//! a known block only where the memory is the block's own mapping there, a pin's address alone
+//! naming no block (`super::buffer`'s docs, "A pinned address"). Any other heap of the device's takes a block of its own (rt's `take_block`), its bytes zeroed as
 //! the Vulkan platform's runtime zeroes a new heap's (a Shared one's counted by the byte,
 //! [`buffer::ZEROED_BYTES_CODE`]): rt says nothing of a block's bytes as it is taken. Any other
 //! heap over the host's memory is a range of rt's import of its pages
@@ -98,6 +99,7 @@ use super::buffer::{
 };
 use super::device::RtDevice;
 use super::diag::{self, Call, Made};
+use super::known_range::Bytes;
 use super::texture::{self, RtTexture, refused_metal};
 use super::unbuilt::{Unbuilt, refuse, rt_refused, rt_refused_nil};
 use super::{RtObj, RtPlatform, TextureFields};
@@ -247,8 +249,8 @@ fn shape(desc: &HeapDesc, held: u64) -> Result<Option<Shape>, String> {
 
 /// `newHeapWithDescriptor:` of `desc` on `device`, its descriptor's options `held`: at the pin
 /// where it lies in the known block of its storage mode the descriptor names (`pin_block`), else
-/// in a block of its own, zeroed (the module's docs). Nil where Metal or rt refuses it, or a sparse heap, counted, with what it was
-/// for.
+/// in a block of its own, a Private one's bytes zeroed in either (the module's docs). Nil where
+/// Metal or rt refuses it, or a sparse heap, counted, with what it was for.
 pub fn of_desc(
     device: &RtObj<RtDevice>,
     desc: &HeapDesc,
@@ -267,7 +269,13 @@ pub fn of_desc(
     let at = |pin| known_at(device, pin, size, class, Naming::Block(desc.pin_block?));
     let known = pin.and_then(|pin| at(pin).map(|known| (known, pin)));
     let (block, offset, block_address) = match known {
-        Some(((block, offset), pin)) => (block, offset, pin - offset),
+        Some((range, pin)) => {
+            let (block, offset) = match class {
+                rt::MemoryClass::Private => range.zeroed(device, SEL)?,
+                rt::MemoryClass::Shared => range.kept(Bytes::OfNoGuest),
+            };
+            (block, offset, pin - offset)
+        }
         None => {
             if let Some(pin) = pin {
                 unpinned(SEL, pin);
@@ -344,7 +352,10 @@ pub fn over_host_memory(
     let at = |pin| known_at(device, pin, size, class, Naming::Bytes(first));
     let known = pin.and_then(|pin| at(pin).map(|known| (known, pin)));
     let (block, offset, block_address, deallocator) = match known {
-        Some(((block, offset), pin)) => (block, offset, pin - offset, deallocator),
+        Some((range, pin)) => {
+            let (block, offset) = range.kept(Bytes::TheObjects);
+            (block, offset, pin - offset, deallocator)
+        }
         None => {
             if let Some(pin) = pin {
                 unpinned(SEL, pin);
@@ -600,14 +611,18 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
 #[cfg(test)]
 mod tests {
     use std::alloc::Layout;
+    use std::ops::Range;
 
     use super::*;
     use crate::answer::counted;
     use crate::core::host::HostPtr;
-    use crate::core::platform::Platform as _;
+    use crate::core::platform::blit::{BlitCmd, BlitEncoder as _};
+    use crate::core::platform::command::{CommandBuffer as _, CommandQueue as _};
     use crate::core::platform::device::GpuDevice as _;
     use crate::core::platform::resource::{Buffer as _, GpuResource as _, Texture as _};
-    use crate::core::platform::values::{OptionSet, TextureDesc};
+    use crate::core::platform::types::{MtlOrigin, MtlSize, NsRange};
+    use crate::core::platform::values::{BufferDesc, OptionSet, TextureDesc};
+    use crate::core::platform::{Encoded, Platform};
     use crate::core::testkit::DeallocatorWatch;
     use crate::rt_platform::RtRefusal;
     use crate::rt_platform::buffer::{IMPORTS_CODE, UNPINNED_CODE};
@@ -781,7 +796,7 @@ mod tests {
     /// (`rt-refused-ours`), and one placed past the heap's end is Metal's refusal, counted.
     #[test]
     fn a_heap_s_texture_buffer_lies_over_the_heap_s_bytes_on_vulkan() {
-        use crate::core::platform::types::{MtlOrigin, MtlRegion, MtlSize, SizeAndAlign};
+        use crate::core::platform::types::{MtlRegion, SizeAndAlign};
         let platform = RtPlatform::new();
         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
         let rgba8 = rt::PixelFormat::RGBA8Unorm;
@@ -853,6 +868,219 @@ mod tests {
     /// The bytes a texture of the sweep ([`heap_shapes`]) may take at most, counted at 16 bytes a
     /// texel and sample: Vulkan's least `maxResourceSize`, 2 GiB.
     const SHAPE_BYTES: u64 = 1 << 31;
+
+    /// A Private block of `len` bytes that `device` knows, every byte written with 0xab as an
+    /// object that is gone left it, and its GPU address.
+    fn used_block(device: &RtObj<RtDevice>, len: u64) -> (rt::Block, u64) {
+        let block = (device.rt()).take_block(rt::MemoryClass::Private, len);
+        let block = block.expect("a Private block");
+        let at = device.known_blocks().know(block.clone());
+        let at = at.expect("a taken block's address");
+        let earlier = device.new_buffer(BufferDesc {
+            length: len,
+            options: vec![OptionSet::ResourceOptions(0x20)],
+            pinned_gpu_address: Some(at),
+            pin_block: Some(block.id.get()),
+            contents: None,
+            no_copy: false,
+            deallocator: None,
+            zero_from: None,
+        });
+        let earlier = earlier.expect("the earlier owner's buffer");
+        assert_eq!(earlier.gpu_address(), at);
+        let queue = device.new_command_queue().expect("a command queue");
+        blits(&queue, vec![fill(&earlier, 0..len, 0xab)]).wait_until_completed();
+        (block, at)
+    }
+
+    /// A fill of `range` of `buffer` with `value`.
+    fn fill(buffer: &RtObj<RtBuffer>, range: Range<u64>, value: u8) -> BlitCmd<'_, RtPlatform> {
+        BlitCmd::FillBuffer {
+            buffer,
+            range: NsRange::new(range.start, range.end - range.start),
+            value,
+        }
+    }
+
+    /// A command buffer of `queue`, committed, whose one blit encoder has `cmds`.
+    fn blits(
+        queue: &<RtPlatform as Platform>::CommandQueue,
+        cmds: Vec<BlitCmd<'_, RtPlatform>>,
+    ) -> <RtPlatform as Platform>::CommandBuffer {
+        let commands = queue.command_buffer().expect("a command buffer");
+        let encoder = commands.blit_encoder().expect("a blit encoder");
+        for cmd in cmds {
+            assert_eq!(encoder.encode(cmd), Encoded::RECORDED);
+        }
+        assert_eq!(encoder.encode(BlitCmd::EndEncoding), Encoded::RECORDED);
+        assert_eq!(commands.commit(), Ok(()));
+        commands
+    }
+
+    /// The first `length` bytes of the Shared buffer `buffer`.
+    fn bytes_of(buffer: &RtObj<RtBuffer>, length: u64) -> Vec<u8> {
+        let first = buffer.contents().as_ptr::<u8>();
+        // SAFETY: the buffer's contents are its `length` bytes, mapped while it lives, and no
+        // command buffer that writes them runs.
+        unsafe { std::slice::from_raw_parts(first, length.to_usize()) }.to_vec()
+    }
+
+    /// A Private heap pinned in a block another object left its bytes in reads none of them, on the
+    /// GPU the test holds: a buffer over all of it reads zero, in a heap of 1 MiB in the middle of
+    /// the guest's block and in one that is a whole block of its own, and so does a texture that is
+    /// the first use of a heap. The heap's neighbours in the block keep their bytes.
+    #[test]
+    fn a_private_heap_reads_nothing_of_its_range_s_last_owner_on_vulkan() {
+        const LEN: u64 = 1 << 20;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let out = device.new_buffer_of_length(3 * LEN, 0);
+        let out = out.expect("a Shared buffer");
+        let zero = |bytes: &[u8]| bytes.iter().all(|&byte| byte == 0);
+
+        let (block, block_at) = used_block(&device, GUEST_BLOCK);
+        let in_block = |at| HeapDesc {
+            pin_block: Some(block.id.get()),
+            ..placement(LEN, 0x20, Some(block_at + at))
+        };
+        let heap = |at| {
+            let heap = device.new_heap(&in_block(at)).heap;
+            let heap = heap.expect("a heap in the block");
+            assert_eq!(heap.gpu_address(), block_at + at);
+            heap
+        };
+        let small = heap(LEN);
+        let buffer = small.new_buffer_of_length(LEN, 0x20, 0);
+        let buffer = buffer.expect("a buffer in the heap");
+        let copy = |source: &RtObj<RtBuffer>| {
+            let copy = BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(source),
+                source_offset: 0,
+                destination_buffer: Some(&out),
+                destination_offset: 0,
+                size: LEN,
+            };
+            blits(&queue, vec![copy]).wait_until_completed();
+            bytes_of(&out, LEN)
+        };
+        assert!(zero(&copy(&buffer)), "a buffer of a heap of 1 MiB");
+        for (what, at) in [("before", 0), ("after", 2 * LEN)] {
+            // rt's heap buffer over the block's bytes as they are.
+            let range = rt::HeapRange { block: block.id, offset: at, len: LEN };
+            let beside = device.rt().new_heap_buffer(range, 0, LEN);
+            let beside = beside.expect("a buffer beside the heap");
+            let beside = buffer::buffer_of(&device, beside, 0x120, None, None);
+            assert!(copy(&beside).iter().all(|&byte| byte == 0xab), "{what} the heap");
+        }
+
+        let texel = TextureDesc {
+            pixel_format: 70,
+            width: 256,
+            height: 128,
+            usage: 0x5,
+            resource_options: Some(0x20),
+            ..TextureDesc::default()
+        };
+        let textured = heap(4 * LEN);
+        let texture = textured.new_texture(&platform.texture_descriptor(&texel), 0);
+        let texture = texture.expect("a texture in the heap");
+        let (row, texels) = (256 * 4, 256 * 4 * 128);
+        let copy = BlitCmd::CopyTextureToBuffer {
+            source_texture: Some(&texture),
+            source_slice: 0,
+            source_level: 0,
+            source_origin: MtlOrigin::new(0, 0, 0),
+            source_size: MtlSize::new(256, 128, 1),
+            destination_buffer: Some(&out),
+            destination_offset: 0,
+            destination_bytes_per_row: row,
+            destination_bytes_per_image: texels,
+            options: None,
+        };
+        blits(&queue, vec![fill(&out, 0..texels, 0x11), copy]).wait_until_completed();
+        assert!(zero(&bytes_of(&out, texels)), "a texture of a heap of 1 MiB");
+        assert!(device.known_blocks().forget(block.id).is_some());
+
+        let (block, block_at) = used_block(&device, LEN);
+        let own = device.new_heap(&HeapDesc {
+            pin_block: Some(block.id.get()),
+            ..placement(LEN, 0x20, Some(block_at))
+        });
+        let own = own.heap.expect("a heap that is a block");
+        let buffer = own.new_buffer_of_length(LEN, 0x20, 0);
+        let buffer = buffer.expect("a buffer in the heap");
+        let whole = BlitCmd::CopyBufferToBuffer {
+            source_buffer: Some(&buffer),
+            source_offset: 0,
+            destination_buffer: Some(&out),
+            destination_offset: 0,
+            size: LEN,
+        };
+        blits(&queue, vec![whole]).wait_until_completed();
+        assert!(zero(&bytes_of(&out, LEN)), "a heap that is a block of its own");
+        assert!(device.known_blocks().forget(block.id).is_some());
+    }
+
+    /// The zeros of a new Private heap come before the first work of every queue, on the GPU the
+    /// test holds: two queues, on a thread each, write the first quarter of their own half of an
+    /// untracked heap as soon as it is made, no event between them and nothing waited for. Each
+    /// quarter keeps what was written, and the rest reads zero, not the last round's bytes.
+    #[test]
+    fn a_private_heap_s_zeros_come_before_every_queue_s_first_work_on_vulkan() {
+        const LEN: u64 = 4 << 20;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = || device.new_command_queue().expect("a command queue");
+        let (queues, reads) = ([queue(), queue()], queue());
+        let out = device.new_buffer_of_length(LEN, 0);
+        let out = out.expect("a Shared buffer");
+        let (block, block_at) = used_block(&device, GUEST_BLOCK);
+        let quarter = LEN / 4;
+        for round in 1..=16_u8 {
+            let desc = HeapDesc {
+                pin_block: Some(block.id.get()),
+                ..placement(LEN, 0x120, Some(block_at))
+            };
+            let heap = device.new_heap(&desc).heap.expect("a heap in the block");
+            assert_eq!(heap.resource_options(), 0x120, "untracked");
+            let halves = [0, LEN / 2].map(|at| {
+                let half = heap.new_buffer_of_length(LEN / 2, 0x120, at);
+                half.expect("half the heap")
+            });
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|threads| {
+                for (n, (queue, half)) in (1..).zip(queues.iter().zip(&halves)) {
+                    let start = &start;
+                    threads.spawn(move || {
+                        start.wait();
+                        blits(queue, vec![fill(half, 0..quarter, round << 2 | n)])
+                            .wait_until_completed();
+                    });
+                }
+            });
+            let whole = heap.new_buffer_of_length(LEN, 0x120, 0);
+            let whole = whole.expect("the whole heap");
+            let copy = BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(&whole),
+                source_offset: 0,
+                destination_buffer: Some(&out),
+                destination_offset: 0,
+                size: LEN,
+            };
+            blits(&reads, vec![copy]).wait_until_completed();
+            let read = bytes_of(&out, LEN);
+            let quarters = read.chunks_exact(quarter.to_usize());
+            let holds = [round << 2 | 1, 0, round << 2 | 2, 0];
+            for (n, (bytes, value)) in quarters.zip(holds).enumerate() {
+                let odd = bytes.iter().find(|&&byte| byte != value);
+                assert_eq!(odd, None, "round {round}, quarter {n}, written {value:#x}");
+            }
+            // The last owner's bytes, for the next round.
+            blits(&reads, vec![fill(&whole, 0..LEN, 0xab)]).wait_until_completed();
+        }
+        assert!(device.known_blocks().forget(block.id).is_some());
+    }
 
     /// The guest pins its heaps at the alignment, and in the blocks, the tests here check the
     /// GPU's answers against.
