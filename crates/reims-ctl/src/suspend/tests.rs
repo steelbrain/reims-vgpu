@@ -982,7 +982,7 @@ fn a_vm_with_extra_arguments_uses_the_state_of_a_qemu_that_ends_up() {
             assert_eq!(extras(&args), Some(more), "{args:?}");
         }
     }
-    let env = Env::new("suspend-load-ends");
+    let env = Env::new("suspend-load-more");
     let said = ends_as_it_runs(&env, &["-hdb", "/dev/null"], true, None);
     assert_eq!(said.as_deref(), Some(USED_UP));
 }
