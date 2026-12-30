@@ -183,7 +183,7 @@ impl BlockSource for RtBlocks {
         self.take_holding(class, len, BlockHolds::Anything)
     }
 
-    /// Where rt has no need of the two kinds apart (`Facts::buffers_apart`): it then takes a block
+    /// Where rt doesn't keep the two kinds apart (`Facts::buffers_apart`): it then takes a block
     /// for buffers alone of the memory it takes any other of.
     fn mixes(&self) -> bool {
         !self.device.facts().buffers_apart
@@ -598,6 +598,24 @@ mod tests {
             assert_eq!(again.gpu_address, old.gpu_address);
             assert_eq!(refuses(&next, &again), word, "{again:?}");
         }
+    }
+
+    /// The source mixes the two kinds just where rt takes both of one memory: on a device that has
+    /// no other memory for buffers, a card whose driver may compress a buffer's among them, kept
+    /// apart they would take more of it and be no safer. Two blocks taken one after the other lie
+    /// in one allocation where the memory is the same.
+    #[test]
+    fn on_vulkan_the_source_mixes_where_rt_takes_both_kinds_of_one_memory() {
+        let platform = crate::rt_test_end::platform();
+        let device = platform.metal_device(None).expect("rt's device on the GPU");
+        let blocks = RtBlocks::new(device.clone_ref(), Box::new(Known::default()));
+        let allocation = |holds| {
+            let block = blocks.take_private_block(MIB, holds).unwrap();
+            blocks.held.lock()[&block.id].allocation
+        };
+        let one = allocation(BlockHolds::Anything) == allocation(BlockHolds::Buffers);
+        println!("{}: one memory for both: {one}", device.facts().name);
+        assert_eq!(blocks.mixes(), one);
     }
 
     /// Blocks captured on one device are taken again on the next, made after the first went, as in

@@ -1874,7 +1874,7 @@ fn facts(
         // SAFETY: as above.
         device_local: unsafe { identity::device_local_bytes_of(instance, physical) },
         shared_limit: None,
-        buffers_apart: (floor.driver_bugs).contains(&rt::floor::DriverBug::AliasCompression),
+        buffers_apart: device.keeps_buffer_blocks_apart(),
         page_size,
         heap_buffer_page_private: {
             let sized = device.heap_buffer_size_and_align(page_size, STORAGE_PRIVATE);

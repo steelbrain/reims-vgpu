@@ -822,8 +822,8 @@ impl Vm {
 
 /// The answer to a take for buffers alone says whether the GPU's blocks hold anything all the same
 /// (`RGFX_PRIVATE_MIXES`), as every GPU's do but one whose driver may keep a block's memory
-/// compressed under a texture over it: a heap in the block is made where it says so, and nowhere
-/// else.
+/// compressed under a texture over it and which has other memory for buffers: a heap in the block
+/// is made where it says so, and nowhere else.
 #[test]
 fn on_vulkan_a_take_s_answer_says_whether_its_block_for_buffers_holds_a_heap() {
     let ram = guest_ram::guest_ram(2 * HEADROOM, false);

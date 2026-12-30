@@ -184,9 +184,10 @@ pub struct Facts {
     /// On a GPU that shares the host's memory, the most of it the device may hold for the guest,
     /// rt's `DeviceOptions::host_memory_limit`, where it was opened with one.
     pub shared_limit: Option<u64>,
-    /// Whether the device's driver may keep a buffer's memory compressed under a texture over it,
-    /// so rt takes the Private blocks for buffers alone of another memory than those a heap lies in
-    /// (its floor's `DriverBug::AliasCompression`, `Device::take_buffer_block`).
+    /// Whether rt takes the Private blocks for buffers alone of another memory than those a heap
+    /// lies in (its `Device::keeps_buffer_blocks_apart`): on a device whose driver may keep a
+    /// buffer's memory compressed under a texture over it, and which has memory the driver never
+    /// compresses on the same heap, as an NVIDIA card with resizable BAR on has.
     pub buffers_apart: bool,
     /// The host's page size.
     pub page_size: u64,
