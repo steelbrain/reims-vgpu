@@ -1,11 +1,14 @@
 // decode_md5: decodes Annex B H.264 and HEVC files with VideoToolbox's hardware decoder, hashes
 // every decoded frame as the CPU reads it, and compares the hashes with a reference made off the
 // device (ffmpeg's MD5 of each frame's NV12 or P010 planes, one a line, beside the stream).
-//   decode_md5 [-l LOOPS] [-f] [-i t|b] [-a] FILE...
+//   decode_md5 [-l LOOPS [-r]] [-f] [-i t|b] [-a] FILE...
 //     FILE    NAME.264 (H.264) or NAME.265 (HEVC); its reference is NAME.md5 in the same
 //             directory, the frames' MD5s in any order.
 //     -l N    after the hashed pass, decodes the stream N more times without reading the frames on
 //             the CPU, and prints the frames decoded a second (default 0, none).
+//     -r      with -l, lock each timed output for reading by the CPU. A callback can arrive before
+//             the pixels are ready. Reports readable_fps and timed_lock_ms_mean, with the locks
+//             and unlocks in the timing and the per-frame hashes confined to the reference pass.
 //     -a      lets VideoToolbox pick any decoder, hardware where it can, as a player does: a
 //             stream the hardware refuses at its session's create goes to the software decoder,
 //             and the line says which one decoded: "decoder=hardware" or "decoder=software" as
@@ -64,6 +67,7 @@ static double nowMs(void)
 // What the output callback gathers for one pass.
 @interface DecodePass : NSObject
 @property BOOL hashes;
+@property BOOL readTimed;
 @property NSMutableArray<NSString *> *md5s;
 // The hashed frames in the order they came back: each its MD5 and its stamp (its unit), and each
 // error its stamp and status.
@@ -117,23 +121,24 @@ static void decoded(void *ref, void *frameRef, OSStatus status, VTDecodeInfoFlag
                     CVImageBufferRef image, CMTime pts, CMTime duration)
 {
 	DecodePass *pass = (__bridge DecodePass *)ref;
-	if (status != noErr || image == NULL) {
-		@synchronized(pass) {
-			pass.errors++;
-			[pass.failures addObject:@[ @(pts.value), @(status) ]];
-		}
-		return;
-	}
 	NSString *md5 = nil;
 	double lock = 0;
-	if (pass.hashes) {
+	if (status == noErr && image != NULL && (pass.hashes || pass.readTimed)) {
 		double t0 = nowMs();
-		CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+		status = CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
 		lock = nowMs() - t0;
-		md5 = frameMd5(image);
-		CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+		if (status == kCVReturnSuccess) {
+			if (pass.hashes)
+				md5 = frameMd5(image);
+			status = CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+		}
 	}
 	@synchronized(pass) {
+		if (status != noErr || image == NULL) {
+			pass.errors++;
+			[pass.failures addObject:@[ @(pts.value), @(status) ]];
+			return;
+		}
 		if (pass.frames == 0)
 			pass.format = CVPixelBufferGetPixelFormatType(image);
 		pass.frames++;
@@ -671,7 +676,7 @@ static double decodeAll(NSArray *formats, NSArray<NSData *> *units, NSArray<NSNu
 	return ms;
 }
 
-static BOOL checkFile(NSString *path, int loops, BOOL firstOnly)
+static BOOL checkFile(NSString *path, int loops, BOOL firstOnly, BOOL readTimed)
 {
 	NSString *name = path.lastPathComponent.stringByDeletingPathExtension;
 	NSString *ext = path.pathExtension.lowercaseString;
@@ -747,12 +752,21 @@ static BOOL checkFile(NSString *path, int loops, BOOL firstOnly)
 		[line appendFormat:@" fields=%d", descriptionFields((__bridge CMVideoFormatDescriptionRef)formats[0])];
 	if (ok && loops > 0) {
 		DecodePass *timed = [DecodePass new];
+		timed.readTimed = readTimed;
 		int timedSessions = 0;
 		double tms = decodeAll(formats, units, unitFormats, loops, format, timed, &timedSessions);
-		if (tms > 0 && timed.errors == 0)
-			[line appendFormat:@" fps=%.1f timed_frames=%d", timed.frames * 1000.0 / tms, timed.frames];
-		else {
+		BOOL complete = timed.frames > 0 && timed.frames == (int64_t)loops * pass.frames;
+		if (tms > 0 && timed.errors == 0 && (!readTimed || complete)) {
+			double fps = timed.frames * 1000.0 / tms;
+			if (readTimed)
+				[line appendFormat:@" readable_fps=%.1f timed_frames=%d timed_lock_ms_mean=%.3f",
+				                   fps, timed.frames, timed.lockSum / timed.frames];
+			else
+				[line appendFormat:@" fps=%.1f timed_frames=%d", fps, timed.frames];
+		} else {
 			[line appendFormat:@" timed_pass_failed=%d", (int)tms];
+			if (readTimed)
+				[line appendFormat:@" timed_frames=%d errors=%d", timed.frames, timed.errors];
 			ok = NO;
 			[line replaceOccurrencesOfString:@" OK " withString:@" FAIL " options:0 range:NSMakeRange(0, line.length)];
 		}
@@ -767,10 +781,12 @@ int main(int argc, char **argv)
 {
 	@autoreleasepool {
 		int c, loops = 0;
-		BOOL firstOnly = NO;
-		while ((c = getopt(argc, argv, "l:fi:a")) != -1) {
+		BOOL firstOnly = NO, readTimed = NO;
+		while ((c = getopt(argc, argv, "l:rfi:a")) != -1) {
 			if (c == 'a')
 				g_anyDecoder = YES;
+			else if (c == 'r')
+				readTimed = YES;
 			else if (c == 'l')
 				loops = atoi(optarg);
 			else if (c == 'f')
@@ -778,14 +794,18 @@ int main(int argc, char **argv)
 			else if (c == 'i' && (optarg[0] == 't' || optarg[0] == 'b'))
 				g_fields = optarg[0];
 			else {
-				fprintf(stderr, "usage: decode_md5 [-l LOOPS] [-f] [-i t|b] [-a] FILE...\n");
+				fprintf(stderr, "usage: decode_md5 [-l LOOPS [-r]] [-f] [-i t|b] [-a] FILE...\n");
 				return 2;
 			}
+		}
+		if (readTimed && (loops <= 0 || optind == argc)) {
+			fprintf(stderr, "decode_md5: -r needs a positive loop count (-l) and a file\n");
+			return 2;
 		}
 		setvbuf(stdout, NULL, _IOLBF, 0);
 		BOOL ok = YES;
 		for (int i = optind; i < argc; i++)
-			ok = checkFile(@(argv[i]), loops, firstOnly) && ok;
+			ok = checkFile(@(argv[i]), loops, firstOnly, readTimed) && ok;
 		return ok ? 0 : 1;
 	}
 }
