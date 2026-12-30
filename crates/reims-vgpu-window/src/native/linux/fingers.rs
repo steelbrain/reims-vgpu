@@ -42,13 +42,16 @@ pub(crate) struct Fingers {
     /// The frame's axes that scrolled and that stopped, a bit each, and its source.
     moved: u8,
     stopped: u8,
+    stopped_at: u32,
     source: Option<u32>,
     /// The axes the fingers scroll in the gesture they are in.
     scrolling: u8,
     /// Whether the last frame that scrolled was the fingers'.
     last: bool,
-    /// Whether they lifted since it was last asked.
-    lifted: bool,
+    /// When they last scrolled, on the compositor's clock, in ms.
+    at: u32,
+    /// They lifted since it was last asked, so many ms after they last scrolled.
+    lifted: Option<u32>,
 }
 
 impl Fingers {
@@ -57,14 +60,16 @@ impl Fingers {
         self.source = Some(source);
     }
 
-    /// `axis`: scrolling on `axis`.
-    fn axis(&mut self, axis: u32) {
+    /// `axis`: scrolling on `axis` at `time`.
+    fn axis(&mut self, time: u32, axis: u32) {
+        self.at = time;
         self.moved |= 1 << (axis & 1);
     }
 
-    /// `axis_stop`: none more on `axis`.
-    fn stop(&mut self, axis: u32) {
+    /// `axis_stop`: none more on `axis`, at `time`.
+    fn stop(&mut self, time: u32, axis: u32) {
         self.stopped |= 1 << (axis & 1);
+        self.stopped_at = time;
     }
 
     /// `frame`: the events since the last one are one.
@@ -78,12 +83,16 @@ impl Fingers {
             self.last = source == Some(FINGER);
             if self.last {
                 self.scrolling |= moved;
-                self.lifted = false;
+                self.lifted = None;
             }
         }
         if self.scrolling != 0 && stopped != 0 {
             self.scrolling &= !stopped;
-            self.lifted |= self.scrolling == 0;
+            if self.scrolling == 0 {
+                // A clock that went back says nothing.
+                let after = self.stopped_at.wrapping_sub(self.at).cast_signed();
+                self.lifted = Some(after.max(0).cast_unsigned());
+            }
         }
     }
 
@@ -92,6 +101,7 @@ impl Fingers {
     fn left(&mut self) {
         *self = Fingers {
             last: self.last,
+            at: self.at,
             lifted: self.lifted,
             ..Fingers::default()
         };
@@ -102,8 +112,8 @@ impl Fingers {
         self.last
     }
 
-    /// Whether they lifted since it was last asked.
-    fn take_lifted(&mut self) -> bool {
+    /// How many ms after they last scrolled they lifted, where they did since it was last asked.
+    fn take_lifted(&mut self) -> Option<u32> {
         std::mem::take(&mut self.lifted)
     }
 }
@@ -314,12 +324,12 @@ unsafe extern "C" fn button(
 unsafe extern "C" fn axis(
     data: *mut c_void,
     _pointer: *mut c_void,
-    _time: u32,
+    time: u32,
     axis: u32,
     _value: i32,
 ) {
     // SAFETY: `data` is the listener's ([`listener`]).
-    unsafe { listener(data) }.fingers.axis(axis);
+    unsafe { listener(data) }.fingers.axis(time, axis);
 }
 
 unsafe extern "C" fn frame(data: *mut c_void, _pointer: *mut c_void) {
@@ -332,9 +342,9 @@ unsafe extern "C" fn axis_source(data: *mut c_void, _pointer: *mut c_void, sourc
     unsafe { listener(data) }.fingers.source(source);
 }
 
-unsafe extern "C" fn axis_stop(data: *mut c_void, _pointer: *mut c_void, _time: u32, axis: u32) {
+unsafe extern "C" fn axis_stop(data: *mut c_void, _pointer: *mut c_void, time: u32, axis: u32) {
     // SAFETY: `data` is the listener's ([`listener`]).
-    unsafe { listener(data) }.fingers.stop(axis);
+    unsafe { listener(data) }.fingers.stop(time, axis);
 }
 
 unsafe extern "C" fn axis_discrete(
@@ -444,9 +454,9 @@ pub(crate) fn scrolled() -> bool {
     take(|fingers| fingers.scrolled()).unwrap_or(false)
 }
 
-/// Whether the fingers lifted since it was last asked.
-pub(crate) fn lifted() -> bool {
-    take(Fingers::take_lifted).unwrap_or(false)
+/// How many ms after they last scrolled the fingers lifted, where they did since it was last asked.
+pub(crate) fn lifted() -> Option<u32> {
+    take(Fingers::take_lifted).flatten()
 }
 
 #[cfg(test)]
@@ -459,8 +469,13 @@ mod tests {
     /// A frame of `source`'s scrolling on `axes`.
     fn scroll(fingers: &mut Fingers, source: u32, axes: &[u32]) {
         fingers.source(source);
-        axes.iter().for_each(|&axis| fingers.axis(axis));
+        axes.iter().for_each(|&axis| fingers.axis(100, axis));
         fingers.frame();
+    }
+
+    /// Whether they lifted, asked once.
+    fn lifted(fingers: &mut Fingers) -> bool {
+        fingers.take_lifted().is_some()
     }
 
     /// The fingers lift once every axis they scrolled has stopped, once; a wheel never does, and
@@ -469,22 +484,22 @@ mod tests {
     fn the_fingers_lift_once_all_they_scrolled_has_stopped() {
         let mut fingers = Fingers::default();
         scroll(&mut fingers, WHEEL, &[0]);
-        assert!(!fingers.scrolled() && !fingers.take_lifted());
+        assert!(!fingers.scrolled() && !lifted(&mut fingers));
         scroll(&mut fingers, FINGER, &[0]);
         scroll(&mut fingers, FINGER, &[1]);
         fingers.frame();
-        assert!(fingers.scrolled() && !fingers.take_lifted());
-        fingers.stop(0);
+        assert!(fingers.scrolled() && !lifted(&mut fingers));
+        fingers.stop(108, 0);
         fingers.frame();
-        assert!(!fingers.take_lifted());
+        assert!(!lifted(&mut fingers));
         fingers.source(FINGER);
-        fingers.stop(1);
+        fingers.stop(108, 1);
         fingers.frame();
-        assert!(fingers.take_lifted());
-        assert!(!fingers.take_lifted());
-        fingers.stop(0);
+        assert!(lifted(&mut fingers));
+        assert!(!lifted(&mut fingers));
+        fingers.stop(108, 0);
         fingers.frame();
-        assert!(!fingers.take_lifted());
+        assert!(!lifted(&mut fingers));
     }
 
     /// Fingers whose pointer left the window mid-gesture scroll no axis there: the next gesture
@@ -494,11 +509,11 @@ mod tests {
         let mut fingers = Fingers::default();
         scroll(&mut fingers, FINGER, &[0]);
         fingers.left();
-        assert!(!fingers.take_lifted());
+        assert!(!lifted(&mut fingers));
         scroll(&mut fingers, FINGER, &[1]);
-        fingers.stop(1);
+        fingers.stop(108, 1);
         fingers.frame();
-        assert!(fingers.take_lifted());
+        assert!(lifted(&mut fingers));
     }
 
     /// Fingers back before it was asked have not lifted: the scrolling goes on.
@@ -506,12 +521,28 @@ mod tests {
     fn fingers_that_scroll_again_have_not_lifted() {
         let mut fingers = Fingers::default();
         scroll(&mut fingers, FINGER, &[0]);
-        fingers.stop(0);
+        fingers.stop(108, 0);
         fingers.frame();
         scroll(&mut fingers, FINGER, &[0]);
-        assert!(!fingers.take_lifted());
-        fingers.stop(0);
+        assert!(!lifted(&mut fingers));
+        fingers.stop(108, 0);
         fingers.frame();
-        assert!(fingers.take_lifted());
+        assert!(lifted(&mut fingers));
+    }
+
+    /// How long after its last scroll a gesture lifted is told by the compositor's own times, also
+    /// over its clock's wrap, whenever it is asked
+    #[test]
+    fn a_lift_says_how_long_after_the_last_scroll_it_came() {
+        for (scrolled, stopped, after) in [(100, 107, 7), (u32::MAX - 2, 5, 8), (100, 90, 0)] {
+            let mut fingers = Fingers::default();
+            fingers.source(FINGER);
+            fingers.axis(scrolled, 0);
+            fingers.frame();
+            fingers.stop(stopped, 0);
+            fingers.frame();
+            assert_eq!(fingers.take_lifted(), Some(after));
+            assert_eq!(fingers.take_lifted(), None);
+        }
     }
 }

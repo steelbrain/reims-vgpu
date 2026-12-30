@@ -53,7 +53,9 @@ pub(super) fn fingers_scrolled() -> bool {
     fingers::scrolled() || x11_fingers::scrolled()
 }
 
-/// Whether the fingers lifted since it was last asked.
-pub(super) fn fingers_lifted() -> bool {
-    fingers::lifted() || x11_fingers::lifted()
+/// Whether the fingers lifted since it was last asked, and how many ms after they last scrolled,
+/// where the window system says that too.
+pub(super) fn fingers_lifted() -> Option<Option<u32>> {
+    let lifted = fingers::lifted().map(Some);
+    lifted.or_else(|| x11_fingers::lifted().then_some(None))
 }

@@ -20,6 +20,10 @@
 //! events (macOS 11.7.11, 14.8.9 and 26.7.2): two fingers that went 30 mm in 100 ms coasted for
 //! 1.07 s, and in 150, 200, 300, 400 and 600 ms for 0.93, 0.82, 0.68, 0.60 and 0.47 s; in 900 ms
 //! they did not coast. A finger stops it as it touches, and no tap comes of it.
+//!
+//! Linux's window systems tell how far a touchpad's fingers went and not where they are. The guest
+//! then gets fingers in a row that go as far, together, from a place with room ahead of them
+//! ([`Row`]).
 
 use std::collections::VecDeque;
 
@@ -103,6 +107,73 @@ fn turned(scale: f64, degrees: f64) -> [GuestTouch; 2] {
         x: (out * right).round() as i32,
         y: (out * up).round() as i32,
     })
+}
+
+/// The touchpad a [`Row`]'s fingers are on: as wide and high as the guest's trackpad, so they are
+/// on the one where they are on the other.
+pub(crate) const ROW_PAD: (i32, i32) = (2 * HALF_WIDTH, 2 * HALF_HEIGHT);
+
+/// How far a finger goes for each unit a Linux session counts of its scrolling, in 1/100 mm.
+/// libinput counts a touchpad's movement at 1000 units an inch and gives 0.9 x 0.2968 of each
+/// (`touchpad_constant_filter`, read from its code, 1.15 to 1.29), whatever the pointer's speed is
+/// set to, which a compositor passes on where the person set no scrolling speed of their own.
+const ROW_UNIT: f64 = 2540.0 / 1000.0 / (0.9 * 0.2968);
+
+/// How far apart a row's fingers are, and how far against their way from the middle of the trackpad
+/// they begin, sideways and up or down: none comes near an edge, where macOS takes two of them for
+/// Notification Center's.
+const ROW_GAP: f64 = 1800.0;
+const ROW_BACK: (f64, f64) = (2500.0, 2000.0);
+
+/// Fingers beside each other that move together, on a touchpad whose window system tells how far
+/// they went and not where they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Row {
+    count: u32,
+    /// Where their middle is, right of and below the middle of [`ROW_PAD`], in 1/100 mm.
+    middle: (f64, f64),
+}
+
+impl Row {
+    /// `count` fingers about to go `towards`, right and down.
+    pub(crate) fn new(count: u32, towards: (f64, f64)) -> Row {
+        let far = towards.0.hypot(towards.1);
+        let part = |by: f64| if far > 0.0 { by / far } else { 0.0 };
+        Row {
+            count,
+            middle: (-ROW_BACK.0 * part(towards.0), -ROW_BACK.1 * part(towards.1)),
+        }
+    }
+
+    /// They went `by`, right and down, in the session's units: as far on the trackpad, up to where
+    /// the outermost is at its edge.
+    pub(crate) fn moved(&mut self, by: (f64, f64)) {
+        let wide = ROW_GAP * f64::from(self.count.saturating_sub(1)) / 2.0;
+        let go = |at: f64, by: f64, half: i32, wide: f64| {
+            let room = (f64::from(half) - wide).max(0.0);
+            // What is no number is no distance.
+            let by = if by.is_finite() { by } else { 0.0 };
+            (at + by * ROW_UNIT).clamp(-room, room)
+        };
+        self.middle = (
+            go(self.middle.0, by.0, HALF_WIDTH, wide),
+            go(self.middle.1, by.1, HALF_HEIGHT, 0.0),
+        );
+    }
+
+    /// Where they are on [`ROW_PAD`].
+    pub(crate) fn fingers(&self) -> Vec<Finger> {
+        let first = -ROW_GAP * f64::from(self.count.saturating_sub(1)) / 2.0;
+        (0..self.count)
+            .map(|n| Finger {
+                id: n + 1,
+                at: (
+                    HALF_WIDTH + (self.middle.0 + first + ROW_GAP * f64::from(n)).round() as i32,
+                    HALF_HEIGHT + self.middle.1.round() as i32,
+                ),
+            })
+            .collect()
+    }
 }
 
 /// How the two fingers of a gesture moved, as AppKit tells a window of a Mac's trackpad: not where
@@ -359,6 +430,45 @@ mod tests {
         assert_eq!(places(&on), [(1, 0, -5700), (2, 0, 5700)]);
         assert_eq!(turning.moved(Turn::Apart(0.0), P::Cancelled), Some(vec![]));
         assert_eq!(turning, Turning::default());
+    }
+
+    /// A row's fingers go as far on the guest's trackpad as the hand went, 315 of the session's
+    /// units for 30 mm, beside each other all the way, begin with room ahead of them and none
+    /// near an edge, and stop together where the first is at it
+    #[test]
+    fn a_row_s_fingers_go_as_far_as_the_hand() {
+        for count in [2, 3, 4] {
+            for (right, down) in [(315.0, 0.0), (-315.0, 0.0), (0.0, 315.0), (0.0, -315.0)] {
+                let mut gesture = Gesture::default();
+                let mut row = Row::new(count, (right, down));
+                let begun = gesture.fingers(&row.fingers(), ROW_PAD, 1).unwrap();
+                assert_eq!(begun.len(), count as usize);
+                assert!(begun.iter().all(|f| f.x.abs() <= 5200 && f.y.abs() <= 2000));
+                for _ in 0..10 {
+                    row.moved((right / 10.0, down / 10.0));
+                }
+                let moved = gesture.fingers(&row.fingers(), ROW_PAD, 2).unwrap();
+                for (from, to) in begun.iter().zip(&moved) {
+                    let went = (to.x - from.x, to.y - from.y);
+                    let meant = (3000.0 * right / 315.0, -3000.0 * down / 315.0);
+                    assert!(
+                        (f64::from(went.0) - meant.0).abs() < 10.0
+                            && (f64::from(went.1) - meant.1).abs() < 10.0,
+                        "{count} fingers {right} {down}: {went:?}"
+                    );
+                }
+                row.moved((f64::NAN, f64::INFINITY));
+                let still = gesture.fingers(&row.fingers(), ROW_PAD, 3).unwrap();
+                assert_eq!(places(&still), places(&moved));
+                row.moved((right * 100.0, down * 100.0));
+                let edge = gesture.fingers(&row.fingers(), ROW_PAD, 4).unwrap();
+                assert!(edge.windows(2).all(|two| two[1].x - two[0].x == 1800));
+                assert!(
+                    edge.iter()
+                        .any(|f| f.x.abs() == HALF_WIDTH || f.y.abs() == HALF_HEIGHT)
+                );
+            }
+        }
     }
 
     /// A Mac's trackpad tells places in parts of itself, up from its bottom left corner, and its size in

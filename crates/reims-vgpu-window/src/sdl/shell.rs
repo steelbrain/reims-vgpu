@@ -942,13 +942,18 @@ pub(crate) fn swipe_wait(now: u64) -> Option<i32> {
     each_open(|s| s.input.swipe_wait(now)).into_iter().min()
 }
 
-/// A touchpad's fingers lifted, at `at` in ns: the gesture under way in a window's guest ends.
+/// A touchpad's fingers lifted, `after` so many ms from their last scroll, or, where the window
+/// system does not say, now, at `now` in ns: the gesture under way in a window's guest ends.
 #[cfg(target_os = "linux")]
-pub(crate) fn fingers_lifted(at: u64) {
+pub(crate) fn fingers_lifted(now: u64, after: Option<u32>) {
     let ids = each_open(|s| (!s.closed).then(|| s.window.id()));
     for id in ids {
         with_shell(id, |shell| {
-            shell.input.fingers_lifted(at);
+            let last = shell.input.scrolled_at();
+            let told = last
+                .zip(after)
+                .map(|(at, ms)| at + u64::from(ms) * 1_000_000);
+            shell.input.fingers_lifted(told.unwrap_or(now));
             shell.flush();
         });
     }

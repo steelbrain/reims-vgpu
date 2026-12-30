@@ -905,9 +905,9 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   nothing to coast, nor does a pointer that left the window before they
   lifted, which ends the gesture. On an X server a touchpad that has not said
   yet that its fingers lift has its gesture ended by a second without a
-  scroll. A sideways gesture moves pages and coasts, but the guest gets it as
-  no gesture, so a page doesn't stretch sideways and a browser doesn't go
-  back. Through XWayland, on an X server's other touchpad drivers and on a
+  scroll. A sideways gesture that the guest's trackpad doesn't take (below)
+  moves pages and coasts, but the guest gets it as no gesture, so a page
+  doesn't stretch sideways and a browser doesn't go back. Through XWayland, on an X server's other touchpad drivers and on a
   Windows without the touchpad's calls the guest's scrolling is the distance
   alone, Windows' own coasting included (docs/known-issues.md; design.md,
   "Scrolling", has each host's source). On an X server this is read from the
@@ -958,10 +958,25 @@ and QEMU's `usb-tablet`, which has no sideways wheel, gets none of it:
   release chord)
 - On Linux, under Wayland and on an X server that tells of a touchpad's pinch, one that begins over
   the image is two fingers on the same trackpad of the guest's, as far apart as the host's have come,
-  so apps zoom by it. Scrolling goes to the scroller there as before, as Linux tells how far fingers
-  scroll and not where they are.
+  so apps zoom by it.
   `test: native::sdl_thread::input::a_pinch_over_the_image_is_two_fingers_on_the_guest_s_trackpad`,
   `test: touch::a_pinch_s_fingers_stay_on_the_trackpad`, `manual` (a touchpad on a Linux host)
+- On Linux, under Wayland and on an X server whose touchpad is on libinput, a swipe of two fingers that
+  begins over the image and more sideways than up or down is two fingers on that trackpad too, which go
+  as far as the host's until they lift, so a browser follows it back and forward, and the guest coasts
+  by itself. It scrolls nothing beside that, also where the window ends it before the fingers lift, as
+  a question or the loss of the keyboard does. In an arm64 guest, which has no precise scroller, a swipe that
+  begins up or down goes there as well, so pages stretch and coast. In an x86-64 guest that one stays
+  the scroller's, as by the trackpad a slow swipe would scroll half as far. A sideways swipe scrolls as
+  before in a guest with no trackpad, or that has not heard of the touchpad yet. No real touchpad has
+  been tried.
+  `test: native::sdl_thread::input::a_sideways_swipe_is_two_fingers_on_the_guest_s_trackpad_and_no_scroll`,
+  `test: native::sdl_thread::input::a_swipe_s_fingers_go_the_hand_s_way`,
+  `test: native::sdl_thread::input::a_sideways_swipe_scrolls_where_the_guest_can_t_have_its_fingers`,
+  `test: native::sdl_thread::input::a_swipe_the_window_ended_stays_ended_until_the_fingers_lift`,
+  `test: native::sdl_thread::input::no_movement_reaches_both_the_tablet_and_the_trackpad`,
+  `test: native::linux::fingers::a_lift_says_how_long_after_the_last_scroll_it_came`,
+  `test: touch::a_row_s_fingers_go_as_far_as_the_hand`, `manual` (a touchpad on a Linux host)
 - On a Mac, a pinch and a twist that begin over the image are two fingers on the same trackpad, as far
   apart and as far around each other as the Mac's have come, also where the pointer leaves the image.
   Scrolling up and down goes to the guest's tablet as before. The window losing the keyboard lifts them.

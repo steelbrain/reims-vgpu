@@ -96,12 +96,9 @@ mod surface;
     allow(dead_code, reason = "SDL's windows alone tell most of these lines")
 )]
 mod told;
-// The guest's trackpad under the host's touchpad: Windows alone tells its windows where the fingers
-// are (`native/windows/touchpad.rs`). Its decisions are tested on every host.
-#[cfg_attr(
-    not(target_os = "windows"),
-    allow(dead_code, reason = "the others tell of a pinch or a twist alone")
-)]
+// The guest's trackpad under the host's touchpad: Windows and a Mac tell a window where the fingers
+// are, Linux how far they went. Its decisions are tested on every host.
+#[allow(dead_code, reason = "no host tells its window all of it")]
 mod touch;
 pub mod winsys;
 
