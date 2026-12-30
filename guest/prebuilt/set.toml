@@ -24,7 +24,7 @@ Arch = "x86_64"
 MinKernel = "20.0.0"
 MaxKernel = ""
 Comment = "The reims-graphics display, accelerator and device control"
-sha256 = "007002c2f93e1404e3ac592747368d7ee57bb650322981360f740f963daa0d4f"
+sha256 = "c1737a1478f5b3fa6702595fdd70f7fefba341d85e4f29e8baf6e0a60b59ec69"
 
 [[kext]]
 BundlePath = "RgfxGate.kext"
@@ -34,7 +34,7 @@ Arch = "x86_64"
 MinKernel = "20.0.0"
 MaxKernel = ""
 Comment = "Installs the reims-graphics Metal bundle and admits it"
-sha256 = "18ef3314bbc352c41651d43113e60626621276fcf975927ce9cb755ee371ad05"
+sha256 = "62a2c40d5fd9c7a54d01c9d0c7c04131f2d810afa8a87032f1599db6863e8f46"
 
 [[kext]]
 BundlePath = "ReimsWlanAwdl.kext"
@@ -44,7 +44,7 @@ Arch = "x86_64"
 MinKernel = "25.0.0"
 MaxKernel = ""
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, with AWDL"
-sha256 = "393c8c5c4e23f0799cded86fcb61afa0105c384338c0dcaa155e6934936145f3"
+sha256 = "14f713d6fc991ddb555fcdffffea033ca1de2c51cfa2ca6a6fc05fd1f29a6f09"
 
 [[kext]]
 BundlePath = "ReimsWlan.kext"
@@ -54,7 +54,7 @@ Arch = "x86_64"
 MinKernel = "25.0.0"
 MaxKernel = ""
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device"
-sha256 = "aa28bd083bc6142505daf354960e1a516e03a975d2fd9381075adfff1a2bf67f"
+sha256 = "76b90c674724d216102c494a63df763ce8226ac38502d85e98c3991c1a63856d"
 
 [[kext]]
 BundlePath = "ReimsWlan15Awdl.kext"
@@ -64,7 +64,7 @@ Arch = "x86_64"
 MinKernel = "24.6.0"
 MaxKernel = "24.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 15, with AWDL"
-sha256 = "5630f05b7f77a466acd12e0db6a66e149f3a09cd9e87f0ef5f1775ebd6c0d413"
+sha256 = "9284f8ad4fa273041d9fb03aa7c7e47a0f517cf3ecff67443d4b2b30197a2763"
 
 [[kext]]
 BundlePath = "ReimsWlan15.kext"
@@ -74,7 +74,7 @@ Arch = "x86_64"
 MinKernel = "24.6.0"
 MaxKernel = "24.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 15"
-sha256 = "93578370161ed943089e023be24911f882578d040c8db9414d5ca1a19c6dfb0e"
+sha256 = "011dc38fba7b787e1e730f7585c60e6ce0773b13d5389b9fc392689721db8ca1"
 
 [[kext]]
 BundlePath = "ReimsWlan14Awdl.kext"
@@ -84,7 +84,7 @@ Arch = "x86_64"
 MinKernel = "23.6.0"
 MaxKernel = "23.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 14, with AWDL"
-sha256 = "6029b74eb97dc3e4bf1d8e41b4518733d0d59b57c7a74b44c9461198a173fda7"
+sha256 = "b7e3d092f02cce8dab5a0753fda8ce8d560c991342831875cc7cae0ea92fda59"
 
 [[kext]]
 BundlePath = "ReimsWlan14.kext"
@@ -94,7 +94,7 @@ Arch = "x86_64"
 MinKernel = "23.6.0"
 MaxKernel = "23.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 14"
-sha256 = "844d76fce3049f756cc9f1a7b7b6b7464738025b47d626a247e789eb80c8f196"
+sha256 = "1a4c34b4ef512c5ade8ce8f17375d086a69c8e346e8844b9957b6bdfe89a2b2c"
 
 [[kext]]
 BundlePath = "ReimsWlan13Awdl.kext"
@@ -104,7 +104,7 @@ Arch = "x86_64"
 MinKernel = "22.6.0"
 MaxKernel = "22.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 13, with AWDL"
-sha256 = "aefe4064a690e969e36c97dcfa42e8b82a648bfd1e17088da155d85711e828a8"
+sha256 = "91be4c5329d4de89dec924bcb655713e61e9a7cee99afe9a776f7e9244634d13"
 
 [[kext]]
 BundlePath = "ReimsWlan13.kext"
@@ -114,7 +114,7 @@ Arch = "x86_64"
 MinKernel = "22.6.0"
 MaxKernel = "22.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 13"
-sha256 = "6e836f12cc0ffc3718124b9d5bb6a0d90e8ca43d3b93efccf128ac5ecb718476"
+sha256 = "b0cbc87c2435340cc32cc6a3f426255fcaa9058a975f704dc2a09c7b232527a9"
 
 [[kext]]
 BundlePath = "ReimsWlan12Awdl.kext"
@@ -124,7 +124,7 @@ Arch = "x86_64"
 MinKernel = "21.6.0"
 MaxKernel = "21.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 12, with AWDL"
-sha256 = "4d10709e515517bd7b9ff63f67d14b259e2207244e473d97f8862a2bddd61cee"
+sha256 = "1a1480be56a36df7e1df605cf649a4dcfc88bae433e96e65422c6f6793fa810f"
 
 [[kext]]
 BundlePath = "ReimsWlan12.kext"
@@ -134,7 +134,7 @@ Arch = "x86_64"
 MinKernel = "21.6.0"
 MaxKernel = "21.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 12"
-sha256 = "69dc2c5969f144d6738c79dd7c1aee0b99835c3c547db80f20e9ae2b4da72f36"
+sha256 = "990b23fb49eb43a0a5958ee0451e6be10120d2eb3b7d95efe3d7a642e1e02ea1"
 
 [[kext]]
 BundlePath = "ReimsWlan11Awdl.kext"
@@ -144,7 +144,7 @@ Arch = "x86_64"
 MinKernel = "20.6.0"
 MaxKernel = "20.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 11, with AWDL"
-sha256 = "a234136eecd353e75ec768bef8caa6cca284efce6ba95954a7eb3ce277cd6382"
+sha256 = "df262e931726f4fc62f49bb09c1cfecbb1bed0e64abd78e30c49944e011e8703"
 
 [[kext]]
 BundlePath = "ReimsWlan11.kext"
@@ -154,4 +154,4 @@ Arch = "x86_64"
 MinKernel = "20.6.0"
 MaxKernel = "20.99.99"
 Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 11"
-sha256 = "7d3ec5d9841be187f35e2705970d60cc9dc39f4c48a174df77aa10667624e3c2"
+sha256 = "65981daa6709fab09828f836ada6c4f26caa8694e14b527149b49c4fc923c497"
