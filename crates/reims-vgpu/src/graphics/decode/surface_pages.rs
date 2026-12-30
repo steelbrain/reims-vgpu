@@ -3217,14 +3217,16 @@ fn copied_from_runs(access: PagesAccess, length: u64) -> bool {
     }
 }
 
-/// Resolves guest physical `(address, length)` runs into merged contiguous host RAM `(HostPtr,
-/// length)` runs; `None` if any byte lies outside `memory`.
+/// Resolves guest physical `(address, length)` runs into host RAM `(HostPtr, length)` runs, each
+/// as long as its pages follow on in one range of `memory`; `None` if any byte lies outside it.
+/// The next range may be another allocation of the host's, though its first address be the one
+/// after. A range's first guest address tells it apart, as no two of the map's overlap.
 fn resolve_host_runs<P: Platform>(
     memory: &MemoryMap<P>,
     key: &[(u64, u64)],
 ) -> Option<Vec<(HostPtr, u64)>> {
     let mut out: Vec<(HostPtr, u64)> = Vec::with_capacity(key.len());
-    // Adjacent numeric addresses in different host mappings need not belong to one allocation.
+    // The range of the page before.
     let mut previous = None;
     for &(address, length) in key {
         let end = address.checked_add(length)?;
