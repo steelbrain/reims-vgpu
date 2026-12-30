@@ -1145,6 +1145,15 @@ macOS 26.7.2, at 3840x2160 for 2x and at 1920x1080 for 1x.
 On an Apple silicon guest the pointer grows to its full size at 2x too, as macOS draws a large one
 itself. We checked that on macOS 27.3, at 3840x2160.
 
+## On Sway and older KDE, the VM's window is a native Wayland one now
+
+Some Wayland desktops, Sway and older versions of KDE Plasma among them, lack a feature named
+fifo-v1, and the VM's window used to open through XWayland there. Where the graphics driver can always
+show the newest frame (MAILBOX or FIFO_LATEST_READY), it now opens as a native Wayland window, so
+touchpad gestures reach the guest. We've tried that on Sway, not yet on KDE. If the window causes
+trouble on your desktop, `reims-ctl set <vm> --env SDL_VIDEO_DRIVER=x11` brings the old one back from
+the VM's next start.
+
 ## Touchpad gestures don't reach the guest from every host
 
 On Windows 11, a precision touchpad's two-finger gestures reach a macOS guest as they would
