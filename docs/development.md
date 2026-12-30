@@ -57,6 +57,9 @@ scripts/internal/           what developing the project runs
                             through kache where it is installed (below)
   test-archive.sh           the workspace's tests on several Linux GPUs from
                             one build (below)
+  at-rest.sh                runs one test from the card's lowest clock, as
+                            test-archive.sh --alone has them
+                            (test_archive_test.py tests it too)
   land.py                   lands finished branches: the checks, then the push
                             (land_test.py is its test, which xtask's tests run)
   tidy_disk.py              removes what landings and lanes leave on the disk,
@@ -939,6 +942,11 @@ What a test reads must therefore not name the machine that built it: its files b
 `std::env::var_os("CARGO_MANIFEST_DIR")`, as above, and its programs beside
 `std::env::current_exe()`. `env!("CARGO_MANIFEST_DIR")` passes where the build's workspace is still
 there and fails on every other machine.
+
+`--alone CARD` has a job of its own run the tests that make an rt device once more on a Radeon, one at a
+time, with the machine to itself and each test from the card's lowest clock. Work beside a test keeps the
+clock up, and hides faults that a desktop at rest shows ([lessons.md](lessons.md)). On a Radeon 780M the 948
+tests took 130 s so (**measured** 2026-12-30).
 
 #### Dist
 

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -79,6 +80,34 @@ class Carried(unittest.TestCase):
         self.git(self.main, "worktree", "add", "-q", str(worktree))
         for where in (self.main, worktree):
             self.assertEqual(self.carried(where)[:2], (0, [[f"{self.runtime}@{self.rev}"]] * 3))
+
+    def test_the_tests_at_rest_have_a_job_and_a_machine_of_their_own(self):
+        said = self.root / "said"
+        said.mkdir()
+        ran = subprocess.run([self.main / "scripts/internal/test-archive.sh", "--build-on", "a", "1002:1900/b", "--alone",
+                              "1002:15bf/c", "--repeat", "test(=y)", "--ignored", "1002=test(=z)", "--", "-E", "all()"],
+                             env=self.env, capture_output=True, text=True, cwd=self.main)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        jobs = {job[-2].partition("1/2")[1] or "2/2": job for path in said.glob("*.sent")
+                if "--job run" in (job := path.read_text().split("\0"))[-2]}
+        self.assertTrue(jobs["1/2"][-2].endswith(r" 1/2 --repeat test\(=y\) --ignored test\(=z\) -E all\(\)"), jobs["1/2"])
+        self.assertTrue(jobs["2/2"][-2].endswith(" 2/2 --alone"), jobs["2/2"])
+        self.assertEqual(["--exclusive" in jobs[n] for n in ("1/2", "2/2")], [False, True])
+        self.assertIn("PASS 1002:15bf/c, one at a time: Summary", ran.stdout)
+
+    def test_a_test_begins_once_the_card_is_at_its_lowest_clock(self):
+        clock, log = self.root / "clock", self.root / "log"
+        for levels, waits, noted in ("0: 800Mhz *\n1: 2600Mhz \n", False, "rest"), ("0: 800Mhz \n1: 2600Mhz *\n", True, "up"):
+            clock.write_text(levels)
+            log.unlink(missing_ok=True)
+            env = {**self.env, "AT_REST_CLOCK": str(clock), "AT_REST_LOG": str(log)}
+            began = time.monotonic()
+            ran = subprocess.run([HERE / "at-rest.sh", "/bin/sh", "-c", "exit 7"], env=env)
+            self.assertEqual((ran.returncode, log.read_text(), time.monotonic() - began > 0.5), (7, f"{noted}\n", waits))
+        log.unlink()
+        self.assertEqual(subprocess.run([HERE / "at-rest.sh", "/bin/echo", "--list", "x"], env=env, capture_output=True,
+                                        text=True).stdout, "--list x\n")
+        self.assertFalse(log.exists(), "nextest asks what tests there are, which is no test")
 
     def test_a_card_whose_machine_is_its_owners_now_is_tested_on_another(self):
         """A machine whose owner starts a VM there ends the job, which is no answer of the tests'."""

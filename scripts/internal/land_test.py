@@ -125,7 +125,7 @@ class Checked(Origin):
     def check_ahead(self):
         """The tip that a call without --push found green; the change then has another message."""
         self.assertEqual(self.land("change"), 0)
-        self.assertEqual(self.runs, [[*CHEAP, "tests-mac", "tests-gpus"]])
+        self.assertEqual(self.runs, [[*CHEAP, "tests-mac", "tests-gpus", "tests-at-rest"]])
         tip = self.git("rev-parse", "change")
         self.git("commit", "-q", "--amend", "-m", "a change, said better")
         return tip
@@ -616,7 +616,7 @@ class GreenAlready(Origin):
         self.assertEqual(self.legs_of("--leg", "tests-gpus", "change"), ["tests-gpus"])
         self.assertEqual(self.git("ls-remote", self.origin, "development").split()[0],
                          self.git("rev-parse", "origin/development"))
-        self.assertEqual(self.legs_of("--push", "change"), sorted([*CHEAP, "tests-mac"]))
+        self.assertEqual(self.legs_of("--push", "change"), sorted([*CHEAP, "tests-mac", "tests-at-rest"]))
         self.assertEqual(self.code, 0)
         self.assertRegex(self.said, r"tests-gpus: green already on these files: [0-9a-f]{12}, .*the log")
 
@@ -845,7 +845,7 @@ class Scripts(Origin):
         for name in ("land.py", "land_test.py", "dispatch.sh", "hold.py", "without-card.sh", "tidy_disk.py", "tidy_disk_test.py",
                      "keep_qemu.py", "keep_qemu_test.py",
                      "dev-env.sh", "dev_env_test.py", "mini-base.sh", "mini_base_test.py", "windows-tests.sh",
-                     "windows_tests_test.py", "windows-gpu-job.sh", "test-archive.sh", "test_archive_test.py"):
+                     "windows_tests_test.py", "windows-gpu-job.sh", "test-archive.sh", "at-rest.sh", "test_archive_test.py"):
             with self.subTest(name):
                 base = self.git("rev-parse", "HEAD")
                 self.commit(name, {f"scripts/internal/{name}": f"# {name}\n"})
@@ -959,6 +959,25 @@ class WithTheSuite(unittest.TestCase):
         self.assertEqual(given[0][2], given[1][2])
         self.assertIn("test(/^nvidia::/)", given[2][2])
 
+    def test_the_tests_at_rest_have_a_card_of_their_own_named(self):
+        """A clear lost from the card's clock at rest passed every suite, whose tests keep it high (12-29)."""
+        self.assertEqual(land.with_the_suite(["tests-gpus", "tests-at-rest"]), ["tests-at-rest"])
+        cards = lambda *_, **__: types.SimpleNamespace(stdout="node=a gpu=1002:1900")
+        with mock.patch.object(land, "git", cards), mock.patch.object(land, "place", lambda *_: (["node=a"], True)):
+            for leg, folded, others in ("tests-gpus", ["tests-at-rest"], 3), ("tests-at-rest", [], 0):
+                line, missing = land.archive_line(land.LEGS[leg], None, folded=folded)
+                self.assertEqual(line[line.index("--alone") + 1], "1002:1900/a")
+                self.assertEqual((line.count("1002:1900/a") - 1, missing), (others, []))
+                self.assertNotIn("--", line)
+        none = lambda *_, **__: types.SimpleNamespace(stdout="")
+        with mock.patch.object(land, "git", none), mock.patch.object(land, "place", lambda *_: ([], False)):
+            self.assertIn("atrest", land.archive_line(land.LEGS["tests-gpus"], None, folded=["tests-at-rest"])[1])
+        asked = lambda path: {leg for pattern, legs in land.RULES if pattern.search(path) for leg in legs}
+        for path in "crates/reims-vgpu/src/graphics/decode/draw.rs", "crates/reims-vgpu-vulkan/src/gpu.rs", "Cargo.toml":
+            self.assertIn("tests-at-rest", asked(path), path)
+        for path in "crates/reims-vgpu-video/src/codec.rs", "crates/reims-vgpu-window/src/lib.rs", "docs/lessons.md":
+            self.assertNotIn("tests-at-rest", asked(path), path)
+
     def test_the_arms_over_the_video_crate_are_tested_with_it(self):
         """reims-vgpu's ignored tests of a video arm ran in no landing, and one was red with nobody told (12-29)."""
         for leg, arm in ("video-vaapi", "vaapi::"), ("video-nvidia", "nvidia::"):
@@ -1056,6 +1075,16 @@ class Here(unittest.TestCase):
         second.join(30)
         self.assertEqual((first_codes, second_codes), ([0], [0]))
         self.assertEqual((self.root / "runs").read_text(), "ran\n")
+
+    def test_a_red_from_the_clock_at_rest_is_one_at_once(self):
+        """Such a test ran by itself already: one that fails in half its runs would pass the next."""
+        landing, card, log = self.landing(), self.root / "card.log", self.root / "all.log"
+        landing.alone = mock.Mock(return_value=True)
+        log.write_text(f"FAIL 1002:1900/a (exit 100): 1 failed, log {card}\n")
+        said = "test-archive: run 0123, workspace a-w1\n"
+        for more, green in ("", True), ("test-archive: one at a time, from the card's lowest clock\n", False):
+            card.write_text(said + more)
+            self.assertIs(landing.cards_alone("tests-gpus", land.LEGS["tests-gpus"], log), green)
 
     def test_a_test_that_a_signal_ended_is_not_run_alone(self):
         landing, log = self.landing(), self.root / "card.log"

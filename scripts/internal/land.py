@@ -81,8 +81,9 @@ try them. A landing takes the first with room. Where none has any, the leg queue
 first to start it runs it. One that a queued job wants to itself is left to that where there is another:
   git config --add land.linux "node=NAME"
   git config --add land.nvidia "node=NAME gpu=ID"
-The kinds are linux; lints (a Linux machine with cbindgen); amd, nvidia, intel; conformance, a VA-API card for
-h264-check.sh and hevc-check.sh; and mac. linux and lints need a machine named. Without one of the others, the
+The kinds are linux; lints (a Linux machine with cbindgen); amd, nvidia, intel; atrest, a Radeon that shares its
+machine's memory and power, for the tests that run one at a time with the machine to themselves; conformance, a VA-API
+card for h264-check.sh and hevc-check.sh; and mac. linux and lints need a machine named. Without one of the others, the
 Linux GPUs' tests leave that kind out and say so, and the Mac's legs go to any. Every job goes through
 dispatch.sh, which sends none to a machine of land.never: that names those that take no job of ours, or `none`.
 A leg waits where dispatch.sh refuses it, as the machine takes one job of ours at a time (land.onejob), or a
@@ -174,12 +175,13 @@ class Leg:
 
 class Archive:
     """The library's tests on Linux GPUs, of the kinds named: scripts/internal/test-archive.sh builds them
-    once for the tip and runs them on each card. It runs here, in the frozen tree, and dispatches its own jobs."""
+    once for the tip and runs them on each card, or, AT_REST, those that make an rt device one at a time from the
+    card's lowest clock. It runs here, in the frozen tree, and dispatches its own jobs."""
 
     cheap = False
 
-    def __init__(self, kinds, *arguments):
-        self.kinds, self.arguments = kinds, arguments
+    def __init__(self, kinds, *arguments, at_rest=False):
+        self.kinds, self.arguments, self.at_rest = kinds, arguments, at_rest
 
 
 # The tests of the video arms on a card, which `cargo test` leaves out (#[ignore]): the video crate's, and those of
@@ -226,6 +228,9 @@ LEGS = {
     # uploaded one byte for byte is left out on a Radeon until its machine has Linux 7.3.10 (.config/nextest.toml).
     "video-vaapi": Archive(("amd", "intel"), "--run-ignored", "only", "-E", VIDEO_VAAPI),
     "video-nvidia": Archive(("nvidia",), "--run-ignored", "only", "-E", VIDEO_NVIDIA),
+    # The tests that make an rt device once more, one at a time from the card's lowest clock, on a machine with nothing
+    # else to do: 3 minutes. A clear that the driver lost there passed every suite (docs/lessons.md).
+    "tests-at-rest": Archive(("atrest",), at_rest=True),
     "conformance": Leg("conformance", [Step("scripts/internal/conformance.sh", 60, 7, gpu=True)]),
     "videotoolbox": Leg("mac", [Step("crates/reims-vgpu-video/tools/vt-check.sh", 40, 12, gpu=True)]),
 }
@@ -240,6 +245,7 @@ RULES = [(re.compile(pattern), legs) for pattern, legs in (
     (rf"^({BUILD}|crates/reims-vgpu[^/]*/(?!.*\.md$))", ("docs",)),
     (r"^crates/reims-vgpu.*/(macos|videotoolbox)(/|\.rs$)", ("lints-mac",)),
     (rf"^({BUILD}|tests/|crates/reims-vgpu(-vulkan|-c|-graphics|-video)?/(?!tools/))", DEVICE_LEGS),
+    (rf"^({BUILD}|crates/reims-vgpu(-vulkan|-c|-graphics)?/(?!tools/))", ("tests-at-rest",)),
     (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(vaapi|video)))", ("video-vaapi",)),
     (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(nvidia|video)))", ("video-nvidia",)),
     # The kernels that write a VA-API encoder's inputs and copy a decoded picture are among the platform's.
@@ -251,7 +257,7 @@ RULES = [(re.compile(pattern), legs) for pattern, legs in (
     # The records of the prebuilt ROM and kext sets, which prove that they build, and README.md.
     (r"^(guest/|firmware/|README\.md$)", ("lints",)),
     # This script and those beside it, whose tests xtask's run.
-    (r"^scripts/internal/(land|dispatch|hold|without-card|tidy_disk|keep_qemu|dev[-_]env|mini[-_]base|test[-_]archive|windows[-_](gpu|tests))", ("lints",)),
+    (r"^scripts/internal/(land|dispatch|hold|without-card|tidy_disk|keep_qemu|dev[-_]env|mini[-_]base|test[-_]archive|at-rest|windows[-_](gpu|tests))", ("lints",)),
 )]
 # Paths that ask for no leg by themselves. A path neither here nor in a rule takes every library leg.
 NONE = re.compile(r"^(docs/|os/|assets/|scripts/|\.github/|LICENSES?|vendor/qemu$|\.git[a-z]+$|[^/]+\.md$"
@@ -583,7 +589,7 @@ def machines(repo):
     never = {n.lower() for n in git("config", "--get-all", "land.never", cwd=repo, check=False).stdout.split()}
     if not never:
         stop("git's configuration names no land.never, the machines that take no job of ours, or none (dispatch.sh)")
-    for kind in ("linux", "lints", "amd", "nvidia", "intel", "conformance"):
+    for kind in ("linux", "lints", "amd", "nvidia", "intel", "atrest", "conformance"):
         for words in git("config", "--get-all", f"land.{kind}", cwd=repo, check=False).stdout.splitlines():
             node = dict(w.split("=", 1) for w in words.split() if "=" in w).get("node", "")
             if not node or node.lower() in never:
@@ -727,9 +733,9 @@ VENDORS = {"amd": "1002", "nvidia": "10de", "intel": "8086"}
 
 
 def with_the_suite(legs):
-    """The legs of ignored tests among LEGS that tests-gpus runs in its own jobs, after the suite of their card: the
-    archive has their tests, so they need no build and no unpacking of their own."""
-    return [name for name in legs if name in ("video-vaapi", "video-nvidia")] if "tests-gpus" in legs else []
+    """The legs among LEGS that go by the build of tests-gpus: those of ignored tests in its own jobs, after the suite
+    of their card, and tests-at-rest in one more."""
+    return [name for name in legs if name in ("video-vaapi", "video-nvidia", "tests-at-rest")] if "tests-gpus" in legs else []
 
 
 def archive_line(leg, repo, cards=(), repeat=None, folded=()):
@@ -743,15 +749,19 @@ def archive_line(leg, repo, cards=(), repeat=None, folded=()):
 
     line, missing = ["scripts/internal/test-archive.sh", "--build-on", machines("linux", 9, "{node}") or "NODE"], []
     named = dict(c.split("=", 1) for c in cards)
-    for kind in leg.kinds:
-        card = named.get(kind) or machines(kind, 6, "{gpu}/{node}")
-        if card:
-            line.append(card)
-        else:
-            missing.append(kind)
+    others = [LEGS[name] for name in folded]
+    for one in (leg, *(other for other in others if other.at_rest)):
+        for kind in one.kinds:
+            card = named.get(kind) or machines(kind, 6, "{gpu}/{node}")
+            if not card:
+                missing.append(kind)
+            elif one.at_rest:
+                line += ["--alone", card]
+            else:
+                line.append(card)
     line += ["--repeat", repeat] if repeat else []
-    for other in (LEGS[name] for name in folded):
-        for kind in other.kinds:
+    for other in others:
+        for kind in () if other.at_rest else other.kinds:
             line += ["--ignored", f"{VENDORS[kind]}={other.arguments[-1]}"]
     return line + (["--", *leg.arguments] if leg.arguments else []), missing
 
@@ -999,8 +1009,8 @@ class Landing:
         cards = re.findall(r"^FAIL (\S+?)/(\S+) \(exit \d+\).*, log (\S+)$", log.read_text(errors="replace"), re.M)
         passed = []
         for gpu, node, at in cards:
-            if re.search(r"^test-archive: repeated .*the last red", Path(at).read_text(errors="replace"), re.M):
-                return False  # it passed once already
+            if re.search(r"^test-archive: (repeated .*the last red|one at a time)", Path(at).read_text(errors="replace"), re.M):
+                return False  # it passed once already, or ran by itself
             workspace = re.search(r"^test-archive: run .*, workspace (\S+)$", Path(at).read_text(errors="replace"), re.M)
             passed.append(bool(workspace) and self.alone(
                 name, Leg("linux", []), [f"node={node}", f"gpu={gpu}"], workspace.group(1), Path(at),
@@ -1051,7 +1061,8 @@ class Landing:
             return None
         if isinstance(leg, Archive):
             named = {c.partition("=")[0] for c in self.options.card}
-            kinds = [k for k in leg.kinds if k in named
+            at_rest = [k for f in self.folded if name == "tests-gpus" and LEGS[f].at_rest for k in LEGS[f].kinds]
+            kinds = [k for k in (*leg.kinds, *at_rest) if k in named
                      or git("config", "--get-all", f"land.{k}", cwd=self.repo, check=False).stdout.strip()]
             runs = [*kinds, *self.options.card, *leg.arguments]
             runs += [self.repeat or "", *self.folded] if name == "tests-gpus" else [""]
@@ -1112,7 +1123,11 @@ class Landing:
         """Whether the legs of PLAN (those in ONLY alone, where given) are green."""
         self.repeat, self.ctl = plan.repeat, plan.ctl
         legs = [name for name in plan.legs if only is None or name in only]
-        self.folded = with_the_suite(legs)
+        folded = with_the_suite(legs)
+        # The suite green without the tests at rest, as a --leg of it is, need not run again for them.
+        self.folded = [name for name in folded if not LEGS[name].at_rest]
+        if not ("tests-gpus" in legs and self.record("tests-gpus").exists() and "tests-gpus" not in self.options.again):
+            self.folded = folded
         legs = [name for name in legs if name not in self.folded]
         self.boots = {}
         if only is None or "boot" in only:
