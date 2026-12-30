@@ -1981,7 +1981,8 @@ impl Pointer {
     /// What a snapshot keeps of it, of a device of `displays` displays: what the guest told the
     /// device, which it tells once. A crossing or a drag under way, the events not posted yet and
     /// what still glides are of the windows the save ends, and the cursor's images are the
-    /// displays' (`DisplaySnapshot::cursor_image`). A field added here is kept or let go of by
+    /// displays' (`DisplaySnapshot::cursor_image`). The buttons down on the guest's own mouse are
+    /// kept for the load to let go of. A field added here is kept or let go of by
     /// name.
     fn saved(&self, displays: usize) -> PointerSnapshot {
         let Pointer {
@@ -2006,7 +2007,7 @@ impl Pointer {
                     looked_at: _,
                 },
             motion: _,
-            motion_sent: _,
+            motion_sent,
             motion_held: _,
             posted: _,
             stood: _,
@@ -2022,6 +2023,7 @@ impl Pointer {
             hidden_places: *hidden_places,
             followed: *followed,
             cursor: *cursor,
+            buttons: motion_sent.map_or(0, |(_, buttons)| buttons),
             displays: (0..displays.min(bounds.len()))
                 .map(|i| DisplayPointerSnapshot {
                     bounds: bounds[i].map(|bounds| bounds.edges()),
@@ -2069,6 +2071,10 @@ impl Pointer {
         let shown = &pointer.shown[..seen.min(count)];
         if !shown.contains(&Some(true)) && shown.contains(&Some(false)) {
             pointer.hidden_since = Some(now);
+        }
+        // No button of the host's is down in the window the guest comes back in.
+        if saved.buttons != 0 {
+            pointer.motion.push_back(motion_event(0, 0, 0, 0));
         }
         pointer
     }
@@ -5273,13 +5279,7 @@ impl Shared {
                     last.buttons = buttons;
                 }
                 _ => {
-                    owed.push_back(RgfxPointerMotion {
-                        header: event_header(RGFX_EVT_POINTER_MOTION),
-                        dx,
-                        dy,
-                        wheel,
-                        buttons,
-                    });
+                    owed.push_back(motion_event(dx, dy, wheel, buttons));
                 }
             }
             pointer.motion_held =
@@ -9123,6 +9123,17 @@ fn pixel_centre(at: (u16, u16), mode: (u16, u16), pixels: (u32, u32)) -> (f64, f
         (f64::from(at.0) + 0.5) * f64::from(pixels.0) / f64::from(mode.0),
         (f64::from(at.1) + 0.5) * f64::from(pixels.1) / f64::from(mode.1),
     )
+}
+
+/// A `POINTER_MOTION` of `dx`, `dy` and `wheel`, the buttons `buttons` down.
+fn motion_event(dx: i32, dy: i32, wheel: i32, buttons: u32) -> RgfxPointerMotion {
+    RgfxPointerMotion {
+        header: event_header(RGFX_EVT_POINTER_MOTION),
+        dx,
+        dy,
+        wheel,
+        buttons,
+    }
 }
 
 /// The header of an event that answers no command: `seqno` 0, the size set when it is sized.

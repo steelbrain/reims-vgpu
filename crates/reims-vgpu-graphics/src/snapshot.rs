@@ -48,6 +48,8 @@ pub struct PointerSnapshot {
     pub followed: bool,
     /// The display the guest's cursor is on.
     pub cursor: u32,
+    /// The buttons down on the guest's mouse, as the last `POINTER_MOTION` it was sent left them.
+    pub buttons: u32,
     /// Each display's part, display `i`'s at index `i`.
     pub displays: Vec<DisplayPointerSnapshot>,
 }
@@ -211,7 +213,7 @@ fn read_vec<T>(
 
 /// The version [`DeviceSnapshot::encode`] writes, the one [`DeviceSnapshot::decode`] reads: a
 /// snapshot loads into the build that wrote it alone.
-pub const DEVICE_SNAPSHOT_VERSION: u32 = 7;
+pub const DEVICE_SNAPSHOT_VERSION: u32 = 8;
 
 impl DeviceSnapshot {
     /// Encodes this device snapshot into `out`.
@@ -311,6 +313,7 @@ impl DeviceSnapshot {
         put_u8(o, u8::from(pointer.hidden_places));
         put_u8(o, u8::from(pointer.followed));
         put_u32(o, pointer.cursor);
+        put_u32(o, pointer.buttons);
         put_u32(o, pointer.displays.len() as u32);
         for d in &pointer.displays {
             put_u8(o, u8::from(d.bounds.is_some()));
@@ -427,6 +430,7 @@ impl DeviceSnapshot {
             hidden_places: get_u8(i)? != 0,
             followed: get_u8(i)? != 0,
             cursor: get_u32(i)?,
+            buttons: get_u32(i)?,
             displays: read_vec(i, 3, |i| {
                 Some(DisplayPointerSnapshot {
                     bounds: read_option(i, |i| {
@@ -555,6 +559,7 @@ mod tests {
                 hidden_places: true,
                 followed: false,
                 cursor: 1,
+                buttons: 5,
                 displays: vec![
                     DisplayPointerSnapshot {
                         bounds: Some([-1920, -1, 0, 1080]),
