@@ -755,6 +755,30 @@ fn the_guests_untouched_pages_are_unresident_on_windows() {
     assert_eq!(vm.deallocate(at, LEN), KernReturn::SUCCESS);
 }
 
+/// What is brought in before an import is resident, and holds what it held. Windows may take a page
+/// back at once.
+#[cfg(windows)]
+#[test]
+fn pages_brought_in_are_resident() {
+    use crate::core::num::ToU64 as _;
+    use crate::core::platform::os::vm::{HostVm as _, KernReturn};
+    const LEN: u64 = 16 << 20;
+    let vm = crate::os::OsVm::new();
+    let at = vm.allocate_anywhere(LEN).expect("a section's view");
+    let range = [(at.addr().to_u64(), LEN)];
+    assert_eq!(host::unresident(&range), LEN);
+    let first = std::ptr::NonNull::new(at.as_ptr::<u8>()).expect("a view");
+    // SAFETY: the view is this test's, mapped until the deallocation below.
+    unsafe {
+        first.write(7);
+        crate::os::bring_in(first, LEN);
+        assert_eq!(first.read(), 7);
+    }
+    let left = host::unresident(&range);
+    assert!(left <= LEN / 16, "{left}");
+    assert_eq!(vm.deallocate(at, LEN), KernReturn::SUCCESS);
+}
+
 /// The room is what the host has free less what the guest has still to touch, and no more than
 /// processes may still commit, out of which the guest's untouched RAM does not come again.
 #[test]
