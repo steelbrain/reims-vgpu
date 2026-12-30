@@ -5887,22 +5887,30 @@ its kext sets that bit and the device took the feature.
   where its desktop alone held no more (**measured** on an Iris Xe, a macOS
   14.8.10 guest). On a host that mixes, the same program held what it did before
   the two kinds (**measured** on a Radeon RX 7900 XTX: 561 MiB of blocks at
-  most, and 674 MiB kept apart). In ordinary use, on a card that needs them
-  apart, it is 32 to 64 MiB of blocks (**measured** on a GeForce RTX 2080 of 8
-  GiB, a macOS 14.8.10 guest, the memory read at the same moments of both runs):
+  most, and 674 MiB kept apart).
 
-  | in use | blocks before, now | the process's memory by the driver's account before, now |
-  |---|---|---|
-  | the desktop | 160, 208 MiB | 609, 657 MiB |
-  | and Safari with three pages | 768, 832 MiB | 822, 928 MiB |
-  | and a full-HD film in a fourth, after 20 s | 784, 848 MiB | 1073, 1173 MiB |
-  | after 45 s | 784, 816 MiB | 1073, 1153 MiB |
-  | after 70 s | 784, 816 MiB | 1076, 1156 MiB |
+  A host keeps the kinds apart only where rt has other memory for the buffers
+  (its `Device::keeps_buffer_blocks_apart`): on an NVIDIA card with resizable
+  BAR on, from driver 580, whose memory that the host sees is on the card's main
+  heap and is never compressed. With resizable BAR off, blocks of both kinds
+  would come of one memory, and the host mixes. In ordinary use keeping them
+  apart took about 32 to 64 MiB of blocks (**measured** on a GeForce RTX 2080 of
+  8 GiB with resizable BAR off, which was told to keep them apart until the host
+  took rt's word, a macOS 14.8.10 guest, one boot of each):
 
-  It was one boot of each. At the desktop two boots of one version differed by
-  as much as 48 MiB, and the build of before was older in more than this,
-  metal2vulkan's version too, so not all of the difference need be the two
-  kinds'.
+  | in use | blocks before the two kinds | kept apart | mixed again |
+  |---|---|---|---|
+  | the desktop | 160 MiB | 208 MiB | 176 MiB |
+  | and Safari with three pages | 768 MiB | 832 MiB | 720 MiB |
+  | and a full-HD film in a fourth, after 20 s | 784 MiB | 848 MiB | 752 MiB |
+  | after 45 s | 784 MiB | 816 MiB | 752 MiB |
+  | after 70 s | 784 MiB | 816 MiB | 752 MiB |
+
+  The figures compare only roughly: at the desktop two boots of one version
+  differed by as much as 48 MiB, the first build was older in more than this,
+  metal2vulkan's version too, and in the last boot each moment is counted from
+  the page being drawn, not from its opening. The driver's account of the
+  process was 30 to 180 MiB below the boot kept apart at the same moments.
 
   The word is a promise that lets the host give the buffers' blocks memory that
   a texture of the GPU's own layout cannot lie in. The textures over a buffer's
