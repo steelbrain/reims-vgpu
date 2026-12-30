@@ -10520,6 +10520,8 @@ impl<P: Platform> Caches<P> {
     /// Has the host map the pages of the staged copies' idle kept pieces ([`Buffer::map_pages`]), so
     /// that no copy's first write to one waits for the driver: for a VM's load, once nothing makes
     /// memory and before the guest runs.
+    ///
+    /// [`Buffer::map_pages`]: reims_vgpu_vulkan::core::platform::resource::Buffer::map_pages
     pub(crate) fn map_pieces(&self) {
         let spares = Arc::clone(&self.lock().spares);
         let idle: Vec<P::Buffer> = (spares.kept.lock().idle.iter())
