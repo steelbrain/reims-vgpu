@@ -860,6 +860,9 @@ struct AnswersState<A> {
     came: [Option<(MonoTime, MonoTime)>; CAME],
     /// The number of the first present no frame of the window's has shown ([`PresentAnswers::fresh`]).
     fresh: u64,
+    /// When the VM's load ended, until the first present taken after it is shown
+    /// ([`PresentAnswers::first_since_load`]).
+    loaded: Option<MonoTime>,
 }
 
 /// The presents whose take and show are kept for the window's frames ([`PresentAnswers::fresh`]).
@@ -1372,6 +1375,7 @@ impl<A> PresentAnswers<A> {
                 held: None,
                 came: [None; CAME],
                 fresh: 0,
+                loaded: None,
             }),
             now,
         }
@@ -1401,6 +1405,23 @@ impl<A: Answer> PresentAnswers<A> {
             refreshes: state.refreshes,
             since_refresh: state.last_refresh.map(|r| at.saturating_duration_since(r)),
         }
+    }
+
+    /// The VM's load ends now: the guest goes on.
+    pub(crate) fn loaded(&self) {
+        let now = (self.now)();
+        self.state.lock().loaded = Some(now);
+    }
+
+    /// A present that shows a picture, `taken` then, is shown now: where it is the first the guest
+    /// made since the VM's load, how long after the load's end it was taken, and is shown. `None`
+    /// for every later one, and for the load's own show of what the display showed at the save.
+    pub(crate) fn first_since_load(&self, taken: Taken) -> Option<[Duration; 2]> {
+        let mut state = self.state.lock();
+        let loaded = state.loaded.filter(|&loaded| taken.at >= loaded)?;
+        state.loaded = None;
+        drop(state);
+        Some([taken.at, (self.now)()].map(|at| at.saturating_duration_since(loaded)))
     }
 
     /// [`Self::shown_as`], of a present that shows a surface.
@@ -1665,6 +1686,31 @@ mod tests {
             let at = *self.refresh.lock();
             self.log.lock().push((self.frame, at));
         }
+    }
+
+    /// After a load, the first present the guest makes and no other is told of, with when it came and
+    /// was shown since the load's end; the load's own show of the save's picture is not, though it is
+    /// shown after the load ended. Without a load none is
+    #[test]
+    fn the_first_present_since_a_load_is_told_of_once() {
+        let now = Arc::new(AtomicU64::new(5));
+        let clock = Arc::clone(&now);
+        let answers = PresentAnswers::<Recorded>::new(Box::new(move || {
+            MonoTime::from_nanos(clock.load(Ordering::SeqCst) * 1_000_000)
+        }));
+        let at = |ms| now.store(ms, Ordering::SeqCst);
+        assert_eq!(answers.first_since_load(answers.taken()), None);
+        let saved = answers.taken();
+        at(10);
+        answers.loaded();
+        at(12);
+        assert_eq!(answers.first_since_load(saved), None);
+        at(910);
+        let first = answers.taken();
+        at(925);
+        let told = [900, 915].map(Duration::from_millis);
+        assert_eq!(answers.first_since_load(first), Some(told));
+        assert_eq!(answers.first_since_load(answers.taken()), None);
     }
 
     /// A refresh's length is the period of the device's grid that the refresh thread stepped

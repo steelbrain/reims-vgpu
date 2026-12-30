@@ -3026,6 +3026,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     .as_millis(),
             );
             Self::gpu_idle(&control, Refused::load)?;
+            for presented in &control.presented {
+                presented.answers.loaded();
+            }
             self.go_on();
             control.decoder().post_owed(&snap.shares);
             self.device.resumed();
@@ -4065,6 +4068,9 @@ impl<P: Platform> Presented<P> {
             Shows::Surface(id, texture) => self.swap(id, texture),
         };
         self.changed();
+        if anew {
+            self.say_first_since_load(taken);
+        }
         // The texture shown before, where a release of its block waits for it, is handed over
         // once the display no longer shows it, and the window asked for a look: a plane that
         // still shows it takes it off at that look, whether or not the window draws (`direct`,
@@ -4089,6 +4095,21 @@ impl<P: Platform> Presented<P> {
             None => self.answers.answered_at_show(answer, taken),
         }
         hold
+    }
+
+    /// The display shows a picture of a present `taken` then: the first since the VM's load has a
+    /// line, which tells a report how long the person looked at the picture of the save, and whether
+    /// the guest was late with a new one or its drawing took long
+    /// ([`PresentAnswers::first_since_load`]).
+    fn say_first_since_load(&self, taken: present::Taken) {
+        if let Some([came, shown]) = self.answers.first_since_load(taken) {
+            log::info!(
+                "the guest's first picture since the VM's load is shown {} ms after the load ended: \
+                 the guest presented it after {} ms",
+                shown.as_millis(),
+                came.as_millis()
+            );
+        }
     }
 
     /// The display shows `texture` (the surface `id`'s), or the scanout for `None`: the hold of

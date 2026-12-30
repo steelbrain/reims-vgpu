@@ -1772,12 +1772,18 @@ fn an_iosurface_comes_back_with_its_device_cache_and_is_shown_again() {
     vm.settled(1);
     assert_eq!(vm.answered(present_surface(0x77)), RGFX_STATUS_OK);
 
+    // What the log says of a present of the guest's made now, the first since the load.
+    let first_said = |vm: &Machine| {
+        let answers = &vm.device.control.presented[0].answers;
+        answers.first_since_load(answers.taken())
+    };
     for _ in 0..2 {
         vm = vm.resumed();
         assert!(vm.cached(SURFACE_BLOCK));
         assert!(eventually(|| shown_width(&vm.device) == Some(32)));
         assert!(vm.guest.quiet_for(100));
         assert_eq!(vm.device.device.answers_owed(), 0);
+        assert!(first_said(&vm).is_some(), "the load's own show is none");
     }
     vm.send(object_destroy(texture));
     vm.send(object_destroy(buffer));
@@ -1790,6 +1796,7 @@ fn an_iosurface_comes_back_with_its_device_cache_and_is_shown_again() {
     vm.send(over(texture, 1));
     vm.settled(1);
     assert_eq!(vm.answered(present_surface(0x77)), RGFX_STATUS_OK);
+    assert_eq!(first_said(&vm), None, "the guest's present was it");
     assert_eq!(vm.answered(present_surface(0)), RGFX_STATUS_OK);
     vm.send(object_destroy(texture));
     vm.send(object_destroy(buffer));
