@@ -729,7 +729,8 @@ map_count_note() {
 }
 # Linux's checks are for the VMs it runs: the kernel, KVM, the library's GPU access to the
 # guest's memory, and USB passthrough. KVM runs x86-64 VMs on x86-64 and arm64
-# VMs on arm64; arm64 VMs on x86-64 are emulated by TCG.
+# VMs on arm64; Rootstock runs on it too, for arm64 VMs on x86-64, which TCG
+# emulates without it.
 if [[ $OS == Linux && $SKIP_HOST_CHECKS == 0 ]]; then
   # Said again as the last line, below: the build's own lines push it off the screen.
   kernel_note="$(old_kernel_note "$(uname -r)")"
@@ -740,7 +741,7 @@ if [[ $OS == Linux && $SKIP_HOST_CHECKS == 0 ]]; then
   fi
   if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
     vms="VMs will not start"
-    [[ $ARCH == x86_64 ]] && vms="x86-64 VMs will not start (arm64 VMs, which TCG emulates here, start without it)"
+    [[ $ARCH == x86_64 ]] && vms="x86-64 VMs will not start, and arm64 VMs run several times slower"
     warn "/dev/kvm is not usable by you: enable virtualization in the firmware and add yourself to the kvm group (sudo usermod -aG kvm $user; log in again), or $vms"
   fi
   # The guest's memory reaches the GPU through /dev/udmabuf, on every GPU: without

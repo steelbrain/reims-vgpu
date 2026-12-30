@@ -403,6 +403,16 @@ pub fn wants_hypervisor_platform(host: Host) -> bool {
 #[cfg(any(windows, test))]
 const PLATFORM: &str = "Windows feature";
 
+/// Whether an accelerator of the installed QEMU's own could run the arm64 VMs of a Linux `host` in
+/// TCG's place but for KVM, which it runs on and which this user can't open: Rootstock's words name it.
+pub fn wants_kvm(host: Host) -> bool {
+    let refused = installed(Profile::VmappleArm64, host).refused;
+    host.os == Os::Linux && refused.iter().any(|(_, why)| why.contains(KVM))
+}
+
+/// KVM's device, as Rootstock's words on it have it.
+const KVM: &str = "/dev/kvm";
+
 /// Whether the QEMU installed in `dir` can run arm64 VMs on Rootstock on `host` but for Rootstock's
 /// own part, which an install lacks where its release could not be downloaded.
 pub fn lacks_monitor(host: Host, dir: &Path) -> bool {
@@ -460,7 +470,7 @@ pub fn emulated(profile: Profile, host: Host, engine: Option<&str>) -> bool {
 pub fn refused_note(found: &Found, runs: &str) -> Option<String> {
     let (name, why) = found.refused.first().filter(|_| found.name.is_none())?;
     Some(format!(
-        "{runs} on TCG, QEMU's emulation, which is slower, and not on {}: {why}",
+        "{runs} on TCG, QEMU's emulation, several times slower, and not on {}: {why}",
         called(name)
     ))
 }
@@ -605,10 +615,21 @@ fn ask(host: Host, qemu: &Path, macos: Option<&str>) -> Found {
                 found.says = says;
                 break;
             }
-            Err(said) => found.refused.push((name, said)),
+            Err(said) => found.refused.push((name, with_kvms_fix(host, said))),
         }
     }
     found
+}
+
+/// `why`, an accelerator's word that it can't run on `host`, with what mends it where that is this
+/// user's access to KVM, which Rootstock runs on: without it the VM runs on TCG, several times slower.
+fn with_kvms_fix(host: Host, why: String) -> String {
+    match crate::host::open_kvm() {
+        Err(e) if host.os == Os::Linux && why.contains(KVM) => {
+            format!("{why}; {}", crate::host::kvm_fix(host, &e))
+        }
+        _ => why,
+    }
 }
 
 /// Whether `qemu`'s accelerator `name` can run macOS `macos` on this host, or any, or why not. It
@@ -866,7 +887,7 @@ mod tests {
             assert_eq!(
                 refused_note(&found, "arm64 VMs run").unwrap(),
                 format!(
-                    "arm64 VMs run on TCG, QEMU's emulation, which is slower, and not on swift: \
+                    "arm64 VMs run on TCG, QEMU's emulation, several times slower, and not on swift: \
                      {why}"
                 )
             );
@@ -1237,6 +1258,48 @@ mod tests {
         }
     }
 
+    /// Someone who can't open /dev/kvm is told by a start, doctor and the interfaces that the VM is
+    /// several times slower for that, with the command that mends it. A refusal of another kind has
+    /// Rootstock's words alone.
+    #[test]
+    fn a_missing_kvm_is_told_with_what_mends_it() {
+        use std::io::ErrorKind;
+        let env = Env::new("engine-kvm");
+        let vm = vm_with(&env, "27.3");
+        let denied = "your user may not open /dev/kvm: mostly the group kvm may";
+        let group = "add yourself to the kvm group (sudo usermod -aG kvm $USER) and log in again";
+        for (at, says, why, fix) in [
+            ("denied", denied, Some(ErrorKind::PermissionDenied), group),
+            (
+                "none",
+                "/dev/kvm can't be opened",
+                Some(ErrorKind::NotFound),
+                "(sudo modprobe kvm_intel, or kvm_amd on an AMD CPU)",
+            ),
+            ("cpu", "this CPU has no AVX2", None, "this CPU has no AVX2"),
+        ] {
+            let says = format!("Rootstock can't run here: {says}");
+            let check = format!("echo \"{says}\"; exit 1");
+            env.set("REIMS_CTL_QEMU", stand_in(&env, at, "rootstock\\n", &check));
+            let of = || {
+                let note = note(&vm, LINUX).unwrap();
+                (note, why_slow(ARM, LINUX).unwrap(), wants_kvm(LINUX))
+            };
+            let (note, slow, wants) = match why {
+                Some(why) => crate::host::tests::with_no_kvm(why, of),
+                None => of(),
+            };
+            assert!(
+                note.starts_with("it runs on TCG, QEMU's emulation, several times slower"),
+                "{note}"
+            );
+            assert!(note.contains(&says) && note.ends_with(fix), "{note}");
+            assert!(slow.ends_with(&format!("{fix}.")), "{slow}");
+            assert_eq!(wants, why.is_some(), "{at}");
+            assert!(!wants_kvm(WINDOWS), "{at}");
+        }
+    }
+
     /// On Windows Rootstock runs the VMs of a PC with an Intel processor, and TCG those of another,
     /// where Rootstock isn't asked, and doctor, a start and the create screen say why. On Linux it is
     /// asked on any.
@@ -1255,7 +1318,7 @@ mod tests {
                 assert_eq!(found.name.as_deref(), runs.then_some("rootstock"), "{at}");
                 assert_eq!(asked(&env, at).len(), if runs { 2 } else { 1 }, "{at}");
                 let note = format!(
-                    "arm64 VMs run on TCG, QEMU's emulation, which is slower, and not on \
+                    "arm64 VMs run on TCG, QEMU's emulation, several times slower, and not on \
                      Rootstock: {why}"
                 );
                 assert_eq!(

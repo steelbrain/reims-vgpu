@@ -4831,7 +4831,9 @@ fn no_linux_gpu() -> String {
 
 /// Whether this user can open /dev/kvm, and what doctor says of it.
 fn kvm_check(host: Host, vms: &[Vm]) -> (bool, String) {
-    kvm_line(host, crate::host::open_kvm(), vms)
+    let opened = crate::host::open_kvm();
+    let rootstock = opened.is_err() && crate::engine::wants_kvm(host);
+    kvm_line(host, opened, vms, rootstock)
 }
 
 /// doctor's /dev/udmabuf line, on any Linux host: a failure where the library can't open it
@@ -4844,12 +4846,27 @@ fn udmabuf_check() -> (bool, String) {
 }
 
 /// doctor's /dev/kvm line, `opened` how its open went: a failure only where a VM this host runs
-/// needs KVM ([`needs_kvm`]). On x86-64 Linux arm64 VMs run on TCG, which needs none.
-fn kvm_line(host: Host, opened: std::io::Result<()>, vms: &[Vm]) -> (bool, String) {
+/// needs KVM ([`needs_kvm`]). On x86-64 Linux arm64 VMs start without it, on TCG, and where the installed
+/// QEMU has Rootstock, which runs on KVM (`rootstock`, [`crate::engine::wants_kvm`]), it says that they
+/// are several times slower so.
+pub(crate) fn kvm_line(
+    host: Host,
+    opened: std::io::Result<()>,
+    vms: &[Vm],
+    rootstock: bool,
+) -> (bool, String) {
     let fix = |e: &std::io::Error| crate::host::kvm_fix(host, e);
     match opened {
         Ok(()) => (true, "usable".into()),
         Err(e) if needs_kvm(host, vms) => (false, format!("{e}: {}", fix(&e))),
+        Err(e) if rootstock => (
+            true,
+            format!(
+                "{e}, so arm64 VMs run on TCG, QEMU's own emulator, several times slower. With it \
+                 they run on Rootstock: {}",
+                fix(&e)
+            ),
+        ),
         Err(e) => {
             let on_kvm: Vec<&str> = Profile::supported_on(host)
                 .iter()
@@ -7669,26 +7686,42 @@ mod tests {
         assert!(needs_kvm(arm, std::slice::from_ref(&arm64)));
 
         let denied = || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-        assert_eq!(kvm_line(x86, Ok(()), &[]), (true, "usable".to_string()));
-        let (ok, detail) = kvm_line(x86, denied(), std::slice::from_ref(&q35));
+        assert_eq!(
+            kvm_line(x86, Ok(()), &[], false),
+            (true, "usable".to_string())
+        );
+        let (ok, detail) = kvm_line(x86, denied(), std::slice::from_ref(&q35), false);
         assert!(
             !ok && detail.ends_with("kvm $USER) and log in again"),
             "{detail}"
         );
         // With no /dev/kvm, the kvm group changes nothing.
         let none = || Err(std::io::Error::from(std::io::ErrorKind::NotFound));
-        let (ok, detail) = kvm_line(x86, none(), &[q35]);
+        let (ok, detail) = kvm_line(x86, none(), &[q35], false);
         assert!(
             !ok && detail.contains("turn on virtualization") && !detail.contains("kvm group"),
             "{detail}"
         );
-        let (ok, detail) = kvm_line(x86, denied(), std::slice::from_ref(&arm64));
+        let (ok, detail) = kvm_line(x86, denied(), std::slice::from_ref(&arm64), false);
         assert!(ok, "{detail}");
         assert!(
             detail.contains("no VM here runs on KVM: q35-x86_64 VMs would, so for one, add"),
             "{detail}"
         );
-        assert!(!kvm_line(arm, denied(), &[arm64]).0);
+        // Where QEMU has Rootstock, an arm64 VM runs without KVM too, but several times slower.
+        for (e, fix) in [
+            (denied(), "log in again"),
+            (none(), "kvm_amd on an AMD CPU)"),
+        ] {
+            let (ok, detail) = kvm_line(x86, e, std::slice::from_ref(&arm64), true);
+            assert!(ok && detail.ends_with(fix), "{detail}");
+            assert!(
+                detail
+                    .contains("so arm64 VMs run on TCG, QEMU's own emulator, several times slower"),
+                "{detail}"
+            );
+        }
+        assert!(!kvm_line(arm, denied(), &[arm64], false).0);
     }
 
     /// doctor fails on a Windows Hypervisor Platform that is off only where a VM needs it. Where

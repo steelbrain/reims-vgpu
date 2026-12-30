@@ -585,6 +585,24 @@ fn what_doctor_finds_is_said_in_a_persons_words() {
         );
         assert!(check.more.ends_with(how), "{}", check.more);
     }
+    // Without KVM an arm64 VM runs all the same, but slowly where Rootstock could run it.
+    for (e, said) in [
+        (
+            std::io::ErrorKind::PermissionDenied,
+            "This account may not use KVM, so Apple silicon macOS runs several times slower. Add \
+             yourself to the kvm group (sudo usermod -aG kvm $USER) and log in again.",
+        ),
+        (
+            std::io::ErrorKind::NotFound,
+            "KVM is off, so Apple silicon macOS runs several times slower. Turn on virtualization",
+        ),
+    ] {
+        let vm = crate::qemu::tests::arm64_vm();
+        let (_, line) = crate::cli::kvm_line(linux(), Err(e.into()), &[vm], true);
+        let check = samples::checks(Os::Linux, &[&format!("ok   /dev/kvm: {line}")]).remove(0);
+        assert!(check.ok && check.said.starts_with(said), "{}", check.said);
+        assert!(check.more.contains("Rootstock"), "{}", check.more);
+    }
     let usb = "A VM can't have 3 of the 4 devices plugged in.";
     has(&windows, "USB devices", usb);
     let more = &windows.iter().find(|c| c.said == usb).unwrap().more;

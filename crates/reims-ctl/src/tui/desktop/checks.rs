@@ -386,6 +386,19 @@ fn virtualization(host: Host, c: &Line, ok: bool) -> Words {
     if d == "usable" {
         return Words::new("On", "");
     }
+    // Rootstock runs on it, and QEMU's own emulator without (`crate::cli::kvm_line`).
+    if let Some((_, fix)) = d.split_once("run on Rootstock: ") {
+        let arm = macos_of(Profile::VmappleArm64);
+        let fix = sentence(fix);
+        let why = match fix.starts_with("Add yourself") {
+            true => "This account may not use KVM",
+            false => "KVM is off",
+        };
+        return Words::new(
+            format!("{why}, so {arm} runs several times slower. {fix}"),
+            "KVM is Linux's virtualization. With it, the VM runs on Rootstock.",
+        );
+    }
     if ok {
         return off(format!(
             "For one, {}.",
