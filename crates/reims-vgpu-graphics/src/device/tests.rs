@@ -8146,6 +8146,49 @@ fn guest_bundle_tells_the_host_what_the_accelerator_found() {
     assert_eq!(rig.device.mmio_read(RGFX_REG_GUEST_BUNDLE.into()), 0);
 }
 
+/// A guest whose driver left, or that found another version's bundle, says so no more once its VM
+/// comes back: the host it comes back on is told as the VM is loaded, once, and at each later load
+/// too, but not of what a boot before the last reset found
+#[test]
+fn a_resumed_vm_s_host_is_told_what_its_guest_s_drivers_are() {
+    let told = |host: &DriversHost| (host.left.load(Ordering::SeqCst), host.bundles.lock().len());
+    let after = |rig: &Rig| {
+        let host = DriversHost::default();
+        let mut next = Rig::with_host(Box::new(host.clone()));
+        load(rig, &mut next);
+        (next, host)
+    };
+    let refresh = |rig: &Rig| rig.device.shared.refresh(0, secs_on(61));
+
+    let rig = Rig::with_host(Box::new(DriversHost::default()));
+    rig.start();
+    rig.device.mmio_read(RGFX_REG_VERSION.into());
+    refresh(&rig);
+    let (rig, _) = after(&rig);
+    let (rig, host) = after(&rig);
+    assert_eq!(told(&host), (1, 0));
+    rig.device.mmio_read(RGFX_REG_VERSION.into());
+    refresh(&rig);
+    assert_eq!(told(&host), (1, 0), "once a reset");
+    rig.device.reset();
+    rig.start();
+    let (_, host) = after(&rig);
+    assert_eq!(told(&host), (0, 0), "a new boot");
+
+    let found = RGFX_GUEST_BUNDLE_OTHER_VERSION | 2 << RGFX_GUEST_BUNDLE_VERSION_SHIFT;
+    let rig = Rig::with_host(Box::new(DriversHost::default()));
+    rig.start();
+    rig.device.mmio_write(RGFX_REG_GUEST_BUNDLE.into(), found);
+    let (rig, _) = after(&rig);
+    let (rig, host) = after(&rig);
+    assert_eq!(told(&host), (0, 1));
+    assert_eq!(host.bundles.lock()[0], GuestBundle::from_register(found));
+    rig.device.reset();
+    rig.start();
+    let (_, host) = after(&rig);
+    assert_eq!(told(&host), (0, 0), "a new boot");
+}
+
 /// `GUEST_CLOCK` tells the host whether the kext set the guest's clock, at each write of a value it
 /// knows, and reads 0.
 #[test]

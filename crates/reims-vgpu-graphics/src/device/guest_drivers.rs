@@ -10,6 +10,9 @@
 //!   that left at its version check ([`VersionWatch`]).
 //! - The accelerator of a kext of the host's version writes `GUEST_BUNDLE` once a boot, with what
 //!   it found of its Metal bundle and RgfxGate's install pass ([`GuestBundle`]).
+//!
+//! A guest that comes back from a suspend says neither again, so a save keeps both and a load tells
+//! the host.
 
 use crate::wire::{
     RGFX_GUEST_BUNDLE_ERRNO_SHIFT, RGFX_GUEST_BUNDLE_GATE_SHIFT, RGFX_GUEST_BUNDLE_VERSION_SHIFT,
@@ -44,7 +47,7 @@ impl VersionWatch {
     /// begins the watch, unless a leave was told since the last reset (`epoch`). Whether it began
     /// one.
     pub(crate) fn version_read(&self, started: bool, epoch: u64, now: u64) -> bool {
-        let watched = started && self.told.load(Ordering::Acquire) != epoch + 1;
+        let watched = started && !self.told(epoch);
         if watched {
             self.read_at.store(now.max(1), Ordering::Release);
         }
@@ -85,6 +88,16 @@ impl VersionWatch {
             return false;
         }
         self.told.swap(epoch + 1, Ordering::AcqRel) != epoch + 1
+    }
+
+    /// Whether a leave was told at reset count `epoch`.
+    pub(crate) fn told(&self, epoch: u64) -> bool {
+        self.told.load(Ordering::Acquire) == epoch + 1
+    }
+
+    /// The driver had left before the VM was saved, whose load is at reset count `epoch`.
+    pub(crate) fn left_before(&self, epoch: u64) {
+        self.told.store(epoch + 1, Ordering::Release);
     }
 
     /// The device's reset: a watched read ends with it.

@@ -121,6 +121,11 @@ pub struct DeviceSnapshot {
     /// Whether BAR 5 may hold bytes of the guest's: a display after display 0 was plugged in while
     /// the guest held it. Where it does not, its bytes are zeros.
     pub scanouts_used: bool,
+    /// The guest's last `GUEST_BUNDLE` since the device's reset; 0 for none.
+    pub guest_bundle: u32,
+    /// Whether the guest's driver left the device at its read of `VERSION` since the reset
+    /// ([`Host::guest_driver_left`](crate::Host::guest_driver_left)).
+    pub driver_left: bool,
     /// The guest's cursor, desktop and pointing devices.
     pub pointer: PointerSnapshot,
 }
@@ -206,7 +211,7 @@ fn read_vec<T>(
 
 /// The version [`DeviceSnapshot::encode`] writes, the one [`DeviceSnapshot::decode`] reads: a
 /// snapshot loads into the build that wrote it alone.
-pub const DEVICE_SNAPSHOT_VERSION: u32 = 6;
+pub const DEVICE_SNAPSHOT_VERSION: u32 = 7;
 
 impl DeviceSnapshot {
     /// Encodes this device snapshot into `out`.
@@ -298,6 +303,8 @@ impl DeviceSnapshot {
         }
         put_u8(o, u8::from(self.connect));
         put_u8(o, u8::from(self.scanouts_used));
+        put_u32(o, self.guest_bundle);
+        put_u8(o, u8::from(self.driver_left));
 
         let pointer = &self.pointer;
         put_u32(o, pointer.scroll_devices);
@@ -413,6 +420,8 @@ impl DeviceSnapshot {
         })?;
         let connect = get_u8(i)? != 0;
         let scanouts_used = get_u8(i)? != 0;
+        let guest_bundle = get_u32(i)?;
+        let driver_left = get_u8(i)? != 0;
         let pointer = PointerSnapshot {
             scroll_devices: get_u32(i)?,
             hidden_places: get_u8(i)? != 0,
@@ -444,6 +453,8 @@ impl DeviceSnapshot {
             queues,
             connect,
             scanouts_used,
+            guest_bundle,
+            driver_left,
             pointer,
         })
     }
@@ -537,6 +548,8 @@ mod tests {
             }],
             connect: true,
             scanouts_used: true,
+            guest_bundle: 0x0102_0304,
+            driver_left: true,
             pointer: PointerSnapshot {
                 scroll_devices: 15,
                 hidden_places: true,

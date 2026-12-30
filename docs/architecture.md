@@ -1191,6 +1191,8 @@ that takes only where the platform's blocks can be taken again at their addresse
   (`reims-vgpu-graphics`'s `snapshot.rs`). The device's state is taken apart by name for it, so a new
   field does not compile until it is kept or let go of there, and
   `every_command_s_state_survives_a_load` fails for a command of the wire with no line of its own.
+  What it told of its Metal bundle, and that its driver left the device, the host is told again as
+  the VM is loaded, as reims-ctl reads both from the log of the QEMU that runs.
 - **The windows across it.** While the device is quiesced a window's close tells the host nothing: it
   says that the VM is being saved (`reims-vgpu-window`'s `close.rs`). A load opens each window at the
   size the guest was last told of its display, so a window the person resized comes back at its size.

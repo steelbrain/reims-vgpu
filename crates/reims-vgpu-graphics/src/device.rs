@@ -1341,6 +1341,8 @@ pub(crate) struct Shared {
     reset_owed: AtomicBool,
     /// A driver that leaves the device at `VERSION` ([`Host::guest_driver_left`]).
     version_watch: guest_drivers::VersionWatch,
+    /// The guest's last `GUEST_BUNDLE` since the reset; 0 for none.
+    guest_bundle: AtomicU32,
     /// Set at the device's end.
     ending: AtomicBool,
     /// Set while quiesced for checkpointing.
@@ -3013,6 +3015,7 @@ impl Device {
             stop_asked: AtomicU64::new(0),
             reset_owed: AtomicBool::new(false),
             version_watch: guest_drivers::VersionWatch::default(),
+            guest_bundle: AtomicU32::new(0),
             ending: AtomicBool::new(false),
             quiesced: AtomicBool::new(false),
             wake: Wake::new()?,
@@ -3405,10 +3408,7 @@ impl Device {
         self.shared.other_access();
         match u32::try_from(offset).unwrap_or(u32::MAX) {
             RGFX_REG_STATUS if value == RGFX_STATUS_RESET => self.reset(),
-            RGFX_REG_GUEST_BUNDLE => self
-                .shared
-                .host
-                .guest_bundle(GuestBundle::from_register(value)),
+            RGFX_REG_GUEST_BUNDLE => self.shared.take_guest_bundle(value),
             RGFX_REG_GUEST_CLOCK if value == RGFX_GUEST_CLOCK_SET => {
                 self.shared.host.guest_clock(true);
             }
@@ -4347,6 +4347,13 @@ impl Shared {
         }
     }
 
+    /// `GUEST_BUNDLE`, as the guest writes `value` or as a load brings its last back: the host is
+    /// told.
+    fn take_guest_bundle(&self, value: u32) {
+        self.guest_bundle.store(value, Ordering::Release);
+        self.host.guest_bundle(GuestBundle::from_register(value));
+    }
+
     /// At `now`, on display 0's refresh: tells the host once a reset of a driver that left the
     /// device at its read of `VERSION` ([`Host::guest_driver_left`]).
     fn watch_version_leave(&self, now: u64) {
@@ -4561,6 +4568,8 @@ impl Shared {
             queues,
             connect: self.connect,
             scanouts_used: self.tail_used.load(Ordering::Acquire),
+            guest_bundle: self.guest_bundle.load(Ordering::Acquire),
+            driver_left: (self.version_watch).told(self.epoch.load(Ordering::Acquire)),
             pointer,
         }
     }
@@ -4576,6 +4585,14 @@ impl Shared {
         if snap.driver_features != 0 || snap.driver_features_ext != 0 {
             self.host
                 .driver_ready(snap.driver_features, snap.driver_features_ext);
+        }
+        // The guest says neither again.
+        if snap.driver_left {
+            (self.version_watch).left_before(self.epoch.load(Ordering::Acquire));
+            self.host.guest_driver_left();
+        }
+        if snap.guest_bundle != 0 {
+            self.take_guest_bundle(snap.guest_bundle);
         }
         let mut any_page = false;
         for (dst, &val) in self.pages.iter().zip(snap.pages.iter()) {
@@ -4743,6 +4760,7 @@ impl Shared {
         self.host.guest_sets_clock(false);
         self.region.close_tail();
         self.version_watch.reset();
+        self.guest_bundle.store(0, Ordering::Release);
         // No page is any context's: the kext binds them again as its contexts open.
         for page in &self.pages {
             page.store(0, Ordering::Release);
