@@ -1232,6 +1232,16 @@ again before the VM starts: a 100 GiB image with a snapshot answered its first
 read 0.27 s after QEMU's start there, against 0.02 s without the option.
 **Unknown**: how long the count takes on a hard disk.
 
+QEMU's log says so where a guest's read, write or flush takes 100 ms or longer
+(`block/accounting.c`), with its time and size, and a bug report carries that
+log: "disk 'disk' was slow: 9 flushes took 100 ms or more, the longest 1520 ms;
+a write took 310 ms (1024 KiB)". The first is told at once, and those of the
+next 20 s in one line, so a disk that is slow all the time makes three lines a
+minute. The time is the device's own count, from the guest's request to its
+answer, and a flush's wait for the writes before it is in it. A log without
+such a line had no slow disk, but for the last 20 s before a crash. A TRIM is
+left out.
+
 A window can stand while the guest's flushes wait. QuartzCore writes a
 signpost as an app presents a frame, and where the process's log buffer is
 full, that call waits for `logd`. `logd` waits in its own file writes for
