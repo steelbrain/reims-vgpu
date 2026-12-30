@@ -97,7 +97,17 @@
 //! loader loads each driver the host has, a software one with its LLVM among them. The thread waits
 //! [`SETTLE`] first, so the compiles of one burst are followed by few passes, and it leaves a
 //! library that was loaded meanwhile, which may still write its code as it sets itself up, to the
-//! pass after the next compile.
+//! pass after the next compile. What a pass keeps stays loaded until the process ends.
+//!
+//! **The loader's lock.** `dlopen` holds one lock of the process's from its first look at a name to
+//! its end, the disk's reads among it, and whoever needs the lock waits: a thread being born, and
+//! one that first uses a thread-local variable with a destructor (**read**, glibc's
+//! `__cxa_thread_atexit_impl`). **Measured** once on a Radeon 780M whose disk was busy: an app's
+//! take of memory waited 1,003 ms for a worker's birth, while this thread stood in the loader. So
+//! each library is held once in the process, and the loader is never asked again for one that is
+//! held; and it is asked by the loader's own name for it ([`loaded`]), for which it opens no file,
+//! as it does for a name it does not know, a link's target among them. What it reads of the
+//! libraries' own pages as it compares names is read just before, without the lock ([`own_names`]).
 //!
 //! **Measured** on an NVIDIA card beside other programs' work on the disk: as macOS showed the first
 //! alert of a session, WindowServer's frame waited 1,629 ms for one pipeline, and the thread that
@@ -149,6 +159,10 @@ const SETTLE: Duration = Duration::from_secs(2);
 /// The pages of the libraries' code and constants that were in use as the process's first graphics
 /// device was made, in order; none until then, nor in a process that does not keep its code.
 static AT_FIRST: OnceLock<BTreeSet<usize>> = OnceLock::new();
+
+/// The files of the libraries the passes after the compiles hold loaded, each held once and for good
+/// (the module docs, "The loader's lock").
+static HELD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Why a library that imports `mprotect` is left.
 const MAY_WRITE: &str = "it may write its code (mprotect)";
@@ -247,13 +261,19 @@ fn keep_used(before: &str, at_first: &BTreeSet<usize>) -> Result<usize> {
         before.contains(path.as_str()) && pages.iter().any(|page| !at_first.contains(page))
     });
     // Each is held loaded, so its pages lie where they did, or it is left.
-    let held: BTreeMap<String, Held> = (libraries.into_keys())
-        .filter_map(|path| hold(&path).map(|held| (path, held)))
-        .collect();
+    let mut held = HELD.lock();
+    for path in libraries.into_keys() {
+        if !held.contains(&path)
+            && let Some(library) = hold(&path)
+        {
+            std::mem::forget(library);
+            held.insert(path);
+        }
+    }
     let memory = own_memory()?;
     let mut kept = 0;
     for (path, pages) in in_use()? {
-        if held.contains_key(&path) {
+        if held.contains(&path) {
             for page in pages {
                 write_back_page(page, &memory)?;
                 kept += page_size() as usize;
@@ -396,23 +416,108 @@ fn write_back(at: usize, protection: &str, memory: &File) -> Result<usize> {
     Ok(kept)
 }
 
-/// A library that stays loaded while this lives. There is none without a library: `dlclose` of a null
-/// handle ends the process.
-struct Held(NonNull<c_void>);
+/// A library that stays loaded while this lives; no handle for the program, which always is. There
+/// is none for a library that is not loaded: `dlclose` of a null handle ends the process.
+struct Held(Option<NonNull<c_void>>);
 
 impl Drop for Held {
     fn drop(&mut self) {
-        // SAFETY: the handle dlopen gave ([`hold`]).
-        unsafe { libc::dlclose(self.0.as_ptr()) };
+        if let Some(library) = self.0 {
+            // SAFETY: the handle dlopen gave ([`hold`]).
+            unsafe { libc::dlclose(library.as_ptr()) };
+        }
     }
 }
 
-/// Holds the library of the file at `path` loaded; `None` where it is not.
+/// Holds the library of the file at `path`, as `/proc/self/maps` names it, loaded; `None` where it
+/// is not. The loader opens no file for it (the module docs, "The loader's lock").
 fn hold(path: &str) -> Option<Held> {
-    let name = CString::new(path).ok()?;
-    // SAFETY: a file's name: the call holds the library where it is loaded, and loads none.
+    let loaded = loaded();
+    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+    let name = (maps.lines().filter_map(mapped))
+        .filter(|m| m.path == path)
+        .find_map(|m| loaded.get(&m.pages.start))?;
+    if name.is_empty() {
+        return Some(Held(None));
+    }
+    own_names(loaded.keys());
+    // SAFETY: a library's name: the call holds the library where it is loaded, and loads none.
     let library = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOLOAD | libc::RTLD_NOW) };
-    NonNull::new(library).map(Held)
+    NonNull::new(library).map(|library| Held(Some(library)))
+}
+
+/// The loader's own name for the program, an empty one, and for each library that is loaded, by the
+/// address its file's first page lies at. Takes none of the loader's locks that a `dlopen` holds as
+/// it waits for the disk, and reads no page of a file.
+fn loaded() -> BTreeMap<usize, CString> {
+    /// `dl_iterate_phdr`'s callback: adds the object to the map at `names`.
+    unsafe extern "C" fn add(
+        object: *mut libc::dl_phdr_info,
+        _size: libc::size_t,
+        names: *mut c_void,
+    ) -> libc::c_int {
+        // SAFETY: the loader gives a whole entry with its name, and `loaded` gave `names`.
+        let (object, names) = unsafe { (&*object, &mut *names.cast::<BTreeMap<_, _>>()) };
+        if !object.dlpi_name.is_null() {
+            // SAFETY: the loader's name for the object, which ends in a NUL.
+            let name = unsafe { CStr::from_ptr(object.dlpi_name) };
+            names.insert(object.dlpi_addr as usize, name.to_owned());
+        }
+        0
+    }
+    let mut names = BTreeMap::new();
+    // SAFETY: `add` takes each object's entry as the call gives it, and `names` outlives it.
+    unsafe { libc::dl_iterate_phdr(Some(add), (&raw mut names).cast()) };
+    names
+}
+
+/// Reads the name each library whose first page lies at one of `bases` has in its own pages
+/// (`DT_SONAME`), which the loader compares as it looks for one by name, so that the pages are in
+/// memory then. One that cannot be read is left: the loader may then wait for the disk.
+fn own_names<'a>(bases: impl Iterator<Item = &'a usize>) {
+    /// `DT_STRTAB` and `DT_SONAME`.
+    const TAGS: [u64; 2] = [5, 14];
+    let Ok(memory) = own_memory() else {
+        return;
+    };
+    // Through the process's memory file, which answers an error for a library that went meanwhile.
+    let read = |at: u64, bytes: usize| {
+        let mut read = vec![0; bytes];
+        memory.read_exact_at(&mut read, at).ok().map(|()| read)
+    };
+    let words = |bytes: &[u8]| -> Vec<u64> {
+        let words = bytes.as_chunks().0.iter();
+        words.map(|word| u64::from_ne_bytes(*word)).collect()
+    };
+    for base in bases.map(|&base| base as u64) {
+        let _ = (|| {
+            let header = read(base, size_of::<libc::Elf64_Ehdr>())?;
+            // `e_phoff` and `e_phnum`.
+            let (at, many) = (*words(&header).get(4)?, *header.get(56)?);
+            let headers = read(base + at, usize::from(many) * size_of::<libc::Elf64_Phdr>())?;
+            let headers = words(&headers);
+            // A program header's words: type and flags, offset, address, physical address, bytes in
+            // the file, bytes in memory, alignment.
+            let dynamic = (headers.as_chunks::<7>().0.iter())
+                .find(|header| header[0] as u32 == libc::PT_DYNAMIC)?;
+            let entries = words(&read(base + dynamic[2], dynamic[5] as usize)?);
+            let value = |tag| {
+                let entry = entries.as_chunks::<2>().0.iter().find(|e| e[0] == tag);
+                entry.map(|e| e[1])
+            };
+            let [strings, name] = TAGS.map(value);
+            // glibc puts the table's address in place of its offset as it loads a library.
+            let strings = strings.map(|at| if at < base { base + at } else { at })?;
+            read(strings + name?, 1)
+        })();
+    }
+}
+
+/// The file mapped at `at`, a function's address, as `/proc/self/maps` names it.
+fn file_at(at: usize) -> Option<String> {
+    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+    let holder = (maps.lines().filter_map(mapped)).find(|m| m.pages.contains(&at))?;
+    Some(holder.path.to_owned())
 }
 
 /// The files in `maps`, which `/proc/self/maps` had, of the library that holds `at` and, where it is
@@ -514,22 +619,10 @@ fn unwritable(maps: &str, path: &str, protection: &str) -> Vec<Range<usize>> {
 /// [`copy_segments`] of the library that holds the function `at`, held loaded meanwhile; refused
 /// where it may write its code (the module docs, "The driver").
 fn copy_library(at: usize) -> Result<usize> {
-    // SAFETY: `at` is a function's address, which dladdr only looks up. The name it gives lives as
-    // long as the library, which the handle then holds.
-    let library = unsafe {
-        let mut found = std::mem::zeroed::<libc::Dl_info>();
-        match libc::dladdr(std::ptr::with_exposed_provenance(at), &raw mut found) {
-            0 => std::ptr::null_mut(),
-            _ => libc::dlopen(found.dli_fname, libc::RTLD_NOLOAD | libc::RTLD_NOW),
-        }
-    };
-    if library.is_null() {
+    let Some(_held) = file_at(at).and_then(|path| hold(&path)) else {
         return Err(Error::other("no library holds it"));
-    }
-    let copied = copy_unless_it_may_write(&object_of(at));
-    // SAFETY: the handle dlopen gave above.
-    unsafe { libc::dlclose(library) };
-    copied
+    };
+    copy_unless_it_may_write(&object_of(at))
 }
 
 /// [`copy_segments`], refused where something may write the object's code meanwhile.
@@ -690,7 +783,7 @@ fn copy((pages, protection): &Segment) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::hint::black_box;
-    use std::os::fd::AsRawFd as _;
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -1205,6 +1298,7 @@ mod tests {
                 // SAFETY: a readable page of the library, which stays loaded.
                 unsafe { first.read_volatile() };
             }
+            own_names(loaded().keys()); // As a pass does before it asks the loader.
             in_use_once.extend(of_the_file(&compiler));
             crate::os::make_ended(Duration::ZERO);
             std::thread::sleep(Duration::from_millis(10));
@@ -1223,6 +1317,111 @@ mod tests {
         }
         std::fs::remove_dir_all(&folder).unwrap();
         eprintln!("kept what it used");
+    }
+
+    /// What the next compile uses of a library that is held is kept while another thread's `dlopen`
+    /// holds the loader's lock, so the thread never asks the loader again for one it holds: a thread
+    /// being born meanwhile would wait for both.
+    #[test]
+    fn a_held_library_is_kept_without_the_loader() {
+        if !can_write_back() {
+            return;
+        }
+        if std::env::var_os(CHILD).is_none() {
+            let (passed, stderr) = in_a_child("a_held_library_is_kept_without_the_loader");
+            return assert!(passed && stderr.contains("without the loader"), "{stderr}");
+        }
+        let folder = std::env::temp_dir().join(format!("rvg-code-{}", std::process::id()));
+        let [compiler] = loaded_as(&folder, ["libcompiler.so.1"]);
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let constants = unwritable(&maps, &compiler.0, "r--");
+        // One the loader wrote nothing in, so that it reads as it did once it is dropped.
+        let page = *(in_use().unwrap()[&compiler.0].iter())
+            .find(|page| constants.iter().any(|pages| pages.contains(page)))
+            .unwrap();
+        // The page is the file's and in use, as one a compile reads for the first time is.
+        let use_it = || {
+            // SAFETY: a whole page of the library's constants, which nothing wrote: the read brings it
+            // back from the file.
+            unsafe {
+                let first = std::ptr::with_exposed_provenance_mut::<u8>(page);
+                let dropped =
+                    libc::madvise(first.cast(), page_size() as usize, libc::MADV_DONTNEED);
+                assert_eq!(dropped, 0, "{}", Error::last_os_error());
+                first.read_volatile();
+            }
+        };
+        let pass = || {
+            let loaded = std::fs::read_to_string("/proc/self/maps").unwrap();
+            keep_used(&loaded, &BTreeSet::new()).unwrap()
+        };
+        use_it();
+        pass();
+        assert!(own_pages(&compiler.0).contains(&page));
+
+        use_it();
+        assert!(!own_pages(&compiler.0).contains(&page));
+        let passed = AtomicBool::new(false);
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                pass();
+                passed.store(true, Ordering::Relaxed);
+            });
+            let loader = crate::core::testkit::loader::hold();
+            start.wait();
+            // Asked of a flag: this thread's first wait on a channel would wait for the loader.
+            let without = (0..2000).any(|_| {
+                std::thread::sleep(Duration::from_millis(5));
+                passed.load(Ordering::Relaxed)
+            });
+            drop(loader);
+            assert!(without, "the pass waits for the loader");
+        });
+        assert!(own_pages(&compiler.0).contains(&page));
+        assert_eq!(run(compiler.1), 0x1234);
+        std::fs::remove_dir_all(&folder).unwrap();
+        eprintln!("without the loader");
+    }
+
+    /// A library that was loaded by a link's name is held with no file opened: the loader would wait
+    /// for the disk with its lock held.
+    #[test]
+    fn a_library_is_held_with_no_file_opened() {
+        let folder = std::env::temp_dir().join(format!("rvg-link-{}", std::process::id()));
+        let [library] = loaded_as(&folder, ["libreal.so.1"]);
+        let (moved, link) = (folder.join("liblink.so.1.0"), folder.join("liblink.so.1"));
+        std::fs::copy(&library.0, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &link).unwrap();
+        let name = |path: &std::path::Path| CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a library of glibc's in a file of its own, by its link's name.
+        let handle = unsafe { libc::dlopen(name(&link).as_ptr(), libc::RTLD_NOW) };
+        assert!(!handle.is_null());
+
+        // SAFETY: a watch of the file on a queue of its own.
+        let opens = unsafe {
+            let queue = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+            assert!(queue >= 0);
+            let file = name(&moved);
+            assert!(libc::inotify_add_watch(queue, file.as_ptr(), libc::IN_OPEN) >= 0);
+            std::os::fd::OwnedFd::from_raw_fd(queue)
+        };
+        let mut opens = File::from(opens);
+        let held = hold(moved.to_str().unwrap());
+        assert!(held.is_some());
+        let opened = std::io::Read::read(&mut opens, &mut [0; 256]).unwrap_err();
+        assert_eq!(opened.kind(), std::io::ErrorKind::WouldBlock);
+        File::open(&moved).unwrap();
+        assert!(std::io::Read::read(&mut opens, &mut [0; 256]).unwrap() > 0);
+
+        // It stays loaded for as long as it is held, and no longer.
+        // SAFETY: the handle dlopen gave.
+        assert_eq!(unsafe { libc::dlclose(handle) }, 0);
+        assert!(hold(moved.to_str().unwrap()).is_some());
+        drop(held);
+        assert!(hold(moved.to_str().unwrap()).is_none());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     /// Where the kernel refuses the write, the library stays pages of its file and runs on.

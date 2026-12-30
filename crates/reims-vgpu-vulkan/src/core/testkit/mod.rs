@@ -23,6 +23,8 @@ pub mod clock;
 pub mod faults;
 pub mod guest_ram;
 pub mod impls;
+#[cfg(target_os = "linux")]
+pub mod loader;
 pub mod logs;
 pub mod objects;
 pub mod platform;
