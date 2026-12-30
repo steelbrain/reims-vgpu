@@ -255,7 +255,7 @@ use super::split::{PACE_WAIT_MOST, Parts, Progress, QueueRate, SplitHold, Work};
 use super::surface_cache::shapes::ShapeRef;
 use super::surface_cache::{FENCE_REFUSED, Failure, Reach, SyncLanding, SyncsBefore, Uses};
 use super::surface_order::{AheadEntry, Marks, Signalled};
-use super::tables::{FOUND_A_HOLD, QueueCounts};
+use super::tables::{CommittedOut, FOUND_A_HOLD, QueueCounts};
 use super::{
     DecodeError, Decoders, Drain, FinishedSink, GraphicsDecoder, ObjHandle, ScheduledSink,
     SignalSink, SubmittedSink, Then, blit, compute, context_of, op_fault, read, refused, refusing,
@@ -803,6 +803,25 @@ impl Askable {
 /// ends, which may come before the platform lets its place go.
 pub(crate) const TAKE_IN_FLIGHT_MAX: usize = 48;
 
+/// Soft limit on committed-and-uncompleted command buffers per queue before
+/// `answer_at_doorbell` defers and `begin_command_buffer` waits for a completion via
+/// [`CommittedOut::wait_below`] once the oldest uncompleted commit reaches [`QUEUE_ROOM_AGE`].
+/// Fast GPUs and short bursts stay below either the count or the age threshold; slower GPUs
+/// otherwise let a producer queue dozens of full-screen frames until host memory is exhausted.
+pub(crate) const MAX_COMMITTED_OUT: usize = 5;
+
+/// Age of the oldest uncompleted commit on a queue before [`MAX_COMMITTED_OUT`] backpressure
+/// engages: one 60 Hz refresh, matching [`super::split::PACE_AHEAD`].
+pub(crate) const QUEUE_ROOM_AGE: Duration = super::split::PACE_AHEAD;
+
+/// Bounded wait for a queue to drain below [`MAX_COMMITTED_OUT`], preventing deadlocks on rare
+/// cross-queue event dependencies while still pacing runaway producers.
+const QUEUE_ROOM_WAIT: Duration = Duration::from_millis(500);
+
+/// Maximum sleep slice inside [`CommittedOut::wait_below`] between checks of queue end, device
+/// reset, and [`QUEUE_ROOM_WAIT`]; normal completions wake the condvar immediately.
+const QUEUE_ROOM_WAIT_SLICE: Duration = Duration::from_millis(10);
+
 /// How long each slice of a begin's hold for a decode's planes lasts
 /// ([`GraphicsDecoder::hold_for_decodes`]), between its looks at whether the queue waited for or
 /// its own has ended, or the device resets; the session's signal ends a slice at once.
@@ -815,14 +834,15 @@ const LANDING_WAIT_SLICE_MS: u64 = 10;
 /// ([`QueueCounts::out`](super::tables::QueueCounts::out)), which it leaves with the other.
 pub(super) struct InFlight {
     count: Arc<AtomicUsize>,
-    out: Arc<AtomicUsize>,
+    out: Arc<CommittedOut>,
     /// What says that the GPU stands still ([`super::super::standstill`]).
     stands: Arc<Standstill>,
     /// Its number there from its commit, where it is a whole buffer's.
     stood: Option<u64>,
     /// The context whose buffer it is a part of, where it is one committed before the last.
     part_of: Option<u32>,
-    committed: bool,
+    /// Token assigned by [`CommittedOut::inc`] once committed.
+    committed_token: Option<u64>,
     /// Its queue's buffers committed and not completed as it was committed, for the trip
     /// ([`trip::idle`]).
     depth: usize,
@@ -833,7 +853,7 @@ impl InFlight {
     /// of those committed is `out`, its commit and completion told to `stands`.
     pub(super) fn new(
         count: &Arc<AtomicUsize>,
-        out: &Arc<AtomicUsize>,
+        out: &Arc<CommittedOut>,
         stands: &Arc<Standstill>,
     ) -> InFlight {
         count.fetch_add(1, Ordering::AcqRel);
@@ -843,44 +863,44 @@ impl InFlight {
             stands: Arc::clone(stands),
             stood: None,
             part_of: None,
-            committed: false,
+            committed_token: None,
             depth: 0,
         }
     }
 
-    /// The place, its command buffer about to be committed: in its queue's count of committed
-    /// command buffers too, until dropped.
-    fn commits(mut self) -> InFlight {
-        if !self.committed {
-            let before = self.out.fetch_add(1, Ordering::AcqRel);
+    /// The place, its command buffer about to be committed at `now`: in its queue's count of
+    /// committed command buffers too, until dropped.
+    fn commits(mut self, now: MonoTime) -> InFlight {
+        if self.committed_token.is_none() {
+            let (token, before) = self.out.inc(now);
             if trip::on() {
                 trip::depth(before);
             }
             self.depth = before;
-            self.committed = true;
+            self.committed_token = Some(token);
         }
         self
     }
 
     /// [`Self::commits`], of a part before the last of a buffer of `context`'s: its completion is
     /// one of the context's.
-    fn commits_part(mut self, context: u32) -> InFlight {
+    fn commits_part(mut self, context: u32, now: MonoTime) -> InFlight {
         self.part_of = Some(context);
-        self.commits()
+        self.commits(now)
     }
 
     /// [`Self::commits`], of the guest's buffer `buffer` itself or its last part: from now on it is
     /// one of those the GPU stands still on ([`Standstill`]).
-    fn commits_whole(mut self, buffer: Committed) -> InFlight {
+    fn commits_whole(mut self, buffer: Committed, now: MonoTime) -> InFlight {
         self.stood = Some(self.stands.committed(buffer));
-        self.commits()
+        self.commits(now)
     }
 }
 
 impl Drop for InFlight {
     fn drop(&mut self) {
-        if self.committed {
-            self.out.fetch_sub(1, Ordering::AcqRel);
+        if let Some(token) = self.committed_token.take() {
+            self.out.dec(token);
             self.stands.completed(self.stood, self.part_of);
         }
         self.count.fetch_sub(1, Ordering::AcqRel);
@@ -892,7 +912,7 @@ impl Drop for InFlight {
 /// ([`trip::idle`]).
 fn leaving(handler: CompletedHandler, in_flight: InFlight) -> CompletedHandler {
     Box::new(move |info: CompletedInfo| {
-        if in_flight.committed
+        if in_flight.committed_token.is_some()
             && trip::on()
             && let Some((idle, pickup)) = reims_vgpu_vulkan::core::trip::gpu()
         {
@@ -910,7 +930,7 @@ pub(super) struct Splitting {
     /// Its queue's count of command buffers made and not completed ([`InFlight`]).
     in_flight: Arc<AtomicUsize>,
     /// Its queue's count of those committed ([`QueueCounts::out`](super::tables::QueueCounts::out)).
-    out: Arc<AtomicUsize>,
+    out: Arc<CommittedOut>,
     /// What its parts' completions are told to ([`InFlight`]).
     stands: Arc<Standstill>,
     /// When the walk of the part it is walking began.
@@ -989,7 +1009,7 @@ struct Deal<'a, P: Platform> {
     /// Its queue's count of command buffers made and not completed ([`InFlight`]).
     in_flight: Arc<AtomicUsize>,
     /// Its queue's count of those committed ([`QueueCounts::out`](super::tables::QueueCounts::out)).
-    out: Arc<AtomicUsize>,
+    out: Arc<CommittedOut>,
     /// What its parts' completions are told to ([`InFlight`]).
     stands: Arc<Standstill>,
     /// This thread's chunks walked and not yet committed, at their index.
@@ -1901,9 +1921,13 @@ impl<P: Platform> Decoders<P> {
             if begins != 0 && (taken || begins > 1 || kept.iter().any(|kept| !kept.taken)) {
                 return 0;
             }
+            let clock = shared.platform.clock();
             if counts.held.load(Ordering::Acquire) != 0
                 || counts.compiles()
                 || counts.in_flight.load(Ordering::Acquire) + begins + count > TAKE_IN_FLIGHT_MAX
+                || counts
+                    .out
+                    .try_throttled(MAX_COMMITTED_OUT, QUEUE_ROOM_AGE, || clock.now_mono())
             {
                 return 0;
             }
@@ -2312,6 +2336,35 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
+    /// Waits on `queue_obj_id`'s [`CommittedOut`] condvar while at least [`MAX_COMMITTED_OUT`]
+    /// command buffers remain committed and the oldest has waited at least [`QUEUE_ROOM_AGE`],
+    /// returning early if the queue ends, a device reset begins, or [`QUEUE_ROOM_WAIT`] elapses.
+    fn wait_for_queue_room(&self, queue_obj_id: u64) {
+        let Some(counts) = self.queue_counts(queue_obj_id) else {
+            return;
+        };
+        if counts.out.load(Ordering::Acquire) < MAX_COMMITTED_OUT || counts.order.commit.has_ended()
+        {
+            return;
+        }
+        let clock = self.shared.platform.clock();
+        let start = clock.now_mono();
+        let resets = self.shared.closed.resets();
+        let cancel_begun = self.shared.commit_cancel.now();
+        counts.out.wait_below(
+            MAX_COMMITTED_OUT,
+            QUEUE_ROOM_AGE,
+            QUEUE_ROOM_WAIT_SLICE,
+            || clock.now_mono(),
+            |now| {
+                counts.order.commit.has_ended()
+                    || self.shared.closed.resets() != resets
+                    || self.shared.commit_cancel.cut_since(cancel_begun)
+                    || now.saturating_duration_since(start) >= QUEUE_ROOM_WAIT
+            },
+        );
+    }
+
     /// Holds the command buffer `m`, whose stream is `take`, at its begin until the decodes it
     /// comes after whose pictures land by the host's own work have their pictures' planes said
     /// written: the buffers of other queues its `SURFACE_ORDER` names, and the decodes completed
@@ -2558,6 +2611,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         {
             *self.commit_after.borrow_mut() = (self.shared.surface_order.lock())
                 .commit_after(m.queue_obj_id, take.commit_after.iter().copied());
+        }
+        // Throttle queues that stay ahead of the GPU before taking a commit-order ticket or
+        // allocating a platform command buffer.
+        if self.mark.get().is_none()
+            && let Some((m, _, _)) = &parsed
+        {
+            self.wait_for_queue_room(m.queue_obj_id);
         }
         // It is committed after every buffer answered `CB_SUBMITTED` before now, and after its
         // context's range messages that came before now; and, before it takes that place, the
@@ -2966,7 +3026,10 @@ impl<P: Platform> GraphicsDecoder<P> {
             None => (parts, None),
             Some((begun, place)) => {
                 let parts = Arc::new(Parts::on(Arc::clone(&rate)));
-                begun.add_completion_seen_handler(parts.part_handler(place.commits(), None));
+                begun.add_completion_seen_handler(
+                    parts
+                        .part_handler(place.commits(self.shared.platform.clock().now_mono()), None),
+                );
                 (Some(parts), Some(begun))
             }
         };
@@ -3070,7 +3133,8 @@ impl<P: Platform> GraphicsDecoder<P> {
             if let Some(submission) = submission {
                 cb.add_submission_handler(submission);
             }
-            let in_flight = in_flight.commits_whole(standing);
+            let in_flight =
+                in_flight.commits_whole(standing, self.shared.platform.clock().now_mono());
             cb.add_completion_seen_handler(leaving(handler, in_flight));
             if let Some(order_hold) = &order_hold {
                 order_hold.queue.fetch_add(1, Ordering::AcqRel);
@@ -3381,7 +3445,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             queue: queue_obj_id,
             waits: held.is_some() || behind,
         };
-        let in_flight = in_flight.commits_whole(standing);
+        let in_flight = in_flight.commits_whole(standing, self.shared.platform.clock().now_mono());
         cb.add_completion_seen_handler(leaving(handler, in_flight));
         // In the commit order where the buffer was, after its context's range messages before it
         // ([`Self::wait_to_commit`]).
@@ -3877,8 +3941,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             Arc::clone((s.parts).get_or_insert_with(|| Arc::new(Parts::on(Arc::clone(&s.rate)))));
         // The part's own place among its queue's command buffers, until its completion; the
         // buffer's goes on to its last part.
-        let place = InFlight::new(&s.in_flight, &s.out, &s.stands).commits_part(s.context);
-        let part = (std::mem::take(&mut s.work).part(walk), clock.now_mono());
+        let now = clock.now_mono();
+        let place = InFlight::new(&s.in_flight, &s.out, &s.stands).commits_part(s.context, now);
+        let part = (std::mem::take(&mut s.work).part(walk), now);
         cb.add_completion_seen_handler(parts.part_handler(place, Some(part)));
         self.name_firsts();
         match cut(&*cb)? {
@@ -4548,7 +4613,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             };
             let place = (place
                 .unwrap_or_else(|| InFlight::new(&deal.in_flight, &deal.out, &deal.stands)))
-            .commits_part(s.context);
+            .commits_part(s.context, self.shared.platform.clock().now_mono());
             let parts = Arc::clone(
                 (s.parts).get_or_insert_with(|| Arc::new(Parts::on(Arc::clone(&s.rate)))),
             );
@@ -19244,5 +19309,165 @@ pub(super) mod tests {
         reims_vgpu_vulkan::exit_gate::arm();
         drop(walker);
         crate::graphics::tests::host_exit(0);
+    }
+
+    /// `CommittedOut` removes out-of-order tokens accurately, gates throttling on both count and
+    /// oldest commit age, and wakes waiters directly via its condvar when a completion drops the
+    /// count below the limit rather than waiting for the polling slice.
+    #[test]
+    fn committed_out_tracks_tokens_and_wakes_waiter_immediately() {
+        let out = Arc::new(CommittedOut::default());
+        let t0 = MonoTime::from_nanos(1_000_000);
+        let t1 = MonoTime::from_nanos(20_000_000);
+        let (tok0, before0) = out.inc(t0);
+        let (tok1, before1) = out.inc(t1);
+        assert_eq!((before0, before1), (0, 1));
+        assert!(!out.try_throttled(3, Duration::from_millis(10), || t1));
+
+        let (tok2, _) = out.inc(t1);
+        // Age of tok0 at t1 is 19 ms (>= 10 ms): throttled at count 3.
+        assert!(out.try_throttled(3, Duration::from_millis(10), || t1));
+        // Removing the oldest token shifts the front to t1 (age 0 ms): no longer throttled.
+        out.dec(tok0);
+        assert!(!out.try_throttled(3, Duration::from_millis(10), || t1));
+        assert_eq!(out.load(Ordering::Acquire), 2);
+        // Out-of-order removal of a later token leaves the remaining token intact.
+        out.dec(tok2);
+        assert_eq!(out.load(Ordering::Acquire), 1);
+
+        let now_old = MonoTime::from_nanos(100_000_000);
+        let wait_out = Arc::clone(&out);
+        let woke_in = std::thread::scope(|scope| {
+            let waiter = scope.spawn(move || {
+                #[allow(clippy::disallowed_methods)] // measures real wall-clock wakeup latency
+                let start = std::time::Instant::now();
+                let ok = wait_out.wait_below(
+                    1,
+                    Duration::from_millis(10),
+                    Duration::from_secs(10),
+                    || now_old,
+                    |_| false,
+                );
+                assert!(ok);
+                start.elapsed()
+            });
+            assert!(
+                crate::graphics::tests::eventually(|| out.has_waiters()),
+                "waiter never entered wait_below"
+            );
+            out.dec(tok1);
+            waiter.join().unwrap()
+        });
+        assert!(!out.has_waiters());
+        assert_eq!(out.load(Ordering::Acquire), 0);
+        assert!(
+            woke_in < Duration::from_millis(500),
+            "condvar wakeup took {woke_in:?}, expected immediate wakeup"
+        );
+    }
+
+    /// `answer_at_doorbell` keeps accepting bursts while the oldest uncompleted commit is younger
+    /// than `QUEUE_ROOM_AGE`, defers once `MAX_COMMITTED_OUT` commits have aged past it, and
+    /// accepts again once a completion drops the count below `MAX_COMMITTED_OUT`.
+    #[test]
+    fn backpressure_defers_doorbell_only_once_queue_stays_deep_past_age() {
+        let (p, mut dec, posted) = posting(false);
+        let device = p.device();
+        create_events(&p, &mut dec, 0);
+        for cb in 0..MAX_COMMITTED_OUT as u64 {
+            let message = command_buffer_message(700 + cb, 700 + cb, &render_ops());
+            assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+        }
+        assert!(
+            answer(&dec, &asking(790, 790), &posted, true),
+            "young burst below QUEUE_ROOM_AGE should not be deferred"
+        );
+        assert!(let_go_of_answer(&dec));
+
+        p.virtual_clock().advance(QUEUE_ROOM_AGE);
+        assert!(
+            !answer(&dec, &asking(791, 791), &posted, true),
+            "aged queue at MAX_COMMITTED_OUT should defer at the doorbell"
+        );
+
+        let committed = p.world().committed();
+        assert!(p.world().complete(
+            committed[0],
+            CommandBufferStatus::COMPLETED,
+            None,
+            CompleteOn::Caller
+        ));
+        assert!(
+            answer(&dec, &asking(792, 792), &posted, true),
+            "queue below MAX_COMMITTED_OUT should answer at the doorbell again"
+        );
+        assert!(let_go_of_answer(&dec));
+    }
+
+    /// `begin_command_buffer` waits on `CommittedOut` while `MAX_COMMITTED_OUT` commits have aged
+    /// past `QUEUE_ROOM_AGE`, wakes immediately when one completes, and ends promptly on reset,
+    /// queue end, or timeout.
+    #[test]
+    fn begin_command_buffer_waits_for_queue_room_and_ends_on_completion_or_stop() {
+        enum Wake {
+            Complete,
+            Reset,
+            QueueEnd,
+            Timeout,
+        }
+        for wake in [Wake::Complete, Wake::Reset, Wake::QueueEnd, Wake::Timeout] {
+            let (p, mut dec, _posted) = posting(false);
+            let device = p.device();
+            create_events(&p, &mut dec, 0);
+            for cb in 0..MAX_COMMITTED_OUT as u64 {
+                let message = command_buffer_message(800 + cb, 800 + cb, &render_ops());
+                assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+            }
+            p.virtual_clock().advance(QUEUE_ROOM_AGE);
+            let committed = p.world().committed();
+            let shared = Arc::clone(&dec.shared);
+            let counts = dec.queue_counts(1).expect("queue 1");
+            let out_count = Arc::clone(&counts.out);
+            let marks = Arc::clone(&counts.order);
+            let next = command_buffer_message(850, 850, &render_ops());
+            let waited = std::thread::scope(|scope| {
+                let decode = scope.spawn(|| {
+                    #[allow(clippy::disallowed_methods)] // measures real wall-clock wakeup latency
+                    let start = std::time::Instant::now();
+                    let res = dec.decode(&device, &next).unwrap();
+                    (res, start.elapsed())
+                });
+                assert!(
+                    crate::graphics::tests::eventually(|| out_count.has_waiters()),
+                    "decode never waited for queue room"
+                );
+                assert!(!decode.is_finished());
+                match wake {
+                    Wake::Complete => assert!(p.world().complete(
+                        committed[0],
+                        CommandBufferStatus::COMPLETED,
+                        None,
+                        CompleteOn::Caller
+                    )),
+                    Wake::Reset => shared.commit_cancel.begin(),
+                    Wake::QueueEnd => marks.commit.end(),
+                    Wake::Timeout => p.virtual_clock().advance(QUEUE_ROOM_WAIT),
+                }
+                decode.join().unwrap()
+            });
+            assert!(!out_count.has_waiters());
+            assert_eq!(waited.0, Ok(()));
+            assert!(
+                waited.1 < QUEUE_ROOM_WAIT,
+                "wait did not wake promptly (took {:?})",
+                waited.1
+            );
+            let expected_out = match wake {
+                Wake::Complete => MAX_COMMITTED_OUT,
+                _ => MAX_COMMITTED_OUT + 1,
+            };
+            assert_eq!(out_count.load(Ordering::Acquire), expected_out);
+            p.world().complete_all(CompleteOn::Caller);
+        }
     }
 }

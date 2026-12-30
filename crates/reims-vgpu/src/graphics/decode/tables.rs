@@ -56,6 +56,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use parking_lot::RwLock;
 use reims_vgpu_graphics::DOORBELL_BUFFERS;
@@ -63,8 +64,9 @@ use reims_vgpu_vulkan::core::collections::KeyBuild;
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::command::EscapedCopies;
 use reims_vgpu_vulkan::core::platform::icb::LiveCommands;
+use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
-use reims_vgpu_vulkan::core::sync::Mutex;
+use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
 
 use super::lane::Lane;
 use super::managed::{ManagedCopy, ManagedPart};
@@ -73,6 +75,132 @@ use super::surface_cache::shapes::ShapeUse;
 use super::surface_order::Marks;
 use super::video::PlanePlace;
 use super::{Drain, ObjHandle, TableObject, drop_refused};
+
+/// A queue's count of committed command buffers not yet completed, tracking each commit's timestamp
+/// so backpressure only engages when a queue stays deep past a frame, and waking threads waiting
+/// in [`Self::wait_below`] directly on completion instead of polling.
+#[derive(Default)]
+pub(crate) struct CommittedOut {
+    /// Lock-free mirror of `state.times.len()` for fast-path reads.
+    count: AtomicUsize,
+    /// Commit-order `(token, committed_at)` pairs and waiter count; also guards `dropped` waits.
+    state: Mutex<OutTimes>,
+    dropped: Condvar,
+}
+
+#[derive(Default)]
+struct OutTimes {
+    next: u64,
+    waiters: usize,
+    times: VecDeque<(u64, MonoTime)>,
+}
+
+impl OutTimes {
+    fn oldest_at_least(&self, now: MonoTime, min_age: Duration) -> bool {
+        self.times
+            .front()
+            .is_some_and(|&(_, at)| now.saturating_duration_since(at) >= min_age)
+    }
+}
+
+impl CommittedOut {
+    /// Current count of committed command buffers not yet dropped.
+    pub(crate) fn load(&self, order: Ordering) -> usize {
+        self.count.load(order)
+    }
+
+    /// Records a newly committed command buffer at `now`, returning `(token, count_before)`.
+    pub(crate) fn inc(&self, now: MonoTime) -> (u64, usize) {
+        let mut state = self.state.lock();
+        let token = state.next;
+        state.next = token.wrapping_add(1);
+        let before = state.times.len();
+        state.times.push_back((token, now));
+        self.count.store(before + 1, Ordering::Release);
+        (token, before)
+    }
+
+    /// Drops the command buffer identified by `token`, waking any thread waiting in
+    /// [`Self::wait_below`].
+    pub(crate) fn dec(&self, token: u64) {
+        let notify = {
+            let mut state = self.state.lock();
+            if state.times.front().is_some_and(|&(t, _)| t == token) {
+                state.times.pop_front();
+            } else {
+                state.times.retain(|&(t, _)| t != token);
+            }
+            self.count.store(state.times.len(), Ordering::Release);
+            state.waiters > 0
+        };
+        if notify {
+            self.dropped.notify_all();
+        }
+    }
+
+    /// Non-blocking, non-allocating check for doorbell fast-path deferral: returns `true` when at
+    /// least `limit` command buffers are committed and the oldest is at least `min_age` old, or
+    /// when `state` is contended.
+    pub(crate) fn try_throttled(
+        &self,
+        limit: usize,
+        min_age: Duration,
+        now: impl FnOnce() -> MonoTime,
+    ) -> bool {
+        if self.count.load(Ordering::Acquire) < limit {
+            return false;
+        }
+        let Some(state) = self.state.try_lock() else {
+            return true;
+        };
+        state.times.len() >= limit && state.oldest_at_least(now(), min_age)
+    }
+
+    /// Waits on `dropped` until fewer than `limit` command buffers remain committed, the oldest is
+    /// younger than `min_age`, or `stop(now)` returns `true`. Sleeps at most `slice` per wait so
+    /// external stop conditions (queue end, device reset, virtual clock advance) are noticed
+    /// promptly while normal completions wake immediately. Returns `false` if `stop` ended the
+    /// wait.
+    pub(crate) fn wait_below(
+        &self,
+        limit: usize,
+        min_age: Duration,
+        slice: Duration,
+        mut now: impl FnMut() -> MonoTime,
+        mut stop: impl FnMut(MonoTime) -> bool,
+    ) -> bool {
+        if self.count.load(Ordering::Acquire) < limit {
+            return true;
+        }
+        let mut state = self.state.lock();
+        let first = now();
+        if state.times.len() < limit || !state.oldest_at_least(first, min_age) {
+            return true;
+        }
+        if stop(first) {
+            return false;
+        }
+        state.waiters += 1;
+        let waited = loop {
+            let _ = self.dropped.wait_for(&mut state, slice);
+            let current = now();
+            if state.times.len() < limit || !state.oldest_at_least(current, min_age) {
+                break true;
+            }
+            if stop(current) {
+                break false;
+            }
+        };
+        state.waiters -= 1;
+        waited
+    }
+
+    /// Whether any thread is currently waiting in [`Self::wait_below`] (for the tests).
+    #[cfg(test)]
+    pub(crate) fn has_waiters(&self) -> bool {
+        self.state.lock().waiters > 0
+    }
+}
 
 /// A command queue's counts of the host's command buffers made on it ([`super::cmdbuf`]), and its
 /// lane ([`super::lane`]), which closes as the queue's entry goes.
@@ -93,9 +221,10 @@ pub(crate) struct QueueCounts {
     /// thread).
     pub(crate) in_flight: Arc<AtomicUsize>,
     /// How many of those are committed: work of the queue's on the GPU, or on its way there, whose
-    /// completion is not yet seen. A walk behind one cuts its buffer's parts by their estimated
-    /// GPU time ([`super::split`], "How many parts").
-    pub(crate) out: Arc<AtomicUsize>,
+    /// completion is not yet seen, with their commit times and a condvar that wakes waiters when a
+    /// completion drops the count. A walk behind one cuts its buffer's parts by their estimated GPU
+    /// time ([`super::split`], "How many parts").
+    pub(crate) out: Arc<CommittedOut>,
     /// How many of the copies of upload chunks the host committed on it ahead of a command buffer's
     /// walk have not completed ([`super::early_copy`]): in flight, and not among `out`.
     pub(crate) copies: Arc<AtomicUsize>,

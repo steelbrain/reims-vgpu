@@ -4741,7 +4741,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// buffers committed and not complete ([`tables::QueueCounts::out`]): where it is, it cuts its
     /// parts by their estimated GPU time and deals in two chunks at most ([`split`], "How many
     /// parts"; the tests may have it cut regardless).
-    pub(crate) fn behind_work(&self, out: &std::sync::atomic::AtomicUsize) -> bool {
+    pub(crate) fn behind_work(&self, out: &tables::CommittedOut) -> bool {
         #[cfg(test)]
         if self.shared.cut_behind_work.load(Ordering::Relaxed) {
             return false;
