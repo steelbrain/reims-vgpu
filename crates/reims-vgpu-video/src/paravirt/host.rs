@@ -380,6 +380,13 @@ impl Host {
         self.sessions.lock().get(&uuid).map(Session::shared)
     }
 
+    /// Whether each session [`Self::sessions_left`] waits for ends within `real` time, for the
+    /// tests, whose sessions' own clock stands still.
+    #[cfg(test)]
+    pub(crate) fn sessions_end_within(&self, real: Duration) -> bool {
+        crate::core::runtime::within_real(real, || self.sessions_left(Duration::ZERO) == 0)
+    }
+
     /// Waits up to `within` for the threads of the sessions [`Self::end_sessions`] ended, and of
     /// those the guest closed before it, and answers how many have not ended: none once nothing
     /// of any of them can write the guest's memory, their messages in hand done and their

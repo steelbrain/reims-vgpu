@@ -165,7 +165,7 @@ fn unopened(codec: Codec, chains: &Chains) -> Guest {
         |_| Arc::new(chains.clone()),
         None,
         None,
-        StdRuntime::shared(),
+        Arc::default(),
     );
     guest.host.keep_for_save();
     guest

@@ -212,7 +212,7 @@ fn unopened_on(time: &Arc<VirtualRuntime>) -> (Guest, Held) {
         |fake| Arc::new(fake),
         None,
         Some(gate),
-        Arc::<VirtualRuntime>::clone(time),
+        Arc::clone(time),
     );
     guest.host.keep_for_save();
     (guest, held)

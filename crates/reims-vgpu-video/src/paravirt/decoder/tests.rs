@@ -7,8 +7,8 @@ use std::sync::mpsc;
 
 use super::*;
 use crate::codec::hevc::tests::BitWriter;
-use crate::core::runtime::StdRuntime;
 use crate::core::runtime::virtual_time::VirtualRuntime;
+use crate::core::runtime::{StdRuntime, within_real};
 use crate::core::sync::Mutex;
 use crate::paravirt::host::Decoder;
 use crate::paravirt::image_description::tests::hand_written;
@@ -376,40 +376,26 @@ impl Guest {
         first_fails: Option<OsStatus>,
         gate: Option<Gate>,
     ) -> Self {
-        let runtime = StdRuntime::shared();
-        Self::built_on(codec, result, tiles, arm, first_fails, gate, runtime)
+        let time = Arc::default();
+        let guest = Self::unopened(codec, result, tiles, arm, first_fails, gate, time);
+        guest.open();
+        guest
     }
 
-    /// An H.264 session whose decoders land every picture, on virtual time.
+    /// An H.264 session whose decoders land every picture, and its clock.
     fn on_virtual_time() -> (Self, Arc<VirtualRuntime>) {
-        let runtime = Arc::<VirtualRuntime>::default();
-        let landed = Ok(Decoded::Landed(LandedBy::Hardware));
-        let shared: Arc<dyn Runtime> = Arc::<VirtualRuntime>::clone(&runtime);
-        let guest = Self::built_on(
+        let time = Arc::<VirtualRuntime>::default();
+        let guest = Self::unopened(
             Codec::H264,
-            landed,
+            Ok(Decoded::Landed(LandedBy::Hardware)),
             None,
             |fake| Arc::new(fake),
             None,
             None,
-            shared,
+            Arc::clone(&time),
         );
-        (guest, runtime)
-    }
-
-    /// [`Guest::built`], its session's thread and waits on `runtime`.
-    fn built_on(
-        codec: Codec,
-        result: Result<Decoded, OsStatus>,
-        tiles: Option<TileLimits>,
-        arm: impl FnOnce(FakeBackend) -> Arc<dyn Backend>,
-        first_fails: Option<OsStatus>,
-        gate: Option<Gate>,
-        runtime: Arc<dyn Runtime>,
-    ) -> Self {
-        let guest = Self::unopened(codec, result, tiles, arm, first_fails, gate, runtime);
         guest.open();
-        guest
+        (guest, time)
     }
 
     /// Creates the session, as macOS 26's VideoToolbox does.
@@ -436,7 +422,10 @@ impl Guest {
         assert_eq!(reply, Some(0), "the create is taken");
     }
 
-    /// [`Guest::built_on`], its session not created yet.
+    /// [`Guest::built`], its session not created yet, whose thread and waits are to be on `time`.
+    /// A session's clock here is always virtual: the host sends no reply the guest may no longer
+    /// wait for, by 700 ms on that clock, so on the real one a machine too busy to run the
+    /// session's thread in time leaves a test waiting for a reply that is not to come.
     fn unopened(
         codec: Codec,
         result: Result<Decoded, OsStatus>,
@@ -444,7 +433,7 @@ impl Guest {
         arm: impl FnOnce(FakeBackend) -> Arc<dyn Backend>,
         first_fails: Option<OsStatus>,
         gate: Option<Gate>,
-        runtime: Arc<dyn Runtime>,
+        time: Arc<VirtualRuntime>,
     ) -> Self {
         let calls = Calls::default();
         let regions = Regions::default();
@@ -477,7 +466,7 @@ impl Guest {
         let (sender, sent) = mpsc::channel();
         let counted = Counted::default();
         Self {
-            host: Host::with_backend(decoders, backend, runtime),
+            host: Host::with_backend(decoders, backend, time),
             link: Arc::new(FakeLink(Mutex::new(sender), Arc::clone(&counted))),
             sent,
             uuid: GuestUuid([0x5a; 16]),
@@ -1090,7 +1079,7 @@ fn a_frame_whose_reference_is_missing_is_emitted_dropped_with_that_status() {
     );
     drop(calls);
     guest.host.end_sessions();
-    assert_eq!(guest.host.sessions_left(NO_HANG), 0);
+    assert!(guest.host.sessions_end_within(NO_HANG));
     let line = shared.end_line().expect("its end line");
     let says = "ended after 4 frames: landed 2 (2 by the hardware); 2 dropped with no picture \
                 decoded (2 with a status: -17694 x2); 0 failed; ";
@@ -1162,7 +1151,7 @@ fn a_sessions_frames_are_counted_by_what_they_came_to() {
 /// sample does not read, and one answered with no decoder.
 #[test]
 fn a_session_s_end_line_counts_each_frame_as_the_guest_was_told() {
-    let guest = Guest::new(Ok(Decoded::Landed(LandedBy::Hardware)));
+    let (guest, time) = Guest::on_virtual_time();
     guest.start(&avcc(&SPS, 4));
     guest.next_of(b"Dpba");
     guest.next_of(b"dsta");
@@ -1193,6 +1182,7 @@ fn a_session_s_end_line_counts_each_frame_as_the_guest_was_told() {
     ];
     let mut told = Vec::new();
     for (frame, (sample, lend)) in frames.iter().enumerate() {
+        let looks = time.looks();
         guest.frame(frame as i64, 0, &one_sample(sample, None, false));
         loop {
             let bytes = guest.next();
@@ -1203,7 +1193,11 @@ fn a_session_s_end_line_counts_each_frame_as_the_guest_was_told() {
                 b"Dbuf" => match lend {
                     Lend::Buffer => guest.answer(&header, 0, Some((GuestUuid([0xb1; 16]), 7))),
                     Lend::Refused => guest.answer(&header, -6662, None),
-                    Lend::Not => {}
+                    // Once the session waits for it.
+                    Lend::Not => {
+                        assert!(time.wait_for_looks(looks + 1, NO_HANG, || false));
+                        time.advance(BUFFER_REPLY_WAIT);
+                    }
                 },
                 b"Demt" => {
                     let message = Message::parse(&bytes).unwrap();
@@ -1248,7 +1242,7 @@ fn a_session_s_end_line_counts_each_frame_as_the_guest_was_told() {
     assert_eq!(status_of(&reply), Some(NO_DECODER));
 
     guest.host.end_sessions();
-    assert_eq!(guest.host.sessions_left(NO_HANG), 0);
+    assert!(guest.host.sessions_end_within(NO_HANG));
     let line = shared.end_line().expect("its end line");
     let says = "hardware video: a VideoToolbox decoder session of H.264 ended after 9 frames: \
                 landed 3 (1 by the hardware, 1 by the device's GPU, 1 copied by the CPU); \
@@ -2147,11 +2141,11 @@ fn a_tile_lands_its_region_in_the_surface_it_lends_then_is_emitted_and_let_go() 
 
 /// The guest's close of a session (`-dec`; its kext sends `-uui` for each session of a client
 /// that died) whose thread waits for the guest's buffer (`Dbuf`) ends that wait at once, as the
-/// device's reset does ([`Host::end_sessions`]). The session's decoder is dropped well inside the
-/// buffer's wait, nothing more of the session reaches the guest, and the frame the guest sent
-/// behind it is never decoded. A closed session's thread left waiting sent the guest the frame's
-/// failure past the buffer's wait, waited out its emit's 10 s for a guest that had closed it,
-/// then asked a buffer for the frame behind it: an arm64 guest's HEVC player that quit with a
+/// device's reset does ([`Host::end_sessions`]). The session's decoder is dropped with none of the
+/// buffer's wait passed, nothing more of the session reaches the guest, and the frame the guest
+/// sent behind it is never decoded. A closed session's thread left waiting sent the guest the
+/// frame's failure past the buffer's wait, waited out its emit's 10 s for a guest that had closed
+/// it, then asked a buffer for the frame behind it: an arm64 guest's HEVC player that quit with a
 /// frame in flight saw a frame of 11.1 s and two buffer requests time out, the buffer's wait then
 /// 1.1 s.
 #[test]
@@ -2163,7 +2157,6 @@ fn a_guests_close_ends_the_sessions_wait_for_its_buffer_at_once() {
     guest.frame(0, 0, &one_sample(&SAMPLE, None, false));
     guest.frame(1, 0, &one_sample(&SAMPLE, None, false));
     guest.next_of(b"Dbuf");
-    let closed = StdRuntime.now();
     let answer = guest.send(
         b"-dec",
         MessageFlags::GUEST_EXPECTS_REPLY,
@@ -2172,15 +2165,9 @@ fn a_guests_close_ends_the_sessions_wait_for_its_buffer_at_once() {
         |_| {},
     );
     assert_eq!(answer.status, 0, "the close is taken");
-    while guest.dropped.load(Ordering::SeqCst) == 0
-        && StdRuntime.elapsed_since(closed) < 4 * BUFFER_REPLY_WAIT
-    {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let ended = StdRuntime.elapsed_since(closed);
     assert!(
-        ended < BUFFER_REPLY_WAIT / 2,
-        "the session's decoder dropped {ended:?} after the close"
+        within_real(NO_HANG, || guest.dropped.load(Ordering::SeqCst) == 1),
+        "the session's decoder is dropped at the close, none of its wait passed"
     );
     // The decoder goes with the session's thread, which sends nothing past it.
     let after = guest.sent.recv_timeout(Duration::from_millis(200));
@@ -2205,7 +2192,6 @@ fn a_session_a_create_replaces_is_closed_at_once() {
     guest.next_of(b"dsta");
     guest.frame(0, 0, &one_sample(&SAMPLE, None, false));
     guest.next_of(b"Dbuf");
-    let replaced = StdRuntime.now();
     let answer = guest.send(
         b"+dec",
         MessageFlags::GUEST_EXPECTS_REPLY,
@@ -2220,15 +2206,9 @@ fn a_session_a_create_replaces_is_closed_at_once() {
         .unwrap()
         .s32(names::ERROR);
     assert_eq!(created.unwrap(), Some(0), "the create is taken");
-    while guest.dropped.load(Ordering::SeqCst) == 0
-        && StdRuntime.elapsed_since(replaced) < 4 * BUFFER_REPLY_WAIT
-    {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let ended = StdRuntime.elapsed_since(replaced);
     assert!(
-        ended < BUFFER_REPLY_WAIT / 2,
-        "the replaced session's decoder dropped {ended:?} after the create"
+        within_real(NO_HANG, || guest.dropped.load(Ordering::SeqCst) == 1),
+        "the replaced session's decoder is dropped at the create, none of its wait passed"
     );
     // The decoder goes with the session's thread, which sends nothing past it.
     let after = guest.sent.recv_timeout(Duration::from_millis(200));
@@ -2255,17 +2235,10 @@ fn a_hosts_teardown_closes_each_session() {
         dropped,
         ..
     } = guest;
-    let torn = StdRuntime.now();
     drop(host);
-    while dropped.load(Ordering::SeqCst) == 0
-        && StdRuntime.elapsed_since(torn) < 4 * BUFFER_REPLY_WAIT
-    {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let ended = StdRuntime.elapsed_since(torn);
     assert!(
-        ended < BUFFER_REPLY_WAIT / 2,
-        "the session's decoder dropped {ended:?} after the teardown"
+        within_real(NO_HANG, || dropped.load(Ordering::SeqCst) == 1),
+        "the session's decoder is dropped at the teardown, none of its wait passed"
     );
     let after = sent.recv_timeout(Duration::from_millis(200));
     assert!(
@@ -2294,13 +2267,14 @@ fn a_reset_waits_for_a_session_the_guest_closed_before_it() {
     assert_eq!(answer.status, 0, "the close is taken");
 
     guest.host.end_sessions();
+    std::thread::sleep(Duration::from_millis(200));
     assert_eq!(
-        guest.host.sessions_left(Duration::from_millis(200)),
+        guest.host.sessions_left(Duration::ZERO),
         1,
         "the closed session's decode in hand may still write"
     );
     held.release.send(()).unwrap();
-    assert_eq!(guest.host.sessions_left(NO_HANG), 0);
+    assert!(guest.host.sessions_end_within(NO_HANG));
     assert!(guest.quiet(), "nothing of the session past the reset");
 }
 
@@ -2357,8 +2331,9 @@ fn a_reset_waits_for_the_write_in_hand_and_no_session_writes_past_it() {
     guest.tile(1, whole, GuestUuid([0xc2; 16]), 41, &sample);
 
     guest.host.end_sessions();
+    std::thread::sleep(Duration::from_millis(200));
     assert_eq!(
-        guest.host.sessions_left(Duration::from_millis(200)),
+        guest.host.sessions_left(Duration::ZERO),
         1,
         "a decode in hand may still write"
     );
@@ -2367,7 +2342,7 @@ fn a_reset_waits_for_the_write_in_hand_and_no_session_writes_past_it() {
     for _ in 0..2 {
         held.release.send(()).unwrap();
     }
-    assert_eq!(guest.host.sessions_left(NO_HANG), 0);
+    assert!(guest.host.sessions_end_within(NO_HANG));
     let written = |guest: &Guest| -> Vec<u64> { guest.calls.lock().iter().map(|c| c.2).collect() };
     assert_eq!(
         written(&guest),

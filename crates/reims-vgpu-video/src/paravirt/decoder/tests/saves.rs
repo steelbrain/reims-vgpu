@@ -26,7 +26,7 @@ fn unopened(tiles: Option<TileLimits>) -> Guest {
         |fake| Arc::new(fake),
         None,
         None,
-        StdRuntime::shared(),
+        Arc::default(),
     )
 }
 
@@ -406,7 +406,7 @@ fn a_reset_ends_a_session_that_stands() {
     guest.tile(0, place, GuestUuid([0xc6; 16]), 37, &sample(IDR, 1));
     guest.stand();
     guest.host.end_sessions();
-    assert_eq!(guest.host.sessions_left(NO_HANG), 0);
+    assert!(guest.host.sessions_end_within(NO_HANG));
     assert!(guest.calls.lock().is_empty());
     assert!(guest.quiet());
 }

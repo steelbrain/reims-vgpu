@@ -431,9 +431,9 @@ pub use counted::Counted;
 
 /// Waits in real time, up to `real_timeout`, until `ready` holds, asked every millisecond:
 /// whether it came in time. A test's wait for the counts of [`Counted`] and of the tests'
-/// virtual runtime.
+/// virtual runtime, and for what threads on that runtime do with no time passing on it.
 #[cfg(any(test, feature = "testkit"))]
-fn within_real(real_timeout: Duration, ready: impl Fn() -> bool) -> bool {
+pub(crate) fn within_real(real_timeout: Duration, ready: impl Fn() -> bool) -> bool {
     const SLICE: Duration = Duration::from_millis(1);
     let mut left = real_timeout;
     loop {
