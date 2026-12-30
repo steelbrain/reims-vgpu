@@ -5208,7 +5208,9 @@ commit behind held messages is one call"), and its completion retires the
 queue's writes up to it once any copy is written back (selector 9). Where the
 host finishes the buffer before the commit has named it, the completion names
 its writes, then retires them: a CPU lock asks for a download only after a write
-the kext was told of. Only a
+the kext was told of. A buffer that signals an event names them before it is
+posted, as a program may lock the surface once the event is at its value, and
+one with a scheduled handler before that handler runs. Only a
 holder of a block names it, only for one of its own queues, and the kext keeps a
 block's surface only where the surface's memory holds the block's pages, so no
 process makes another's locks wait (§14, "CPU locks").

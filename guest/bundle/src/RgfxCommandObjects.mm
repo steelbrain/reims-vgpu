@@ -2218,6 +2218,7 @@ RGFX_ANSWERS(dispatch_group_t, rgfxCommittedGroup, _committedGroup)
 - (void)rgfxHostDone:(const RgfxCbComplete *)msg;
 - (void)rgfxDeliverCompletion:(const RgfxCbComplete *)msg;
 - (void)rgfxWriteBackAndRetire:(uint64_t)seqno;
+- (void)rgfxScheduledNamesWrites:(uint64_t)seqno;
 - (void)rgfxWriteBackCopies;
 - (void)rgfxReachScheduled;
 - (void)rgfxReachSubmitted;
@@ -2526,6 +2527,9 @@ enum RgfxStage : unsigned {
 	// finish of the buffer raises the value of each as this process knows it.
 	std::vector<std::pair<id, uint64_t>> _eventWaits;
 	std::vector<std::pair<RgfxEvent *, uint64_t>> _plainSignals;
+	// Whether it signals an event, a shared one or a plain one: its post then names its writes to
+	// the kext before the host can see it (rgfxPost).
+	bool _signalsEvent;
 #if defined(__arm64__)
 	// Its scheduled signals (encodeSignalEventScheduled:value:), in the order encoded, and how
 	// many of them are set: at its post, those its queue's submission reaches there, the rest at
@@ -3313,11 +3317,15 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 				});
 			}
 			reader->expectScheduled(seqno, [strongSelf, queue, reader, schedulesWhereSeen](
-			                                   const RgfxCbScheduled &) {
+			                                   const RgfxCbScheduled &m) {
 				[strongSelf rgfxReachSubmitted];
 				[strongSelf rgfxScheduledNamesAccesses];
+				const uint64_t scheduledAt = m.header.seqno;
 				[queue rgfxDeliver:^{
 					@autoreleasepool {
+						// On the queue's completion queue, ahead of its scheduled handlers.
+						if (!schedulesWhereSeen)
+							[strongSelf rgfxScheduledNamesWrites:scheduledAt];
 						[strongSelf rgfxReachScheduled];
 					}
 				}
@@ -3421,6 +3429,16 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	// after its post, as the copy records the seed the kext's naming gave its surface. The naming
 	// is under `_namedLock` as rgfxNameAccesses' is, so none reaches the kext after the retire of
 	// a buffer that completes meanwhile (rgfxWriteBackAndRetire:).
+	// One that signals an event names them before the host can see it: the event's value tells a
+	// program that waits for it, or for a buffer that does, that the writes are done, and it may
+	// lock the surface while this post has yet to go on. So the bundle publishes it itself, once
+	// the kext has the held, which then fail it here, with nothing of it named: past its
+	// beforePublish (`expectAt`), a post always goes on its ring.
+	const bool namesFirst = _signalsEvent && !held && writesRegion != nullptr && expect != nullptr;
+	if (namesFirst && via.control != nullptr) {
+		via.control = nullptr;
+		heldPosted = [queue serializer]->postHeldCreates();
+	}
 	std::vector<uint64_t> writeWords;
 	std::unique_lock<std::mutex> naming(_namedLock, std::defer_lock);
 	if (!held && via.control != nullptr && writesRegion != nullptr && _writesInPlace) {
@@ -3438,6 +3456,13 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 		expectAt = [&expect, &expectedAt](uint64_t seqno) {
 			expectedAt = seqno;
 			expect(seqno);
+		};
+	// Where its events alone go in its place, it writes no surface (`_surfaceWritesRegion`).
+	if (namesFirst)
+		expectAt = [&expect, self](uint64_t seqno) {
+			expect(seqno);
+			std::lock_guard<std::mutex> g(_namedLock);
+			[self rgfxNameWrites:seqno];
 		};
 	bool posted = heldPosted && writesPosted &&
 	              _encoder->finish(&_seqno, whileWaiting, expectAt, outOfLine ? &_body : nullptr,
@@ -3514,7 +3539,8 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 				naming.lock();
 			// Where its write-back came first, it named the writes (rgfxWriteBackAndRetire:).
 			if (!_namedGone) {
-				_writesNamed.store(via.named, std::memory_order_release);
+				if (via.named)
+					_writesNamed.store(true, std::memory_order_release);
 				_namedWrites = std::move(written);
 				_namedReads = std::move(read);
 				_namedOrder = std::move(order);
@@ -3957,6 +3983,26 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	[self rgfxLeaveFlight];
 }
 
+// Names its writes to the kext, where neither its post nor its scheduling has. Under `_namedLock`.
+- (void)rgfxNameWrites:(uint64_t)seqno
+{
+	if (_surfaceWritesRegion != nullptr && !_writesNamed.exchange(true, std::memory_order_acq_rel))
+		rgfxIOSurfaceWritesPosted(_surfaceWritesRegion, _surfaceWrites, [_queue rgfxObjId], seqno);
+}
+
+// Its scheduled handlers are next to run, and may run before its post has gone on to name its
+// accesses: its writes are named to the kext here then, so a CPU lock such a handler takes, or
+// tells another thread to take, waits for them, as Metal's does once the buffer is submitted.
+- (void)rgfxScheduledNamesWrites:(uint64_t)seqno
+{
+	if (_writesNamed.load(std::memory_order_acquire))
+		return;
+	std::lock_guard<std::mutex> g(_namedLock);
+	// Once its completion was taken, or the device stopped, its writes are not this thread's.
+	if (!_namedGone)
+		[self rgfxNameWrites:seqno];
+}
+
 // On the queue's write-back queue, behind the buffers taken before it there: writes back the
 // copies this buffer wrote, then retires the queue's writes up to its `seqno`, so the CPU locks
 // waiting for them go on, and lets its delivery go on. Its writes not yet named by then (a held
@@ -3970,9 +4016,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 {
 	{
 		std::lock_guard<std::mutex> g(_namedLock);
-		if (!_writesNamed.exchange(true, std::memory_order_acq_rel))
-			rgfxIOSurfaceWritesPosted(_surfaceWritesRegion, _surfaceWrites, [_queue rgfxObjId],
-			                          seqno);
+		[self rgfxNameWrites:seqno];
 		// Its accesses named from here would reach the kext after its retire: none are.
 		_namedWrites.clear();
 		_namedReads.clear();
@@ -4439,6 +4483,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	uint64_t obj = [self rgfxEventOf:event op:"encodeSignalEvent" value:value];
 	if (obj != 0 && _encoder != nullptr) {
 		_encoder->put(RGFX_OP_SIGNAL_EVENT, RgfxOpEvent{.event_obj_id = obj, .value = value});
+		_signalsEvent = true;
 		if ([(id)event isKindOfClass:[RgfxEvent class]])
 			_plainSignals.emplace_back((RgfxEvent *)event, value);
 	}
