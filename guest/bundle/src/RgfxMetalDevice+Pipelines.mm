@@ -800,6 +800,32 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
 	return nil;
 }
 
+// The pipeline `make` makes, or nil with the refusal it answers in `error`. A refusal is logged
+// with the pipeline's functions, once for each text: an app whose pipeline is refused may draw
+// nothing and say nothing, and the host's log names only the pipelines the host refused.
+template <typename Make>
+static auto rgfxLoggingRefusal(const char *kind, std::initializer_list<id<MTLFunction>> functions,
+                               NSError *__autoreleasing *error, Make make)
+{
+	NSError *why = nil;
+	auto state = make(&why);
+	if (state == nil) {
+		static char site;
+		NSString *text = why.localizedDescription ?: @"no reason given";
+		if (rgfxLogFirst(&site, rgfxLogKindOf(text.UTF8String))) {
+			NSMutableArray<NSString *> *names = [NSMutableArray array];
+			for (id<MTLFunction> f : functions)
+				if (f != nil)
+					[names addObject:f.name ?: @"?"];
+			rgfxLogLine(@"RGFX: %s pipeline of %@ refused: %@ (logged once for each reason)", kind,
+			            [names componentsJoinedByString:@" and "], text);
+		}
+	}
+	if (state == nil && error)
+		*error = why;
+	return state;
+}
+
 // Runs `call`, the call of an asynchronous create's handler with the pipeline `state` it made, once
 // the device has compiled the pipeline, where Metal calls it: the create returned when the device had
 // its answers, before the driver's last step (docs/graphics-kext/design.md, "When an asynchronous
@@ -829,14 +855,17 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
 			return nil;
 		}
 	}
-	RgfxRenderPipelineState *state =
-	    [RgfxRenderPipelineState renderPipelineStateWithDescriptor:descriptor
-	                                                        device:self
-	                                                    serializer:[self serializer]
-	                                                         known:[self knownPipelines]
-	                                                         error:error];
-	[state rgfxRegisterWithReplyReader:[self replyReader]];
-	return rgfxUnlessRefused(state, error);
+	const auto functions = {descriptor.vertexFunction, descriptor.fragmentFunction};
+	return rgfxLoggingRefusal("render", functions, error, [&](NSError *__autoreleasing *why) {
+		RgfxRenderPipelineState *state =
+		    [RgfxRenderPipelineState renderPipelineStateWithDescriptor:descriptor
+		                                                        device:self
+		                                                    serializer:[self serializer]
+		                                                         known:[self knownPipelines]
+		                                                         error:why];
+		[state rgfxRegisterWithReplyReader:[self replyReader]];
+		return rgfxUnlessRefused(state, why);
+	});
 }
 
 - (id<MTLRenderPipelineState>)
@@ -928,14 +957,18 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
 			return nil;
 		}
 	}
-	RgfxRenderPipelineState *state = [RgfxRenderPipelineState
-	    meshRenderPipelineStateWithDescriptor:descriptor
-	                                   device:self
-	                               serializer:[self serializer]
-	                          maxTotalThreads:[self maxThreadsPerThreadgroup].width
-	                                    error:error];
-	[state rgfxRegisterWithReplyReader:[self replyReader]];
-	return rgfxUnlessRefused(state, error);
+	const auto functions = {descriptor.objectFunction, descriptor.meshFunction,
+	                        descriptor.fragmentFunction};
+	return rgfxLoggingRefusal("mesh render", functions, error, [&](NSError *__autoreleasing *why) {
+		RgfxRenderPipelineState *state = [RgfxRenderPipelineState
+		    meshRenderPipelineStateWithDescriptor:descriptor
+		                                   device:self
+		                               serializer:[self serializer]
+		                          maxTotalThreads:[self maxThreadsPerThreadgroup].width
+		                                    error:why];
+		[state rgfxRegisterWithReplyReader:[self replyReader]];
+		return rgfxUnlessRefused(state, why);
+	});
 }
 
 - (id<MTLRenderPipelineState>)
@@ -1017,14 +1050,16 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
 - (nullable id<MTLComputePipelineState>)rgfxComputePipelineForFunction:(id<MTLFunction>)function
                                                                error:(__autoreleasing NSError **)error
 {
-	RgfxComputePipelineState *state =
-	    [RgfxComputePipelineState computePipelineStateWithFunction:function
-	                                                        device:self
-	                                                    serializer:[self serializer]
-	                                                         known:[self knownPipelines]
-	                                                         error:error];
-	[state rgfxRegisterWithReplyReader:[self replyReader]];
-	return rgfxUnlessRefused(state, error);
+	return rgfxLoggingRefusal("compute", {function}, error, [&](NSError *__autoreleasing *why) {
+		RgfxComputePipelineState *state =
+		    [RgfxComputePipelineState computePipelineStateWithFunction:function
+		                                                        device:self
+		                                                    serializer:[self serializer]
+		                                                         known:[self knownPipelines]
+		                                                         error:why];
+		[state rgfxRegisterWithReplyReader:[self replyReader]];
+		return rgfxUnlessRefused(state, why);
+	});
 }
 
 - (nullable id<MTLComputePipelineState>)
@@ -1042,14 +1077,17 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
 			return nil;
 		}
 	}
-	RgfxComputePipelineState *state =
-	    [RgfxComputePipelineState computePipelineStateWithDescriptor:descriptor
-	                                                          device:self
-	                                                      serializer:[self serializer]
-	                                                           known:[self knownPipelines]
-	                                                           error:error];
-	[state rgfxRegisterWithReplyReader:[self replyReader]];
-	return rgfxUnlessRefused(state, error);
+	const auto functions = {descriptor.computeFunction};
+	return rgfxLoggingRefusal("compute", functions, error, [&](NSError *__autoreleasing *why) {
+		RgfxComputePipelineState *state =
+		    [RgfxComputePipelineState computePipelineStateWithDescriptor:descriptor
+		                                                          device:self
+		                                                      serializer:[self serializer]
+		                                                           known:[self knownPipelines]
+		                                                           error:why];
+		[state rgfxRegisterWithReplyReader:[self replyReader]];
+		return rgfxUnlessRefused(state, why);
+	});
 }
 
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)computeFunction

@@ -77,9 +77,6 @@ NSError *foreignFunctionError(NSString *what, id<MTLFunction> fn)
 {
 	NSString *msg = [NSString stringWithFormat:@"compute pipeline: %@ %@ (%@) is not from a library of this device",
 	                                           what, fn.name, NSStringFromClass([(id)fn class])];
-	static char site;
-	if (rgfxLogFirst(&site))
-		rgfxLogLine(@"RGFX: %@", msg);
 	return RgfxMakeError(RgfxMetalErrorInvalidDescriptor, msg);
 }
 
@@ -530,10 +527,6 @@ NSError *RgfxComputeProgressError(BOOL hasProgress, NSInteger progress, BOOL has
 		RgfxMetalAssertionFailed(threads.assertionFunction, threads.assertion);
 	NSError *refusal = threads.error ?: progressErrorOf(descriptor);
 	if (refusal != nil) {
-		static char site;
-		if (rgfxLogFirst(&site))
-			rgfxLogLine(@"RGFX: compute pipeline of %s refused, as Metal refuses it: %@", entryName ?: "",
-			            refusal.localizedDescription);
 		if (error)
 			*error = refusal;
 		return nil;
