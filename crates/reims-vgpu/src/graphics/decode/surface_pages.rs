@@ -3224,6 +3224,8 @@ fn resolve_host_runs<P: Platform>(
     key: &[(u64, u64)],
 ) -> Option<Vec<(HostPtr, u64)>> {
     let mut out: Vec<(HostPtr, u64)> = Vec::with_capacity(key.len());
+    // Adjacent numeric addresses in different host mappings need not belong to one allocation.
+    let mut previous = None;
     for &(address, length) in key {
         let end = address.checked_add(length)?;
         let mut at = address;
@@ -3239,13 +3241,15 @@ fn resolve_host_runs<P: Platform>(
             }
             match out.last_mut() {
                 Some((prev_ptr, prev_len))
-                    if prev_ptr.addr().to_u64().checked_add(*prev_len)
-                        == Some(host.addr().to_u64()) =>
+                    if previous == Some(range.physical_address)
+                        && prev_ptr.addr().to_u64().checked_add(*prev_len)
+                            == Some(host.addr().to_u64()) =>
                 {
                     *prev_len = prev_len.checked_add(step)?;
                 }
                 _ => out.push((host, step)),
             }
+            previous = Some(range.physical_address);
             at += step;
         }
     }
@@ -7609,6 +7613,29 @@ pub(in crate::graphics) mod tests {
             (r.dec).carry_out_surface_pages(&r.device, &m, &runs, cached, None, &settle),
             Some(RGFX_STATUS_OK)
         );
+    }
+
+    /// A copy may join adjacent pages within one allocation, but must stop at a map boundary
+    /// even when the next allocation happens to have the next numeric address.
+    #[test]
+    fn a_copy_run_stops_at_the_end_of_its_mapping() {
+        let p = Arc::new(FakePlatform::new());
+        let mut desc = MemoryMapDescriptor::new();
+        let page = GUEST_PAGE;
+        let first = 0x1_0000;
+        for offset in [0, 2 * page] {
+            desc.add_range(GuestPhysicalRange {
+                physical_address: RAM + offset,
+                physical_length: 2 * page,
+                host_address: HostPtr::from_addr((first + offset).to_usize()),
+            });
+        }
+        let memory = MemoryMap::new(p, &desc).expect("two guest RAM mappings");
+        let runs = resolve_host_runs(&memory, &[(RAM, page), (RAM + page, 3 * page)])
+            .expect("the four guest pages");
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].1, 2 * page);
+        assert_eq!(runs[1].1, 2 * page);
     }
 
     /// A `SURFACE_PAGES` takes its host pages, before it is carried out, from the guest's memory
