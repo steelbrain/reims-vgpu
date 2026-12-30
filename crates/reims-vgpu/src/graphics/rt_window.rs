@@ -819,6 +819,21 @@ mod tests {
         });
     }
 
+    /// On the host's GPU, what a window draws with lets go of the device before the platform. Where it
+    /// holds the platform last, as here, the platform's drop so finds none of its handles: it would
+    /// wait for them, and leave the device live, which fails the test's process.
+    #[test]
+    fn on_vulkan_a_draw_that_holds_its_platform_last_lets_go_of_the_device_first() {
+        entry::run(|| {
+            // Not `rt_test_end::platform`, whose hold would outlast the draw's.
+            let platform = Arc::new(RtPlatform::new());
+            let region = Arc::new(Region::new(reims_vgpu_graphics::REGION_SIZE as usize).unwrap());
+            let presented = Arc::new(Presented::<RtPlatform>::default());
+            let draw = ScanoutDraw::new(platform, &region, &Arc::default(), &presented);
+            drop(draw.expect("the scanout's draw on rt's device"));
+        });
+    }
+
     /// A window that makes a headless surface (`VK_EXT_headless_surface`), which the instance has.
     struct Headless;
 

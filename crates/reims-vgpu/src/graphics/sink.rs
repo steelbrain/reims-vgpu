@@ -301,8 +301,6 @@ type DrawRoute = (&'static str, (u64, u64), (u64, u64));
 
 /// What a graphics display's window sink draws with (the module doc).
 pub(crate) struct ScanoutDraw<P: Platform> {
-    /// The platform, whose render pass descriptors clear the drawable.
-    platform: Arc<P>,
     /// The device the queue and the buffer are on: the platform's default. The host's reads of
     /// the display (`read`), which make their texture on it, read it.
     pub(crate) device: P::Device,
@@ -346,6 +344,10 @@ pub(crate) struct ScanoutDraw<P: Platform> {
     /// For the tests: every colour takes the pass, with no table.
     #[cfg(test)]
     tables_off: AtomicBool,
+    /// The platform, whose render pass descriptors clear the drawable. The last field: where it is
+    /// the platform's last hold, the platform's drop waits for the device's handles to go, and
+    /// those above would go only after it.
+    platform: Arc<P>,
 }
 
 /// A frame of the window encoded while it waits for its image (the module doc, "A frame encoded
