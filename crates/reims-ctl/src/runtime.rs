@@ -3164,11 +3164,26 @@ const OOM_PREFERENCE_FROM: u32 = 248;
 /// itself into the new unit and then executes QEMU in its own process, with the environment it
 /// was given, so QEMU keeps its pid, its environment and its detachment. The scope asks the
 /// CPU weight [`SCOPE_CPU_WEIGHT`], and that systemd-oomd choose it last (`ManagedOOMPreference=`,
-/// from [`OOM_PREFERENCE_FROM`]): Ubuntu's and Fedora's desktops have it end a whole cgroup of the
-/// user's when memory gets short, and the one that holds a guest's RAM is the likely one, with
-/// what is unsaved in it. And it has systemd wait for QEMU's end as long as a stop does
+/// from [`OOM_PREFERENCE_FROM`]), as some distributions have it end a whole cgroup of the user's
+/// when memory gets short, and the one that holds a guest's RAM is the likely one, with what is
+/// unsaved in it. And it has systemd wait for QEMU's end as long as a stop does
 /// ([`crate::os::QUIT_WAIT`]) before it kills it, whatever the host's default is
 /// (shutdown_lock.rs's module doc): QEMU writes the guest's disk out as it ends.
+///
+/// systemd-oomd does not always heed that preference (read in its source,
+/// `oomd_fetch_cgroup_oom_preference`, and systemd.resource-control(5)):
+/// - It does as it relieves memory pressure, from systemd 252 on, where the cgroup it watches is the
+///   user's too: `user@.service`, as Ubuntu and Debian have it watch, and a slice of the user's own
+///   manager, as Fedora and CachyOS do. With `avoid` it then ends the VM only where nothing else
+///   there can be ended.
+/// - It does not where it watches a cgroup of root's, such as `user-1000.slice` or `user.slice`, nor
+///   as it relieves swap, nor before systemd 252. On a host that watched `user-1000.slice`, a VM was
+///   the first it ended (measured).
+///
+/// Nothing else that a user's own scope may ask changes that: a watch of root's cgroup is root's to
+/// change, and so is the protection of memory from reclaim there (`MemoryLow=`, `MemoryMin=`), as a
+/// scope's holds only as far as the cgroups above it grant it. The user is told of such an end
+/// ([`ended`]).
 ///
 /// QEMU's program and arguments reach it as written, a path holding `$` among them, as a VM's
 /// directory may: a `systemd-run` of systemd `systemd_run` that takes `--expand-environment=`
