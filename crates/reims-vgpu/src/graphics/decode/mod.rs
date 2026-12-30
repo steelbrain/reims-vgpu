@@ -644,6 +644,9 @@ pub(crate) struct LiveValues {
     pub(crate) surface_caches: Vec<(u64, Vec<u8>)>,
     /// What each video session goes on from ([`GraphicsVideoSession::saved`]).
     pub(crate) video_sessions: Vec<(u64, Vec<u8>)>,
+    /// Whether the staged copies of the IOSurface device caches kept pieces, which a load then
+    /// makes before the guest runs ([`surface_cache::Caches::keeps_pieces`]).
+    pub(crate) copy_pieces: bool,
 }
 
 /// A host handle for one guest object, by kind: kept from its create to its destroy, and bound by
@@ -2699,6 +2702,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches.make_pieces_ahead();
     }
 
+    /// Makes the pieces the IOSurface device caches' staged copies keep on `device`, on this thread:
+    /// a VM's load, before the guest runs ([`surface_cache::Caches::make_pieces_now`]).
+    pub(crate) fn make_staging_pieces_now(&self, device: &P::Device) {
+        self.surface_caches.make_pieces_now(device);
+    }
+
     /// Has the images of large IOSurfaces made ahead of the messages that name them, on a thread
     /// of their own, each make under the device's reset `gate` (`surface_cache::images_ahead`):
     /// set once, at the device's make, after [`Self::set_surface_shapes`] and before any surface is
@@ -4341,6 +4350,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                 return Err(e);
             }
         }
+        // Asked first: the export's own copies are none of the guest's.
+        values.copy_pieces = self.surface_caches.keeps_pieces();
         values.surface_caches = self.surface_caches.export_unattached(device)?;
         Ok(values)
     }

@@ -468,6 +468,12 @@ pub trait GpuDevice<P: Platform>: Handle {
         true
     }
 
+    /// No Metal counterpart: waits, at most `within`, until the platform has the Shared memory ready
+    /// that it makes ahead of the next take, so that none of it is being made as the caller goes
+    /// on: a driver may hold every submission for the whole of such a make. For a load of the VM,
+    /// whose guest runs next. Nothing to wait for on a platform that makes none ahead.
+    fn wait_shared_ready(&self, _within: std::time::Duration) {}
+
     /// Brings the GPU's copy of every live `Managed` buffer that has one up to what the first
     /// command buffer that names it would, the ranges the CPU said it changed
     /// (`didModifyRange:`) and what the GPU wrote to a texture over it, and waits for that: for a

@@ -17,8 +17,9 @@ use decode::refused::Cause;
 use reims_vgpu_graphics::wire::{RGFX_CMD_VIDEO_SESSION_CREATE, RgfxVideoSessionCreate};
 use reims_vgpu_vulkan::core::platform::made_again;
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+use reims_vgpu_vulkan::core::testkit::impls::device::SCRATCH_BUFFER;
 use reims_vgpu_vulkan::core::testkit::impls::resource::{CONTENTS_PIECE, KEPT_ADDRESSES};
-use reims_vgpu_vulkan::core::testkit::{GuestRam, Step};
+use reims_vgpu_vulkan::core::testkit::{GuestRam, HeldCall, Step};
 
 /// Blocks at addresses that go up from [`BASE`], with bytes, each taken again at its address:
 /// what metal2vulkan-runtime's device gives.
@@ -495,8 +496,18 @@ impl Machine {
 
     /// The machine suspended and loaded in another process, and the save it was loaded from.
     fn loaded_elsewhere(&self) -> (Machine, Vec<u8>) {
+        let (mut next, bytes) = self.saved_elsewhere();
+        loaded(&next.device, &bytes).unwrap_or_else(|refused| panic!("{}", refused.why()));
+        next.guest.produced = self.guest.produced;
+        next.guest.consumed = self.guest.consumed;
+        next.guest.seqno = self.guest.seqno;
+        (next, bytes)
+    }
+
+    /// A machine made to load this one's save, which holds its memory, and the save.
+    fn saved_elsewhere(&self) -> (Machine, Vec<u8>) {
         let videos = self.videos.clone();
-        let mut next = Machine::made_with(true, self.unified, self.takes_imports, videos);
+        let next = Machine::made_with(true, self.unified, self.takes_imports, videos);
         // What it would pick itself is the other way about: what the guest was told is kept.
         let answer = self.platform.world().in_place_answer();
         next.platform.world().answer_in_place(answer.map(|a| !a));
@@ -510,10 +521,6 @@ impl Machine {
             true
         });
         assert!(written.is_ok());
-        loaded(&next.device, &bytes).unwrap_or_else(|refused| panic!("{}", refused.why()));
-        next.guest.produced = self.guest.produced;
-        next.guest.consumed = self.guest.consumed;
-        next.guest.seqno = self.guest.seqno;
         (next, bytes)
     }
 
@@ -1787,6 +1794,92 @@ fn an_iosurface_comes_back_with_its_device_cache_and_is_shown_again() {
     let released = vm.answered(block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
     assert_eq!(released, RGFX_STATUS_OK);
     vm.resumed();
+}
+
+/// The four pieces of 16 MiB a device's staged copies keep are all made before its load ends, and so
+/// before the guest runs, where the device had any as the VM was saved: the load waits for the last
+/// one's make. A VM whose surfaces were never copied comes back with none
+#[test]
+fn a_load_makes_the_copies_pieces_before_the_guest_runs() {
+    use reims_vgpu_graphics::ops::blit::{
+        RGFX_OP_BLIT_COPY_TEXTURE_REGION, RgfxBlitOpCopyTextureRegion,
+    };
+    use reims_vgpu_graphics::ops::{RGFX_OP_ENCODER_BEGIN_BLIT, RGFX_OP_ENCODER_END};
+
+    const WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+    let made = |next: &Machine| -> Vec<Option<u64>> {
+        let calls = next.platform.call_log().since(0);
+        let scratch = calls.iter().filter(|call| call.sel == SCRATCH_BUFFER);
+        scratch.map(|call| call.args[0].as_u64()).collect()
+    };
+    let mut vm = Machine::booted();
+    let (next, bytes) = vm.saved_elsewhere();
+    assert!(!header_of(&bytes).live_values.copy_pieces);
+    assert!(loaded(&next.device, &bytes).is_ok());
+    assert_eq!(made(&next), []);
+
+    let page = vm.page();
+    vm.send(resource_id_chunk(1, 7));
+    let [buffer, texture, own] = [10, 11, 12].map(|n| obj(1, n));
+    let mut ring = vm.queue(1, 1, 0);
+    assert!(vm.ram.write(SURFACE_RAM + page, &[7; 64]));
+    vm.send(block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    vm.surface(SURFACE_BLOCK, &[(1, 2)], RGFX_SURFACE_PAGES_CACHED);
+    vm.send(buffer_over_surface_pages(buffer, 2 * page));
+    let resource = |n| n + 7 * RGFX_RESOURCE_ID_SMALL_CHUNK;
+    let flags = RGFX_SURFACE_NO_WRITERS;
+    vm.send(texture_from_iosurface(
+        texture,
+        resource(1),
+        buffer,
+        0x77,
+        32,
+        flags,
+    ));
+    vm.send(texture_create(own, resource(2)));
+    vm.settled(1);
+    // The GPU reads the surface, whose pages the first piece brings it.
+    let copy = RgfxBlitOpCopyTextureRegion {
+        source_texture_obj_id: texture,
+        destination_texture_obj_id: own,
+        source_size_width: 8,
+        source_size_height: 8,
+        source_size_depth: 1,
+        ..RgfxBlitOpCopyTextureRegion::default()
+    };
+    let ops = [
+        (RGFX_OP_ENCODER_BEGIN_BLIT, [].as_slice()),
+        (RGFX_OP_BLIT_COPY_TEXTURE_REGION, copy.as_bytes()),
+        (RGFX_OP_ENCODER_END, &[]),
+    ];
+    ring.send(&vm.device, command_buffer_of(obj(1, 1), 100, &ops));
+    let done = (RGFX_EVT_CB_COMPLETE, 100, u64::from(RGFX_CB_OK));
+    assert_eq!(ring_events(&vm.platform, &mut ring, 1), [done]);
+
+    let (next, bytes) = vm.saved_elsewhere();
+    assert!(header_of(&bytes).live_values.copy_pieces);
+    let last = HeldCall::new();
+    for step in [
+        Step::Default,
+        Step::Default,
+        Step::Default,
+        Step::Hold(last.clone()),
+    ] {
+        next.platform.script().push(SCRATCH_BUFFER, step);
+    }
+    let opened = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let reached = last.reached(WITHIN);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            opened.store(true, Ordering::SeqCst);
+            last.open();
+            assert!(reached, "the fourth is made");
+        });
+        assert!(loaded(&next.device, &bytes).is_ok());
+        assert!(opened.load(Ordering::SeqCst), "the load waits for the last");
+    });
+    assert_eq!(made(&next), [Some(16 << 20); 4]);
 }
 
 /// A display comes back with its colour, and the stage the guest had sent some parts of takes its

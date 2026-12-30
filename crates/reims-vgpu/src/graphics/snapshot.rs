@@ -51,7 +51,7 @@ pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
 /// Moves with every change of the header's layout and of what a record of it means. metal2vulkan's
 /// replay identity tells only whether a captured block or import means the same to it, not whether
 /// another build of this library wrote the save.
-pub(crate) const SNAPSHOT_VERSION: u32 = 20;
+pub(crate) const SNAPSHOT_VERSION: u32 = 21;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
@@ -813,6 +813,7 @@ impl VgpuSnapshot {
                 e.bytes(bytes);
             });
         }
+        e.u8(u8::from(live.copy_pieces));
         e.list(&self.paravirtual_videos, |e, video| {
             e.0.extend_from_slice(&video.uuid.0);
             e.bytes(&video.bytes);
@@ -1051,6 +1052,7 @@ impl VgpuSnapshot {
             buffers: d.read_vec(16, |d| Some((d.u64()?, d.bytes()?)))?,
             surface_caches: d.read_vec(16, |d| Some((d.u64()?, d.bytes()?)))?,
             video_sessions: d.read_vec(16, |d| Some((d.u64()?, d.bytes()?)))?,
+            copy_pieces: d.u8()? != 0,
         };
         let paravirtual_videos = d.read_vec(24, |d| {
             Some(SavedSession {
@@ -1215,10 +1217,10 @@ mod tests {
         with_tail.push(0xAA);
         assert!(VgpuSnapshot::decode(&with_tail).is_none());
 
-        assert_eq!(encoded.len(), 170);
+        assert_eq!(encoded.len(), 171);
         for offset in [
             12usize, 20, 28, 36, 52, 69, 73, 85, 89, 93, 97, 101, 105, 109, 113, 117, 122, 126,
-            138, 142, 146, 150, 154, 158, 162, 166,
+            138, 142, 146, 150, 154, 158, 162, 167,
         ] {
             let mut bad = encoded.clone();
             bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -1524,6 +1526,7 @@ mod tests {
             ],
         }];
         snap.next_identifier = 77;
+        snap.live_values.copy_pieces = true;
         snap.libraries = vec![SavedLibrary(vec![1, 2, 3])];
         snap.shares = vec![SavedShare {
             value: 5,
@@ -1586,6 +1589,7 @@ mod tests {
         assert_eq!(read.dropped_commands, snap.dropped_commands);
         assert_eq!(read.kept_commands, snap.kept_commands);
         assert_eq!(read.next_identifier, 77);
+        assert!(read.live_values.copy_pieces);
 
         let library = Replay::Library { at: 1, key: None };
         let texture = Replay::SharedTexture {

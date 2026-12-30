@@ -5420,6 +5420,23 @@ mod tests {
         assert!(known.forget(guest.id).is_some());
     }
 
+    /// On the GPU the test holds: once the wait for ready Shared memory ends, rt holds a unit of 16
+    /// MiB no block lies in, though the takes ahead of it left none, so the next take makes nothing
+    #[test]
+    fn shared_memory_is_ready_after_the_wait_for_it_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let unit = rt::MemoryClass::Shared.block_len();
+        let scratch = || (device.new_scratch_buffer_of_length(unit, 0)).expect("a scratch buffer");
+        let taken: Vec<_> = (0..4).map(|_| scratch()).collect();
+        device.wait_shared_ready(std::time::Duration::from_secs(10));
+        assert!(device.rt().counters().gauges().shared_idle_bytes >= unit);
+        let made = pool_allocations_here();
+        let next = scratch();
+        assert_eq!(pool_allocations_here(), made, "the next take makes nothing");
+        drop((taken, next));
+    }
+
     /// On the GPU the test holds: a scratch buffer is a Shared buffer of the length asked,
     /// answering its options, its bytes mapped and none of them zeroed, where
     /// `new_buffer_of_length`'s all read zero, zeroed ([`own`]); a Private one is made as

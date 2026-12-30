@@ -793,6 +793,13 @@ pub const LET_GO_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 /// while the VM is stopped.
 pub(crate) const GPU_IDLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a load waits for the platform to have Shared memory ready for the guest's first takes
+/// ([`GpuDevice::wait_shared_ready`]). A make took up to 1.6 s on a Radeon 780M (measured, 12-28).
+/// The VM's picture stands still for the wait, as it would for the make once the guest runs.
+///
+/// [`GpuDevice::wait_shared_ready`]: reims_vgpu_vulkan::core::platform::device::GpuDevice::wait_shared_ready
+const SHARED_READY_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// How long a snapshot's save, and a quiesce for one, waits for the pipelines being compiled before
 /// it is refused. A cold compile can take a minute, and the VM's picture stands still meanwhile.
 const COMPILES_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
@@ -2978,8 +2985,22 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 }
             }
 
+            // The memory the guest's first copies of its surfaces take, made while nothing of the
+            // guest's is submitted: a driver may hold every submission for the whole of a make. Of
+            // 32 makes of 20 ms or more after a resume, 23 came within 2 s of it, most at these
+            // pieces, and held up command buffers for 55 to 190 ms (measured, 12-29). The save says
+            // whether the device had any: a guest whose surfaces lie in place needs none.
+            let clock = control.platform.clock();
+            let began = clock.now_mono();
+            if snap.live_values.copy_pieces {
+                control.decoder().make_staging_pieces_now(&control.device);
+            }
+            if blocks {
+                control.device.wait_shared_ready(SHARED_READY_WITHIN);
+            }
+
             log::info!(
-                "snapshot_load summary: dev_queues={} surface_pages={} records={} presented={:?} events={} shared_events={} bufs={} caches={}",
+                "snapshot_load summary: dev_queues={} surface_pages={} records={} presented={:?} events={} shared_events={} bufs={} caches={}, the first copies' memory {} in {} ms",
                 dev_snap.queues.len(),
                 n_surface_pages,
                 n_records,
@@ -2988,6 +3009,15 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 snap.live_values.shared_events.len(),
                 snap.live_values.buffers.len(),
                 snap.live_values.surface_caches.len(),
+                if snap.live_values.copy_pieces {
+                    "made"
+                } else {
+                    "not needed"
+                },
+                clock
+                    .now_mono()
+                    .saturating_duration_since(began)
+                    .as_millis(),
             );
             Self::gpu_idle(&control, Refused::load)?;
             self.go_on();
