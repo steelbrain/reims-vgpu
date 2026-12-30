@@ -581,13 +581,12 @@ fn accel_in(line: &[u8]) -> Option<String> {
 /// Why the accelerator `name` of QEMU's own isn't asked whether it runs a VM on `host`, whose CPU
 /// `vendor` made, a clause; None where it is asked, and its answer decides.
 ///
-/// On Windows Rootstock runs on Intel's CPUs alone. Its monitor needs the timer of the TSC deadline,
-/// which KVM makes for a VM on any CPU, and Windows gave none to one on an AMD EPYC: the monitor
-/// didn't start there. `check` now asks Windows for the timer itself, so this can go once that
-/// answer has been seen on such a PC.
+/// On Windows Rootstock runs on Intel's CPUs alone, as nobody has run macOS on it on another there. It
+/// needs the timer of the TSC deadline, which KVM makes for a VM on any CPU and Windows not on each;
+/// `check` asks Windows for it. This goes once macOS was run on another CPU there.
 fn not_here(host: Host, name: &str, vendor: &str) -> Option<&'static str> {
     (host.os == Os::Windows && name == "rootstock" && vendor != "GenuineIntel")
-        .then_some("on Windows it runs only on a PC with an Intel processor so far")
+        .then_some("on a Windows PC, macOS has been tested with it only on Intel processors so far")
 }
 
 fn ask(host: Host, qemu: &Path, macos: Option<&str>) -> Found {
@@ -1244,7 +1243,7 @@ mod tests {
     #[test]
     fn rootstock_runs_on_windows_on_an_intel_processor_only() {
         let env = Env::new("engine-vendor");
-        let why = "on Windows it runs only on a PC with an Intel processor so far";
+        let why = "on a Windows PC, macOS has been tested with it only on Intel processors so far";
         for (at, host, vendor, runs) in [
             ("windows-intel", WINDOWS, "GenuineIntel", true),
             ("windows-amd", WINDOWS, "AuthenticAMD", false),

@@ -472,6 +472,13 @@ Mac's own pointer authentication.
 In an Apple silicon (arm64) VM that [Rootstock](https://github.com/steelbrain/rootstock) runs, the
 first start of an iOS simulator can take several minutes.
 
+## On a busy Windows PC, macOS in an Apple silicon VM can stand still
+
+On Windows, while other programs use every core of the PC, macOS can stand still in an Apple silicon
+(arm64) VM that [Rootstock](https://github.com/steelbrain/rootstock) runs. It goes on once they leave
+a core free. Giving the VM fewer virtual CPUs helps, about a third of the PC's threads. We have seen
+this only while macOS starts.
+
 ## Safari pages can hang in an emulated Apple silicon VM
 
 Safari draws and plays media in a separate process, and stops that process when it hasn't answered
