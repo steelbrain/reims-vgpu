@@ -132,14 +132,19 @@ fn a_card_not_reset_is_not_cut_off() {
 
 /// On a display cut off, an encoder and a decoder in mid-stream fail their next pictures, are let
 /// go with nothing made of it, and no other is made; a display opened next to it on the same node
-/// codes and decodes. The kernel's answer is a stand-in's: no GPU is reset.
+/// codes and decodes. None of it waits: an app whose hardware video ended stands still at no
+/// picture. The kernel's answer is a stand-in's: no GPU is reset.
 #[test]
 #[cfg(unix)]
 #[ignore = "needs a VA-API driver that decodes and encodes H.264, on its GPU"]
 fn a_display_cut_off_ends_its_sessions_and_another_works() {
-    use super::super::teardown::{Stream, display, encoder, input, noise};
+    use super::super::encoder::VideoEncoder;
+    use super::super::teardown::{SIZE, Stream, display, encoder, input, noise};
+    use crate::codec::encode::{EncoderSettings, Profile};
 
     let (cut, other) = (display(), display());
+    let clock = Arc::clone(cut.runtime());
+    let from = clock.now();
     let Some(stream) = Stream::new(&other) else {
         return;
     };
@@ -157,16 +162,29 @@ fn a_display_cut_off_ends_its_sessions_and_another_works() {
     let coded = coder.encode(&input(&noise(0), 0)).expect("a frame taken");
     assert!(coded.iter().all(Result::is_ok) && coded.len() == 1);
 
+    let (next, first) = (noise(1), noise(0));
+    eprintln!("before the cut: {:?}", clock.elapsed_since(from));
+    let from = clock.now();
     cut.pretend_reset();
     assert!(decoder.decode(&stream.samples[1], 0).is_err());
-    let failed = coder.encode(&input(&noise(1), 1));
+    eprintln!("to the decoder's end: {:?}", clock.elapsed_since(from));
+    let failed = coder.encode(&input(&next, 1));
     assert!(failed.is_err() || failed.is_ok_and(|coded| coded.iter().all(Result::is_err)));
     assert!(cut.is_cut_off() && !other.is_cut_off());
+    eprintln!("to the encoder's: {:?}", clock.elapsed_since(from));
     drop((decoder, coder));
-    assert!(encoder(&cut).is_none_or(|mut e| {
-        e.encode(&input(&noise(0), 0))
-            .is_ok_and(|coded| coded.iter().all(Result::is_err))
-    }));
+    eprintln!("to both let go: {:?}", clock.elapsed_since(from));
+    for profile in [Profile::H264High, Profile::H264ConstrainedBaseline] {
+        // Refused as it is made, or at its first frame.
+        let settings = EncoderSettings::new(profile, SIZE.0, SIZE.1);
+        if let Ok(mut made) = VideoEncoder::new(&cut, settings) {
+            let coded = made.encode(&input(&first, 0));
+            assert!(coded.is_err() || coded.is_ok_and(|coded| coded.iter().all(Result::is_err)));
+        }
+    }
+    let took = clock.elapsed_since(from);
+    eprintln!("to the end of the cut display's work: {took:?}");
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
 
     let mut decoder = stream.decoder(&other);
     for sample in &stream.samples {
