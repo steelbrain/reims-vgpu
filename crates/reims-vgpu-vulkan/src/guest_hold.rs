@@ -316,12 +316,29 @@ fn unheld(over: Over, why: NoHold) {
     );
 }
 
-/// Holds the guests over an import of `len` bytes by their pointer, on Windows, whose kernel writes
-/// some of them back: the hold, or none where the process has no guest, or one that the host has no
-/// way to hold, which is counted. `Err`, why in words, where the host refused and the import is to be
-/// a copy instead.
+/// Holds the guests over an import by their pointer of the `len` bytes of whole pages at `at`, on
+/// Windows, whose kernel writes some of them back: as [`over_import`] answers. What of the pages is
+/// not in memory, or not in this view of it yet, comes before the guest is asked to stand still
+/// ([`crate::os::bring_in`]), as else the guest stands still while the import brings it in.
+///
+/// # Safety
+///
+/// The bytes are mapped and readable until this returns.
+#[cfg(windows)]
+pub(crate) unsafe fn hold_over_import(
+    at: std::ptr::NonNull<u8>,
+    len: u64,
+) -> Result<Option<Held>, &'static str> {
+    // SAFETY: the caller's.
+    unsafe { crate::os::bring_in(at, len) };
+    over_import(len)
+}
+
+/// The hold over an import of `len` bytes, or none where the process has no guest, or one that the
+/// host has no way to hold, which is counted. `Err`, why in words, where the host refused and the
+/// import is to be a copy instead.
 #[cfg(any(windows, test))]
-pub(crate) fn hold_over_import(len: u64) -> Result<Option<Held>, &'static str> {
+fn over_import(len: u64) -> Result<Option<Held>, &'static str> {
     match hold(Over::Import(len)) {
         Ok(held) => Ok(Some(held)),
         Err(NoHold::NoGuest) => Ok(None),
@@ -588,19 +605,19 @@ mod tests {
     fn an_import_is_held_over_or_copied_or_counted() {
         let _one = ONE.lock();
         let unheld = counted(UNHELD_CODE);
-        assert!(matches!(hold_over_import(1), Ok(None)));
+        assert!(matches!(over_import(1), Ok(None)));
         let (first, depth) = counting(true);
-        let held = hold_over_import(8 << 30).expect("held over");
+        let held = over_import(8 << 30).expect("held over");
         assert_eq!(depth.load(Ordering::SeqCst), 1);
         drop(held);
         assert_eq!(depth.load(Ordering::SeqCst), 0);
         drop(first);
         let (refuses, _) = counting(false);
-        assert!(hold_over_import(1).is_err());
+        assert!(over_import(1).is_err());
         assert_eq!(counted(UNHELD_CODE), unheld);
         drop(refuses);
         let _no_way = guest(None);
-        assert!(matches!(hold_over_import(1), Ok(None)));
+        assert!(matches!(over_import(1), Ok(None)));
         assert_eq!(counted(UNHELD_CODE), unheld + 1);
     }
 
