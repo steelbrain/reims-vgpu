@@ -265,10 +265,12 @@ class Landings(Disk):
         self.assertEqual([(p / "tree").exists() for p in (held, new)], [True, True])
         self.assertIn("landing 0123456789ab's worktree stays", said)
 
-    def test_logs_go_after_three_days_but_those_of_one_that_owes_windows_tests(self):
+    def test_logs_go_after_three_days_but_those_of_one_that_owes_a_run(self):
         old, owing, held = (self.landing(f"0123456789a{n}", age=4 * DAY) for n in "bcd")
         new = self.landing("0123456789ae", age=2 * DAY)
-        (owing / land.OWED).write_text("tip\n")
+        land.owe(owing, "tip", land.AT_REST)
+        (old / "tests-at-rest").mkdir()
+        (old / "tests-at-rest/1-1002-1900.log").write_text("the card's\n")
         lock = open(held / "lock", "a")
         self.addCleanup(lock.close)
         land.fcntl.flock(lock, land.fcntl.LOCK_SH)

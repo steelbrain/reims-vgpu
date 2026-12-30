@@ -30,8 +30,9 @@ and moves origin's development and master to it.
 6. With --push, development and master move to the tip in one push, without force, and are read
    back. A commit of QEMU's that this checkout's vendor/qemu has goes to its fork right before.
    The main checkout's development follows where it is checked out and clean, tidy_disk.py removes
-   what landings and lanes leave on this machine's disk and says what is left, and the Windows
-   host's tests run after it, but where a later landing that runs them too comes before they begin.
+   what landings and lanes leave on this machine's disk and says what is left, and two runs go
+   after it: the Windows host's tests, and tests-at-rest, for which a machine must be empty. Either is left
+   to a later landing that asks for it too and comes before it begins.
    Nothing waits for those, so a landing keeps a record that it owes them until they end green. The next
    push is refused while a run ended red, or never ended, that nobody explained (--behind).
 
@@ -55,9 +56,9 @@ and moves origin's development and master to it.
   --fixes-ci    this landing mends the red run on master, which otherwise stops a push. Once it landed, that run
                 stops none after it: they need not wait for the mend's own run
   --behind TIP=WHY
-                the Windows host's tests behind the landing of TIP ended red, or never ended: say what they
-                found and who mends it. Kept beside that landing's logs, and printed by each later one until
-                such a run ends green
+                a run behind the landing of TIP, the Windows host's tests or tests-at-rest, ended red, or never
+                ended: say what it found and who mends it. Kept beside that landing's logs, and printed by each
+                later one until such a run ends green
   --card KIND=ID/NODE
                 the tests on the GPUs of KIND run on that card alone, for a change that is about it
   --after TIP   stack on TIP, the tip of a landing still under way, and check now: the push waits until
@@ -74,7 +75,7 @@ included: the later one says which log it goes by.
 A second call for the same branches on the same development joins the jobs the first queued. A call that is
 stopped (SIGINT, SIGTERM) or meets a red leg cancels its jobs; one that is killed leaves them to a second call.
 Exit: 0 landed (or green, without --push); 1 a red leg, or a push refused; 2 nothing started;
-4 landed, and the Windows host's tests are red.
+4 landed, and a run behind the push is red.
 
 Machines: git's configuration names those that a leg of each kind may take, one value each, in the order to
 try them. A landing takes the first with room. Where none has any, the leg queues on each of them, and the
@@ -229,12 +230,16 @@ LEGS = {
     "video-vaapi": Archive(("amd", "intel"), "--run-ignored", "only", "-E", VIDEO_VAAPI),
     "video-nvidia": Archive(("nvidia",), "--run-ignored", "only", "-E", VIDEO_NVIDIA),
     # The tests that make an rt device once more, one at a time from the card's lowest clock, on a machine with nothing
-    # else to do: 3 minutes. A clear that the driver lost there passed every suite (docs/lessons.md).
+    # else to do: 3 minutes. A clear that the driver lost there passed every suite (docs/lessons.md). It runs behind
+    # the push (BEHIND), as no landing is to wait for a whole machine.
     "tests-at-rest": Archive(("atrest",), at_rest=True),
     "conformance": Leg("conformance", [Step("scripts/internal/conformance.sh", 60, 7, gpu=True)]),
     "videotoolbox": Leg("mac", [Step("crates/reims-vgpu-video/tools/vt-check.sh", 40, 12, gpu=True)]),
 }
 DEVICE_LEGS = ("tests-mac", "tests-gpus")
+# What runs behind the push: its name in a landing's directory, and in what is said.
+WINDOWS, AT_REST = "windows", "tests-at-rest"
+BEHIND = {WINDOWS: "the Windows host's tests", AT_REST: "the tests from the clock at rest"}
 
 BUILD = r"Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo/"
 # Each rule: the paths it takes, and the legs they ask for. A path takes every rule it matches.
@@ -245,7 +250,7 @@ RULES = [(re.compile(pattern), legs) for pattern, legs in (
     (rf"^({BUILD}|crates/reims-vgpu[^/]*/(?!.*\.md$))", ("docs",)),
     (r"^crates/reims-vgpu.*/(macos|videotoolbox)(/|\.rs$)", ("lints-mac",)),
     (rf"^({BUILD}|tests/|crates/reims-vgpu(-vulkan|-c|-graphics|-video)?/(?!tools/))", DEVICE_LEGS),
-    (rf"^({BUILD}|crates/reims-vgpu(-vulkan|-c|-graphics)?/(?!tools/))", ("tests-at-rest",)),
+    (rf"^({BUILD}|crates/reims-vgpu(-vulkan|-c|-graphics)?/(?!tools/))", (AT_REST,)),
     (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(vaapi|video)))", ("video-vaapi",)),
     (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(nvidia|video)))", ("video-nvidia",)),
     # The kernels that write a VA-API encoder's inputs and copy a decoded picture are among the platform's.
@@ -264,7 +269,7 @@ NONE = re.compile(r"^(docs/|os/|assets/|scripts/|\.github/|LICENSES?|vendor/qemu
                   r"|crates/.*\.md$|guest/.*\.md$|firmware/.*\.md$)")
 TEXT = re.compile(r"\.md$|^assets/|^LICENSES?")
 
-TURN = 30  # seconds between two looks for the end of another landing's Windows run
+TURN = 30  # seconds between two looks for the end of another landing's run behind the push
 
 # What only a guest's boot checks (AGENTS.md, "Checking a change").
 BOOTS = [(re.compile(pattern), why) for pattern, why in (
@@ -309,7 +314,7 @@ class Plan:
                 unknown.append(path)
             legs.update(leg for _, names in asked for leg in names)
         if unknown:
-            legs.update(("lints", "docs", "lints-mac", *DEVICE_LEGS))
+            legs.update(("lints", "docs", "lints-mac", *DEVICE_LEGS, AT_REST))
         # A file the tests read by its path, wherever it is.
         read_by_library = self.read(repo, tip, ["*.rs", *(f":!{w}" for w in CTL)])
         self.ctl = ctl_tests([*self.paths, *self.readers(repo, tip, [f"{w}/*.rs" for w in CTL])])
@@ -320,7 +325,8 @@ class Plan:
             self.sources = ctl_sources(repo, tip)
         if self.sources:
             legs.add("ctl-sources")
-        self.legs = [name for name in LEGS if name in legs]
+        self.behind = [AT_REST] if AT_REST in legs else []
+        self.legs = [name for name in LEGS if name in legs and name != AT_REST]
         self.unknown = unknown
 
         self.boots = sorted({why for path in self.paths for pattern, why in BOOTS if pattern.search(path)})
@@ -330,7 +336,8 @@ class Plan:
         self.pin = "Cargo.toml" in self.paths and pin(repo, base) != pin(repo, tip)
         if self.pin:
             self.boots.append("metal2vulkan's pin moved")
-        self.windows = any(leg in self.legs for leg in DEVICE_LEGS)
+        if any(leg in self.legs for leg in DEVICE_LEGS):
+            self.behind.insert(0, WINDOWS)
         self.repeat = repeat(repo, base, tip) if "tests-gpus" in self.legs else None
         # What GitHub's CI has to run for: a text that reims-ctl's tests alone read was checked here.
         self.code = [p for p in self.paths if not TEXT.search(p) or p in read_by_library]
@@ -356,8 +363,7 @@ class Plan:
         for name in self.legs:
             leg = LEGS[name]
             if name in folded:
-                own = getattr(leg, "at_rest", False)
-                print(f"\n{name} (with tests-gpus, on {'an empty machine of land.atrest' if own else 'its card'})")
+                print(f"\n{name} (with tests-gpus, on its card)")
                 continue
             if isinstance(leg, Archive):
                 suite = {"repeat": self.repeat, "folded": folded} if name == "tests-gpus" else {}
@@ -372,8 +378,9 @@ class Plan:
             print(f"\nno rule names {path}: every library leg")
         for why in self.boots:
             print(f"\na guest's boot: {why}: --boot CMD, or --no-boot WHY")
-        if self.windows:
-            print("\nafter the push: scripts/internal/windows-tests.sh")
+        for run in self.behind:
+            line, missing = (["scripts/internal/windows-tests.sh"], []) if run == WINDOWS else archive_line(LEGS[run], repo)
+            print(f"\nafter the push: {f'{run}: no machine (land.atrest)' if missing else shlex.join(line)}")
         if self.pin:
             print("\nmetal2vulkan's pin moved: where its range changes what a device without the attachment feedback "
                   "loop does, give windows-tests.sh as a --boot too (AGENTS.md, \"Landing work\")")
@@ -734,9 +741,9 @@ VENDORS = {"amd": "1002", "nvidia": "10de", "intel": "8086"}
 
 
 def with_the_suite(legs):
-    """The legs among LEGS that go by the build of tests-gpus: those of ignored tests in its own jobs, after the suite
-    of their card, and tests-at-rest in one more."""
-    return [name for name in legs if name in ("video-vaapi", "video-nvidia", "tests-at-rest")] if "tests-gpus" in legs else []
+    """The legs of ignored tests among LEGS that tests-gpus runs in its own jobs, after the suite of their card: the
+    archive has their tests, so they need no build and no unpacking of their own."""
+    return [name for name in legs if name in ("video-vaapi", "video-nvidia")] if "tests-gpus" in legs else []
 
 
 def archive_line(leg, repo, cards=(), repeat=None, folded=()):
@@ -750,19 +757,15 @@ def archive_line(leg, repo, cards=(), repeat=None, folded=()):
 
     line, missing = ["scripts/internal/test-archive.sh", "--build-on", machines("linux", 9, "{node}") or "NODE"], []
     named = dict(c.split("=", 1) for c in cards)
-    others = [LEGS[name] for name in folded]
-    for one in (leg, *(other for other in others if other.at_rest)):
-        for kind in one.kinds:
-            card = named.get(kind) or machines(kind, 6, "{gpu}/{node}")
-            if not card:
-                missing.append(kind)
-            elif one.at_rest:
-                line += ["--alone", card]
-            else:
-                line.append(card)
+    for kind in leg.kinds:
+        card = named.get(kind) or machines(kind, 6, "{gpu}/{node}")
+        if card:
+            line += ["--alone", card] if leg.at_rest else [card]
+        else:
+            missing.append(kind)
     line += ["--repeat", repeat] if repeat else []
-    for other in others:
-        for kind in () if other.at_rest else other.kinds:
+    for other in (LEGS[name] for name in folded):
+        for kind in other.kinds:
             line += ["--ignored", f"{VENDORS[kind]}={other.arguments[-1]}"]
     return line + (["--", *leg.arguments] if leg.arguments else []), missing
 
@@ -1062,8 +1065,7 @@ class Landing:
             return None
         if isinstance(leg, Archive):
             named = {c.partition("=")[0] for c in self.options.card}
-            at_rest = [k for f in self.folded if name == "tests-gpus" and LEGS[f].at_rest for k in LEGS[f].kinds]
-            kinds = [k for k in (*leg.kinds, *at_rest) if k in named
+            kinds = [k for k in leg.kinds if k in named
                      or git("config", "--get-all", f"land.{k}", cwd=self.repo, check=False).stdout.strip()]
             runs = [*kinds, *self.options.card, *leg.arguments]
             runs += [self.repeat or "", *self.folded] if name == "tests-gpus" else [""]
@@ -1124,11 +1126,7 @@ class Landing:
         """Whether the legs of PLAN (those in ONLY alone, where given) are green."""
         self.repeat, self.ctl = plan.repeat, plan.ctl
         legs = [name for name in plan.legs if only is None or name in only]
-        folded = with_the_suite(legs)
-        # The suite green without the tests at rest, as a --leg of it is, need not run again for them.
-        self.folded = [name for name in folded if not LEGS[name].at_rest]
-        if not ("tests-gpus" in legs and self.record("tests-gpus").exists() and "tests-gpus" not in self.options.again):
-            self.folded = folded
+        self.folded = with_the_suite(legs)
         legs = [name for name in legs if name not in self.folded]
         self.boots = {}
         if only is None or "boot" in only:
@@ -1506,9 +1504,9 @@ def published(main, tree, plan, push=False):
             stop(f"{name}'s {commit[:12]} is not on {heads} of {url}: push it there first", 1)
 
 
-def push(main, tree, url, owes=False):
-    """Whether development and master moved to TREE's HEAD; False where origin moved meanwhile. OWES: the Windows
-    host's tests are to run after it, which is noted as soon as origin has the tip."""
+def push(main, tree, url, owes=()):
+    """Whether development and master moved to TREE's HEAD; False where origin moved meanwhile. OWES: the runs that
+    are to go after it (BEHIND), which is noted as soon as origin has the tip."""
     tip = git("rev-parse", "HEAD", cwd=tree)
     r = git("push", "--atomic", "--no-tags", url, f"{tip}:refs/heads/development", f"{tip}:refs/heads/master",
             cwd=tree, check=False)
@@ -1518,8 +1516,8 @@ def push(main, tree, url, owes=False):
         if any(why in r.stderr for why in ("fetch first", "non-fast-forward", "cannot lock ref")):
             return False
         stop("the push was refused, and nothing moved", 1)
-    if owes:
-        owe(tree.parent, tip)
+    for run in owes:
+        owe(tree.parent, tip, run)
     if now != {"development": tip, "master": tip}:
         stop(f"after the push origin says {now}, not {tip}", 1)
     say(f"landed {tip}")
@@ -1541,18 +1539,24 @@ def tidy(main):
         say(f"disk: {e}")
 
 
-OWED, EXPLAINED = "windows-owed", "windows-explained"  # in a landing's directory: the tip, or why
+def note(out, run, what):
+    """The file in the landing's directory OUT that says WHAT of RUN: `owed`, the tip, or `explained`, why."""
+    return out / f"{run}-{what}"
 
 
-def owe(out, tip):
-    """Notes that the landing OUT owes the Windows host's tests at TIP: whatever ends the script, the note stays."""
-    (out / OWED).write_text(tip + "\n")
+def log_of(out, run):
+    return out / ("windows-tests.log" if run == WINDOWS else f"{run}.log")
 
 
-def owed(main):
-    """(the landing's directory, its tip) of each landing that owes the Windows host's tests, the oldest first."""
-    notes = sorted((Path(main) / "target/land").glob(f"*/{OWED}"), key=lambda note: note.stat().st_mtime)
-    return [(note.parent, note.read_text().strip()) for note in notes]
+def owe(out, tip, run=WINDOWS):
+    """Notes that the landing OUT owes RUN at TIP: whatever ends the script, the note stays."""
+    note(out, run, "owed").write_text(tip + "\n")
+
+
+def owed(main, run=WINDOWS):
+    """(the landing's directory, its tip) of each landing that owes RUN, the oldest first."""
+    notes = sorted((Path(main) / "target/land").glob(f"*/{run}-owed"), key=lambda at: at.stat().st_mtime)
+    return [(at.parent, at.read_text().strip()) for at in notes]
 
 
 def holds(main, tip, commit):
@@ -1560,75 +1564,118 @@ def holds(main, tip, commit):
     return git("merge-base", "--is-ancestor", commit, tip, cwd=main, check=False).returncode == 0
 
 
-def settle(main, out):
-    """The landing OUT's run ended green, or was left to a later landing: it owes nothing. Green, it closes the
+def settle(main, out, run=WINDOWS):
+    """The landing OUT's RUN ended green, or was left to a later landing: it owes nothing. Green, it closes the
     explained ones of the tips it holds too; one nobody explained stays, since a test that fails at times passes too."""
-    tip = (out / OWED).read_text().strip()
-    for other, at in owed(main):
-        if other == out or ((other / EXPLAINED).exists() and holds(main, tip, at)):
-            for name in (OWED, EXPLAINED):
-                (other / name).unlink(missing_ok=True)
+    tip = note(out, run, "owed").read_text().strip()
+    for other, at in owed(main, run):
+        if other == out or (note(other, run, "explained").exists() and holds(main, tip, at)):
+            for what in ("owed", "explained"):
+                note(other, run, what).unlink(missing_ok=True)
 
 
 def behind(main):
-    """(tip, what became of it, why or None) of each landing whose Windows run ended red or never ended."""
+    """(run, tip, what became of it, why or None) of each run behind a landing that ended red or never ended."""
     found = []
-    for out, tip in owed(main):
-        with open(out / "lock", "a") as lock:
-            if not taken(lock):
-                continue  # it runs, or waits for its turn
-        log = out / "windows-tests.log"
-        lines = reds(log) if log.exists() else []
-        what = "\n".join(["not green: " + (str(log) if lines else "it never began"), *(f"    {x.strip()}" for x in lines)])
-        why = out / EXPLAINED
-        found.append((tip, what, why.read_text().strip() if why.exists() else None))
+    for run in BEHIND:
+        for out, tip in owed(main, run):
+            with open(out / "lock", "a") as lock:
+                if not taken(lock):
+                    continue  # it runs, or waits for its turn
+            log = log_of(out, run)
+            lines = reds(log) if log.exists() else []
+            what = "\n".join(["not green: " + (str(log) if lines else "it never began"), *(f"    {x.strip()}" for x in lines)])
+            why = note(out, run, "explained")
+            found.append((run, tip, what, why.read_text().strip() if why.exists() else None))
     return found
 
 
 def explain(main, words):
-    """Keeps what --behind says of a landing's Windows run."""
+    """Keeps what --behind says of the runs behind a landing."""
     for tip, _, why in (x.partition("=") for x in words):
-        named = [out for out, at in owed(main) if len(tip) >= 7 and at.startswith(tip)]
+        named = [(out, run) for run in BEHIND for out, at in owed(main, run) if len(tip) >= 7 and at.startswith(tip)]
         if not named or not why.strip():
-            stop(f"--behind {tip}: " + ("say why, --behind TIP=WHY" if named else "no landing here owes the Windows host's "
-                                        "tests at that tip"))
-        for out in named:
-            (out / EXPLAINED).write_text(why.strip() + "\n")
+            stop(f"--behind {tip}: " + ("say why, --behind TIP=WHY" if named else "no landing here owes a run at that tip"))
+        for out, run in named:
+            note(out, run, "explained").write_text(why.strip() + "\n")
 
 
 def tell_behind(main, refuse):
-    """Says which Windows runs behind earlier landings are not green, and with REFUSE stops at one nobody explained."""
+    """Says which runs behind earlier landings are not green, and with REFUSE stops at one nobody explained."""
     open_ones = behind(main)
-    for tip, what, why in open_ones:
-        say(f"the Windows host's tests behind {tip[:12]}: " + (f"explained: {why}" if why else what))
-    unsaid = [tip[:12] for tip, _, why in open_ones if not why]
+    for run, tip, what, why in open_ones:
+        say(f"{BEHIND[run]} behind {tip[:12]}: " + (f"explained: {why}" if why else what))
+    unsaid = dict.fromkeys(tip[:12] for _, tip, _, why in open_ones if not why)
     if refuse and unsaid:
         stop("read those runs, then say of each what it found and who mends it: "
              + " ".join(f"--behind {tip}=WHY" for tip in unsaid))
 
 
-def windows(main, out, url):
-    """The exit code of the Windows host's tests at the landed tip; None where a later landing replaced them.
+# The runs behind this process's push, which a stop of the script ends with it.
+RUNNING, STOPPED = [], threading.Event()
+
+
+def run_behind(main, out, url, run, command, **env):
+    """The exit code of COMMAND, which is RUN of the landed tip; None where a later landing replaced it, 130 where the
+    script was stopped.
     One landing's run at a time: it keeps its jobs' place in the queue to its end, however many land meanwhile.
     The last of those runs next, and the others leave it to that one."""
     tip = git("rev-parse", "HEAD", cwd=out / "tree")
-    with open(Path(main) / "target/land/windows.lock", "w") as turn:
+    with open(Path(main) / f"target/land/{run}.lock", "w") as turn:
         while True:
+            if STOPPED.is_set():
+                return 130
             head = remote_heads(url)["development"]
             if head != tip:
                 git("fetch", "-q", "--no-tags", url, head, cwd=main)
-                # One that lands with no such run of its own (--skip windows) replaces none.
-                if Plan(main, tip, head).windows and any(at != tip and holds(main, at, tip) for _, at in owed(main)):
+                # One that lands with no such run of its own (--skip) replaces none.
+                if run in Plan(main, tip, head).behind and any(at != tip and holds(main, at, tip) for _, at in owed(main, run)):
                     return None
             try:
                 fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
                 time.sleep(TURN)
-        with open(out / "windows-tests.log", "w") as f:
-            return subprocess.run(["bash", "scripts/internal/windows-tests.sh"], cwd=out / "tree", stdout=f,
-                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                  env={**os.environ, "OUT": str(out), "LANE": "land-windows"}).returncode
+        with open(log_of(out, run), "w") as f:
+            began = subprocess.Popen(command, cwd=out / "tree", stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                     env={**os.environ, "LANE": f"land-{run}", **env}, start_new_session=True)
+            RUNNING.append(began)
+            return began.wait()
+
+
+def windows(main, out, url):
+    """The exit code of the Windows host's tests at the landed tip, or None (run_behind)."""
+    return run_behind(main, out, url, WINDOWS, ["bash", "scripts/internal/windows-tests.sh"], OUT=str(out))
+
+
+def at_rest(main, out, url):
+    """The exit code of tests-at-rest at the landed tip, or None (run_behind). The names of the red tests are the end
+    of its log, from the card's own."""
+    cards = out / AT_REST
+    code = run_behind(main, out, url, AT_REST, archive_line(LEGS[AT_REST], main)[0], OUT=str(cards), PRIORITY="5")
+    if code is not None:
+        log = log_of(out, AT_REST)
+        with open(log, "a") as f:
+            f.writelines(x + "\n" for card in cards.glob("*.log") if code and card.name != "build.log" for x in reds(card))
+        for workspace in re.findall(r"^     done with it: potluck release (\S+)$", log.read_text(errors="replace"), re.M):
+            if not code:
+                release(workspace)
+    return code
+
+
+def after_the_push(main, out, url, run):
+    """The exit code of RUN behind the push of the landing OUT, said as it ends."""
+    say(BEHIND[run])
+    code = {WINDOWS: windows, AT_REST: at_rest}[run](main, out, url)
+    if STOPPED.is_set():
+        return code
+    if not code:
+        settle(main, out, run)
+    say(f"{BEHIND[run]}: " + ("left to a later landing" if code is None else "green" if code == 0
+                              else f"RED, mend it forward, {log_of(out, run)}"))
+    if code:
+        print(*reds(log_of(out, run)), sep="\n", flush=True)
+    return code
 
 
 def note_green(out, landing, plan):
@@ -1663,10 +1710,10 @@ def leave_out(plan, skips):
         if leg in (x.partition("=")[0] for x in skips):
             stop(f"--skip {leg}: it is never left out, as any change to a source of reims-ctl's can turn it red")
     for leg, _, why in (x.partition("=") for x in skips):
-        if leg in plan.legs or (leg == "windows" and plan.windows):
+        if leg in (*plan.legs, *plan.behind):
             say(f"{leg}: skipped: {why}")
         plan.legs = [name for name in plan.legs if name != leg]
-        plan.windows = plan.windows and leg != "windows"
+        plan.behind = [run for run in plan.behind if run != leg]
     return plan
 
 
@@ -1845,7 +1892,10 @@ def call():
                     say(f"every leg is green at {landing.head()}; --push lands it")
                     return 0
                 published(main_checkout, tree, plan, push=True)
-                owes = plan.windows and not any("windows-tests.sh" in command for command in o.boot)
+                owes = [run for run in plan.behind if run != WINDOWS or not any("windows-tests.sh" in x for x in o.boot)]
+                if AT_REST in owes and archive_line(LEGS[AT_REST], main_checkout)[1]:
+                    say(f"{AT_REST}: NOT RUN: git's configuration names no machine for it (land.atrest)")
+                    owes.remove(AT_REST)
                 if push(main_checkout, tree, url, owes):
                     if o.fixes_ci:
                         (out / MENDS).write_text(landing.head() + "\n")
@@ -1873,15 +1923,15 @@ def call():
     tell_behind(main_checkout, refuse=False)  # what ended red while this one ran
     if not owes:
         return 0
-    say("the Windows host's tests")
-    code = windows(main_checkout, out, url)
-    if not code:
-        settle(main_checkout, out)
-    say("the Windows host's tests: " + ("left to a later landing" if code is None else "green" if code == 0
-                                        else f"RED, mend it forward, {out / 'windows-tests.log'}"))
-    if code:
-        print(*reds(out / "windows-tests.log"), sep="\n", flush=True)
-    return 4 if code else 0
+    with ThreadPoolExecutor(len(owes)) as pool:
+        try:
+            codes = list(pool.map(lambda run: after_the_push(main_checkout, out, url, run), owes))
+        except KeyboardInterrupt:
+            STOPPED.set()
+            for run in RUNNING:
+                end_group(run)
+            raise
+    return 4 if any(codes) else 0
 
 
 if __name__ == "__main__":

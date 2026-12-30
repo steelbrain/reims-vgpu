@@ -272,12 +272,13 @@ def read(main, now):
     root = Path(main) / "target/land"
     return [out for out in (sorted(root.iterdir()) if directory(root) else [])
             if re.fullmatch(r"[0-9a-f]{12}", out.name) and directory(out)
-            and not any((out / name).exists() for name in ("tree", "frozen", land.OWED)) and now - touched(out) > LOGS]
+            and not any((out / name).exists() for name in ("tree", "frozen", *(f"{run}-owed" for run in land.BEHIND))) and now - touched(out) > LOGS]
 
 
 # What land.py leaves in a landing's directory: each file and folder of a leg after the tip it ran on.
 LEFT = re.compile(r"[0-9a-f]{10,12}-(every-leg|(ctl-|tests-|lints|rustdoc|boot|video-|build\b|test\b).*)|published\.git"
-                  r"|windows-tests\.log|" + "|".join(map(re.escape, (land.EXPLAINED, land.MENDS))))
+                  r"|windows-tests\.log|tests-at-rest(\.log)?|"
+                  + "|".join(map(re.escape, (*(f"{run}-explained" for run in land.BEHIND), land.MENDS))))
 
 
 def remove_logs(out):

@@ -92,7 +92,7 @@ class Origin(unittest.TestCase):
         with open(lock) as f:
             return land.taken(f)
 
-    def land(self, *words, legs=None, windows=lambda *_: 0):
+    def land(self, *words, legs=None, windows=lambda *_: 0, at_rest=lambda *_: 0):
         """The exit code of land.py; self.runs has the legs of each of its rounds, self.said what it printed. LEGS
         stands in for each leg instead, where a test is about which of them a round runs."""
         self.runs, self.tidied, said = [], [], io.StringIO()
@@ -108,6 +108,7 @@ class Origin(unittest.TestCase):
                    mock.patch.object(land.Landing, *(("run_leg", legs) if legs else ("run", run))),
                    mock.patch.object(land, "machines", lambda repo: None),
                    mock.patch.object(land, "ci_is_red", lambda url: self.red_run), mock.patch.object(land, "windows", windows),
+                   mock.patch.object(land, "at_rest", at_rest),
                    mock.patch.object(sys, "argv", ["land.py", *words])]
         at = os.getcwd()
         os.chdir(self.main)
@@ -125,7 +126,7 @@ class Checked(Origin):
     def check_ahead(self):
         """The tip that a call without --push found green; the change then has another message."""
         self.assertEqual(self.land("change"), 0)
-        self.assertEqual(self.runs, [[*CHEAP, "tests-mac", "tests-gpus", "tests-at-rest"]])
+        self.assertEqual(self.runs, [[*CHEAP, "tests-mac", "tests-gpus"]])
         tip = self.git("rev-parse", "change")
         self.git("commit", "-q", "--amend", "-m", "a change, said better")
         return tip
@@ -616,7 +617,7 @@ class GreenAlready(Origin):
         self.assertEqual(self.legs_of("--leg", "tests-gpus", "change"), ["tests-gpus"])
         self.assertEqual(self.git("ls-remote", self.origin, "development").split()[0],
                          self.git("rev-parse", "origin/development"))
-        self.assertEqual(self.legs_of("--push", "change"), sorted([*CHEAP, "tests-mac", "tests-at-rest"]))
+        self.assertEqual(self.legs_of("--push", "change"), sorted([*CHEAP, "tests-mac"]))
         self.assertEqual(self.code, 0)
         self.assertRegex(self.said, r"tests-gpus: green already on these files: [0-9a-f]{12}, .*the log")
 
@@ -822,6 +823,65 @@ class Behind(Origin):
         self.assertEqual(self.next("--behind", "0123456789ab=nothing there"), 2)
 
 
+class AtRest(Origin):
+    """The tests that run one at a time from a card's lowest clock, on an empty machine, behind the push."""
+
+    NAMED = ("config", "--add", "land.atrest", "node=n0 gpu=1002:1900")
+
+    def red(self, main, out, url):
+        land.log_of(out, land.AT_REST).write_text("     FAIL [   0.138s] (1/2) reims-vgpu tests::the_clear\n")
+        return 1
+
+    def test_the_push_does_not_wait_and_the_next_one_is_told_of_a_red(self):
+        self.git(*self.NAMED)
+        origin = lambda: self.git("ls-remote", self.origin, "development")[:12]
+        pushed = []
+
+        def red(*how):
+            pushed.append(origin() == self.git("rev-parse", "change")[:12])
+            return self.red(*how)
+
+        self.assertEqual(self.land("--push", "change", at_rest=red), 4)
+        self.assertEqual(pushed, [True])
+        self.assertNotIn("tests-at-rest", self.runs[0])
+        self.assertIn("tests::the_clear", self.said)
+        tip = origin()
+        self.commit("the next", {LIBRARY: "// next\n"})
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as refused:
+            self.land("--push", "change")
+        self.assertIn(f"--behind {tip}=WHY", refused.getvalue())
+        self.assertIn("the tests from the clock at rest behind", self.said)
+        self.assertEqual(self.land("--push", "--behind", f"{tip}=a lane mends it", "change"), 0)
+        self.assertEqual(land.behind(self.main), [])
+
+    def test_none_is_owed_where_no_machine_is_named_or_it_is_left_out(self):
+        self.assertEqual(self.land("--push", "change", at_rest=self.red), 0)
+        self.assertIn("tests-at-rest: NOT RUN", self.said)
+        self.git(*self.NAMED)
+        self.commit("the next", {LIBRARY: "// next\n"})
+        self.assertEqual(self.land("--push", "--skip", "tests-at-rest=no code of its", "change", at_rest=self.red), 0)
+
+    def test_the_red_tests_of_the_card_end_the_log(self):
+        self.git(*self.NAMED)
+        out = self.main / "target/land/one"
+        self.commit("one", {LIBRARY: "// one\n", "scripts/internal/test-archive.sh": """
+echo "$@"; mkdir -p "$OUT"; echo '     FAIL [   0.138s] (1/2) reims-vgpu tests::the_clear' > "$OUT/1-a.log"; exit 1\n"""})
+        self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
+        self.git("worktree", "add", "-q", "--detach", str(out / "tree"))
+        (out / "tree/scripts/internal/test-archive.sh").write_text("#!/bin/bash" + (
+            out / "tree/scripts/internal/test-archive.sh").read_text())
+        (out / "tree/scripts/internal/test-archive.sh").chmod(0o755)
+        self.assertEqual(land.at_rest(self.main, out, self.origin), 1)
+        self.assertRegex(land.log_of(out, land.AT_REST).read_text(), r"--alone 1002:1900/n0\n +FAIL .* tests::the_clear\n$")
+
+    def test_a_change_of_a_crate_that_makes_a_device_asks_for_them(self):
+        asked = lambda path: any(pattern.search(path) and land.AT_REST in legs for pattern, legs in land.RULES)
+        for path in "crates/reims-vgpu/src/graphics/decode/draw.rs", "crates/reims-vgpu-vulkan/src/gpu.rs", "Cargo.toml":
+            self.assertTrue(asked(path), path)
+        for path in "crates/reims-vgpu-video/src/codec.rs", "crates/reims-vgpu-window/src/lib.rs", "docs/lessons.md":
+            self.assertFalse(asked(path), path)
+
+
 class Scripts(Origin):
     def test_the_docs_leg_runs_what_githubs_job_does(self):
         job = (HERE.parents[1] / ".github/workflows/ci.yml").read_text().partition("\n  linux-doc:\n")[2]
@@ -958,25 +1018,6 @@ class WithTheSuite(unittest.TestCase):
         self.assertIn("test(/^vaapi::/)", given[0][2])
         self.assertEqual(given[0][2], given[1][2])
         self.assertIn("test(/^nvidia::/)", given[2][2])
-
-    def test_the_tests_at_rest_have_a_card_of_their_own_named(self):
-        """A clear lost from the card's clock at rest passed every suite, whose tests keep it high (12-29)."""
-        self.assertEqual(land.with_the_suite(["tests-gpus", "tests-at-rest"]), ["tests-at-rest"])
-        cards = lambda *_, **__: types.SimpleNamespace(stdout="node=a gpu=1002:1900")
-        with mock.patch.object(land, "git", cards), mock.patch.object(land, "place", lambda *_: (["node=a"], True)):
-            for leg, folded, others in ("tests-gpus", ["tests-at-rest"], 3), ("tests-at-rest", [], 0):
-                line, missing = land.archive_line(land.LEGS[leg], None, folded=folded)
-                self.assertEqual(line[line.index("--alone") + 1], "1002:1900/a")
-                self.assertEqual((line.count("1002:1900/a") - 1, missing), (others, []))
-                self.assertNotIn("--", line)
-        none = lambda *_, **__: types.SimpleNamespace(stdout="")
-        with mock.patch.object(land, "git", none), mock.patch.object(land, "place", lambda *_: ([], False)):
-            self.assertIn("atrest", land.archive_line(land.LEGS["tests-gpus"], None, folded=["tests-at-rest"])[1])
-        asked = lambda path: {leg for pattern, legs in land.RULES if pattern.search(path) for leg in legs}
-        for path in "crates/reims-vgpu/src/graphics/decode/draw.rs", "crates/reims-vgpu-vulkan/src/gpu.rs", "Cargo.toml":
-            self.assertIn("tests-at-rest", asked(path), path)
-        for path in "crates/reims-vgpu-video/src/codec.rs", "crates/reims-vgpu-window/src/lib.rs", "docs/lessons.md":
-            self.assertNotIn("tests-at-rest", asked(path), path)
 
     def test_the_arms_over_the_video_crate_are_tested_with_it(self):
         """reims-vgpu's ignored tests of a video arm ran in no landing, and one was red with nobody told (12-29)."""
