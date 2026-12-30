@@ -29,6 +29,20 @@ pub(super) const MOST_KEPT: usize = 8;
 /// them.
 pub(super) const MOST_KEPT_BYTES: usize = 64 << 20;
 
+/// How far the driver's session of an encoder is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Stage {
+    /// The driver was given no picture of it: it has begun nothing on the VCN, and its end
+    /// submits nothing (`radeon_enc_destroy`, **read** in Mesa 26.3.2).
+    #[default]
+    New,
+    /// It was given a picture, and none came out yet: the VCN's session is begun, whatever the
+    /// driver answers for the picture, so the encoder's end would close it there.
+    Begun,
+    /// A picture of it came out.
+    Coded,
+}
+
 /// Sessions kept open, each with its display's render node and the bytes it holds.
 pub(super) struct Kept<S>(Mutex<Vec<(String, usize, S)>>);
 
@@ -37,23 +51,29 @@ impl<S> Kept<S> {
         Self(Mutex::new(Vec::new()))
     }
 
-    /// Keeps `session`, which coded a picture on render node `node` and holds `bytes`.
-    pub(super) fn keep(&self, node: &str, bytes: usize, session: S) {
-        self.0.lock().push((node.to_owned(), bytes, session));
+    /// Takes `session` of render node `node`, whose encoder is gone, at `stage`, holding `bytes`:
+    /// kept where it was begun on the VCN, else closed now.
+    pub(super) fn keep(&self, node: &str, bytes: usize, stage: Stage, session: S) {
+        if stage != Stage::New {
+            self.0.lock().push((node.to_owned(), bytes, session));
+        }
     }
 
-    /// Codes a picture with `code` on a session of `node`, which has coded one before where
-    /// `begun`, and closes the kept sessions where that is safe (module docs): `code` is called
+    /// Codes a picture with `code` on a session of `node` at `stage`, which it moves on, and
+    /// closes the kept sessions where that is safe (module docs): `code` is called
     /// again for the same picture where its first coding closes them, and its last answer is
     /// the picture's.
     pub(super) fn code<T, E>(
         &self,
         node: &str,
-        begun: bool,
+        stage: &mut Stage,
         mut code: impl FnMut() -> Result<T, E>,
     ) -> Result<T, E> {
-        if !begun {
+        if *stage != Stage::Coded {
+            // Before the driver has it: a picture that fails has begun the session too.
+            *stage = Stage::Begun;
             let coded = code()?;
+            *stage = Stage::Coded;
             if !self.full(node) {
                 return Ok(coded);
             }
@@ -121,6 +141,11 @@ mod tests {
             }
         }
 
+        /// A picture the driver begins the session for and answers as failed.
+        fn fail(&mut self) -> Result<usize, String> {
+            self.code().and(Err("the picture failed".to_owned()))
+        }
+
         /// Codes a picture: a hang where the session begins after a closed one ran last.
         fn code(&mut self) -> Result<usize, String> {
             let mut vcn = self.vcn.lock();
@@ -156,13 +181,12 @@ mod tests {
     fn one_after_another(sessions: usize, pictures: usize, bytes: usize) -> Vcn {
         let (vcn, kept) = (Arc::new(Mutex::new(Vcn::default())), Kept::new());
         for number in 0..sessions {
-            let mut session = Session::new(&vcn, number);
+            let (mut session, mut stage) = (Session::new(&vcn, number), Stage::New);
             for _ in 0..pictures {
-                let begun = session.begun;
-                kept.code("node", begun, || session.code())
+                kept.code("node", &mut stage, || session.code())
                     .unwrap_or_else(|e| panic!("{e}"));
             }
-            kept.keep("node", bytes, session);
+            kept.keep("node", bytes, stage, session);
         }
         std::mem::take(&mut *vcn.lock())
     }
@@ -200,12 +224,32 @@ mod tests {
         let (vcn, kept) = (Arc::new(Mutex::new(Vcn::default())), Kept::new());
         let mut far = Session::new(&vcn, 0);
         far.code().expect("the first session's picture");
-        kept.keep("far", MOST_KEPT_BYTES, far);
-        let mut near = Session::new(&vcn, 1);
-        for begun in [false, true] {
-            kept.code("near", begun, || near.code())
+        kept.keep("far", MOST_KEPT_BYTES, Stage::Coded, far);
+        let (mut near, mut stage) = (Session::new(&vcn, 1), Stage::New);
+        for _ in 0..2 {
+            kept.code("near", &mut stage, || near.code())
                 .expect("the other node's pictures");
         }
         assert_eq!(vcn.lock().open, [0, 1]);
+    }
+
+    /// A session whose first picture failed has begun on the VCN all the same: it stays open, and
+    /// the next one codes. One given no picture has not, and is let go at once.
+    #[test]
+    fn a_session_whose_first_picture_failed_stays_open() {
+        let (vcn, kept) = (Arc::new(Mutex::new(Vcn::default())), Kept::new());
+        let (mut failed, mut stage) = (Session::new(&vcn, 0), Stage::New);
+        kept.code("node", &mut stage, || failed.fail())
+            .expect_err("a picture the driver failed");
+        kept.keep("node", 1, stage, failed);
+        assert_eq!(vcn.lock().open, [0]);
+        kept.keep("node", 1, Stage::New, Session::new(&vcn, 1));
+        assert_eq!(kept.count("node"), 1);
+        let (mut next, mut stage) = (Session::new(&vcn, 2), Stage::New);
+        for _ in 0..2 {
+            kept.code("node", &mut stage, || next.code())
+                .expect("the next session's pictures");
+        }
+        assert_eq!(vcn.lock().open, [2], "the failed one closed, behind it");
     }
 }

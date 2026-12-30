@@ -14,8 +14,8 @@
 //! makes another at its next frame ([`Accelerator::renew`]), as it does
 //! where the driver lost the session's context (`super::super::losses`).
 //!
-//! A dropped encoder's session that coded a picture, and a stalled one's
-//! once the GPU is done with it, is kept open, in [`KEPT`], until a picture
+//! A dropped encoder's session that was given a picture, one that failed
+//! too, and a stalled one's once the GPU is done with it, is kept open, in [`KEPT`], until a picture
 //! of a later session on the same render node follows its close on the VCN
 //! ([`super::kept`]). radeonsi's VCN hangs otherwise ([`super`]'s docs).
 //!
@@ -51,7 +51,7 @@ use super::super::display::{Display, Error, check};
 use super::super::ffi::{self, encode as enc};
 use super::super::target::Target;
 use super::super::wait::{self, Work};
-use super::kept::Kept;
+use super::kept::{Kept, Stage};
 use super::params;
 use super::picture_qp::{self, PictureQp};
 use super::surfaces::{Lent, Pool, Uploader};
@@ -97,9 +97,8 @@ struct Session {
     /// The reconstruction of the picture last encoded and not yet kept,
     /// which a try of the same picture codes into again.
     attempt: Option<Lent>,
-    /// Whether a picture was coded: the driver began the session on the
-    /// device.
-    coded: bool,
+    /// Whether the driver began the session on the device.
+    stage: Stage,
     /// The quality level asked of the driver and the one it took, once one
     /// was sent (module docs, "The quality level").
     quality: Option<QualityLevel>,
@@ -156,7 +155,7 @@ impl Session {
 }
 
 /// A stalled encoder's session, held until the GPU is done with it: then it
-/// is kept open where it coded a picture (module docs), and `done` is set.
+/// is kept open where it was begun (module docs), and `done` is set.
 struct Late {
     session: Option<Session>,
     done: Arc<AtomicBool>,
@@ -169,11 +168,11 @@ impl Drop for Late {
     }
 }
 
-/// Keeps `session` open where it coded a picture (module docs).
+/// Keeps `session` open where it was begun (module docs).
 fn keep_open(session: Option<Session>) {
-    if let Some(session) = session.filter(|s| s.coded) {
+    if let Some(session) = session {
         let (node, bytes) = (session.display.path().to_owned(), session.bytes());
-        KEPT.keep(&node, bytes, session);
+        KEPT.keep(&node, bytes, session.stage, session);
     }
 }
 
@@ -255,9 +254,7 @@ impl VaAccelerator {
     fn stall(&mut self, what: &str, reconstructed: Option<Lent>, imported: Option<Target>) {
         let done = Arc::new(AtomicBool::new(false));
         self.stalled = Some((what.to_owned(), Arc::clone(&done)));
-        if let Some(mut session) = self.session.take() {
-            // The driver may have begun the session with the late picture.
-            session.coded |= reconstructed.is_some();
+        if let Some(session) = self.session.take() {
             let works = vec![Work::Buffer(session.coded_buffer), Work::Calls];
             let delay = session.delay;
             let session = Some(session);
@@ -320,7 +317,7 @@ fn rate_control_mode(rate_control: RateControl) -> u32 {
 }
 
 impl Drop for VaAccelerator {
-    /// Keeps the session open where it coded a picture (module docs).
+    /// Keeps the session open where it was begun (module docs).
     fn drop(&mut self) {
         keep_open(self.session.take());
     }
@@ -413,7 +410,7 @@ impl Accelerator for VaAccelerator {
             intra_period: stream.intra_period,
             picture_qp: stream.picture_qp,
             attempt: None,
-            coded: false,
+            stage: Stage::New,
             quality: None,
             delay: Delay::none(),
         });
@@ -452,18 +449,18 @@ impl Accelerator for VaAccelerator {
             Some(surface) => surface,
             None => session.reconstructed.get()?,
         };
-        let coded = KEPT.code(self.display.path(), session.coded, || {
-            let coded = code_picture(
+        let mut stage = session.stage;
+        let coded = KEPT.code(self.display.path(), &mut stage, || {
+            code_picture(
                 &self.display,
                 session,
                 (self.packed_headers, self.quality_range, self.picture_qp),
                 input,
                 p,
                 &reconstructed,
-            )?;
-            session.coded = true;
-            Ok(coded)
+            )
         });
+        session.stage = stage;
         match coded {
             Ok(coded) => {
                 if let Some(session) = self.session.as_mut() {
