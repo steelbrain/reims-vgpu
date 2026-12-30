@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -639,13 +640,46 @@ void test_a_write_on_one_thread_while_another_commits()
 // Whose buffers: WebKit's ANGLE and Chromium's, wherever the app lies, and no other image.
 void test_angles_images()
 {
-	CHECK(rgfxIsAngleImage("/System/Library/Frameworks/WebKit.framework/Versions/A/Frameworks/"
-	                       "libANGLE-shared.dylib"));
-	CHECK(rgfxIsAngleImage("/Applications/An App.app/Contents/Frameworks/Electron Framework.framework/"
-	                       "Versions/A/Libraries/libGLESv2.dylib"));
-	CHECK(!rgfxIsAngleImage("/System/Library/Frameworks/Metal.framework/Versions/A/Metal"));
-	CHECK(!rgfxIsAngleImage("/tmp/libGLESv2.dylib/other") && !rgfxIsAngleImage(nullptr));
+	for (bool gpuProcess : {false, true}) {
+		CHECK(rgfxIsAngleImage("/System/Library/Frameworks/WebKit.framework/Versions/A/Frameworks/"
+		                       "libANGLE-shared.dylib",
+		                       gpuProcess));
+		CHECK(rgfxIsAngleImage("/Applications/An App.app/Contents/Frameworks/"
+		                       "Electron Framework.framework/Versions/A/Libraries/libGLESv2.dylib",
+		                       gpuProcess));
+		CHECK(!rgfxIsAngleImage("/System/Library/Frameworks/Metal.framework/Versions/A/Metal", gpuProcess));
+		CHECK(!rgfxIsAngleImage("/tmp/libGLESv2.dylib/other", gpuProcess));
+		CHECK(!rgfxIsAngleImage(nullptr, gpuProcess));
+	}
 	CHECK(!rgfxCalledByAngle(__builtin_return_address(0)));
+}
+
+// ANGLE in Chromium's own framework, as Chrome has it since 152: the framework's file in the GPU
+// process, whatever the product and the helper app are named, and no other image there.
+void test_angle_in_chromiums_framework()
+{
+	const std::string frameworks = "/Applications/Google Chrome.app/Contents/Frameworks/";
+	const std::string chrome = frameworks + "Google Chrome Framework.framework/Versions/159.0.8154.113/";
+	const std::string helper = chrome + "Helpers/Google Chrome Helper (Aperitif).app/Contents/MacOS/"
+	                                    "Google Chrome Helper (Aperitif)";
+	for (const std::string &framework :
+	     {chrome + "Google Chrome Framework",
+	      frameworks + "Electron Framework.framework/Versions/A/Electron Framework"}) {
+		CHECK(rgfxIsAngleImage(framework.c_str(), true));
+		CHECK(!rgfxIsAngleImage(framework.c_str(), false));
+	}
+	for (const std::string &other :
+	     {helper, chrome + "Libraries/libvk_swiftshader.dylib",
+	      std::string("/System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/"
+	                  "MetalPerformanceShaders"),
+	      std::string("/Library/GPUBundles/reims-graphics.bundle/Contents/MacOS/reims-graphics")})
+		CHECK(!rgfxIsAngleImage(other.c_str(), true));
+
+	const char *const gpu[] = {helper.c_str(), "--type=gpu-process", "--shared-files", nullptr};
+	const char *const renderer[] = {helper.c_str(), "--type=renderer", nullptr};
+	CHECK(rgfxIsChromiumGpuProcess(gpu));
+	CHECK(!rgfxIsChromiumGpuProcess(renderer));
+	CHECK(!rgfxIsChromiumGpuProcess(gpu + 3) && !rgfxIsChromiumGpuProcess(nullptr));
 }
 
 } // namespace
@@ -663,4 +697,5 @@ void rgfxDrawCopyTests()
 	test_copies_take_a_bounded_part_of_the_memory();
 	test_a_write_on_one_thread_while_another_commits();
 	test_angles_images();
+	test_angle_in_chromiums_framework();
 }

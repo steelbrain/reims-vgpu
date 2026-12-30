@@ -6462,6 +6462,11 @@ a texture's a Shared buffer of the slabs where the device takes
     that drew it, as vertices or indices, with no question asked of it, draws
     from a Managed buffer the bundle makes over the same bytes
     (`MANAGED_BUFFER_CREATE`), and so does each one after.
+  - Which image that is: WebKit's `libANGLE-shared.dylib`, and the
+    `libGLESv2.dylib` of an app built on Chromium. Since Chrome 152 Chromium links
+    ANGLE into the browser's framework, whose name is the product's. So a
+    framework of an app's is taken for ANGLE's in the process Chromium starts with
+    `--type=gpu-process`, where ANGLE runs in every product.
   - Every CPU write of ANGLE's comes with a question of the buffer: its
     `contents` before, its `storageMode` after. One asked before there is a copy
     starts the count again; one asked later puts the buffer back in place for

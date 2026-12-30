@@ -1244,6 +1244,7 @@ sym __Block_object_dispose
 sym __Block_release
 sym __NSConcreteGlobalBlock
 sym __NSConcreteStackBlock
+sym __NSGetArgv
 sym __NSGetExecutablePath
 sym __Unwind_Resume
 sym __ZNKSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE4findEcm
