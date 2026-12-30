@@ -35,8 +35,9 @@ we've checked macOS 14, 15 and 26 that way.
 On a Windows PC with an Intel processor, Rootstock runs by itself too, as a trial, in the prebuilt
 releases from the nightly of 31 December 2026 on: we've tried it on one PC, with Intel graphics, and
 reports from other PCs are welcome (`reims-ctl report`). It needs the
-[Windows Hypervisor Platform](#install) turned on. On a Windows PC with another processor, and where
-Rootstock can't run a VM, QEMU emulates the CPU. Of that way we have a contributor's report: macOS
+[Windows Hypervisor Platform](#install) turned on. On the one AMD processor we tried under Windows it
+didn't start, so `reims-ctl` uses it on Intel's alone there. On another one, and where Rootstock
+can't run a VM, QEMU emulates the CPU. Of that way we have a contributor's report: macOS
 27.2.1 restored and booted to its desktop on Windows 11, on a laptop with a 12th-generation
 Intel Core i7 and an RTX 3060 Laptop GPU.
 
