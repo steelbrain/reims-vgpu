@@ -166,6 +166,8 @@ int main()
 	// What goes deferred, and the event that answers it: a pipeline create, or a pipeline's await,
 	// which goes no other way, as its answer may be a compile away and a waiter is the guest's.
 	for (uint32_t type = RGFX_CMD_QUEUE_CREATE + 1; type < RGFX_CMD_CONTEXT_CLOSE; type++) {
+		if (type == RGFX_CMD_MESSAGE_IN_BLOCK)
+			continue; // as what it stands for, below
 		const uint32_t reply = rgfxSubmitIsPipelineCreate(type) ? RGFX_EVT_PIPELINE_REFLECTION
 		                       : type == RGFX_CMD_PIPELINE_AWAIT ? RGFX_EVT_COMPLETE
 		                                                         : 0;
