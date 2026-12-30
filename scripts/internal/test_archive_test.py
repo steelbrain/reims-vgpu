@@ -101,6 +101,28 @@ echo '"""))
                 self.assertIn(line, ran.stdout)
             self.assertNotIn("FAIL", ran.stdout)
 
+    def test_a_copy_cancelled_while_it_waited_ends_none_of_the_others(self):
+        """The first place's job waits, the second's is cancelled there, and then the first's has room."""
+        self.put(self.root / "bin/potluck", """#!/bin/sh
+echo "$*" >> "$SAID/asked"
+[ "$1" = wait ] && echo "     Summary [ 1.000s] 1 test run: 1 passed, 0 skipped"
+[ "$1" = why ] || exit 0
+grep -qF '"cancelled"' "$SAID/state-$2" 2> /dev/null && { echo "job $2 was cancelled"; exit 0; }
+n=$(ls "$SAID" | grep -c "[.]sent$")
+[ -e "$SAID/second" ] && { echo "job $2 is running"; exit 0; }
+[ "$n" -lt 2 ] && { echo "job $2 is queued"; exit 0; }
+grep -qa node=second "$SAID/${2#j-}.sent" && { : > "$SAID/second"; echo '"cancelled"' > "$SAID/state-$2"
+  echo "job $2 was cancelled"; exit 0; }
+echo "job $2 is queued"
+""")
+        said = self.root / "said"
+        said.mkdir()
+        ran = subprocess.run([self.main / "scripts/internal/test-archive.sh", "--build-on", "first,second", "10de:1e87/c"],
+                             env=self.env, capture_output=True, text=True, cwd=self.main)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertIn("was cancelled before it began", ran.stdout + ran.stderr)
+        self.assertIn("build: first has room", ran.stdout + ran.stderr)
+
     def test_a_checkout_that_is_named_is_taken(self):
         self.assertEqual(self.carried(self.main, CARRY="/other@0123")[:2], (0, [["/other@0123"]] * 3))
 

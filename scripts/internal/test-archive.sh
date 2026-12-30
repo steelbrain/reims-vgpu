@@ -308,10 +308,10 @@ print(own or len(places), ",".join(places))' "$1"
 # and returns its exit code, its log in $out/NAME.log and the place in $out/NAME.place. It is sent to
 # the first place, after 10 s to the others on machines that no job waits to have to itself, and after
 # a minute to every one: a job there keeps the one that waits from starting, but the machines left to
-# this one were full for that minute. Where the job gave way to the machine's owner (yield-job.sh), the
-# places left have it.
+# this one were full for that minute. A copy cancelled while it waited leaves the others waiting. Where the job
+# gave way to the machine's owner (yield-job.sh), the places left have it.
 job() {
-  local name=$1 places at=0 n id state ids=() began=$SECONDS own to
+  local name=$1 places at=0 n id state ids=() began=$SECONDS own to waiting
   read -r own places <<< "$(unclaimed "$2")"
   IFS=, read -ra places <<< "$places"
   shift 2
@@ -325,11 +325,17 @@ job() {
       send "$name-or-$n" "${places[n]}" "$@" || id=
       ids+=("$id")
     done
+    waiting=$((${#places[@]} - ${#ids[@]}))
     for n in "${!ids[@]}"; do
       [ -n "${ids[n]}" ] || continue
       state=$(potluck why "${ids[n]}" 2> /dev/null | sed -n "s/^job ${ids[n]} //p" | head -1)
-      case $state in "" | *queued*) ;; *) at=$n; break 2 ;; esac
+      case $state in
+        "" | *queued*) waiting=$((waiting + 1)) ;;
+        *cancelled*) say "$name: job ${ids[n]} was cancelled before it began"; ids[n]= ;;
+        *) at=$n; break 2 ;;
+      esac
     done
+    [ $waiting -gt 0 ] || { say "$name: every copy was cancelled"; return 130; }
     sleep $((SECONDS - began < 60 ? 3 : 15)) # a job may wait an hour, and each look starts three programs a copy
   done
   for n in "${!ids[@]}"; do
