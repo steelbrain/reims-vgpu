@@ -12,6 +12,9 @@
 //! - **the processor** ([`processor`]), on a Linux host: which one it is to the last digit, its
 //!   microcode, what it can do and which of its cores are of which kind, as what runs an arm64 VM on
 //!   an x86-64 host goes by all of them;
+//! - **interrupts between a VM's processors** ([`virtual_interrupts`]), on a Linux host: whether KVM
+//!   leaves them to the processor (AMD's AVIC, Intel's IPI virtualization). A VM whose QEMU
+//!   emulates the interrupt controller, or whose host is itself a VM, can behave differently there;
 //! - **memory** ([`memory`]), on a Linux host: whether Linux takes files out of memory, whose next
 //!   read then waits for the disk and a VM with it. Linux does so where memory is short, and with
 //!   gigabytes free where a program asks for a huge page there is none of and `defrag` has that wake
@@ -349,6 +352,21 @@ pub(super) fn processor(root: &Path) -> String {
     told.join("\n")
 }
 
+/// KVM's modules' settings that say whether the processor itself carries the interrupts one of a
+/// VM's processors sends another: AMD's AVIC and Intel's IPI virtualization.
+const VIRTUAL_INTERRUPTS: [(&str, &str); 2] = [("kvm_amd", "avic"), ("kvm_intel", "enable_ipiv")];
+
+/// What KVM under `root` has [`VIRTUAL_INTERRUPTS`] set to, a line each, of those there are: the
+/// module that isn't loaded has none, and an arm64 host neither.
+pub(super) fn virtual_interrupts(root: &Path) -> String {
+    let set = |(module, name): (&str, &str)| {
+        let file = root.join(format!("sys/module/{module}/parameters/{name}"));
+        let set = std::fs::read_to_string(file).ok()?;
+        Some(format!("{module} {name}: {}\n", set.trim()))
+    };
+    VIRTUAL_INTERRUPTS.into_iter().filter_map(set).collect()
+}
+
 /// How much of the running QEMU `pid`'s memory the kernel under `root` has moved to swap, and how
 /// often QEMU waited for a page to be read from a drive since the VM started: what tells a guest
 /// that freezes as its memory comes back from the drive from one that freezes for another reason.
@@ -615,6 +633,26 @@ mod tests {
         put("sys/devices/cpu_atom/cpus", "2\n");
         let kinds = "performance threads: 0-1\nefficiency threads: 2\n";
         assert_eq!(processor(&env.root), format!("{cpu}{kinds}{memory}"));
+    }
+
+    /// A host whose processor carries the interrupts between a VM's processors shows it, by the
+    /// module it has.
+    #[test]
+    fn who_carries_a_vm_s_interrupts_is_told_where_kvm_says_it() {
+        let env = crate::testenv::Env::new("report-virtual-interrupts");
+        assert_eq!(virtual_interrupts(&env.root), "");
+        let put = |file: &str, text: &str| {
+            let at = env.root.join("sys/module").join(file);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        };
+        put("kvm_amd/parameters/avic", "Y\n");
+        assert_eq!(virtual_interrupts(&env.root), "kvm_amd avic: Y\n");
+        put("kvm_intel/parameters/enable_ipiv", "N\n");
+        assert_eq!(
+            virtual_interrupts(&env.root),
+            "kvm_amd avic: Y\nkvm_intel enable_ipiv: N\n"
+        );
     }
 
     #[test]

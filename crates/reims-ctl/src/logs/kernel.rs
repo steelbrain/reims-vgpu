@@ -267,7 +267,8 @@ pub(super) fn report(w: &Window) -> String {
 }
 
 /// system.txt's section on what KVM said since the computer started: a module that found the
-/// processor's virtualisation off, an instruction it could not carry out for a VM.
+/// processor's virtualisation off, an instruction it could not carry out for a VM, whether it uses
+/// AMD's AVIC.
 pub(super) fn kvm() -> String {
     // To the year 2100, as journalctl takes no time without end.
     let always = Window {
@@ -311,6 +312,8 @@ mod tests {
         for line in [
             "kvm: support for 'kvm_amd' disabled by bios",
             "kvm_intel: L1TF CPU bug present and SMT on, data leak possible.",
+            "kvm_amd: AVIC enabled",
+            "kvm_amd: [Firmware Bug]: Cannot enable x2AVIC, AVIC is unsupported",
             "kvm [4321]: vcpu0, guest rIP: 0xffff8000 unhandled WRMSR(0x1a0) = 0x850089",
             "x86/split lock detection: #AC: CPU 3/KVM/4321 took a split_lock trap at address: 0x1",
         ] {

@@ -18,11 +18,11 @@
 //! display-resets.txt holds Windows' own record of display driver resets and GPU engine hangs
 //! around the VM's last run, and of its own stops since ([`resets`]); on a Linux host, what its
 //! kernel said of GPU faults then, as far as the user may read it ([`kernel`]), and system.txt what
-//! it said of KVM. system.txt says too which firmware the VM boots, what kind of address the host's name servers have, what the PCI
-//! devices are that the VM is given, and on a Linux host what it has taken out of memory, how far
-//! its processors are in demand, what a running VM has in swap and what file system the VM's disk is
-//! on ([`facts`]). gpu-check.txt
-//! says whether the host's GPU and driver answer right, checked by the VM's own QEMU
+//! it said of KVM, and whether KVM leaves the interrupts between a VM's processors to the host's
+//! ([`facts`]). system.txt says too which firmware the VM boots, what kind of address the host's
+//! name servers have, what the PCI devices are that the VM is given, and on a Linux host what it
+//! has taken out of memory, how far its processors are in demand, what a running VM has in swap and
+//! what file system the VM's disk is on. gpu-check.txt says whether the host's GPU and driver answer right, checked by the VM's own QEMU
 //! ([`mod@gpu_check`]).
 //! guest-panic.txt, where there is one, is the text of the last panic of its kernel that an x86-64
 //! VM's macOS left in the firmware's variables ([`crate::firmware_vars::last_panic`]). wireless.txt says how the
@@ -1125,7 +1125,8 @@ fn system_info(
                 std::fs::read_to_string("/etc/os-release").unwrap_or_default(),
             );
             section("cpu", facts::processor(Path::new("/")));
-            section("kvm", kernel::kvm());
+            let interrupts = facts::virtual_interrupts(Path::new("/"));
+            section("kvm", interrupts + &kernel::kvm());
             section("memory", facts::memory(Path::new("/")));
             section(
                 "pci display devices",
