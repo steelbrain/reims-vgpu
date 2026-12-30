@@ -410,6 +410,12 @@ pub trait Backend: Send + Sync {
     /// for a configuration it does not decode.
     fn open(&self, config: &DecoderConfig) -> Result<Box<dyn BackendDecoder>, OsStatus>;
 
+    /// Whether the arm decodes nothing any more, for the rest of the run: a session is then
+    /// refused at its `+dec`, as on a host with no decoder.
+    fn is_gone(&self) -> bool {
+        false
+    }
+
     /// Why the arm decodes none of the pictures of a stream of `stream`, one the codec takes, so
     /// that its session is refused at its start as one the codec refuses is, not at each picture
     /// or tile; `None` where it decodes them. The default takes 4:2:0 streams of Main and Main 10

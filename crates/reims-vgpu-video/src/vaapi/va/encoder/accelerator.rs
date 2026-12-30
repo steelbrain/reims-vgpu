@@ -42,6 +42,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use crate::core::runtime::MonoTime;
 
@@ -64,6 +65,10 @@ use crate::video_delay::{self, Delay, Point};
 /// Surfaces beyond the references and B pictures in flight, so that one
 /// is always free.
 const SPARE_SURFACES: usize = 1;
+
+/// Ours: how long after a lost picture's end the kernel has counted the reset, a few of its
+/// statements on (`amdgpu_job_timedout`, **read** in Linux 7.3.8).
+const RESET_COUNTED: Duration = Duration::from_millis(5);
 
 /// The room a coded buffer has beyond the raw picture's bytes.
 const CODED_BUFFER_SPARE: usize = 1 << 20;
@@ -730,12 +735,19 @@ fn read_coded(display: &Display, session: &Session, deadline: MonoTime) -> Resul
     let done = wait::wait_for_delayed(display, work, deadline, "an encode in time", session.delay);
     display.noted(session.context()?.era, done)?;
     let mut mapped: *mut core::ffi::c_void = core::ptr::null_mut();
-    check(
+    let answer = check(
         "vaMapBuffer",
         // SAFETY: mapping a coded buffer gives its first
         // VACodedBufferSegment (va.h, VACodedBufferSegment).
         display.call(|raw| unsafe { ffi::vaMapBuffer(raw, buffer, &mut mapped) })?,
-    )?;
+    );
+    if answer.is_err() {
+        // Mesa answers so for a picture lost at a reset, which the kernel ends just before it
+        // counts the reset (`super::super::reset`): the session's next call is to see it.
+        let runtime = display.runtime();
+        runtime.sleep_until(runtime.deadline_in(RESET_COUNTED));
+    }
+    answer?;
     let mut out = Vec::new();
     let mut status = 0;
     let mut segment = mapped.cast::<enc::VACodedBufferSegment>().cast_const();

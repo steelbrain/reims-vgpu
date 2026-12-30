@@ -49,6 +49,7 @@ mod main10_check;
 mod readback;
 #[cfg(windows)]
 mod removed;
+mod reset;
 mod session;
 #[cfg(test)]
 #[cfg(unix)]

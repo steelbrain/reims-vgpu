@@ -556,7 +556,8 @@ impl Host {
     ) -> OsStatus {
         let codec = Codec::from_fourcc(FourCc(u32::from_be_bytes(codec.to_be_bytes())))
             .filter(|codec| self.decoders.iter().any(|d| d.codec == *codec));
-        let (Some(codec), Some((backend, runtime))) = (codec, &self.backend) else {
+        let backend = (self.backend.as_ref()).filter(|(backend, _)| !backend.is_gone());
+        let (Some(codec), Some((backend, runtime))) = (codec, backend) else {
             return status::COULD_NOT_FIND_VIDEO_DECODER;
         };
         let keeps = self.keeps.load(Ordering::SeqCst);
@@ -604,8 +605,8 @@ impl Host {
         let named = |encoder: &Encoder| {
             asked.is_none_or(|asked| asked.as_str() == Some(lists::apple_encoder_id(encoder.codec)))
         };
-        let (Some(encoder), Some((backend, runtime))) =
-            (encoder.filter(|e| named(e)), &self.encoder_backend)
+        let backend = (self.encoder_backend.as_ref()).filter(|(backend, _)| !backend.is_gone());
+        let (Some(encoder), Some((backend, runtime))) = (encoder.filter(|e| named(e)), backend)
         else {
             return status::COULD_NOT_FIND_VIDEO_ENCODER;
         };
@@ -985,6 +986,62 @@ mod tests {
                 Answer::status(status::NO_ERROR)
             );
         }
+    }
+
+    /// A host whose video ended in the run lists its codecs still, as the guest read them, and
+    /// refuses each new session as a host without the codec does; before, it opens them.
+    #[test]
+    fn a_create_is_refused_once_the_arm_is_gone() {
+        use crate::core::runtime::StdRuntime;
+
+        struct Arm(Arc<AtomicBool>);
+        impl Backend for Arm {
+            fn open(
+                &self,
+                _config: &crate::paravirt::DecoderConfig,
+            ) -> Result<Box<dyn crate::paravirt::BackendDecoder>, OsStatus> {
+                Err(status::COULD_NOT_FIND_VIDEO_DECODER)
+            }
+            fn is_gone(&self) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+        impl EncoderBackend for Arm {
+            fn open(
+                &self,
+                _config: &crate::paravirt::EncoderConfig,
+            ) -> Result<Box<dyn crate::paravirt::BackendEncoder>, OsStatus> {
+                Err(status::COULD_NOT_FIND_VIDEO_ENCODER)
+            }
+            fn is_gone(&self) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+        let gone = Arc::new(AtomicBool::new(false));
+        let arm = || Arc::new(Arm(Arc::clone(&gone)));
+        let encoder = Encoder {
+            codec: Codec::H264,
+            profiles: vec![crate::codec::encode::Profile::H264High],
+            max_width: 1920,
+            max_height: 1080,
+        };
+        let host = Host::with_backend(decoders(), arm(), StdRuntime::shared()).with_encoders(
+            vec![encoder],
+            arm(),
+            StdRuntime::shared(),
+        );
+        let create = |kind: &[u8; 4]| {
+            let mut create = request(kind);
+            create.s32(names::CODEC, FourCc::new(*b"avc1").0.cast_signed());
+            create.u32(names::VERSION, 6);
+            let reply = one_reply(&host.deliver(&create.finish()), kind);
+            Message::parse(&reply).unwrap().s32(names::ERROR).unwrap()
+        };
+        let open = Some(status::NO_ERROR);
+        assert_eq!([create(b"+dec"), create(b"+enc")], [open, open]);
+        gone.store(true, Ordering::SeqCst);
+        assert_eq!(create(b"+dec"), Some(status::COULD_NOT_FIND_VIDEO_DECODER));
+        assert_eq!(create(b"+enc"), Some(status::COULD_NOT_FIND_VIDEO_ENCODER));
     }
 
     /// A JPEG request is answered with no JPEG hardware; a session's message, as for a UUID with

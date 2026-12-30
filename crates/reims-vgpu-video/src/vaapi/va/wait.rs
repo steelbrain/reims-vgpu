@@ -100,14 +100,14 @@ impl Work {
     /// The driver's answer now, asked once the display's gate is had by
     /// `deadline`: `None` while the work runs, `Err` past the deadline.
     fn ask(self, display: &Display, deadline: MonoTime) -> Result<Option<ffi::VAStatus>, Error> {
-        let status = display.call_by(deadline, |raw| self.question(raw))?;
+        let status = display.ask_by(deadline, |raw| self.question(raw))?;
         Ok((status != ffi::VA_STATUS_ERROR_TIMEDOUT).then_some(status))
     }
 
     /// The driver's answer now, with no wait for the display's gate: `None`
     /// while the work runs, or while a call that waits holds the display.
     pub(super) fn ask_now(self, display: &Display) -> Option<ffi::VAStatus> {
-        let status = display.try_call(|raw| self.question(raw))?;
+        let status = display.try_ask(|raw| self.question(raw))?;
         (status != ffi::VA_STATUS_ERROR_TIMEDOUT).then_some(status)
     }
 }

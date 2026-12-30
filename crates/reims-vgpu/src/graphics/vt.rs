@@ -190,6 +190,10 @@ impl<P: Platform> Backend for VtBackend<P> {
         self.video.guest_tile_alignment()
     }
 
+    fn is_gone(&self) -> bool {
+        self.video.is_gone()
+    }
+
     fn open(&self, config: &DecoderConfig) -> Result<Box<dyn BackendDecoder>, OsStatus> {
         let codec = codec_of(config.codec);
         let decoder =
@@ -500,6 +504,10 @@ fn encoder_status(error: &VideoError) -> OsStatus {
 }
 
 impl<P: Platform> EncoderBackend for VtEncoderBackend<P> {
+    fn is_gone(&self) -> bool {
+        self.video.is_gone()
+    }
+
     fn open(&self, config: &EncoderConfig) -> Result<Box<dyn BackendEncoder>, OsStatus> {
         let encoder = self.video.guest_encoder(config).map_err(|error| {
             reims_vgpu_vulkan::counted_warn!(

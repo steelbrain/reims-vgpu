@@ -185,6 +185,12 @@ pub trait EncoderBackend: Send + Sync {
     /// An encoder of `config`, on the session's thread at its `esta`, or the status the guest
     /// sees.
     fn open(&self, config: &EncoderConfig) -> Result<Box<dyn BackendEncoder>, OsStatus>;
+
+    /// Whether the arm encodes nothing any more, for the rest of the run: a session is then
+    /// refused at its `+enc`, as on a host with no encoder.
+    fn is_gone(&self) -> bool {
+        false
+    }
 }
 
 /// One open encoder, called on its session's thread, one call at a time.

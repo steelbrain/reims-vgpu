@@ -276,6 +276,11 @@ pub trait GraphicsVideo<P: Platform>: Send + Sync {
     fn guest_encoders(&self) -> Vec<Encoder> {
         Vec::new()
     }
+    /// Whether the arm's hardware video is over for the rest of the run: [`Self::session`] gives
+    /// none, and a guest's paravirtual session is refused as on a host without the codec.
+    fn is_gone(&self) -> bool {
+        false
+    }
     /// An encoder of `config`, its codec one of [`Self::guest_encoders`]'; the error the guest's
     /// session is refused with where the arm cannot make it.
     fn guest_encoder(
