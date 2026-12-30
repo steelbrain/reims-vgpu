@@ -53,7 +53,7 @@ impl KnownRange {
     ///
     /// No thread waits for the fill (rt's `zero_block_range`). It runs after the last work of the
     /// range's earlier owner, whose object goes only once every command buffer that names it has
-    /// completed (docs/graphics-kext/design.md, "Objects"), and ahead of every command buffer
+    /// completed (docs/graphics-kext/design.md, "Private blocks"), and ahead of every command buffer
     /// committed from now on, whatever its queue and whether or not hazards are tracked: rt submits
     /// it before them, a barrier behind it. A resume writes the saved bytes only once the fills of
     /// the objects it made again have run (`GraphicsDevice::snapshot_load`).

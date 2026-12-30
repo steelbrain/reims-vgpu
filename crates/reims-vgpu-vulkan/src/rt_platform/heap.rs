@@ -9,10 +9,10 @@
 //! (`super::known_range`): the block's last owner left its bytes there, another process's perhaps,
 //! and Metal's new heaps read zero (measured on an M3 Max). One over the host's memory is a range of
 //! a known block only where the memory is the block's own mapping there, a pin's address alone
-//! naming no block (`super::buffer`'s docs, "A pinned address"). Any other heap of the device's takes a block of its own (rt's `take_block`), its bytes zeroed as
-//! the Vulkan platform's runtime zeroes a new heap's (a Shared one's counted by the byte,
-//! [`buffer::ZEROED_BYTES_CODE`]): rt says nothing of a block's bytes as it is taken. Any other
-//! heap over the host's memory is a range of rt's import of its pages
+//! naming no block (`super::buffer`'s docs, "A pinned address"). Any other heap of the device's
+//! takes a block of its own (rt's `take_block`), its bytes zeroed too (a Shared one's counted by
+//! the byte, [`buffer::ZEROED_BYTES_CODE`]): rt says nothing of a block's bytes as it is taken. Any
+//! other heap over the host's memory is a range of rt's import of its pages
 //! (`super::buffer::import_pages`, counted as the no-copy buffers' imports are), its bytes as they
 //! are; of option bit 24 (read-only), of a copy of them whose GPU writes are dropped
 //! (`super::buffer`'s docs, "Read-only memory"). A pin neither keeps is counted
