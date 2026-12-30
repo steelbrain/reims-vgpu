@@ -190,6 +190,26 @@ pub fn in_environment(name: &str) -> bool {
 }
 
 impl GpuInfo {
+    /// Whether what it holds is in the host's RAM: an integrated GPU, and a CPU implementation.
+    fn shares_ram(&self) -> bool {
+        matches!(self.kind.as_str(), "integrated" | "cpu")
+    }
+
+    /// Whether the settings `g` name it, or name none.
+    fn is_named_by(&self, g: &crate::vm::Gpu) -> bool {
+        let at = g.pci.is_none() || g.pci == self.pci;
+        at && match g.selected() {
+            Ok(Some(ids)) => ids == (self.vendor_id, self.device_id),
+            _ => {
+                g.driver_file
+                    .as_deref()
+                    .is_none_or(|f| file_name(f) == file_name(&self.driver_file))
+                    && g.name.as_ref().is_none_or(|n| n == &self.name)
+                    && g.device_id.is_none_or(|id| id == self.device_id)
+            }
+        }
+    }
+
     pub fn label(&self) -> String {
         if self.past_manifest {
             return format!("{} ({})", self.name, self.kind);
@@ -750,6 +770,26 @@ fn no_nvidia_gpu(root: &Path) -> bool {
     any
 }
 
+/// Whether the GPU that `vm` runs on, on `host`, holds the guest's graphics in the host's RAM: a
+/// Mac's does, and elsewhere what `list` ([`list`]) says of the one its settings name, or, left
+/// to the library, of the first. False where that is not known: a GPU the list has not, and a VM
+/// whose own variables name another ([`names_drivers`]).
+pub fn shares_ram(vm: &crate::vm::Vm, host: Host, list: &dyn Fn() -> Vec<GpuInfo>) -> bool {
+    let c = &vm.config;
+    if !c.graphics().library() {
+        return false;
+    }
+    if !c.profile.gpu_choice(host) {
+        return host.os == Os::Mac;
+    }
+    if names_drivers(|v| c.extra_env.contains_key(v), |_| false) {
+        return false;
+    }
+    let gpus = list();
+    let on = gpus.iter().find(|g| g.is_named_by(&c.gpu));
+    on.is_some_and(GpuInfo::shares_ram)
+}
+
 /// Where the driver of a VM's GPU named by its manifest alone ([`crate::vm::Gpu::select`] none)
 /// is now, by [`refind`].
 #[derive(Debug, PartialEq)]
@@ -890,10 +930,10 @@ pub fn probe_main() -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn gpu(name: &str, ids: (u32, u32), kind: &str, file: &str) -> GpuInfo {
+    pub(crate) fn gpu(name: &str, ids: (u32, u32), kind: &str, file: &str) -> GpuInfo {
         GpuInfo {
             name: name.into(),
             vendor_id: ids.0,
@@ -1213,6 +1253,43 @@ mod tests {
         // The manifest moved: found again by its file name.
         let old = pick("/old/nvidia.json", "10de:2204");
         assert_eq!(own_driver(&old, &files, &host), Some(nv.into()));
+    }
+
+    /// A VM's graphics are in the host's RAM where the GPU it runs on is integrated or the CPU: the
+    /// one its settings name by its IDs or its manifest, else the first, a discrete one before
+    /// others, and a Mac's. A GPU that is not there, and one the VM's own variables name, are not
+    /// known to be, and neither that one nor a Mac's has the host's GPUs asked.
+    #[test]
+    fn a_vms_graphics_are_in_the_hosts_ram_on_a_gpu_that_shares_it() {
+        let rtx = || gpu("RTX", (0x10de, 0x2204), "discrete", "/icd/nvidia.json");
+        let iris = || gpu("Iris", (0x8086, 0xa7a0), "integrated", "/icd/intel.json");
+        let lvp = || gpu("llvmpipe", (0x10005, 0), "cpu", "/icd/lvp.json");
+        let linux = Host {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
+        let mut vm = crate::qemu::tests::q35_vm();
+        let on = |vm: &crate::vm::Vm, gpus: &[GpuInfo]| shares_ram(vm, linux, &|| gpus.to_vec());
+        assert!(on(&vm, &[iris(), lvp()]));
+        assert!(!on(&vm, &[rtx(), iris(), lvp()]));
+        assert!(!on(&vm, &[]));
+        for (picked, shares) in [(rtx(), false), (iris(), true), (lvp(), true)] {
+            vm.config.gpu = picked.to_config();
+            assert_eq!(on(&vm, &[rtx(), iris(), lvp()]), shares, "{}", picked.name);
+            let others = [rtx(), iris(), lvp()].into_iter();
+            let others: Vec<GpuInfo> = others.filter(|g| g.name != picked.name).collect();
+            assert!(!on(&vm, &others), "{} is gone", picked.name);
+        }
+        vm.config.gpu = Default::default();
+        let mut own = vm.clone();
+        own.config.extra_env.insert("DRI_PRIME".into(), "1".into());
+        let mac = Host {
+            os: Os::Mac,
+            arch: Arch::Aarch64,
+        };
+        let unasked = || panic!("the host's GPUs were asked");
+        assert!(!shares_ram(&own, linux, &unasked));
+        assert!(shares_ram(&vm, mac, &unasked));
     }
 
     /// The loader stays unlimited, so that the VM starts with every driver as before, wherever its

@@ -3726,7 +3726,7 @@ fn run_qemu(
     let short = commits
         .zip(crate::os::memory_room_mib())
         .and_then(|(takes, room)| commit_note(vm.name(), takes, room, saved))
-        .or_else(|| short_host_note(vm.name(), ram, beside, free?, saved))
+        .or_else(|| short_host_of(vm, host, beside, free?, saved, &crate::gpu::list))
         .or_else(|| {
             // A suspended VM's RAM can't change, and its start before the suspend said so.
             let note = crate::create::memory_note(ram, vm.config.profile).filter(|_| !saved)?;
@@ -4855,33 +4855,62 @@ fn gib(mib: u64) -> String {
 }
 
 /// The memory a start leaves the host's other programs below which it says so
-/// ([`short_host_note`]), in MiB. A GPU that shares the CPU's memory takes what it holds for the
-/// guest out of it too, about 1 GiB in use on a Radeon 780M (measured).
+/// ([`short_host_note`]), in MiB.
 const HOST_KEEPS_MIB: u64 = 2048;
 
-/// What a start says where the VM's RAM, `memory_mib`, and the `beside_mib` that what runs it takes
-/// beside that, at most ([`crate::engine::beside_ram_mib`]), leave the host less than
-/// [`HOST_KEEPS_MIB`] of the memory it can give now, `free_mib` ([`crate::os::memory_free_mib`]),
-/// and what to do. The VM starts all the same: a host with swap gives it the RAM, and is slow for
+/// The host's RAM a VM's graphics took beyond the VM's own on a GPU that shares the CPU's memory,
+/// at most, in MiB (measured, docs/known-issues.md, "QEMU uses more memory than you gave the VM").
+const GRAPHICS_MIB: u64 = 2560;
+
+/// [`short_host_note`] of `vm` as it starts on `host`, with [`GRAPHICS_MIB`] for its graphics where
+/// its GPU shares the CPU's memory ([`crate::gpu::shares_ram`]). The host's GPUs, `gpus`, are asked
+/// only where that can matter, as each driver starts for it.
+fn short_host_of(
+    vm: &Vm,
+    host: Host,
+    beside_mib: u64,
+    free_mib: u64,
+    saved: bool,
+    gpus: &dyn Fn() -> Vec<crate::gpu::GpuInfo>,
+) -> Option<String> {
+    let ram = vm.config.memory_mib;
+    let note = |graphics| short_host_note(vm.name(), ram, beside_mib, graphics, free_mib, saved);
+    let shared = note(GRAPHICS_MIB)?;
+    if crate::gpu::shares_ram(vm, host, gpus) {
+        Some(shared)
+    } else {
+        note(0)
+    }
+}
+
+/// What a start says where the VM's RAM, `memory_mib`, the `beside_mib` that what runs it takes
+/// beside that, at most ([`crate::engine::beside_ram_mib`]), and the `graphics_mib` its graphics may
+/// take of the host's RAM leave the host less than [`HOST_KEEPS_MIB`] of the memory it can give now,
+/// `free_mib` ([`crate::os::memory_free_mib`]), and what to do. The VM starts all the same: a host with swap gives it the RAM, and is slow for
 /// it. `reims-ctl set`, which gives a VM less, refuses a suspended one (`saved`). None where the
 /// host keeps enough.
 pub fn short_host_note(
     name: &str,
     memory_mib: u64,
     beside_mib: u64,
+    graphics_mib: u64,
     free_mib: u64,
     saved: bool,
 ) -> Option<String> {
-    let left = free_mib.saturating_sub(memory_mib + beside_mib);
+    let more_mib = beside_mib + graphics_mib;
+    let left = free_mib.saturating_sub(memory_mib + more_mib);
     if left >= HOST_KEEPS_MIB {
         return None;
     }
-    let ram = match beside_mib {
-        0 => format!("{} of RAM", gib(memory_mib)),
-        _ => format!(
-            "{} of RAM and up to {} more as it runs",
-            gib(memory_mib),
-            gib(beside_mib)
+    let ram = format!("{} of RAM", gib(memory_mib));
+    let more = gib(more_mib);
+    let ram = match (beside_mib, graphics_mib) {
+        (0, 0) => ram,
+        (_, 0) => format!("{ram} and up to {more} more as it runs"),
+        (0, _) => format!("{ram} and up to {more} more for its graphics"),
+        (_, g) => format!(
+            "{ram} and up to {more} more as it runs, {} of that for its graphics",
+            gib(g)
         ),
     };
     let short = match left {
@@ -6954,9 +6983,9 @@ mod tests {
     /// for a suspended VM, which the command refuses; one that leaves 2 GiB says nothing.
     #[test]
     fn a_start_that_leaves_the_host_short_of_memory_says_so() {
-        assert_eq!(short_host_note("mac", 8192, 0, 10240, false), None);
+        assert_eq!(short_host_note("mac", 8192, 0, 0, 10240, false), None);
         assert_eq!(
-            short_host_note("mac", 8192, 0, 9728, false).as_deref(),
+            short_host_note("mac", 8192, 0, 0, 9728, false).as_deref(),
             Some(
                 "mac takes 8 GB of RAM, which leaves this host 1.5 GB free, so the whole \
                  computer may become slow or stop responding: close programs, or give the VM less \
@@ -6964,7 +6993,7 @@ mod tests {
             )
         );
         for free in [8192, 3584] {
-            let note = short_host_note("mac", 8192, 0, free, false).unwrap();
+            let note = short_host_note("mac", 8192, 0, 0, free, false).unwrap();
             let has = format!(
                 "mac takes 8 GB of RAM, and this host has {} free",
                 gib(free)
@@ -6972,13 +7001,44 @@ mod tests {
             assert!(note.starts_with(&has), "{note}");
         }
         // What runs the VM takes its own beside the RAM.
-        assert_eq!(short_host_note("mac", 8192, 4096, 14336, false), None);
-        let note = short_host_note("mac", 8192, 4096, 13312, false).unwrap();
+        assert_eq!(short_host_note("mac", 8192, 4096, 0, 14336, false), None);
+        let note = short_host_note("mac", 8192, 4096, 0, 13312, false).unwrap();
         let has = "mac takes 8 GB of RAM and up to 4 GB more as it runs, which leaves this host 1 GB free";
         assert!(note.starts_with(has), "{note}");
-        let note = short_host_note("mac", 8192, 0, 9728, true).unwrap();
+        let note = short_host_note("mac", 8192, 0, 0, 9728, true).unwrap();
         let end = ": close programs, as its RAM can't change while it is suspended";
         assert!(note.ends_with(end), "{note}");
+    }
+
+    /// On a computer of 8 GB with 6 free, a VM of 4 whose GPU shares the CPU's memory is told of, with
+    /// what its graphics may take, and one on a card of its own isn't. Where the memory is enough
+    /// either way, the host's GPUs are not asked; where it is short either way, only a GPU that
+    /// shares it has the graphics counted.
+    #[test]
+    fn a_start_counts_the_graphics_of_a_gpu_that_shares_the_hosts_memory() {
+        let mut vm = qemu::tests::q35_vm();
+        vm.config.memory_mib = 4096;
+        let linux = Host {
+            os: Os::Linux,
+            arch: crate::host::Arch::X86_64,
+        };
+        let said = |beside, free, kind: &str| {
+            let gpu = crate::gpu::tests::gpu("A GPU", (0x8086, 1), kind, "/icd/a.json");
+            short_host_of(&vm, linux, beside, free, false, &|| vec![gpu.clone()])
+        };
+        let note = said(0, 6144, "integrated").unwrap();
+        let has = " takes 4 GB of RAM and up to 2.5 GB more for its graphics, and this host has 6 GB \
+                   free, so the whole computer may become slow or stop responding";
+        assert!(note.contains(has), "{note}");
+        assert_eq!(said(0, 6144, "discrete"), None);
+        let note = said(0, 5120, "discrete").unwrap();
+        assert!(note.contains(" takes 4 GB of RAM, which leaves"), "{note}");
+        let note = said(1024, 8192, "integrated").unwrap();
+        let has = " 4 GB of RAM and up to 3.5 GB more as it runs, 2.5 GB of that for its graphics, \
+                   which leaves this host 0.5 GB free";
+        assert!(note.contains(has), "{note}");
+        let unasked = || panic!("the host's GPUs were asked");
+        assert_eq!(short_host_of(&vm, linux, 0, 8704, false, &unasked), None);
     }
 
     /// A start on Windows of a VM that may commit more than Windows has left says both, and what

@@ -796,7 +796,7 @@ when it asks for more. When the guest lets go of some, QEMU gives it back once i
 for 5 seconds. On a computer with integrated graphics, the rest of the guest's graphics memory
 comes from the host's RAM too, and in our tests a VM used up to 2.5 GiB for graphics beyond its own
 RAM. An app that asks for more can take more, so leave your host at least that much beyond what you
-give the VM.
+give the VM. If that would leave your computer less than 2 GB, the VM's start tells you.
 
 The VM's own RAM isn't given back while the VM runs, even when macOS frees it. On a Linux host QEMU
 holds all of it from the start. On a Windows host it takes all of it within seconds of the start, or,
