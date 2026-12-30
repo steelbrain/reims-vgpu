@@ -38,6 +38,8 @@
 //                tools/oracle/oracle_reflection_31.metal's)
 //   c_void       a kernel's device and constant buffers of no pointee type (void)
 //   c_ab_void    the same, as an argument buffer's members
+//   c_opaque     a kernel's buffers of a struct its program only declares, and of a rate map's data
+//   c_ab_opaque  the same, as an argument buffer's members, and an array of them
 //   c_void_array, c_void_system
 //                kernels of the Mac's own Metal Performance Shaders: ndArrayIdentity, whose buffers
 //                are an array of device void * of a function constant's length, which Metal's public
@@ -538,6 +540,7 @@ int main(int argc, char **argv)
 		                {"c_imageblock_explicit", "k_imageblock_explicit"}, {"c_imageblock_late", "k_imageblock_late"},
 		                {"c_dispatch_groups", "k_dispatch_groups"},
 		                {"c_void", "k_void"}, {"c_ab_void", "k_ab_void"},
+		                {"c_opaque", "k_opaque"}, {"c_ab_opaque", "k_ab_opaque"},
 		                {"c_ab_render_commands", "k_ab_render_commands"},
 		                {"c_ab_compute_commands", "k_ab_compute_commands"}};
 		for (const auto &k : kKernels)

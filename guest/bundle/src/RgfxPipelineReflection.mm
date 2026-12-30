@@ -965,10 +965,14 @@ struct Maker {
 			fail([NSString stringWithFormat:@"a binding of %s was not measured", n.kind.c_str()]);
 			return nil;
 		}
-		// A buffer of void, for which the compiler writes no size and no alignment: of
-		// MTLDataTypeNone, of 0 bytes aligned to 0 (measured: the M3 Max, macOS 27.0.1, c_void and
-		// c_ab_void; a constant one's alignment is the device's least, as any other's).
-		const bool ofVoid = !argumentBuffer && n.layout == nullptr && n.typeName == "void";
+		// A buffer of a type the compiler writes no size and no alignment for: void, a struct the
+		// program only declares, and Metal's own rasterization_rate_map_data. It is of
+		// MTLDataTypeNone, of 0 bytes aligned to 0 (measured: the M3 Max, macOS 27.0.1, c_void,
+		// c_ab_void, c_opaque and c_ab_opaque; a constant one's alignment is the device's least, as any
+		// other's). The renderer of 3D models of macOS 27 declares such members in its argument
+		// buffers, and draws nothing where a function of its has no reflection.
+		const bool ofVoid = !argumentBuffer && n.layout == nullptr &&
+		                    (n.typeName == "void" || (!n.hasTypeSize && !n.hasTypeAlign && n.addressSpace != 3));
 		if (!n.hasAddressSpace || (!ofVoid && (!n.hasTypeSize || !n.hasTypeAlign))) {
 			fail(@"a buffer of no address space or pointee");
 			return nil;

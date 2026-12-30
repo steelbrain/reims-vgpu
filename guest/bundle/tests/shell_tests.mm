@@ -8944,6 +8944,24 @@ void test_pipeline_reflection_from_air()
 		if (members.count == 3)
 			CHECK(number(members[0], @"dataType") == MTLDataTypePointer && [members[0] pointerType].alignment == 0 &&
 			      [members[1] pointerType].alignment == 4 && [members[1] pointerType].dataSize == 0);
+		// So is a buffer of a struct the program only declares, and of a rate map's data (c_opaque,
+		// c_ab_opaque), and an array of such members.
+		NSArray *opaque = ask(RgfxComputePipelineReflectionOf([appleLib newFunctionWithName:@"k_opaque"], nil, both),
+		                      @"bindings");
+		CHECK(shape(opaque) == "raw:0 fixed:0 map:0 out:0 ");
+		for (NSUInteger i = 0; i < 3 && opaque.count == 4; i++)
+			CHECK(number(opaque[i], @"bufferDataType") == MTLDataTypeNone &&
+			      number(opaque[i], @"bufferDataSize") == 0 && number(opaque[i], @"bufferAlignment") == (i == 0 ? 0u : 4u));
+		id opaqueMembers = [ask(RgfxComputePipelineReflectionOf([appleLib newFunctionWithName:@"k_ab_opaque"], nil, both),
+		                        @"bindings") firstObject];
+		NSArray *held = [ask(opaqueMembers, @"bufferStructType") members];
+		CHECK(held.count == 5 && number(opaqueMembers, @"bufferDataSize") == 48);
+		for (NSUInteger i = 0; i < 3 && held.count == 5; i++)
+			CHECK(number(held[i], @"dataType") == MTLDataTypePointer && [held[i] pointerType].dataSize == 0 &&
+			      [held[i] pointerType].elementType == MTLDataTypeNone &&
+			      [held[i] pointerType].alignment == (i == 0 ? 0u : 4u));
+		if (held.count == 5)
+			CHECK(number(held[3], @"dataType") == MTLDataTypeArray && [held[3] arrayType].arrayLength == 2);
 		// Its command buffer and pipeline states, each a plain binding of its own type
 		// (c_ab_render_commands, c_ab_compute_commands).
 		for (NSString *kernel in @[ @"k_ab_render_commands", @"k_ab_compute_commands" ]) {

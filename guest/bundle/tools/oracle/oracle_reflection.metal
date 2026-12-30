@@ -808,6 +808,35 @@ kernel void k_ab_void(device VoidMembers &m [[buffer(0)]], uint gid [[thread_pos
 	m.out[gid] = ((device float *)m.raw)[gid] + ((constant float *)m.fixed)[1];
 }
 
+// Buffers of types of no size: a struct the program only declares, and a rate map's data
+// (pipeline_reflection_check's c_opaque).
+struct OnlyDeclared;
+
+kernel void k_opaque(device OnlyDeclared *raw [[buffer(0)]], constant OnlyDeclared *fixed [[buffer(1)]],
+                     constant rasterization_rate_map_data &map [[buffer(2)]], device float *out [[buffer(3)]],
+                     uint gid [[thread_position_in_grid]])
+{
+	rasterization_rate_map_decoder decoder(map);
+	out[gid] = ((device float *)raw)[gid] + ((constant float *)fixed)[1] +
+	           decoder.map_physical_to_screen_coordinates(float2(gid, 0)).x;
+}
+
+// The same as an argument buffer's members, and an array of them (c_ab_opaque).
+struct OpaqueMembers {
+	device OnlyDeclared *raw [[id(0)]];
+	constant OnlyDeclared *fixed [[id(1)]];
+	constant rasterization_rate_map_data *map [[id(2)]];
+	constant OnlyDeclared *each [[id(3)]][2];
+	device float *out [[id(5)]];
+};
+
+kernel void k_ab_opaque(device OpaqueMembers &m [[buffer(0)]], uint gid [[thread_position_in_grid]])
+{
+	rasterization_rate_map_decoder decoder(*m.map);
+	m.out[gid] = ((device float *)m.raw)[gid] + ((constant float *)m.fixed)[1] + ((constant float *)m.each[1])[0] +
+	             decoder.map_physical_to_screen_coordinates(float2(gid, 0)).x;
+}
+
 // An argument buffer's command buffer and pipeline states, as a kernel that encodes an indirect
 // command buffer's commands takes them (c_ab_render_commands, c_ab_compute_commands).
 struct RenderCommands {
