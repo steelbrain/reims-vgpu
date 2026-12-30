@@ -197,9 +197,10 @@ impl Qmp {
     }
 
     /// Waits for `time`, and reads QEMU's events meanwhile; it ends sooner at QEMU's SHUTDOWN
-    /// ([`Qmp::shut_down`]) or its end. A client that sleeps instead loses that event on Windows
-    /// where QEMU ends before the sleep does: what the connection still holds is gone there
-    /// (measured on Windows 11), where Linux and macOS give it first and then the end.
+    /// ([`Qmp::shut_down`]) or its end. A client that sleeps instead, and then sends a command,
+    /// loses that event on Windows where QEMU ended meanwhile: the write to a connection that QEMU
+    /// closed throws away what it still held (measured on Windows 11), where Linux and macOS give
+    /// that first and then the end.
     pub fn listen(&mut self, time: Duration) -> Result<()> {
         let until = Instant::now() + time;
         while self.shutdown.is_none() {
@@ -269,7 +270,8 @@ impl Qmp {
         let wrote = self.writer.write_all(&bytes);
         #[cfg(test)]
         trace::note(&self.socket, || trace::wrote(command, &wrote));
-        // Where QEMU has closed the connection, what it wrote before is still read, and then the end.
+        // Where QEMU has closed the connection, what it wrote before is still read, and then the end;
+        // but on Windows this write lost it, so a wait for an event is Qmp::listen's.
         if let Err(e) = wrote
             && !closed(&e)
         {
