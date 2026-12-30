@@ -264,6 +264,7 @@ counts! {
     // Rising with `rt-idle-frees-over-bound`: blocks a program takes and returns again and again,
     // each let go of between.
     "rt-shared-remade-after-frees" shared_remade_after_frees;
+    "rt-shared-long-reuses" shared_long_reuses;
     "rt-private-remade-after-frees" private_remade_after_frees;
     "rt-submit-barriers" submit_barriers;
     "rt-managed-over-releases" managed_over_releases;
@@ -748,6 +749,10 @@ fn folded_counts(m: &rt::Metrics) -> Vec<Figure> {
     let mut all: Vec<Figure> = over.collect();
     all.extend(unkept_kind_counts(m).map(measure));
     all.extend(one_field_counts(m));
+    // Shared takes that called vkAllocateMemory on the caller, separately from reuses.
+    let takes = &m.shared_take_allocations;
+    all.push(measure(("rt-shared-take-allocations", takes.count)));
+    all.push(measure(("rt-shared-take-allocation-bytes", takes.bytes)));
     let (scheduled, held) = (
         long_waits(&m.commit_to_scheduled),
         long_waits(&m.event_holds),
@@ -3375,6 +3380,24 @@ mod tests {
         let of = |code: &str| (now.iter()).find(|f| f.code == code).map(|f| f.now);
         assert_eq!(of("rt-shared-remade-after-frees"), Some(3));
         assert_eq!(of("rt-private-remade-after-frees"), Some(4));
+    }
+
+    /// A returned copy counts as a reuse only once rt actually places another long block in it.
+    #[test]
+    fn shared_takes_count_new_allocations_apart_from_long_reuses() {
+        let mut m = rt::Metrics::default();
+        m.shared_take_allocations.count = 2;
+        m.shared_take_allocations.bytes = 72 << 20;
+        m.shared_long_reuses = 6;
+        let now = folded_counts(&m);
+        let of = |code: &str| {
+            now.iter()
+                .find(|f| f.code == code && !f.degrades)
+                .map(|f| f.now)
+        };
+        assert_eq!(of("rt-shared-take-allocations"), Some(2));
+        assert_eq!(of("rt-shared-take-allocation-bytes"), Some(72 << 20));
+        assert_eq!(of("rt-shared-long-reuses"), Some(6));
     }
 
     /// The figures rt answers as a row of fields go to the codes of their row in its order

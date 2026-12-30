@@ -698,17 +698,23 @@ fn register_copied(
     kind: Kind,
     release: NoCopyDeallocator,
 ) -> Result<rt::Block, Uncopied> {
+    // The three import counts partition IMPORTS_READ_ONLY. Counts of the bytes read
+    // again at commits, including zero for an unchanged texture, are independent.
     let code = match kind {
         Kind::Merges => None,
-        Kind::Drops => Some(READ_ONLY_KIB_CODE),
+        Kind::Drops => Some((READ_ONLY_KIB_CODE, "rt-imports-read-only-mutable")),
         Kind::Unchanging {
             copy_on_write: false,
-        } => Some(UNCHANGING_KIB_CODE),
+        } => Some((UNCHANGING_KIB_CODE, "rt-imports-read-only-unchanging")),
         Kind::Unchanging {
             copy_on_write: true,
-        } => Some(UNCHANGING_COW_KIB_CODE),
+        } => Some((
+            UNCHANGING_COW_KIB_CODE,
+            "rt-imports-read-only-unchanging-cow",
+        )),
     };
-    if let Some(code) = code {
+    if let Some((code, imports)) = code {
+        crate::answer::count_measure(imports);
         crate::answer::count_measure_by(code, len.div_ceil(1024));
     }
     *copied.release.lock() = Some(release);

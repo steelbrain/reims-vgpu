@@ -578,9 +578,10 @@ pub const IMPORTS_TOO_LARGE: &str = "rt-imports-too-large";
 /// per import asked.
 pub const IMPORTS_REFUSED: &str = "rt-imports-refused";
 
-/// The code of an import of the host's memory made as a copy of its pages (the module's docs, "A
-/// copy at the refusal point"), counted per import, each counted as [`IMPORTS_TOO_LARGE`] or
-/// [`IMPORTS_REFUSED`] too.
+/// One successful import as a copy. This includes pages whose GPU writes are dropped
+/// ([`IMPORTS_READ_ONLY`]) and copies made after a refusal. A copy does
+/// not imply that a pointer was offered to the driver. The bytes and time spent syncing
+/// it are counted separately ([`super::copied::BYTES_CODES`], [`super::copied::NS_CODES`]).
 pub const IMPORTS_COPIED: &str = "rt-imports-copied";
 
 /// The code of an import of non-contiguous guest RAM runs made directly as a copy without
@@ -3009,8 +3010,8 @@ fn copied(
             counted!(
                 info, IMPORTS_COPIED, target: TARGET,
                 "{sel}: the pages of a no-copy buffer or heap were imported as a copy ({why}), \
-                 synced at each commit and completion; each such import is counted from here \
-                 ({IMPORTS_COPIED})"
+                 counted once per import ({IMPORTS_COPIED}). See rt-copied-* for bytes and \
+                 sync times, {IMPORTS_REFUSED} for refused imports"
             );
             Some((block, 0))
         }
@@ -8354,6 +8355,8 @@ mod tests {
         unsafe { memory.write_bytes(0x11, (2 * page).to_usize()) };
         let in_place = counted(READ_ONLY_CODE);
         let copies = (counted(IMPORTS_READ_ONLY), counted(IMPORTS_COPIED));
+        let refused = counted(IMPORTS_REFUSED);
+        let mutable = counted("rt-imports-read-only-mutable");
         let freed = Arc::new(AtomicBool::new(false));
         let done = Arc::clone(&freed);
         // SAFETY: the memory stays allocated until the deallocator ran (below).
@@ -8373,6 +8376,8 @@ mod tests {
         assert_eq!(counted(READ_ONLY_CODE), in_place, "none in place");
         let copies_now = (counted(IMPORTS_READ_ONLY), counted(IMPORTS_COPIED));
         assert_eq!(copies_now, (copies.0 + 1, copies.1 + 1));
+        assert_eq!(counted(IMPORTS_REFUSED), refused, "no pointer was offered");
+        assert_eq!(counted("rt-imports-read-only-mutable"), mutable + 1);
 
         // A fill of its first 64 bytes and a copy of 0x77s into the next 64: both dropped.
         let queue = device.new_command_queue().expect("a command queue");
