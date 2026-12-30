@@ -5829,9 +5829,9 @@ device's life, and the kext reads it once.
   the heap again under its own id, `HEAP_CREATE` as a Private one and later
   `HEAP_OVER_POOL` over its block, and each buffer in it with
   `BUFFER_AT_OFFSET`, so the host sees only commands it had: it lets go of
-  what an id named before once nothing uses that any more. The bundle zeroes
-  the heap there first, as the host makes a heap in a Private block over the
-  bytes that lie there. The first ask waits
+  what an id named before once nothing uses that any more. The heap reads zero
+  there, as the host zeroes each heap it makes in a Private block ("A block's
+  bytes", below). The first ask waits
   for the command buffers in flight that name the heap, has the bytes copied
   once into the block and leaves the heap there for good, so the CPU and the
   GPU never have two copies to keep in step. A heap goes to the GPU's memory

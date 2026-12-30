@@ -131,7 +131,7 @@ public:
 		pick = made.sharesAddress ? 0 : made.gpu_address;
 		// What the heap's bytes come back from, made while the heap can still stay where it is.
 		m_whole = whole(gpuOptions(m_options));
-		if (m_whole == nil || !(written ? copied(before, m_whole, false) : zero(m_whole))) {
+		if (m_whole == nil || (written && !copied(before, m_whole, false))) {
 			m_whole = nil;
 			leaveGpu();
 			makeOverPool();
@@ -224,21 +224,6 @@ private:
 		                             deallocator:nil
 		                                  device:m_device
 		                              serializer:m_serializer];
-	}
-
-	// Zeroes `heap`, the heap in the GPU's memory, as the block it leaves reads zero: the host makes a
-	// heap in a Private block over the bytes that lie there, another process's perhaps. Waited for,
-	// so no command buffer that names the heap runs before it, on whatever queue.
-	bool zero(RgfxBuffer *heap)
-	{
-		id<MTLDevice> device = m_device;
-		id<MTLCommandBuffer> cb = [rgfxCopyQueue(device) commandBuffer];
-		id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-		if (blit == nil)
-			return false;
-		[blit fillBuffer:heap range:NSMakeRange(0, rounded()) value:0];
-		[blit endEncoding];
-		return rgfxMakeCopy(device, cb, false);
 	}
 
 	// Whether the heap's bytes went from `from` to `to`, waited for; for the CPU where `reads`.

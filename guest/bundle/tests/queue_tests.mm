@@ -627,8 +627,9 @@ struct SharedHeaps {
 		[blit endEncoding];
 		return cb;
 	}
-	// Commits `cb`, the host zeroing meanwhile each heap that goes to the GPU's memory for it, which
-	// the commit waits for: the body of the last such command buffer, empty where none went.
+	// Commits `cb`, the host copying meanwhile the bytes of each heap that goes to the GPU's memory for it
+	// after the GPU wrote it, which the commit waits for: the body of the last such copy, empty where
+	// there was none.
 	std::vector<uint8_t> commits(id<MTLCommandBuffer> cb)
 	{
 		std::atomic<bool> returned{false};
@@ -636,17 +637,17 @@ struct SharedHeaps {
 			[cb commit];
 			returned.store(true);
 		});
-		std::vector<uint8_t> zeroes, bytes;
+		std::vector<uint8_t> copy, bytes;
 		RgfxMsgHeader header = {};
 		while (!returned.load()) {
 			if (copies.submit.next(&header, &bytes) && header.type == RGFX_CMD_COMMAND_BUFFER) {
-				zeroes = bytes;
+				copy = bytes;
 				ends(header.seqno);
 			}
 			std::this_thread::sleep_for(std::chrono::microseconds(100));
 		}
 		commit.join();
-		return zeroes;
+		return copy;
 	}
 	// The host does the copy that brings a heap's bytes back.
 	void copiesBack() { ends(nextSeqno(copies)); }
@@ -681,13 +682,10 @@ void test_a_shared_heap_lies_in_the_gpus_memory_until_it_is_asked()
 		h.placed(heap, {idOf(a), idOf(b)}, MTLStorageModeShared);
 		id<MTLCommandBuffer> first = h.fills(a);
 		CHECK(h.quiet());
-		const std::vector<uint8_t> zeroes = h.commits(first);
+		CHECK(h.commits(first).empty()); // nobody wrote it: no copy, and nothing waited for
 		const uint64_t s1 = nextSeqno(h.q);
 		h.made(heap, RGFX_CMD_HEAP_CREATE, MTLStorageModePrivate);
-		// Its memory may hold another process's bytes: all of it is written before the app's work.
-		const uint64_t all = h.whole(heap, MTLStorageModePrivate);
-		const auto *named = reinterpret_cast<const uint8_t *>(&all);
-		CHECK(std::search(zeroes.begin(), zeroes.end(), named, named + sizeof(all)) != zeroes.end());
+		h.whole(heap, MTLStorageModePrivate);
 		h.placed(heap, {idOf(a), idOf(b)}, MTLStorageModePrivate);
 		CHECK(h.quiet() && rgfxSharedHeapsToGpu() == gone + 1);
 		id<MTLBuffer> c = [heap newBufferWithLength:256 options:MTLResourceStorageModeShared];
@@ -735,7 +733,7 @@ void test_a_handler_asks_while_a_later_buffer_runs()
 		}];
 		[second addCompletedHandler:^(id<MTLCommandBuffer>) {
 		}];
-		CHECK(!h.commits(first).empty());
+		[first commit];
 		const uint64_t s1 = nextSeqno(h.q);
 		[second commit];
 		const uint64_t s2 = nextSeqno(h.q);
@@ -875,9 +873,9 @@ void test_a_process_that_reads_its_heaps_back_keeps_them_in_the_pool()
 			h.drain();
 			const uint64_t gone = rgfxSharedHeapsToGpu();
 			id<MTLCommandBuffer> cb = h.fills(a);
-			stayed = h.commits(cb).empty();
+			[cb commit];
+			stayed = rgfxSharedHeapsToGpu() == gone;
 			hostComplete(h.q, *h.driven.kext, nextSeqno(h.q), cb);
-			CHECK((rgfxSharedHeapsToGpu() == gone) == stayed);
 			CHECK(h.quiet() == stayed);
 			std::thread asks([&] { CHECK([a contents] != nullptr); });
 			if (!stayed)

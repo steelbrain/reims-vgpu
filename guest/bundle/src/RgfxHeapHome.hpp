@@ -12,7 +12,7 @@
  * - A heap is made in the pool, as ever. It goes to the GPU's memory as a command buffer is
  *   posted that names it or a buffer in it, the first one unless that may wait for the app (below),
  *   where nothing before then asked for what only the pool can give. No byte of it was written by the
- *   first, and none is copied: it is zeroed there. By a later one, it goes once none in flight names
+ *   first, and none is copied: it reads zero there, as every new heap. By a later one, it goes once none in flight names
  *   it, with the bytes the GPU wrote.
  * - What asks (settle): a buffer's contents, its GPU address or the heap's, a texture in the heap or
  *   over a buffer in it, and an argument encoder's or an indirect command buffer's write of a buffer's
@@ -49,7 +49,7 @@ public:
 	class Moves {
 	public:
 		virtual ~Moves() = default;
-		/// The heap made in the GPU's memory, zeroed, or with its bytes where the GPU may have
+		/// The heap made in the GPU's memory, all zero, or with its bytes where the GPU may have
 		/// `written` some, and its buffers in it: false, with the heap in the pool as before, where
 		/// it does not go there.
 		virtual bool toGpu(bool written) = 0;
