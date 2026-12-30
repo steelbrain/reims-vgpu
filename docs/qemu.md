@@ -4251,8 +4251,8 @@ releases' kernels it was found:
   as when Finder copies an app from a disk image. A kernel the patch no longer
   fits boots without it.
 
-HVF and TCG take the store as it is, and we know of no such panic there, so
-their VMs' bundles have neither patch.
+HVF, TCG and Rootstock take the store as it is, and we know of no such panic
+there, so their VMs' bundles have neither patch.
 
 The bundle's entries for Graft, ReimsGraphics and RgfxGate are marked
 `Early`, which has the kernel register them before user space.
