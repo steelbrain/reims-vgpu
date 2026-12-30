@@ -233,6 +233,7 @@ pub(crate) fn wait_for_delayed(
     what: &str,
     delay: Delay,
 ) -> Result<(), Error> {
+    let from = display.runtime().now();
     let mut late = None;
     let answer = device_wait::poll_until(&**display.runtime(), deadline, || {
         if delay.holds() {
@@ -249,6 +250,7 @@ pub(crate) fn wait_for_delayed(
     if let Some(error) = late {
         return Err(error);
     }
+    display.settle(from);
     match (answer, work) {
         (None, _) => Err(Error::Stalled(what.to_owned())),
         (Some(ffi::VA_STATUS_ERROR_UNIMPLEMENTED), Work::Surface(surface)) => {
@@ -309,6 +311,7 @@ pub(crate) fn keep_delayed(
     let kept = Kept {
         _holding: holding,
         works,
+        from: display.runtime().now(),
         display: display.clone_ref(),
         delay,
     };
@@ -329,6 +332,8 @@ struct Kept<T> {
     _holding: T,
     /// Those not yet answered done.
     works: Vec<Work>,
+    /// Since when.
+    from: MonoTime,
     display: Display,
     /// Before which none is done ([`keep_delayed`]).
     delay: Delay,
@@ -345,6 +350,8 @@ impl<T: Send> Unfinished for Kept<T> {
             }
             self.works.pop();
         }
+        // What it holds is let go next, which may submit.
+        self.display.settle(self.from);
         true
     }
 }

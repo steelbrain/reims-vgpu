@@ -50,6 +50,7 @@ use super::super::buffer::{Buffer, render_encode};
 use super::super::caps::{Config, Context, Entrypoint, Profile};
 use super::super::display::{Display, Error, check};
 use super::super::ffi::{self, encode as enc};
+use super::super::reset;
 use super::super::target::Target;
 use super::super::wait::{self, Work};
 use super::kept::{Kept, Stage};
@@ -65,10 +66,6 @@ use crate::video_delay::{self, Delay, Point};
 /// Surfaces beyond the references and B pictures in flight, so that one
 /// is always free.
 const SPARE_SURFACES: usize = 1;
-
-/// Ours: how long after a lost picture's end the kernel has counted the reset, a few of its
-/// statements on (`amdgpu_job_timedout`, **read** in Linux 7.3.8).
-const RESET_COUNTED: Duration = Duration::from_millis(5);
 
 /// The room a coded buffer has beyond the raw picture's bytes.
 const CODED_BUFFER_SPARE: usize = 1 << 20;
@@ -745,7 +742,7 @@ fn read_coded(display: &Display, session: &Session, deadline: MonoTime) -> Resul
         // Mesa answers so for a picture lost at a reset, which the kernel ends just before it
         // counts the reset (`super::super::reset`): the session's next call is to see it.
         let runtime = display.runtime();
-        runtime.sleep_until(runtime.deadline_in(RESET_COUNTED));
+        runtime.sleep_until(runtime.deadline_in(reset::COUNTED));
     }
     answer?;
     let mut out = Vec::new();

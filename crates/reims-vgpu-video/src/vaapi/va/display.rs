@@ -31,7 +31,7 @@ use super::learned::Learned;
 use super::lifecycle::{Destroy, Driver, Line};
 use super::losses::{Era, Losses};
 use super::main10_check::LearnedMain10;
-use super::reset::Resets;
+use super::reset::{self, Resets};
 use super::surface::SurfaceFormat;
 
 /// Why a VA-API operation failed.
@@ -310,12 +310,14 @@ impl Drop for DisplayInner {
         // The pools' device goes after the display.
         #[cfg(windows)]
         let held = self.d3d12.take();
-        // The sessions left open need the display (`super::reset`).
-        if self.resets.is_cut() {
-            std::mem::forget(held);
-            return;
-        }
+        let resets = Arc::clone(&self.resets);
         let terminate = move |raw| {
+            // The sessions left open need the display (`super::reset`). Asked here, as the call
+            // this is made behind may have met the reset.
+            if resets.is_cut() {
+                std::mem::forget(held);
+                return;
+            }
             // SAFETY: the display was initialised, and every object made on
             // it holds a handle, so none is left to use it but the releases
             // made before this.
@@ -440,6 +442,8 @@ impl Display {
         // SAFETY: `raw` is a display; a null callback disables the
         // messages (va.h, vaSetInfoCallback).
         unsafe { ffi::vaSetInfoCallback(raw, None, core::ptr::null_mut()) };
+        // Before the driver makes its own contexts, so that no reset falls between.
+        let asked = reset::asked(node.as_ref());
         let (mut major, mut minor) = (0, 0);
         // SAFETY: `raw` is a display, and the out-pointers are valid.
         let load = || unsafe { ffi::vaInitialize(raw, &mut major, &mut minor) };
@@ -467,7 +471,7 @@ impl Display {
         };
         drop(step);
         let calls = Arc::new(Calls::new(raw, Arc::clone(&runtime)));
-        let resets = Arc::new(Resets::of(node.as_ref(), &path, &vendor));
+        let resets = Arc::new(Resets::of(asked, &path, &vendor));
         let display = Self {
             inner: Arc::new(DisplayInner {
                 #[cfg(windows)]
@@ -626,11 +630,13 @@ impl Display {
     /// ([`super::calls`]).
     #[track_caller]
     pub(crate) fn call<T>(&self, call: impl FnOnce(ffi::VADisplay) -> T) -> Result<T, Error> {
-        self.submits()?;
+        // Asked with the gate had: the call it waited behind may have met the reset.
+        let made = |raw| (!self.is_cut_off()).then(|| call(raw));
         self.inner
             .calls
-            .call(|| self.inner.calls.due(), call)
-            .map_err(|_| held())
+            .call(|| self.inner.calls.due(), made)
+            .map_err(|_| held())?
+            .ok_or(Error::Lost)
     }
 
     /// Whether hardware video is over on the display: its GPU was reset, and its driver would end
@@ -645,12 +651,10 @@ impl Display {
         self.inner.resets.pretend();
     }
 
-    /// `Err` where nothing is submitted on the display any more (`super::reset`).
-    fn submits(&self) -> Result<(), Error> {
-        match self.is_cut_off() {
-            true => Err(Error::Lost),
-            false => Ok(()),
-        }
+    /// Returns once a reset that ended a wait for the GPU begun at `from` is one the kernel says
+    /// (`super::reset`).
+    pub(super) fn settle(&self, from: MonoTime) {
+        self.inner.resets.settle(&*self.inner.runtime, from);
     }
 
     /// `question`, whether work the GPU was given is done, by `deadline`: [`Display::call`], but
@@ -677,7 +681,7 @@ impl Display {
     /// `call`, a call that may wait for the GPU, made on the display's
     /// call thread; its answer waited for until the deadline of the frame
     /// in hand (`wait::current`). Past it [`Error::Stalled`], with `what`,
-    /// and what the call gives once it returns goes to `late`, there.
+    /// and what the call gives once it returns goes to `late`, there, but on a display cut off.
     /// Whatever the call uses must outlive it: each destroy the display
     /// makes ([`Display::release`]) is made behind it.
     #[track_caller]
@@ -699,14 +703,34 @@ impl Display {
         call: impl FnOnce(ffi::VADisplay) -> T + Send + 'static,
         late: impl FnOnce(ffi::VADisplay, T) + Send + 'static,
     ) -> Result<T, Error> {
-        self.submits()?;
+        let resets = Arc::clone(&self.inner.resets);
+        let runtime = Arc::clone(&self.inner.runtime);
+        // Asked on the call thread as it is made, as in `Display::call`.
+        let made = move |raw| {
+            if resets.is_cut() {
+                return None;
+            }
+            let from = runtime.now();
+            let value = call(raw);
+            resets.settle(&*runtime, from);
+            Some(value)
+        };
+        let resets = Arc::clone(&self.inner.resets);
+        let late = move |raw, value| {
+            if let Some(value) = value
+                && !resets.is_cut()
+            {
+                late(raw, value);
+            }
+        };
         self.inner
             .calls
-            .wait_call(deadline, call, late)
+            .wait_call(deadline, made, late)
             .map_err(|late| match late {
                 Late::NotMade => held(),
                 Late::InFlight => Error::Stalled(format!("{what} in time")),
-            })
+            })?
+            .ok_or(Error::Lost)
     }
 
     /// `release`, a destroy or an unmap: made now where no call that may

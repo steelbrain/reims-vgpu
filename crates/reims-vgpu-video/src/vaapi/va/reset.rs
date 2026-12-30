@@ -14,7 +14,20 @@
 //! of ours, made as the display opens and used for nothing else, is marked once any ring of the
 //! card was reset since (`AMDGPU_CTX_QUERY2_FLAGS_RESET`: `amdgpu_ctx_query2` compares the card's
 //! count of resets). Every call of the display's but the questions whether work is done, which
-//! submit nothing, asks first (`Display::call`'s kin). From the first yes the display is cut off:
+//! submit nothing, asks first (`Display::call`'s kin), once nothing is left between it and the
+//! driver: a call may have waited for its turn behind the very one that met the reset. The kernel
+//! ends a lost job just before it counts the reset, so a wait for the GPU that lasted as long as
+//! one a reset ends gives it the time to ([`Resets::settle`]).
+//!
+//! **What stays**: a call of Mesa's own that waits for the GPU and then submits. A decoder's first
+//! `vaEndPicture` is one (**read** in Mesa 26.3.2, `si_video_dec.c`): it submits the job that
+//! begins the decoder (`si_dec_init_decoder`), waits for it with no bound as it maps the same
+//! buffer again (`decode_cmd_build`), and submits the picture. Where the first of the two is lost,
+//! to its own hang or to that of a job of the display's before it on the ring, the second ends the
+//! process, and no code of ours runs between. So does, a few microseconds wide, any call the reset
+//! falls into. An encoder's first picture submits twice too, but waits for nothing between.
+//!
+//! From the first yes the display is cut off:
 //! - a call fails as [`Error::Lost`](super::display::Error::Lost), and a guest's new session is
 //!   refused as on a host without the codec, so its frameworks take their own software;
 //! - a destroy is not made. What it would have ended stays until the process ends: the sessions
@@ -30,9 +43,27 @@
 
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-/// Whether the card was reset since the display opened: the kernel's answer, or a test's.
-type Asked = Box<dyn Fn() -> bool + Send + Sync>;
+use crate::core::runtime::{MonoTime, Runtime};
+
+/// Ours: how long after a lost job's end the kernel has counted the reset, a few of its statements
+/// on (`amdgpu_job_timedout`, **read** in Linux 7.3.8).
+pub(super) const COUNTED: Duration = Duration::from_millis(5);
+
+/// Ours: the shortest wait taken for one that a reset may have ended, which the kernel begins 2 s
+/// after the lost job. The rest is for a wait begun late; one of the GPU's own work seldom lasts
+/// as long, and then takes 2 % more.
+const MAY_BE_HUNG: Duration = Duration::from_millis(250);
+
+/// Whether the card was reset since the question was made: the kernel's answer, or a test's.
+pub(super) type Asked = Box<dyn Fn() -> bool + Send + Sync>;
+
+/// The question of the GPU of `node`, a render node: none where nothing is to be asked. Made
+/// before the VA driver makes its contexts, it tells of every reset they live through.
+pub(super) fn asked(node: Option<&File>) -> Option<Asked> {
+    node.and_then(amdgpu::asked)
+}
 
 /// The resets of a display's GPU (module docs).
 pub(super) struct Resets {
@@ -46,12 +77,10 @@ pub(super) struct Resets {
 }
 
 impl Resets {
-    /// Those of the GPU of `node`, a render node at `path` whose VA driver calls itself `vendor`.
-    pub(super) fn of(node: Option<&File>, path: &str, vendor: &str) -> Self {
-        let asked = node
-            .filter(|_| ends_the_process(vendor))
-            .and_then(amdgpu::asked);
-        Self::asking(asked, path)
+    /// Those `asked` ([`asked`]) answers for, of the GPU of the render node at `path`, whose VA
+    /// driver calls itself `vendor`.
+    pub(super) fn of(asked: Option<Asked>, path: &str, vendor: &str) -> Self {
+        Self::asking(asked.filter(|_| ends_the_process(vendor)), path)
     }
 
     /// Those `asked` answers for.
@@ -62,6 +91,14 @@ impl Resets {
             #[cfg(test)]
             pretended: AtomicBool::new(false),
             path: path.to_owned(),
+        }
+    }
+
+    /// Returns once a reset that ended a wait for the GPU begun at `from` is counted: at once,
+    /// but for a wait of [`MAY_BE_HUNG`] or more.
+    pub(super) fn settle(&self, runtime: &dyn Runtime, from: MonoTime) {
+        if self.asked.is_some() && runtime.elapsed_since(from) >= MAY_BE_HUNG {
+            runtime.sleep_until(runtime.deadline_in(COUNTED));
         }
     }
 
