@@ -21380,7 +21380,7 @@ void test_no_copy_buffers_ask_the_host_s_address_where_their_block_is_answered_f
 		                                               device:nil
 		                                           serializer:&f.ser];
 		CHECK(tex != nil);
-		CHECK([(id<RgfxMetalTextureInternals>)tex gpuAddress] == view + 0x223 &&
+		CHECK([(id<RgfxMetalTextureInternals>)tex gpuAddress] == view + 0x240 &&
 		      host.asked.size() == 1);
 		drainRing(f.control);
 		// Over the same bytes: the same block, at 0 too, its own address asked; none answered
