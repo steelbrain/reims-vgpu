@@ -109,6 +109,22 @@
 //! waits while a queue holds its count, more than that for every guest's queue, does not wait at
 //! its begin.
 //!
+//! **A queue ahead of the GPU.** A begin never waits for the GPU to complete its own queue's
+//! buffers, however many are committed and however old the oldest. The guest's queue holds its
+//! `maxCommandBufferCount`, 64 by default, and past it the guest's `commandBuffer` waits, as Metal's
+//! does (docs/graphics-kext/design.md, "Command buffers in flight"). A wait here would hold the
+//! queue's service thread, and with it:
+//! - the buffers behind it on the ring, whose walks would start only as the GPU runs out of work;
+//! - the buffers of other queues that wait for its begin, WindowServer's next frame among them
+//!   ([`super::commit_order`], [`super::surface_order`]);
+//! - at worst its own end: the buffers committed may wait for an event that one of those signals.
+//!
+//! Nor is [`QueueCounts::out`] a count of the guest's buffers, as each part of one that is cut has a
+//! place in it. A queue is bounded by the guest's count, by the runtime, which keeps at most three
+//! of its submissions on the GPU, and by the limits of the memory the device holds
+//! (docs/accuracy-ledger.md). A long walk is paced, on its lane ([`super::split`], "How far ahead
+//! of the GPU").
+//!
 //! **Scheduling.** A buffer that gets its `CB_SUBMITTED` at its take (it asks for one and waits
 //! for nothing) gets its `CB_SCHEDULED` there too, right after it, where no buffer begun before it
 //! on its queue owes its own ([`Line::owes`]), so a queue's records keep their order; one answered
@@ -13258,6 +13274,132 @@ pub(super) mod tests {
         assert!(completed.lock().is_empty(), "a buffer completed");
         end.send(()).unwrap();
         begins_thread.join().unwrap();
+    }
+
+    /// Runs `carry` on a thread of its own while the GPU of `p` completes nothing and its clock
+    /// stands still: whether it ended so. Where it did not, the GPU completes what is committed
+    /// and the clock goes on until it ends, so the test can say which wait it was.
+    fn ends_with_nothing_completed(p: &FakePlatform, carry: impl FnOnce() + Send) -> bool {
+        std::thread::scope(|scope| {
+            let carried = scope.spawn(carry);
+            let ended = crate::graphics::tests::eventually(|| carried.is_finished());
+            while !carried.is_finished() {
+                p.world().complete_all(CompleteOn::Caller);
+                p.virtual_clock().advance(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            carried.join().unwrap();
+            ended
+        })
+    }
+
+    /// A queue whose buffers the GPU completes none of holds the 64 of Metal's queue, and each is
+    /// begun and committed at once, the oldest committed a refresh before each next; one that asks
+    /// is answered on a doorbell's thread while the queue has room for it
+    /// ([`TAKE_IN_FLIGHT_MAX`]). So an app that keeps the GPU busy has its next frames walked while
+    /// the GPU works (the module doc, "A queue ahead of the GPU").
+    #[test]
+    fn a_queue_ahead_of_the_gpu_begins_all_of_metal_s_64_buffers_at_once() {
+        use reims_vgpu_vulkan::core::platform::device::METAL_MAX_COMMAND_BUFFER_COUNT;
+
+        let (p, mut dec, posted) = posting(false);
+        let device = p.device();
+        let most = METAL_MAX_COMMAND_BUFFER_COUNT as usize;
+        for open in 0..most {
+            let cb = 700 + open as u64;
+            if open < TAKE_IN_FLIGHT_MAX {
+                let answered = answer(&dec, &asking(cb, cb), &posted, true);
+                assert!(answered, "not answered at the doorbell with {open} open");
+                assert!(let_go_of_answer(&dec));
+            }
+            let message = command_buffer_message(cb, cb, &render_ops());
+            let at_once = ends_with_nothing_completed(&p, || {
+                assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+            });
+            assert!(at_once, "its begin waited with {open} open");
+            p.virtual_clock().advance(super::super::split::PACE_AHEAD);
+        }
+        assert_eq!(p.world().committed().len(), most);
+        p.world().complete_all(CompleteOn::Caller);
+    }
+
+    /// Eight buffers of a queue wait for an event, and one behind them for nothing. The buffer that
+    /// signals the event is committed after them on another queue of the process, which names the
+    /// last in its `COMMIT_ORDER` and so begins after it. All are begun and committed with nothing
+    /// completed, as Metal's are: a begin that waited for the eight would wait for the signal
+    /// that waits for it (the module doc, "A queue ahead of the GPU").
+    #[test]
+    fn a_begin_holds_up_no_signal_that_its_queue_waits_for() {
+        const WAITS: u64 = 8;
+        const LAST: u64 = 800 + WAITS;
+        let (p, mut dec, _posted) = posting(false);
+        let device = p.device();
+        create_events(&p, &mut dec, 0);
+        let queue = RgfxQueueCreate {
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
+            obj_id: 8,
+            ..RgfxQueueCreate::default()
+        };
+        assert_eq!(dec.decode(&device, queue.as_bytes()).unwrap(), Ok(()));
+        let named = RgfxSurfaceOrderWait {
+            queue_obj_id: 1,
+            seqno: LAST,
+        };
+        let mut signals = op(RGFX_OP_COMMIT_ORDER, named.as_bytes());
+        signals.extend(event_op(RGFX_OP_SIGNAL_EVENT, 7, 1));
+        let signals = command_buffer_on(8, 900, &signals);
+        let marks = Arc::clone(&dec.queue_counts(1).expect("queue 1").order);
+        let mut other = dec.sender(None, super::super::Sinks::default());
+        let at_once = ends_with_nothing_completed(&p, || {
+            std::thread::scope(|scope| {
+                let device = &device;
+                // Taken first on its own queue's thread, it waits for the last one's begin.
+                let signal = scope.spawn(move || other.decode(device, &signals).unwrap());
+                let waits = crate::graphics::tests::eventually(|| {
+                    marks.commit.has_waiters() || signal.is_finished()
+                });
+                assert!(
+                    waits && !signal.is_finished(),
+                    "begun before the one it names"
+                );
+                for cb in 800..=LAST {
+                    let ops = match cb {
+                        LAST => render_ops(),
+                        _ => event_op(RGFX_OP_WAIT_EVENT, 7, 1),
+                    };
+                    let message = command_buffer_message(cb, cb, &ops);
+                    assert_eq!(dec.decode(device, &message).unwrap(), Ok(()));
+                    // Committed as its message ends, as on its queue's lane.
+                    dec.end_message();
+                    p.virtual_clock().advance(super::super::split::PACE_AHEAD);
+                }
+                assert_eq!(signal.join().unwrap(), Ok(()));
+            });
+        });
+        assert!(at_once, "a begin waited for the signal that waits for it");
+        assert_eq!(p.world().committed().len() as u64, WAITS + 2);
+        p.world().complete_all(CompleteOn::Caller);
+    }
+
+    /// One long buffer committed in eight parts is one buffer of the app's: the next on its queue is
+    /// begun and committed at once, with none of the parts complete and the first of them a refresh
+    /// old (the module doc, "A queue ahead of the GPU").
+    #[test]
+    fn a_buffer_behind_one_in_many_parts_is_begun_at_once() {
+        const PARTS: usize = 8;
+        let Split { p, mut dec, .. } = splitting();
+        let device = p.device();
+        let long = command_buffer_message(300, 30, &render_ops().repeat(PARTS));
+        assert_eq!(dec.decode(&device, &long).unwrap(), Ok(()));
+        assert_eq!(p.world().committed().len(), PARTS, "committed in its parts");
+        p.virtual_clock().advance(super::super::split::PACE_AHEAD);
+        let next = command_buffer_message(301, 31, &render_ops());
+        let at_once = ends_with_nothing_completed(&p, || {
+            assert_eq!(dec.decode(&device, &next).unwrap(), Ok(()));
+        });
+        assert!(at_once, "its begin waited for the parts of the one before");
+        assert_eq!(p.world().committed().len(), PARTS + 1);
+        p.world().complete_all(CompleteOn::Caller);
     }
 
     /// On the rt platform, through the decoder: process 1 makes a shared texture, names it, and
