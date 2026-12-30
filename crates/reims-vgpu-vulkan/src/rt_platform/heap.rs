@@ -967,11 +967,18 @@ mod tests {
         assert!(zero(&copy(&buffer)), "a buffer of a heap of 1 MiB");
         for (what, at) in [("before", 0), ("after", 2 * LEN)] {
             // rt's heap buffer over the block's bytes as they are.
-            let range = rt::HeapRange { block: block.id, offset: at, len: LEN };
+            let range = rt::HeapRange {
+                block: block.id,
+                offset: at,
+                len: LEN,
+            };
             let beside = device.rt().new_heap_buffer(range, 0, LEN);
             let beside = beside.expect("a buffer beside the heap");
             let beside = buffer::buffer_of(&device, beside, 0x120, None, None);
-            assert!(copy(&beside).iter().all(|&byte| byte == 0xab), "{what} the heap");
+            assert!(
+                copy(&beside).iter().all(|&byte| byte == 0xab),
+                "{what} the heap"
+            );
         }
 
         let texel = TextureDesc {
@@ -999,7 +1006,10 @@ mod tests {
             options: None,
         };
         blits(&queue, vec![fill(&out, 0..texels, 0x11), copy]).wait_until_completed();
-        assert!(zero(&bytes_of(&out, texels)), "a texture of a heap of 1 MiB");
+        assert!(
+            zero(&bytes_of(&out, texels)),
+            "a texture of a heap of 1 MiB"
+        );
         assert!(device.known_blocks().forget(block.id).is_some());
 
         let (block, block_at) = used_block(&device, LEN);
@@ -1018,7 +1028,10 @@ mod tests {
             size: LEN,
         };
         blits(&queue, vec![whole]).wait_until_completed();
-        assert!(zero(&bytes_of(&out, LEN)), "a heap that is a block of its own");
+        assert!(
+            zero(&bytes_of(&out, LEN)),
+            "a heap that is a block of its own"
+        );
         assert!(device.known_blocks().forget(block.id).is_some());
     }
 
