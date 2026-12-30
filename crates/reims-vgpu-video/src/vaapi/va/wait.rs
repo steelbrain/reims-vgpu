@@ -311,7 +311,6 @@ pub(crate) fn keep_delayed(
     let kept = Kept {
         _holding: holding,
         works,
-        from: display.runtime().now(),
         display: display.clone_ref(),
         delay,
     };
@@ -332,8 +331,6 @@ struct Kept<T> {
     _holding: T,
     /// Those not yet answered done.
     works: Vec<Work>,
-    /// Since when.
-    from: MonoTime,
     display: Display,
     /// Before which none is done ([`keep_delayed`]).
     delay: Delay,
@@ -350,8 +347,6 @@ impl<T: Send> Unfinished for Kept<T> {
             }
             self.works.pop();
         }
-        // What it holds is let go next, which may submit.
-        self.display.settle(self.from);
         true
     }
 }

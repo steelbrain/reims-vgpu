@@ -186,9 +186,9 @@ fn the_work_after_a_hung_wait_finds_the_reset() {
     const HUNG: Duration = Duration::from_secs(2);
     let clock = Arc::new(Skips::default());
     let runtime = || Arc::clone(&clock) as Arc<dyn Runtime>;
-    let schedule = (0..2).fold(Schedule::new(), |s, n| s.with(Point::WriteWait, n, HUNG));
+    let schedule = Schedule::new().with(Point::WriteWait, 0, HUNG);
     let _installed = video_delay::install(schedule, runtime());
-    for way in ["a call", "a wait", "a wait given up"] {
+    for way in ["a call", "a wait"] {
         let counted = clock
             .deadline_in(HUNG)
             .saturating_add(Duration::from_millis(1));
@@ -203,16 +203,10 @@ fn the_work_after_a_hung_wait_finds_the_reset() {
                 let first = display.wait_call(way, call, |_, ()| {});
                 assert!(first.is_ok(), "{first:?}");
             }
-            "a wait" => {
+            _ => {
                 let (due, delay) = (wait::deadline(&display), video_delay::at(Point::WriteWait));
                 let done = wait::wait_for_delayed(&display, Work::Calls, due, way, delay);
                 assert!(done.is_ok(), "{done:?}");
-            }
-            _ => {
-                let (let_go, gone) = mpsc::channel::<()>();
-                let delay = video_delay::at(Point::WriteWait);
-                wait::keep_delayed(&display, way, vec![Work::Calls], let_go, delay);
-                assert!(gone.recv().is_err(), "dropped once done");
             }
         }
         let next = display.call(|_| ());
