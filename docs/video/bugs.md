@@ -312,17 +312,37 @@ Bugs in drivers, libraries and tools that our code or our checks work around.
 
 - **U40. VideoToolbox's hardware HEVC encoder on the M3 Max waits minutes to complete the frames of a session that may reorder, then fails.** A 1080p HEVC Main session with `AllowFrameReordering` true, given eight frames, waited about four minutes in `VTCompressionSessionCompleteFrames` and then failed it with −17691; an H.264 High session so made completed its eight frames at once, in decode order (**measured**, macOS 27.0.1, 2026-12-03, potluck job 85234). The arm never lets a session reorder (`reims-vgpu-video/src/videotoolbox/encoder.rs`, module doc), so no guest meets it; the measurement test leaves HEVC's reordering out.
 
-- **U41. Mesa 26.3's D3D12 VA-API driver decodes some streams of 10-bit VP9 wrong, and answers success.**
-  On an Intel UHD 630 under Windows, Mesa 26.3.2, 5 of 24 decodes of the profile 2 test stream
-  gave all 24 pictures wrong, and the other 19 gave them right (**measured**, 2026-12-24, potluck
-  job 118692, each in a process of its own or beside one other decoder). The wrong pictures are the
-  same bytes each time, about 95% of them zero, and the first is wrong already, so it is not a
-  reference gone astray. One of the 5 was the first decode of its process, so no decoder before
-  it is needed. Profile 0 was right in 38 of 38, the resizing stream in 17 of 17,
-  H.264 in 50 and HEVC at 8 and 10 bits in 46. Whether our buffers or the driver's work is at
-  fault is not known.
-  - What a guest sees: a 10-bit VP9 video dark or garbled from its first picture, until it is
-    opened again. Only an arm64 guest hands the host VP9, so no Intel Mac guest meets it.
+- **U41. Mesa 26.3's D3D12 VA-API driver decodes a VP9 stream whose inter frames grow past its first to zeros, and the next 10-bit VP9 decode on the GPU is then wrong.**
+  The driver answers success for both. **Measured** on an Intel UHD 630 under Windows,
+  Mesa 26.3.2, 2026-12-30, potluck job 212627, with our refusal of spatial layers (U39) taken out:
+  - Our stream of spatial layers, whose first sample is a key frame at 160x90 and inter frames at
+    320x180 and 640x360, came out wrong, 20 of 20 pictures, the first all zeros, in each of 36
+    decodes.
+  - The first 10-bit VP9 decode after it was wrong in all 36, all 30 pictures, the first with the
+    same bytes each time, and the one after that was right in each of the 30 that had one. It was
+    wrong whoever decoded it: our decoder, and in processes of their own ffmpeg over Mesa, ffmpeg on
+    Direct3D 12 and ffmpeg on Direct3D 11. An 8-bit VP9 decode between the two, or 2 s of rest,
+    does not mend it.
+  - Decoded behind a key frame of 640x360 on the same decoder, the same stream was right, 20 of 20
+    pictures, in 5 of 5, and so were the 10-bit decodes after it.
+  - With no stream of layers before it, the 10-bit stream was right in 66 of 66 decodes of ours and
+    in 253 of 253 of ffmpeg's (jobs 212515, 212520 and 212627).
+
+  The cause of the zeros, **read** in Mesa 26.3.2 and its main branch of 2026-12-30: the driver
+  makes its decoder heap at the size of the frame it decodes, not of the VA context, and a new one
+  when a frame is larger (`d3d12_video_dec.cpp`, `d3d12_video_decoder_reconfigure_dpb`). The
+  references then belong to the heap before, which Direct3D 12 allows only where the GPU's driver
+  says so, as Mesa's own comment there has it. What such a decode leaves behind for the next
+  10-bit stream to meet is not known.
+  - What a guest sees: nothing, as far as we know. Our arm refuses spatial layers on Windows (U39),
+    so none of our decoders leaves that state. This entry said before that some 10-bit streams
+    decode wrong: that run had the refusal taken out, and each of its 5 wrong decodes
+    was the first behind such a stream (**read** in its log, job 118692). ffmpeg makes a new decoder
+    at each size, and after the layered stream by any of its three ways the 10-bit one was right, 60
+    of 60. Another program that leaves the state would spoil a guest's next 10-bit VP9 video,
+    once. Only an arm64 guest hands the host VP9.
+  - A stream of one layer whose inter frame is larger than every frame before it would meet the
+    same heap, and the arm does not refuse it (**read**; no such stream was tried).
 
 - **U39. Mesa 26.2's D3D12 VA-API driver drops a VP9 inter frame that shrinks, and answers success.**
   `vaapi::va::vp9::tests::a_stream_whose_inter_frames_change_size_decodes_to_libvpx_frames`
@@ -353,9 +373,10 @@ Bugs in drivers, libraries and tools that our code or our checks work around.
     the refusal taken out, the UHD 630 decoded the layered test stream's 20 pictures to zeros in
     each of 20 runs, as the first decoder of a process and after others, with no error, though it
     passes the resizing test and decodes a key frame and a smaller inter frame of one sample
-    right (**measured**, 2026-12-24, potluck job 118692; why is not known). **What lifts it:** a
+    right (**measured**, 2026-12-24, potluck job 118692; U41 has why). **What lifts it:** a
     Mesa on which `a_stream_of_spatial_layers_decodes_to_libvpx_frames` passes on Windows with the
-    call gone.
+    call gone, or a decoder of ours that has the driver make its heap at the context's size before
+    the stream's first frame, as the key frame in U41 did.
   - No workaround for the rest: a software path chosen by driver version would key on the
     driver's identity, and one chosen for every shrinking VP9 stream would take hardware decode
     where it is right.
