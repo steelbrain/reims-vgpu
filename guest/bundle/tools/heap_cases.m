@@ -1105,6 +1105,118 @@ static NSString *unwritten(void)
 	return nil;
 }
 
+// Private memory, for a look beside the Shared heaps: private-fill fills every kind below with 0x5a and
+// ends; private-look, run after it, reads what new ones hold that nobody wrote, then fills as much with
+// 0xa6 itself, lets it go and reads new ones again.
+enum { PRIVATE_KINDS = 7 };
+static const char *const kPrivate[PRIVATE_KINDS] = {
+	"buffer of 32 MiB", "buffer of 64 KiB", "heap's only buffer, 32 MiB", "heap's buffers of 1 MiB",
+	"texture of 32 MiB", "texture of 256 KiB", "heap's texture, 32 MiB",
+};
+static const int kPrivateCount[PRIVATE_KINDS] = {4, 256, 4, 128, 4, 128, 4};
+static MTLTextureDescriptor *privateTexture(NSUInteger width, NSUInteger height)
+{
+	MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:width height:height mipmapped:NO];
+	d.storageMode = MTLStorageModePrivate;
+	d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+	return d;
+}
+static NSArray<id<MTLResource>> *privates(int kind)
+{
+	NSMutableArray *all = [NSMutableArray new];
+	id<MTLHeap> h = nil;
+	for (int i = 0; i < kPrivateCount[kind]; i++) {
+		if (kind == 2 || kind == 6 || (kind == 3 && i % 32 == 0)) {
+			MTLHeapDescriptor *d = shape(kind == 6 ? 40 << 20 : 32 << 20, MTLHeapTypeAutomatic);
+			d.storageMode = MTLStorageModePrivate;
+			h = [g_dev newHeapWithDescriptor:d];
+		}
+		id<MTLResource> r = nil;
+		switch (kind) {
+		case 0: r = [g_dev newBufferWithLength:32 << 20 options:MTLResourceStorageModePrivate]; break;
+		case 1: r = [g_dev newBufferWithLength:64 << 10 options:MTLResourceStorageModePrivate]; break;
+		case 2: r = [h newBufferWithLength:32 << 20 options:h.resourceOptions]; break;
+		case 3: r = [h newBufferWithLength:1 << 20 options:h.resourceOptions]; break;
+		case 4: r = [g_dev newTextureWithDescriptor:privateTexture(4096, 2048)]; break;
+		case 5: r = [g_dev newTextureWithDescriptor:privateTexture(256, 256)]; break;
+		case 6: r = [h newTextureWithDescriptor:privateTexture(4096, 2048)]; break;
+		}
+		if (r) [all addObject:r];
+	}
+	return all;
+}
+// Copies `r` out to `b`, or `b` in to it, where `in`; how many bytes.
+static NSUInteger privateCopy(id<MTLBlitCommandEncoder> l, id<MTLResource> r, id<MTLBuffer> b, bool in)
+{
+	if ([r conformsToProtocol:@protocol(MTLBuffer)]) {
+		id<MTLBuffer> p = (id<MTLBuffer>)r;
+		[l copyFromBuffer:in ? b : p sourceOffset:0 toBuffer:in ? p : b destinationOffset:0 size:p.length];
+		return p.length;
+	}
+	id<MTLTexture> t = (id<MTLTexture>)r;
+	const NSUInteger row = t.width * 4, bytes = row * t.height;
+	const MTLSize size = MTLSizeMake(t.width, t.height, 1);
+	if (in)
+		[l copyFromBuffer:b sourceOffset:0 sourceBytesPerRow:row sourceBytesPerImage:bytes sourceSize:size toTexture:t destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+	else
+		[l copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:size toBuffer:b destinationOffset:0 destinationBytesPerRow:row destinationBytesPerImage:bytes];
+	return bytes;
+}
+static NSString *privateFills(uint8_t value)
+{
+	id<MTLBuffer> from = plain(32 << 20);
+	memset(from.contents, value, from.length);
+	NSMutableArray *kept = [NSMutableArray new]; // all at once, so each has a place of its own
+	id<MTLCommandBuffer> cb = [g_q commandBuffer];
+	id<MTLBlitCommandEncoder> l = [cb blitCommandEncoder];
+	for (int kind = 0; kind < PRIVATE_KINDS; kind++) {
+		NSArray *all = privates(kind);
+		if ((int)all.count != kPrivateCount[kind]) FAIL(@"no %s", kPrivate[kind]);
+		[kept addObject:all];
+		for (id<MTLResource> r in all) privateCopy(l, r, from, true);
+	}
+	[l endEncoding];
+	[cb commit];
+	return ended("the fills", cb);
+}
+static NSString *privateFill(void) { return privateFills(0x5a); }
+static NSUInteger privateReads(const char *when)
+{
+	NSUInteger bad = 0;
+	id<MTLBuffer> to = plain(32 << 20);
+	for (int kind = 0; kind < PRIVATE_KINDS; kind++) @autoreleasepool {
+		NSUInteger all = 0, own = 0, others = 0, odd = 0, unlike = 0;
+		uint32_t word = 0; // the first that is not zero, and how many others differ from it
+		for (id<MTLResource> r in privates(kind)) @autoreleasepool {
+			memset(to.contents, 0x33, to.length);
+			id<MTLCommandBuffer> cb = [g_q commandBuffer];
+			id<MTLBlitCommandEncoder> l = [cb blitCommandEncoder];
+			const NSUInteger bytes = privateCopy(l, r, to, false);
+			[l endEncoding];
+			[cb commit];
+			[cb waitUntilCompleted];
+			const uint8_t *v = to.contents;
+			for (NSUInteger k = 0; k < bytes; k++) { own += v[k] == 0xa6; others += v[k] == 0x5a; odd += v[k] && v[k] != 0xa6 && v[k] != 0x5a; }
+			const uint32_t *w = to.contents;
+			for (NSUInteger k = 0; k < bytes / 4; k++) { if (!word) word = w[k]; unlike += w[k] && w[k] != word; }
+			all += bytes;
+		}
+		printf("heap: private %s, %s: %s; of %lu KiB, %lu another process's, %lu its own, %lu others not zero (first %08x, %lu words unlike it)\n", kPrivate[kind], when,
+		       own + others + odd ? "OLD BYTES" : "zero", (unsigned long)(all >> 10), (unsigned long)(others >> 10), (unsigned long)(own >> 10), (unsigned long)(odd >> 10), word, (unsigned long)unlike);
+		bad += own + others + odd;
+	}
+	return bad;
+}
+static NSString *privateLook(void)
+{
+	NSUInteger bad = privateReads("after another process");
+	@autoreleasepool { TRY(privateFills(0xa6)); }
+	usleep(500000);
+	bad += privateReads("after its own");
+	if (bad) FAIL(@"%lu KiB nobody wrote since they were made are not zero", (unsigned long)(bad >> 10));
+	return nil;
+}
+
 // Heaps of all three states, their bytes checked after the VM was suspended and started again.
 static NSString *suspend(void)
 {
@@ -1189,6 +1301,7 @@ static const Case kCases[] = {
 	{"gpu-address", gpuAddress}, {"argument-encoder", argumentEncoder}, {"indirect", indirect}, {"between-heaps", betweenHeaps},
 	{"quick", quick}, {"unretained", unretained}, {"two-queues", twoQueues}, {"untracked", untracked},
 	{"residency-set", residencySet}, {"file-io", fileIO}, {"unwritten", unwritten},
+	{"private-fill", privateFill, true}, {"private-look", privateLook, true},
 	{"suspend", suspend, true}, {"over-budget", overBudget, true},
 };
 enum { CASES = sizeof kCases / sizeof *kCases };
