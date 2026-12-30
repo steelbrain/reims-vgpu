@@ -21,7 +21,8 @@
 // (checkUrlRefusals); the device's `name` from the host's GPU name, on either guest
 // (checkName), the other name MPS's code gets (checkMpsName) and the other class name the OpenGL
 // renderer's gets (checkGLClassName); what an arm64 guest's WindowServer is told before it records
-// a screen (checkRecordingFormats); its default sample positions (checkSamplePositions); and that each call Metal's device ends the process at for its argument
+// a screen (checkRecordingFormats); what Metal's table of formats tells MPS of the sRGB ones there
+// (checkSRGBWrites); its default sample positions (checkSamplePositions); and that each call Metal's device ends the process at for its argument
 // ends it, in a process of its own (`inherited_tests --dies CASE BUNDLE`), with SIGABRT and
 // Metal's words on stderr.
 #import <Foundation/Foundation.h>
@@ -703,6 +704,110 @@ void checkLayerQuestions(Class device, bool windowServer)
 			                                (long)family]);
 }
 
+// What Metal's table of formats says `device` can do with `format`, the second word of its entry.
+uint64_t tableSays(id device, NSUInteger format)
+{
+	struct Entry {
+		uint64_t word[32]; // Metal's is shorter
+	};
+	static const auto entry = reinterpret_cast<Entry (*)(id, NSUInteger)>(
+	    dlsym(RTLD_DEFAULT, "MTLPixelFormatGetInfoForDevice"));
+	return entry != nullptr ? entry(device, format).word[1] : 0;
+}
+
+using WritesSRGB = bool (*)(id device, const void *caps, int64_t family, const void *frame,
+                            bool (*reads)(const void *));
+
+bool isThisProgram(const void *address)
+{
+	Dl_info asked, here;
+	return dladdr(address, &asked) != 0 && dladdr(reinterpret_cast<const void *>(&isThisProgram), &here) != 0 &&
+	       asked.dli_fbase == here.dli_fbase;
+}
+
+bool isNoCode(const void *) { return false; }
+
+} // namespace
+
+// A device of the test's own that Metal's table asks, `device` for all but the Apple families: it
+// answers as the bundle's rule does for the readers `reads` names, or, with no rule, yes to Apple1
+// and Apple2, as an Apple GPU does.
+@interface TableStandIn : NSObject {
+@public
+	id device;
+	const void *caps;
+	WritesSRGB rule;
+	bool (*reads)(const void *);
+}
+@end
+
+@implementation TableStandIn
+- (BOOL)supportsFamily:(NSInteger)family
+{
+	if (rule == nullptr)
+		return family == 1001 || family == 1002;
+	return rule(device, caps, family, __builtin_frame_address(0), reads);
+}
+- (id)forwardingTargetForSelector:(SEL)selector
+{
+	return device;
+}
+@end
+
+namespace {
+
+// What Metal's table says of the 8-bit sRGB formats as MPS reads it (src/RgfxFormatTable.hpp): with
+// this program in MPS's place, an Apple2 GPU's answer, that kernels write them, and of every other
+// format the device's own. To other readers, or with a host that stores none, the device's own of
+// every format, which is also what the device answers this program. So a macOS whose table asks from
+// other code fails here, where a guest's 3D models would end Preview.
+void checkSRGBWrites(Class device, const char *bundle)
+{
+	using Load = bool (*)(void *caps, const RgfxDeviceInfo &info);
+	void *image = dlopen(bundle, RTLD_NOW | RTLD_NOLOAD);
+	const auto load = image ? reinterpret_cast<Load>(dlsym(image, "_ZN8RgfxCaps4loadERK14RgfxDeviceInfo")) : nullptr;
+	const auto rule = image ? reinterpret_cast<WritesSRGB>(dlsym(
+	                              image, "_Z19rgfxTableWritesSRGBP11objc_objectRK8RgfxCapsxPKvPFbS5_E"))
+	                        : nullptr;
+	if (load == nullptr || rule == nullptr) {
+		fail(@"the bundle exports no RgfxCaps::load or no rgfxTableWritesSRGB");
+		return;
+	}
+	id d = ((id(*)(id, SEL))objc_msgSend)((id)device, sel_registerName("alloc"));
+	void *caps = const_cast<void *>(((const void *(*)(id, SEL))objc_msgSend)(d, sel_registerName("caps")));
+	TableStandIn *asked = [TableStandIn new], *apple = [TableStandIn new];
+	asked->device = apple->device = d;
+	asked->caps = caps;
+	asked->rule = rule;
+	for (const bool stores : {true, false}) {
+		static RgfxDeviceInfo info;
+		memset(&info, 0, sizeof(info));
+		info.version = RGFX_DEVICE_INFO_VERSION;
+		info.flags[kRgfxFlagStoresSRGB] = stores;
+		if (!load(caps, info)) {
+			fail(@"RgfxCaps::load refused a device info of the sRGB stores");
+			return;
+		}
+		for (NSUInteger format = 1; format < 640; format++) {
+			// R8, RG8, RGBA8 and BGRA8, and the two private ones that Metal keeps with them.
+			const bool srgb = format == 11 || format == 31 || format == 71 || format == 81;
+			const bool alike = format == 85 || format == 301;
+			const uint64_t own = tableSays(d, format), apples = tableSays(apple, format);
+			if (srgb && own == apples)
+				fail([NSString stringWithFormat:@"Metal's table says nothing more of format %lu on Apple2", (unsigned long)format]);
+			asked->reads = isThisProgram;
+			const uint64_t told = tableSays(asked, format);
+			if (told != (srgb && stores ? apples : own) && !(alike && stores && told == apples))
+				fail([NSString stringWithFormat:@"MPS is told 0x%llx of format %lu, the host %s sRGB (the device's own "
+				                                @"0x%llx, Apple2's 0x%llx)",
+				                                told, (unsigned long)format, stores ? "storing" : "storing no", own, apples]);
+			asked->reads = isNoCode;
+			if (tableSays(asked, format) != own)
+				fail([NSString stringWithFormat:@"code that is not MPS's is told more of format %lu", (unsigned long)format]);
+		}
+	}
+}
+
 // checkLayerQuestions in a process of WindowServer's name: this binary run again, as the device
 // reads the name once.
 void checkWindowServerQuestions(const char *bundle)
@@ -770,6 +875,7 @@ int main(int argc, char **argv)
 #endif
 		checkSamplePositions(device, argv[1]);
 #if defined(__arm64__)
+		checkSRGBWrites(device, argv[1]);
 		checkLayerQuestions(device, false);
 		checkWindowServerQuestions(argv[1]);
 #endif

@@ -1822,6 +1822,64 @@ fn float32_filtering(optimal: [vk::FormatFeatureFlags; 3]) -> bool {
     (optimal.iter()).all(|f| f.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR))
 }
 
+/// The 8-bit sRGB formats, each with its UNORM twin: `R8Unorm_sRGB`, `RG8Unorm_sRGB`,
+/// `RGBA8Unorm_sRGB` and `BGRA8Unorm_sRGB`.
+const SRGB_TWINS: [[vk::Format; 2]; 4] = [
+    [vk::Format::R8_SRGB, vk::Format::R8_UNORM],
+    [vk::Format::R8G8_SRGB, vk::Format::R8G8_UNORM],
+    [vk::Format::R8G8B8A8_SRGB, vk::Format::R8G8B8A8_UNORM],
+    [vk::Format::B8G8R8A8_SRGB, vk::Format::B8G8R8A8_UNORM],
+];
+
+/// What `physical` answers of the 8-bit sRGB format `srgb`, whose UNORM twin is `unorm`: the image
+/// rt makes a one-sample 2D texture of (transfers, sampling, and colour rendering where the format
+/// renders), and the same with storage for the twin's views, as rt makes a texture for a kernel's
+/// writes (its README, "Textures").
+///
+/// # Safety
+///
+/// `physical` is a physical device of `instance`, which is at Vulkan 1.3 and lives.
+unsafe fn srgb_format(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+    [srgb, unorm]: [vk::Format; 2],
+) -> answers::SrgbFormat {
+    use vk::{FormatFeatureFlags2 as F, ImageCreateFlags as C, ImageUsageFlags as U};
+    let optimal = |format| {
+        let mut features = vk::FormatProperties3::default();
+        let mut asked = vk::FormatProperties2::default().push_next(&mut features);
+        // SAFETY: the caller's.
+        unsafe { instance.get_physical_device_format_properties2(physical, format, &mut asked) };
+        features.optimal_tiling_features
+    };
+    let mut usage = U::TRANSFER_SRC | U::TRANSFER_DST | U::SAMPLED;
+    if optimal(srgb).contains(F::COLOR_ATTACHMENT) {
+        usage |= U::COLOR_ATTACHMENT;
+    }
+    let made = |usage, flags| {
+        let formats = [srgb, unorm];
+        let mut list = vk::ImageFormatListCreateInfo::default().view_formats(&formats);
+        let info = vk::PhysicalDeviceImageFormatInfo2::default()
+            .format(srgb)
+            .ty(vk::ImageType::TYPE_2D)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(usage)
+            .flags(flags)
+            .push_next(&mut list);
+        let mut properties = vk::ImageFormatProperties2::default();
+        // SAFETY: the caller's.
+        unsafe {
+            instance.get_physical_device_image_format_properties2(physical, &info, &mut properties)
+        }
+        .is_ok()
+    };
+    answers::SrgbFormat {
+        made: made(usage, C::MUTABLE_FORMAT),
+        extended: made(usage | U::STORAGE, C::MUTABLE_FORMAT | C::EXTENDED_USAGE),
+        twin_stored: optimal(unorm).contains(F::STORAGE_IMAGE | F::STORAGE_WRITE_WITHOUT_FORMAT),
+    }
+}
+
 /// What the answers of `device`, made with rt's floor answers `floor`, of `deviceUUID` `uuid`, on
 /// a host of `page_size`-byte pages, depend on ([`Facts`]).
 fn facts(
@@ -1910,6 +1968,10 @@ fn facts(
             device.supports_triangle_fill_mode(rt::TriangleFillMode::Points),
             device.supports_primitive_restart_index(),
             device.supports_open_gl_depth_mode(),
+        ),
+        // SAFETY: as above.
+        stores_srgb: answers::stores_srgb(
+            &SRGB_TWINS.map(|twins| unsafe { srgb_format(instance, physical, twins) }),
         ),
         raster_order_groups: floor.features.interlock.fragment_shader_pixel_interlock == vk::TRUE,
         mesh_shaders: render_pipeline::makes_mesh_states(device),

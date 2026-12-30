@@ -6012,6 +6012,23 @@ mod tests {
             assert_eq!(texel(&written), written_texel, "{format}: its own write");
         }
         eprintln!("the pixel formats a declared write refused draws after: {refused:?}");
+
+        // `R8Unorm_sRGB`, `RG8Unorm_sRGB`, `RGBA8Unorm_sRGB` and `BGRA8Unorm_sRGB`: the device
+        // says it stores them, by the driver's answers, exactly where a slot's write of each of
+        // which it makes a texture is stored.
+        let stored = [11, 31, 71, 81].map(|pixel_format| {
+            let made = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+                pixel_format,
+                width: 4,
+                usage: 3,
+                resource_options: Some(0x20),
+                ..TextureDesc::default()
+            }));
+            made.map(|made| !stores_none(&made))
+        });
+        let says = device.caps().flags.stores_srgb;
+        eprintln!("a slot's write of 11, 31, 71 and 81 is stored: {stored:?}; says {says}");
+        assert_eq!(says, stored.iter().flatten().all(|&stored| stored));
     }
 
     /// `MTLIndirectCommandTypeDrawIndexed`.

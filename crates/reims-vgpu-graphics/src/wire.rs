@@ -5647,7 +5647,9 @@ pub struct RgfxDeviceInfo {
     pub write_rounding_modes: [u8; 2],
     /// The 25 `BOOL` answers, 1 or 0 by position, in the order of the guest's `RgfxFlag`
     /// (`guest/bundle/src/RgfxCaps.hpp`): properties of the device (`rasterOrderGroupsSupported`
-    /// first, `supportsTileShaders` last), 0 where no guest reads one, but the eighth, which is
+    /// first, `supportsTileShaders` last), 0 where no guest reads one, but the ninth, which is 1
+    /// where the host stores a kernel's writes of the 8-bit sRGB formats, for an arm64 guest (0
+    /// from a host older than that, which wrote it as zero), and the eighth, which is
     /// 1 where the host draws under `setProvokingVertexMode:` 1, `setTriangleFillMode:` 2 and every
     /// index of `setPrimitiveRestartEnabled:index:`, none among them
     /// ([`RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE`](crate::ops::render::RGFX_OP_RENDER_SET_PROVOKING_VERTEX_MODE),

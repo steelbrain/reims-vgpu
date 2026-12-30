@@ -44,6 +44,7 @@
 #include "RgfxTextureUploads.hpp"
 #include "RgfxCompletionThread.hpp"
 #include "RgfxFeatureProfile.hpp"
+#include "RgfxFormatTable.hpp"
 #include "RgfxHeapSizes.hpp"
 #include "RgfxKnownPipelines.hpp"
 #include "RgfxLibraryStream.hpp"
@@ -2034,12 +2035,6 @@ RGFX_ANSWERS(BOOL, supportsPlacementSparse,
              _caps.identityFlag(kRgfxIdentitySupportsPlacementSparse))
 
 #if defined(__arm64__)
-// Metal's table of formats, by the symbol at or below its code (measured: macOS 27.3.1).
-static bool rgfxIsFormatTable(const char *, const char *symbol)
-{
-	return symbol != nullptr && strstr(symbol, "MTLPixelFormatGetInfo") != nullptr;
-}
-
 static bool rgfxIsCoreAnimation(const char *path, const char *)
 {
 	static const char kFramework[] = "/System/Library/Frameworks/QuartzCore.framework/";
@@ -2064,6 +2059,11 @@ static bool rgfxAsksOfLayers(MTLGPUFamily family, const void *caller)
 {
 #if defined(__arm64__)
 	if (rgfxAsksOfLayers(gpuFamily, __builtin_return_address(0)))
+		return YES;
+	// An odd behaviour: YES to Metal's table of formats for the 8-bit sRGB ones, where MPS reads it
+	// (RgfxFormatTable.hpp says why). Held by checkSRGBWrites (tests/inherited_tests.mm).
+	if (rgfxTableWritesSRGB(self, _caps, static_cast<int64_t>(gpuFamily), __builtin_frame_address(0),
+	                        rgfxCalledByMps))
 		return YES;
 #endif
 	// By raw value: the blob lists every family of the host's SDK and -1009, the device-info

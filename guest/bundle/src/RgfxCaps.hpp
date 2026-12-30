@@ -58,6 +58,8 @@ enum RgfxLimit {
 };
 
 /// The 25 BOOL answers of RgfxDeviceInfo::flags, by position: each a property of the device, but
+/// two: kRgfxFlagStoresSRGB, whether the host stores what a kernel writes to the 8-bit sRGB formats,
+/// on which an arm64 guest's answer to MPS hangs (RgfxFormatTable.hpp), and
 /// kRgfxFlagSupportsGLRasterModes, whether the host draws under setProvokingVertexMode: 1,
 /// setTriangleFillMode: 2 and any index of setPrimitiveRestartEnabled:index:, on which the device's
 /// className for the OpenGL renderer hangs (RgfxGLCaller.hpp).
@@ -70,7 +72,7 @@ enum RgfxFlag {
 	kRgfxFlagSupportsBufferWithAddressRanges,
 	kRgfxFlagSupportsBufferWithIOSurface,
 	kRgfxFlagSupportsGLRasterModes,
-	kRgfxFlagSupportsComputeCompressedTextureWrite,
+	kRgfxFlagStoresSRGB,
 	kRgfxFlagSupportsConditionalLoadStore,
 	kRgfxFlagSupportsDynamicAttributeStride,
 	kRgfxFlagSupportsExtendedXR10Formats,

@@ -44,16 +44,18 @@ caps_struct! {
 }
 
 caps_struct! {
-    /// The device's `BOOL` properties, one field per selector, and
-    /// `supports_gl_raster_modes`, which no selector asks: whether a render encoder draws under
+    /// The device's `BOOL` properties, one field per selector, and two that no selector asks.
+    /// `supports_gl_raster_modes`: whether a render encoder draws under
     /// `setProvokingVertexMode:` 1 (a primitive's last vertex), `setTriangleFillMode:` 2 (points)
     /// and `setPrimitiveRestartEnabled:index:` with any index or none, and keeps z from -w to w in
     /// a pass in OpenGL's mode, all of which macOS's OpenGL renderer leaves to the driver of a
-    /// device it gives AMD's settings.
+    /// device it gives AMD's settings. `stores_srgb`: whether a kernel may write a texture of
+    /// every 8-bit sRGB format the device makes.
     Flags: bool;
     are_raster_order_groups_supported,
     is_depth24_stencil8_pixel_format_supported,
     is_framebuffer_read_supported,
+    stores_srgb,
     supports_dynamic_attribute_stride,
     supports_gl_raster_modes,
     supports_image_blocks,

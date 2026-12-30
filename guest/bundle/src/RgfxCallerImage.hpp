@@ -1,7 +1,8 @@
 /*
  * rgfxCalledBy and rgfxCalledByImage: whether the code that calls the device is what `Is` names, or
  * in an image `IsImage` names, by the caller's return address, for the answers of the device that
- * differ for one caller of the system's (RgfxMpsCaller.hpp, RgfxGLCaller.hpp). Our own C++.
+ * differ for one caller of the system's (RgfxMpsCaller.hpp, RgfxGLCaller.hpp). And the callers
+ * further out, by the stack's frames (RgfxFormatTable.hpp). Our own C++.
  */
 
 #ifndef RGFX_CALLER_IMAGE_HPP_
@@ -51,5 +52,25 @@ template <bool (*IsImage)(const char *path)> bool rgfxCalledByImage(const void *
 {
 	return rgfxCalledBy<rgfxIsAnyOfImage<IsImage>>(returnAddress);
 }
+
+#if defined(__arm64__)
+/// The return address of the function of the frame `frame`, its __builtin_frame_address(0). Each frame
+/// starts with the address of its caller's, 0 in a thread's first, and its return address (Apple's
+/// arm64 ABI, which has every function keep them). The system's code signs that in the bits above a
+/// user address's 47, in a program without pointer authentication too.
+inline const void *rgfxFrameCaller(const void *frame)
+{
+	const auto address = static_cast<const uintptr_t *>(frame)[1];
+	return reinterpret_cast<const void *>(address & ((uintptr_t(1) << 47) - 1));
+}
+
+/// The frame of that function's caller; null where the frame is a thread's first. The stack grows
+/// down, so it lies above.
+inline const void *rgfxFrameOutside(const void *frame)
+{
+	const void *outer = *static_cast<const void *const *>(frame);
+	return outer > frame ? outer : nullptr;
+}
+#endif
 
 #endif // RGFX_CALLER_IMAGE_HPP_

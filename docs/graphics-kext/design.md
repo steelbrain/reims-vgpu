@@ -303,6 +303,13 @@ It was built in stages, which the sections are named after:
      Each family's pieces are listed in `device_info.rs` (`APPLE_PIECES`,
      the carried ones in `WIRED`), and the claim rises to Apple7 when the
      last of its pieces lands, then family by family.
+   - Two readers of Metal's own table of formats are told more in an arm64
+     guest: WindowServer, that the XR10 formats exist, and Metal Performance
+     Shaders, that kernels write the 8-bit sRGB ones, where the host stores
+     them. The table asks a device for its families alone, so the bundle's
+     `supportsFamily:` answers by who reads the table, for those formats
+     (`RgfxMetalDevice.mm`, `RgfxFormatTable.hpp`). Each is told only what the
+     host does, and no other question of an Apple family is answered yes.
    - Mac1, Mac2, Common1 to Common3 and Metal3 keep the platform's answer for
      now, though their rows need some of the same pieces: argument encoders
      for Mac1, Mac2 and Metal3, and the heaps, sample positions and IO

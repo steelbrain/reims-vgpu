@@ -574,13 +574,19 @@ fn lane_limits(mut limits: Limits, guest: GuestArch, line: u64) -> Limits {
 ///   leaves it to the driver, and on a platform that clips at Metal's 0 every OpenGL picture loses
 ///   what lies nearer than the middle of its depth range, VLC's film, drawn at z = -1, with it
 ///   (`guest/bundle/tools/gl_cases.m`, the ortho-* cases);
+/// - `stores_srgb`, by which Metal Performance Shaders write the 8-bit sRGB formats
+///   (`guest/bundle/src/RgfxFormatTable.hpp`), for an arm64 guest the platform's, and for an x86-64
+///   guest no, as no GPU of an x86 Mac writes them and its macOS asks for none written;
 /// - `supportsTileShaders`, `supportsNonSquareTileShaders` and `supportsImageBlocks` no, as the
 ///   5300M and the UHD 630 answer: the lane carries neither tile pipelines, nor their non-square
 ///   dispatch, nor imageblocks ([`Piece::TilePipelines`], [`Piece::NonsquareTileDispatch`],
 ///   [`Piece::Imageblocks`]).
 fn lane_flags(mut flags: Flags, guest: GuestArch) -> Flags {
     match guest {
-        GuestArch::X86_64 => flags.is_framebuffer_read_supported = false,
+        GuestArch::X86_64 => {
+            flags.is_framebuffer_read_supported = false;
+            flags.stores_srgb = false;
+        }
         GuestArch::Arm64 => flags.supports_gl_raster_modes = false,
     }
     flags.supports_tile_shaders = false;
@@ -796,7 +802,7 @@ pub fn device_info(
         false,
         false,
         f.supports_gl_raster_modes,
-        false,
+        f.stores_srgb,
         false,
         f.supports_dynamic_attribute_stride,
         false,
@@ -1324,7 +1330,8 @@ mod tests {
         // is_framebuffer_read_supported (2), supports_image_blocks (14),
         // supports_non_square_tile_shaders (17) and supports_tile_shaders (24) no; the others
         // the platform's, all yes on the fake but is_depth24_stencil8_pixel_format_supported (1),
-        // where a guest reads them, supports_gl_raster_modes (7) among them.
+        // where a guest reads them, supports_gl_raster_modes (7) among them. stores_srgb (8) is an
+        // arm64 guest's alone.
         for (k, &flag) in info.flags.iter().enumerate() {
             let want = matches!(k, 0 | 7 | 10 | 18 | 21 | 23);
             assert_eq!(flag, u8::from(want), "flag {k}");
@@ -1481,7 +1488,8 @@ mod tests {
     /// `isFramebufferReadSupported` follows the guest: an x86-64 guest's device answers no, an
     /// arm64 guest's the platform's (the fake's yes, a platform's no as no). The arm64 guest's
     /// blob differs from the x86-64 guest's in that answer's byte, in OpenGL's raster modes
-    /// ([`gl_raster_modes_follow_the_platform_and_the_guest`]), in the answer of
+    /// ([`gl_raster_modes_follow_the_platform_and_the_guest`]), in the stores of the sRGB formats
+    /// ([`srgb_stores_follow_the_platform_and_the_guest`]), in the answer of
     /// `macOS_ReadWriteTextureTier2` (10002, [`lane_feature_sets`]) and in where the device is
     /// ([`lane_location`]) alone; a config that names none serves an x86-64 guest
     #[test]
@@ -1506,8 +1514,8 @@ mod tests {
             .filter(|(_, (a, b))| a != b)
             .map(|(k, _)| k)
             .collect();
-        // supports_gl_raster_modes, the eighth.
-        let mut expected = [flags + FRAMEBUFFER_READ, flags + 7, tier2];
+        // supports_gl_raster_modes, the eighth, and stores_srgb, the ninth.
+        let mut expected = [flags + FRAMEBUFFER_READ, flags + 7, flags + 8, tier2];
         expected.sort_unstable();
         assert_eq!(differ, expected);
         // The tile and imageblock answers stay no for both.
@@ -1540,6 +1548,25 @@ mod tests {
             };
             assert_eq!(answer(GuestArch::X86_64), u8::from(draws));
             assert_eq!(answer(GuestArch::Arm64), 0);
+        }
+    }
+
+    /// An arm64 guest is told that the host stores the 8-bit sRGB formats where the platform does,
+    /// and an x86-64 guest never
+    #[test]
+    fn srgb_stores_follow_the_platform_and_the_guest() {
+        // stores_srgb, the ninth of the flags.
+        const STORES_SRGB: usize = 8;
+        let p = Arc::new(FakePlatform::new());
+        let mut caps = (*p.device().caps()).clone();
+        for stores in [true, false] {
+            caps.flags.stores_srgb = stores;
+            let answer = |guest| {
+                let info = device_info(&caps, p.device().identity_caps(), guest, None);
+                info.flags[STORES_SRGB]
+            };
+            assert_eq!(answer(GuestArch::Arm64), u8::from(stores));
+            assert_eq!(answer(GuestArch::X86_64), 0);
         }
     }
 

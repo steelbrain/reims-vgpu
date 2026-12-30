@@ -854,15 +854,6 @@ line with `gets no buffer`, which says how much the host or the VM's GPU had lef
 host, close programs on the host or give the VM less memory. If it names the VM's GPU, give the VM
 more memory. Then start the program again.
 
-## Preview and Quick Look quit when they show a 3D model on an Apple silicon guest
-
-On an Apple silicon (arm64) guest running macOS 27, opening a 3D model, such as a `.usdz` file, in
-Preview makes Preview quit, and previewing one with Quick Look makes the preview quit. macOS draws
-part of the model's lighting into a texture format that Metal lets programs write only on a GPU
-that reports an Apple GPU family. Our virtual GPU doesn't report one, because it reports a family
-only once it can do everything that family promises. Intel Mac guests aren't affected: Preview
-shows 3D models there.
-
 ## Live Text finds no text on an Apple silicon guest running macOS 27
 
 On an Apple silicon (arm64) guest running macOS 27, you can't select or copy the text in a photo or

@@ -55,6 +55,10 @@
 //!   (`Flags`' `supports_gl_raster_modes`) is rt's: yes where it draws all four
 //!   ([`gl_raster_modes`]), and no elsewhere, where the renderer keeps the settings under which it
 //!   rewrites the indices, and maps z, itself;
+//! - whether a kernel may write the 8-bit sRGB formats (`Flags`' `stores_srgb`) is rt's: yes where
+//!   the device's own answers say that rt stores each of those it makes a texture of
+//!   ([`stores_srgb`]), and no elsewhere, where such a write is rt's refusal (Intel's Windows
+//!   driver on the UHD 630);
 //! - no sparse tile answers: rt has no sparse textures;
 //! - no rasterization rate map layer count (the identity's
 //!   `largest_rasterization_rate_map_layer_count` 0): rt makes no rate map (its
@@ -125,6 +129,7 @@ pub mod metal {
         are_raster_order_groups_supported: true,
         is_depth24_stencil8_pixel_format_supported: false,
         is_framebuffer_read_supported: true,
+        stores_srgb: true,
         supports_dynamic_attribute_stride: true,
         supports_gl_raster_modes: true,
         supports_image_blocks: true,
@@ -217,6 +222,9 @@ pub struct Facts {
     /// Whether rt's render encoder draws under all of the modes macOS's OpenGL sends it beside
     /// Metal's public ones ([`gl_raster_modes`]).
     pub gl_raster_modes: bool,
+    /// Whether rt stores a kernel's writes of every 8-bit sRGB format it makes a texture of
+    /// ([`stores_srgb`]).
+    pub stores_srgb: bool,
     /// Whether rt's device creation enabled `fragmentShaderPixelInterlock`, of
     /// `VK_EXT_fragment_shader_interlock`, which it enables where the device lists the extension
     /// and reports the feature (its floor's `features`): its translator orders a fragment
@@ -290,6 +298,27 @@ pub(super) fn gl_raster_modes(
     provoking_vertex && points && restart_index && depths
 }
 
+/// What the device answers of an 8-bit sRGB format: whether it makes a texture of it, whether it
+/// makes one that its UNORM twin's storage views may be of too, and whether it stores that twin.
+#[derive(Clone, Copy)]
+pub(super) struct SrgbFormat {
+    /// The driver makes the format's image, for the uses rt gives a texture.
+    pub made: bool,
+    /// The driver makes that image with the storage usage as well, for a view of the twin.
+    pub extended: bool,
+    /// The twin's optimal images take storage writes from a function that names no format.
+    pub twin_stored: bool,
+}
+
+/// Whether rt stores a kernel's writes of every one of `formats` that it makes a texture of: Metal
+/// writes an 8-bit sRGB texture, and rt stores the write through a view in the UNORM twin (its
+/// README, "Textures"), where the driver makes the image for one. A format the driver makes no
+/// texture of is written by no kernel, and says nothing.
+pub(super) fn stores_srgb(formats: &[SrgbFormat]) -> bool {
+    let mut made = (formats.iter()).filter(|format| format.made).peekable();
+    made.peek().is_some() && made.all(|format| format.extended && format.twin_stored)
+}
+
 /// The device's capabilities: Metal's answers ([`metal`]), held to `facts`' Vulkan limits where
 /// one bounds them, with the Vulkan platform's own answers where they are its own (the module
 /// docs).
@@ -331,6 +360,7 @@ pub fn caps(facts: &Facts) -> Arc<DeviceCaps> {
     };
     let flags = Flags {
         are_raster_order_groups_supported: facts.raster_order_groups,
+        stores_srgb: facts.stores_srgb,
         supports_gl_raster_modes: facts.gl_raster_modes,
         supports_image_blocks: stand_in::IMAGE_BLOCKS,
         supports_non_square_tile_shaders: stand_in::TILE_SHADERS,
@@ -487,6 +517,7 @@ pub(crate) mod tests {
             max_threadgroup_memory_length: 32768,
             programmable_sample_positions: true,
             gl_raster_modes: true,
+            stores_srgb: true,
             raster_order_groups: true,
             mesh_shaders: true,
         }
@@ -574,6 +605,7 @@ pub(crate) mod tests {
         facts.max_threadgroup_memory_length = 16368;
         facts.programmable_sample_positions = false;
         facts.gl_raster_modes = false;
+        facts.stores_srgb = false;
         facts.raster_order_groups = false;
         facts
     }
@@ -771,6 +803,37 @@ pub(crate) mod tests {
             let answer = gl_raster_modes(has(0), has(1), has(2), has(3));
             assert_eq!(answer, lacking == 0, "lacking {lacking:#b}");
         }
+    }
+
+    /// `stores_srgb` is the device's answer, on every device.
+    #[test]
+    fn srgb_stores_are_the_device_s_answer() {
+        for answer in [true, false] {
+            let facts = Facts {
+                stores_srgb: answer,
+                ..roomy()
+            };
+            assert_eq!(caps(&facts).flags.stores_srgb, answer);
+        }
+    }
+
+    /// One 8-bit sRGB format that is made and not stored, for want of the image or of the twin's
+    /// storage, is a no; one that is not made is no answer, and nor is a device that makes none.
+    #[test]
+    fn srgb_stores_take_every_format_the_device_makes() {
+        let of = |made, extended, twin_stored| SrgbFormat {
+            made,
+            extended,
+            twin_stored,
+        };
+        let stored = of(true, true, true);
+        assert!(stores_srgb(&[stored; 4]));
+        for unstored in [of(true, false, true), of(true, true, false)] {
+            assert!(!stores_srgb(&[stored, unstored]));
+        }
+        assert!(stores_srgb(&[of(false, false, true), stored]));
+        assert!(!stores_srgb(&[of(false, false, true)]));
+        assert!(!stores_srgb(&[]));
     }
 
     /// `areRasterOrderGroupsSupported` is rt's answer: yes where its device creation enabled the
