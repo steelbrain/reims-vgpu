@@ -54,7 +54,11 @@
 //! 390 ms behind two (**measured**, 12-29). So while the guest presents, a surface within [`GAP`],
 //! a use of a piece has blocks asked only for the pieces short of [`DRAWING_HEADROOM`], and the
 //! rest of the headroom is asked for at the guest's first pause of [`GAP`], where it is still short
-//! then ([`Shared::refill`]): often it is not, as the guest gave back what it took.
+//! then ([`Shared::refill`]): often it is not, as the guest gave back what it took. A guest that
+//! takes more than that while it draws still has its pieces made at once, and may stand still for
+//! one: beside a page drawn at 60 Hz an app took 16 pieces, one each 250 ms, on a 780M with 5 to
+//! 97 free blocks of 2 MiB, and no take waited for its piece, but one make of the source's took
+//! 204 ms and a present was answered after 201 (**measured**, 12-29).
 //!
 //! A driver may hold the device's submits for the whole of a free, longer the longer the block: on
 //! an RTX 2080 one of 16 MiB took 10.2 ms at the median and 32.9 ms at most, and a game that let go
@@ -303,11 +307,13 @@ pub const TAKE_WAIT_CODES: [(&str, &str); 5] = [
 /// With 1,488 or more free blocks of 2 MiB no length made it compact, on a 780M or
 /// an RX 550.
 ///
-/// What waits is what needs the lock amdgpu holds over the allocation, that of the process's GPU
-/// address space: beside a take of 97 ms with 5 free blocks of 2 MiB a submit stood for 96 ms, in
-/// `drm_exec_lock_obj`, and a first touch of mapped GPU memory for 93, in `ttm_bo_vm_reserve`,
-/// while a page fault on ordinary memory and an `mmap` took 0.2 ms at most (**measured**, 12-29,
-/// a 780M, kernel 7.3.8). So a take on a thread of its own holds the display up all the same.
+/// What waits is the device's submits and the first touches of its memory: beside a take of 97 ms
+/// with 5 free blocks of 2 MiB a submit stood for 96 ms, in `drm_exec_lock_obj`, and a first touch
+/// of mapped GPU memory for 93, in `ttm_bo_vm_reserve`, while a page fault on ordinary memory and
+/// an `mmap` took 0.2 ms at most (**measured**, 12-29, a 780M, kernel 7.3.8). Both places wait for
+/// a lock on GPU memory, most likely the one of the process's GPU address space, held by the
+/// allocation: the waits end with it, but no trace names the holder. So a take on a thread of its
+/// own holds the display up all the same.
 ///
 /// On a Radeon 780M a growth of 256 MiB (rt's take, the host's add and its populate) took at
 /// most 10.5, 2.3 and 76.0 ms, and a boot with a desktop, a browser, video and two 3D benchmarks
