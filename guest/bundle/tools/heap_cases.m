@@ -1207,6 +1207,29 @@ static NSUInteger privateReads(const char *when)
 	}
 	return bad;
 }
+// What the GPU takes to fill a Private heap with zeros, by its own clock: the best of 9.
+static NSString *privateCost(void)
+{
+	for (NSUInteger mib = 1; mib <= 1024; mib *= 4) @autoreleasepool {
+		MTLHeapDescriptor *d = shape(mib << 20, MTLHeapTypeAutomatic);
+		d.storageMode = MTLStorageModePrivate;
+		id<MTLHeap> h = [g_dev newHeapWithDescriptor:d];
+		id<MTLBuffer> b = [h newBufferWithLength:mib << 20 options:h.resourceOptions];
+		if (!b) { printf("heap: private-cost: no heap of %lu MiB\n", (unsigned long)mib); break; }
+		double best = 1e9;
+		for (int i = 0; i < 9; i++) {
+			id<MTLCommandBuffer> cb = [g_q commandBuffer];
+			id<MTLBlitCommandEncoder> l = [cb blitCommandEncoder];
+			[l fillBuffer:b range:NSMakeRange(0, mib << 20) value:0];
+			[l endEncoding];
+			[cb commit];
+			TRY(ended("the fill", cb));
+			best = MIN(best, cb.GPUEndTime - cb.GPUStartTime);
+		}
+		printf("heap: private-cost: %lu MiB filled in %.3f ms, %.0f GiB/s\n", (unsigned long)mib, best * 1e3, mib / 1024.0 / best);
+	}
+	return nil;
+}
 static NSString *privateLook(void)
 {
 	NSUInteger bad = privateReads("after another process");
@@ -1301,7 +1324,7 @@ static const Case kCases[] = {
 	{"gpu-address", gpuAddress}, {"argument-encoder", argumentEncoder}, {"indirect", indirect}, {"between-heaps", betweenHeaps},
 	{"quick", quick}, {"unretained", unretained}, {"two-queues", twoQueues}, {"untracked", untracked},
 	{"residency-set", residencySet}, {"file-io", fileIO}, {"unwritten", unwritten},
-	{"private-fill", privateFill, true}, {"private-look", privateLook, true},
+	{"private-fill", privateFill, true}, {"private-look", privateLook, true}, {"private-cost", privateCost, true},
 	{"suspend", suspend, true}, {"over-budget", overBudget, true},
 };
 enum { CASES = sizeof kCases / sizeof *kCases };
