@@ -196,7 +196,8 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
     }
     if let Ok(inv) = runtime::invocation_for_print(vm, host, false) {
         // With the vCPUs the command gives a VM asking for more than this host has.
-        let cpus = crate::create::cpus_comment(vm.config.cpus, crate::create::host_cpus());
+        let threads = crate::engine::threads_for(vm, host);
+        let cpus = crate::create::cpus_comment(vm.config.cpus, threads);
         zip.add(
             &format!("{prefix}/launch.sh"),
             inv.shell_script(&format!("{LAUNCH_COMMENT}{cpus}"))

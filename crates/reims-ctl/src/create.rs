@@ -207,11 +207,50 @@ pub fn host_cpus() -> u32 {
         .unwrap_or(4)
 }
 
-/// The vCPUs a VM that asks for `asked` gets on a host whose process may run on `present` logical
-/// CPUs ([`host_cpus`]): what it asks for, and at most `present`. Its settings keep `asked`, so a
-/// host with as many CPUs gives it all of them again.
-pub fn vm_cpus(asked: u32, present: u32) -> u32 {
-    asked.min(present.max(1))
+/// What a host has for a VM's vCPUs: the logical CPUs that this process may run on
+/// ([`host_cpus`]), and how many vCPUs the VM gets at most where what runs it takes fewer than those
+/// ([`crate::engine::threads`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Threads {
+    pub present: u32,
+    pub most: Option<u32>,
+}
+
+impl From<u32> for Threads {
+    fn from(present: u32) -> Threads {
+        Threads {
+            present,
+            most: None,
+        }
+    }
+}
+
+impl Threads {
+    /// What this host has for a VM of `profile`, as far as this process knows what would run it.
+    fn here(profile: Profile) -> Threads {
+        let host = Host::current();
+        let runs = crate::engine::known(profile, host);
+        crate::engine::threads(host, runs.own(), host_cpus())
+    }
+
+    /// Why a VM gets no more, a clause.
+    fn why(self) -> String {
+        let threads = count_of(self.present, "thread");
+        match self.most {
+            None => format!("this host gives reims-ctl {threads}"),
+            Some(most) => format!(
+                "on Windows an arm64 VM takes at most {most} for now where the host has {threads}"
+            ),
+        }
+    }
+}
+
+/// The vCPUs a VM that asks for `asked` gets on a host that has `threads` for it: what it asks for,
+/// and at most those. Its settings keep `asked`, so a host with as many CPUs gives it all of them
+/// again.
+pub fn vm_cpus(asked: u32, threads: impl Into<Threads>) -> u32 {
+    let threads = threads.into();
+    asked.min(threads.most.unwrap_or(threads.present).max(1))
 }
 
 /// An x86-64 VM's vCPUs as its guest sees them: `cores` of one socket, each of `threads`.
@@ -302,35 +341,34 @@ fn count_of(n: u32, one: &str) -> String {
 /// What a start says, after "the VM", where a VM asks for more vCPUs than the threads, by the name
 /// people know logical CPUs by, that the host gives this process ([`vm_cpus`]); None where it gets
 /// what it asks for.
-pub fn cpus_note(asked: u32, present: u32) -> Option<String> {
-    let gets = vm_cpus(asked, present);
+pub fn cpus_note(asked: u32, threads: impl Into<Threads>) -> Option<String> {
+    let threads = threads.into();
+    let gets = vm_cpus(asked, threads);
     if gets == asked {
         return None;
     }
     Some(format!(
-        "asks for {asked} vCPUs; this host gives reims-ctl {}, so it gets {gets}",
-        count_of(present, "thread")
+        "asks for {asked} vCPUs; {}, so it gets {gets}",
+        threads.why()
     ))
 }
 
 /// [`cpus_note`] as a sentence of a QEMU command's comment (`reims-ctl command`, a report's
 /// launch.sh), after a newline; empty where the VM gets what it asks for.
-pub fn cpus_comment(asked: u32, present: u32) -> String {
-    cpus_note(asked, present)
+pub fn cpus_comment(asked: u32, threads: impl Into<Threads>) -> String {
+    cpus_note(asked, threads)
         .map(|n| format!("\nThe VM {n}."))
         .unwrap_or_default()
 }
 
-/// The vCPUs `show` and the interface's details give the VM of `c` on a host of `present` CPUs:
-/// the count it asks for, how they are laid out where its cores have two threads, and what it gets
-/// where that is fewer.
-pub fn cpus_line(c: &VmConfig, present: u32) -> String {
-    let (asked, gets) = (c.cpus, vm_cpus(c.cpus, present));
+/// The vCPUs `show` and the interface's details give the VM of `c` on a host that has `threads` for
+/// it: the count it asks for, how they are laid out where its cores have two threads, and what it
+/// gets where that is fewer.
+pub fn cpus_line(c: &VmConfig, threads: impl Into<Threads>) -> String {
+    let threads = threads.into();
+    let (asked, gets) = (c.cpus, vm_cpus(c.cpus, threads));
     if gets != asked {
-        return format!(
-            "{asked} (this host gives reims-ctl {}: the VM gets {gets})",
-            count_of(present, "thread")
-        );
+        return format!("{asked} ({}: the VM gets {gets})", threads.why());
     }
     match layout_of(c) {
         CpuLayout { cores, threads: 2 } => {
@@ -393,7 +431,7 @@ pub fn default_layout(profile: Profile) -> CpuLayout {
     match profile {
         Profile::Q35X86_64 => cpus_for(logical, cores, on_windows()),
         Profile::VmappleArm64 => CpuLayout {
-            cores: emulated_cores_for(logical, cores),
+            cores: vm_cpus(emulated_cores_for(logical, cores), Threads::here(profile)),
             threads: 1,
         },
     }
@@ -500,7 +538,13 @@ pub fn cores_help(profile: Profile) -> String {
 /// What the cores of a VM of `profile` are of, beside their number in a form: the host's, or its
 /// threads where its cores aren't known, and no more than such a VM can have.
 pub fn cores_unit(profile: Profile) -> String {
-    let most = profile.cpus_max();
+    let most = vm_cpus(
+        profile.cpus_max(),
+        Threads {
+            present: u32::MAX,
+            ..Threads::here(profile)
+        },
+    );
     match shown_cores() {
         Some(c) => format!("up to {}", (c.performance + c.efficiency).min(most)),
         None if host_cpus() > most => format!("up to {most}"),
@@ -508,11 +552,24 @@ pub fn cores_unit(profile: Profile) -> String {
     }
 }
 
-/// The count past which a form's cores are more than the host has, and what it says then; None
-/// where the cores aren't known, or run one thread each, as a VM gets no more than those anyway
-/// ([`vm_cpus`]).
-pub fn cores_over() -> Option<(u32, String)> {
-    cores_over_for(host_cpus(), shown_cores()?)
+/// The count past which the cores of a VM of `profile` are more in a form than the host has, or than
+/// such a VM gets there, and what the form says then; None where the cores aren't known, or run one
+/// thread each, as a VM gets no more than those anyway ([`vm_cpus`]).
+pub fn cores_over(profile: Profile) -> Option<(u32, String)> {
+    cores_over_of(Threads::here(profile), shown_cores())
+}
+
+/// [`cores_over`] of a host that has `threads` for the VM and `cores`, where those are known.
+fn cores_over_of(threads: Threads, cores: Option<HostCores>) -> Option<(u32, String)> {
+    let shared = cores.and_then(|c| cores_over_for(threads.present, c));
+    let Some(most) = threads.most else {
+        return shared;
+    };
+    let said = format!("On Windows an arm64 VM gets at most {most} for now.");
+    Some(match shared {
+        Some((n, shared)) if n < most => (n, format!("{shared} {said}")),
+        _ => (most, said),
+    })
 }
 
 /// What a form says of the threads of an x86-64 VM's cores: what two are, and which to pick.
@@ -2348,6 +2405,8 @@ fn asked_version(
 }
 
 fn base_config(spec: &Spec, profile: Profile, disk: PathBuf, disk_format: ImageFormat) -> VmConfig {
+    // Asked first, as its CPUs and its memory by default are what this leaves them.
+    let engine = crate::engine::installed(profile, Host::current()).name;
     let (cpus, threads_per_core) = cpus_of(profile, spec.cpus, spec.threads_per_core);
     // Its graphics saved by name: an image made for the one it is on may not suit another.
     VmConfig {
@@ -2355,10 +2414,8 @@ fn base_config(spec: &Spec, profile: Profile, disk: PathBuf, disk_format: ImageF
         profile,
         cpus,
         threads_per_core,
-        memory_mib: spec.memory_mib.unwrap_or_else(|| {
-            let engine = crate::engine::installed(profile, Host::current()).name;
-            default_memory_mib(profile, engine.as_deref())
-        }),
+        memory_mib: (spec.memory_mib)
+            .unwrap_or_else(|| default_memory_mib(profile, engine.as_deref())),
         disk,
         disk_format,
         stop_timeout_secs: 90,
@@ -3641,6 +3698,38 @@ pub(crate) mod tests {
             assert_eq!(line(asked, 8), asked.to_string());
         }
         assert_eq!(line(16, 16), "16 (8 cores, 2 threads each)");
+    }
+
+    /// Where what runs a VM takes fewer vCPUs than the host has threads, a start, `show` and a form
+    /// say how many, and that it is not the host's count that bounds them.
+    #[test]
+    fn a_vm_that_takes_fewer_vcpus_than_the_threads_is_told() {
+        let threads = Threads {
+            present: 12,
+            most: Some(8),
+        };
+        let mut c = crate::vm::tests::x86_64_config();
+        (c.cpus, c.profile) = (12, Profile::VmappleArm64);
+        assert_eq!(vm_cpus(12, threads), 8);
+        assert_eq!(
+            cpus_note(12, threads).as_deref(),
+            Some(
+                "asks for 12 vCPUs; on Windows an arm64 VM takes at most 8 for now where the host \
+                 has 12 threads, so it gets 8"
+            )
+        );
+        assert_eq!(
+            cpus_line(&c, threads),
+            "12 (on Windows an arm64 VM takes at most 8 for now where the host has 12 threads: the \
+             VM gets 8)"
+        );
+        assert_eq!(cpus_note(8, threads), None);
+        let over = |threads, cores| cores_over_of(threads, Some(one_kind_of(cores))).unwrap();
+        let said = "On Windows an arm64 VM gets at most 8 for now.";
+        let shares = "That is more than this host's 6 cores, which the VM's CPUs then share.";
+        assert_eq!(over(threads, 6), (6, format!("{shares} {said}")));
+        assert_eq!(over(threads, 12), (8, said.into()));
+        assert_eq!(over(12.into(), 6), (6, shares.into()));
     }
 
     /// The default count's floor of 2 is above a host of one CPU, which gives its VM one.

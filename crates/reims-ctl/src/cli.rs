@@ -2540,7 +2540,8 @@ pub fn script_comment(vm: &Vm, headless: bool) -> String {
         _ => "",
     };
     // The vCPUs the command gives a VM asking for more than this host has.
-    let cpus = create::cpus_comment(vm.config.cpus, create::host_cpus());
+    let threads = crate::engine::threads_for(vm, Host::current());
+    let cpus = create::cpus_comment(vm.config.cpus, threads);
     format!(
         "{}: starts it as reims-ctl {} start does. reims-ctl readies it first, as a start does \
          (its OpenCore image's drivers, its logs), then this runs the QEMU command start runs, \
@@ -3277,7 +3278,8 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
     let engine = engine.as_deref();
     add("kind", c.profile.describe_on(host, engine));
     add("directory", paths::tilde(&vm.dir));
-    add("cpus", create::cpus_line(c, create::host_cpus()));
+    let threads = crate::engine::threads(host, engine, create::host_cpus());
+    add("cpus", create::cpus_line(c, threads));
     add("memory", format_mib(c.memory_mib));
     // A disk in the VM's directory by its file name: the directory is the line above.
     let disk = vm.disk();

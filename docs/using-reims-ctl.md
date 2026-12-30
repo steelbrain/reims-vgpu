@@ -150,7 +150,9 @@ with the host's details into Downloads for a bug report. A VM asking for more vC
 has threads gets one for each thread.
 
 An arm64 VM takes at most 16 vCPUs for now, as we haven't run one with more. On a PC, more vCPUs in
-it help work that uses all of them, such as compiling, and fewer keep windows smooth.
+it help work that uses all of them, such as compiling, and fewer keep windows smooth. On Windows, one
+that runs on Rootstock gets at most two thirds of your PC's threads for now, and at most 8, whatever it
+asks for; its start says so.
 
 A new VM gets half your computer's memory, at most 16 GB. An arm64 VM that runs on Rootstock takes
 up to 4 GB more beside its own, so a new one gets half of the rest, and you can give it at most 192

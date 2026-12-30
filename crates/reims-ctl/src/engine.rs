@@ -25,6 +25,7 @@
 //! Every other VM asks nothing, and where QEMU lists no such name, nothing is said.
 
 use crate::ask;
+use crate::create::Threads;
 use crate::host::{Arch, Host, Os, Profile, ROOTSTOCK_MEMORY_MAX_MIB};
 use crate::vm::Vm;
 use anyhow::{Result, bail};
@@ -65,6 +66,15 @@ pub const OWN_LEAST_MIB: u64 = 1024;
 
 /// What Rootstock says on Windows as it ends a start for want of [`OWN_LEAST_MIB`].
 pub const NO_MEMORY: &str = "of memory for the monitor beside the guest's";
+
+/// The most vCPUs a VM on an accelerator of the QEMU's own gets on Windows: this share of the host's
+/// threads, a numerator and a denominator, and never more than [`WINDOWS_CPUS_MAX`]. With one for each
+/// of 12 threads, macOS 27.3 did not reach its desktop in four minutes there. Rootstock is to mend that:
+/// the move of its pin to a release that has it takes both limits, and [`threads`], away.
+const WINDOWS_CPUS_SHARE: (u32, u32) = (2, 3);
+
+/// See [`WINDOWS_CPUS_SHARE`].
+const WINDOWS_CPUS_MAX: u32 = 8;
 
 /// What a QEMU has for arm64 VMs beside its emulation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -186,6 +196,23 @@ pub fn commits_mib(
 ) -> Option<u64> {
     (host.os == Os::Windows && foreign(profile, host) && engine.is_some())
         .then_some(2 * memory_mib + 1024)
+}
+
+/// What a `host` that gives this process `present` logical CPUs has for the vCPUs of a VM that the
+/// accelerator `engine` of QEMU's own runs, or none: on Windows fewer than all
+/// ([`WINDOWS_CPUS_SHARE`]).
+pub fn threads(host: Host, engine: Option<&str>, present: u32) -> Threads {
+    let (share, of) = WINDOWS_CPUS_SHARE;
+    let most = (present * share / of).clamp(1, WINDOWS_CPUS_MAX);
+    Threads {
+        present,
+        most: (host.os == Os::Windows && engine.is_some()).then_some(most),
+    }
+}
+
+/// [`threads`] of this host for `vm`, by what runs it or would ([`of`]).
+pub fn threads_for(vm: &Vm, host: Host) -> Threads {
+    threads(host, of(vm, host).as_deref(), crate::create::host_cpus())
 }
 
 /// Refuses a start of `vm` with more memory than the accelerator of QEMU's own that would run it on
@@ -1039,6 +1066,34 @@ mod tests {
         }
         std::fs::create_dir(vm.dir.join("suspended")).unwrap();
         starts(&vm).unwrap();
+    }
+
+    /// On Windows a VM on the accelerator gets part of the host's threads as vCPUs, and a start says
+    /// so; on TCG, and on Linux, one for each thread. The settings keep what the VM asks for.
+    #[test]
+    fn a_vm_on_the_accelerator_gets_fewer_vcpus_on_windows() {
+        let own = Some("swift");
+        for (present, most) in [(4, 2), (12, 8), (32, 8), (1, 1)] {
+            assert_eq!(threads(WINDOWS, own, present).most, Some(most), "{present}");
+            for (host, engine) in [(WINDOWS, None), (LINUX, own), (LINUX, None)] {
+                assert_eq!(threads(host, engine, present), present.into());
+            }
+        }
+        let env = Env::new("engine-cpus");
+        let mut vm = vm_with(&env, "27.3");
+        vm.config.cpus = 16;
+        let smp = |host, engine: Option<&str>| {
+            let ctx = crate::qemu::Ctx {
+                host_cpus: 12,
+                engine: engine.map(String::from),
+                ..crate::qemu::tests::arm64_ctx(host)
+            };
+            let args = crate::qemu::invocation(&vm, &ctx).unwrap().args;
+            args[args.iter().position(|a| a == "-smp").unwrap() + 1].clone()
+        };
+        assert_eq!(smp(WINDOWS, own), "8");
+        assert_eq!(smp(WINDOWS, None), "12");
+        assert_eq!(smp(LINUX, own), "12");
     }
 
     /// A report doesn't say of the accelerator that runs the VM that it can't, as where the disk was

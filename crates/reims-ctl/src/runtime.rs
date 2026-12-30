@@ -3592,7 +3592,8 @@ pub fn start_after(
     };
     // A VM asking for more vCPUs than this host has gets the host's count, said once; its
     // settings keep what it asks for.
-    if let Some(note) = crate::create::cpus_note(vm.config.cpus, ctx.host_cpus) {
+    let threads = crate::engine::threads(host, ctx.engine.as_deref(), ctx.host_cpus);
+    if let Some(note) = crate::create::cpus_note(vm.config.cpus, threads) {
         progress(&format!("the VM {note}"));
     }
     let inv = qemu::invocation(vm, &ctx)?;
@@ -4000,7 +4001,8 @@ pub fn prepare_start(
     script_is_current(vm, &qemu::invocation(vm, &ctx)?, written_from, headless)?;
     // A VM asking for more vCPUs than this host has gets the host's count, said as a start says
     // it.
-    if let Some(note) = crate::create::cpus_note(vm.config.cpus, ctx.host_cpus) {
+    let threads = crate::engine::threads(host, ctx.engine.as_deref(), ctx.host_cpus);
+    if let Some(note) = crate::create::cpus_note(vm.config.cpus, threads) {
         progress(&format!("the VM {note}"));
     }
     // The markers that keep the host's usbmuxd off the VM's iOS devices, before QEMU takes them.
