@@ -193,6 +193,15 @@ VIDEO_NVIDIA = ("package(reims-vgpu-video) & test(/^nvidia::/)"
                 "|an_hevc_picture_lands_in_its_guest_format_as_the_software_decode_has_it"
                 "|a_4_4_4_picture_whose_pass_ends_in_an_error_fails_and_its_scratch_is_taken_again)$/)")
 
+# rustdoc as GitHub's job of it runs it (ci.yml, linux-doc), for Linux and for Windows. Clippy reads no link of a
+# doc comment, and two changes of one night had broken ones that only this found (2026-12-30).
+DOCS = """export RUSTDOCFLAGS="-D warnings"
+DOC_FEATURES=reims-vgpu-vulkan/testkit,reims-vgpu/testkit,reims-vgpu-window/sdl-no-link
+cargo doc --workspace --no-deps --document-private-items --keep-going --features "$DOC_FEATURES"
+rustup target add x86_64-pc-windows-gnullvm
+cargo doc --workspace --no-deps --document-private-items --keep-going --target x86_64-pc-windows-gnullvm --features "$DOC_FEATURES"
+"""
+
 # In the order they are printed.
 LEGS = {
     # The lints of the crates the change reaches (xtask/src/since.rs), for both Linux targets and Windows, and xtask's
@@ -200,6 +209,7 @@ LEGS = {
     "lints": Leg("lints", [Step(
         "cargo xtask header --check\ncargo xtask check --lints --since $LAND_BASE\ncargo nextest run -p xtask",
         25, 6)], cheap=True),
+    "docs": Leg("linux", [Step(DOCS, 25, 6)], cheap=True),
     # Clippy for the Mac, for its own files, which nothing else reads. No lint runs on the Mac: it is a
     # person's computer, and three landings' lints there at once brought it to a load of 240.
     "lints-mac": Leg("linux", [Step("scripts/internal/mac-lints.sh library", 25, 6)], cheap=True),
@@ -227,6 +237,7 @@ RULES = [(re.compile(pattern), legs) for pattern, legs in (
     # The library's workspace. The crates with a test that makes a GPU device, and what they build
     # from, take the GPU legs. The tests of the others run on GitHub's three systems.
     (rf"^({BUILD}|\.config/|clippy\.toml|rustfmt\.toml|xtask/|tests/|crates/reims-vgpu[^/]*/)", ("lints",)),
+    (rf"^({BUILD}|crates/reims-vgpu[^/]*/(?!.*\.md$))", ("docs",)),
     (r"^crates/reims-vgpu.*/(macos|videotoolbox)(/|\.rs$)", ("lints-mac",)),
     (rf"^({BUILD}|tests/|crates/reims-vgpu(-vulkan|-c|-graphics|-video)?/(?!tools/))", DEVICE_LEGS),
     (r"^crates/reims-vgpu(-video/(?!tools/)|/src/(video|graphics/(vaapi|video)))", ("video-vaapi",)),
@@ -292,7 +303,7 @@ class Plan:
                 unknown.append(path)
             legs.update(leg for _, names in asked for leg in names)
         if unknown:
-            legs.update(("lints", "lints-mac", *DEVICE_LEGS))
+            legs.update(("lints", "docs", "lints-mac", *DEVICE_LEGS))
         # A file the tests read by its path, wherever it is.
         read_by_library = self.read(repo, tip, ["*.rs", *(f":!{w}" for w in CTL)])
         self.ctl = ctl_tests([*self.paths, *self.readers(repo, tip, [f"{w}/*.rs" for w in CTL])])

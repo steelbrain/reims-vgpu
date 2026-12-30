@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -33,7 +34,7 @@ spec.loader.exec_module(land)
 LIBRARY = "crates/reims-vgpu/src/lib.rs"
 CTL = "crates/reims-ctl/src/main.rs"
 WINDOW = "crates/reims-vgpu-window/src/lib.rs"
-CHEAP = ["lints"]
+CHEAP = ["lints", "docs"]
 
 
 def held(machine, lane="early"):
@@ -822,6 +823,24 @@ class Behind(Origin):
 
 
 class Scripts(Origin):
+    def test_the_docs_leg_runs_what_githubs_job_does(self):
+        job = (HERE.parents[1] / ".github/workflows/ci.yml").read_text().partition("\n  linux-doc:\n")[2]
+        job = re.split(r"^  \S", job, maxsplit=1, flags=re.M)[0]
+        commands = [line.strip().removeprefix("run: ") for line in job.splitlines() if "cargo doc" in line]
+        self.assertEqual(len(commands), 2)
+        self.assertEqual([line for line in land.DOCS.splitlines() if "cargo doc" in line], commands)
+        for name in ("RUSTDOCFLAGS", "DOC_FEATURES"):
+            value = re.search(rf"^ +{name}: (.*)$", job, re.M)[1]
+            self.assertEqual(re.search(rf"\b{name}=(.*)$", land.DOCS, re.M)[1].strip('"'), value)
+
+    def test_the_docs_are_read_where_the_librarys_code_changed(self):
+        for path, reads in ((LIBRARY, True), (WINDOW, True), ("Cargo.lock", True), (CTL, False),
+                            ("crates/reims-vgpu-window/features.md", False), ("docs/qemu.md", False)):
+            with self.subTest(path):
+                base = self.git("rev-parse", "HEAD")
+                self.commit(path, {path: f"// {path}\n"})
+                self.assertEqual("docs" in land.Plan(self.main, base, "HEAD").legs, reads)
+
     def test_a_landings_own_scripts_ask_for_the_lints_whose_xtask_runs_their_tests(self):
         for name in ("land.py", "land_test.py", "dispatch.sh", "hold.py", "without-card.sh", "tidy_disk.py", "tidy_disk_test.py",
                      "keep_qemu.py", "keep_qemu_test.py",

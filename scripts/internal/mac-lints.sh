@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The lints of the code that only a Mac, Windows or an arm64 Linux builds, on Linux: clippy with no
-# machine of that system, as nothing links. land.py's jobs run it. The library's rustdoc is GitHub's CI's.
+# machine of that system, as nothing links. land.py's jobs run it. The library's rustdoc for the Mac is GitHub's CI's.
 #
 #   scripts/internal/mac-lints.sh library   the library's workspace for the Mac
 #   scripts/internal/mac-lints.sh ctl       make check-ctl-lints, for Linux on x86-64 and arm64,
