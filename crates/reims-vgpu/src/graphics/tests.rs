@@ -6986,12 +6986,10 @@ fn a_create_too_large_for_the_ring_is_taken_from_its_block() {
     make_library(&device, &mut guest, obj(1, 10));
     guest.send(&device, block_grant(1, BLOCK, SIZE));
 
-    let label = vec![b'l'; 4 * RGFX_CONTROL_RING_DATA_SIZE as usize];
+    // Bytes no field names make it as long as one of hundreds of linked functions is.
     let mut create = compute_pipeline_create(obj(1, 11), obj(1, 10));
+    create.resize(4 * RGFX_CONTROL_RING_DATA_SIZE as usize, 0);
     let (mut head, _) = RgfxComputePipelineCreate::read_from_prefix(&create).unwrap();
-    head.label_offset = create.len() as u32;
-    head.label_len = label.len() as u32;
-    create.extend_from_slice(&label);
     head.header.size = create.len() as u32;
     create[..size_of::<RgfxComputePipelineCreate>()].copy_from_slice(head.as_bytes());
     // SAFETY: as `Guest`'s helpers; the block lies in the region.
