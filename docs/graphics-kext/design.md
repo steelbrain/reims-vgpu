@@ -5544,9 +5544,8 @@ of some is the process's to choose: a render, mesh render or compute pipeline's
 create names every function linked to it, with its constants, and its dynamic
 libraries; a `FUNCTION_HANDLE_CREATE` carries a function's constants, an
 `ARGUMENT_LAYOUT` its descriptors or constants, and a `RATE_MAP_CREATE` or
-`RATE_MAP_RESET` each layer's samples. A material of RealityKit's links more
-than a hundred functions to one fragment function. Where the host offers
-`MESSAGE_IN_BLOCK`, the bundle puts such a message, once it is over 16 KiB, in
+`RATE_MAP_RESET` each layer's samples. An app may link hundreds of functions to
+one pipeline. Where the host offers `MESSAGE_IN_BLOCK`, the bundle puts such a message, once it is over 16 KiB, in
 a block of its own process's and posts a `MESSAGE_IN_BLOCK` (ring 0, `0x244`)
 that says where it lies, what type and `obj_id` it has, and for an
 `ARGUMENT_LAYOUT` which span its answer goes to. The kext admits the reference

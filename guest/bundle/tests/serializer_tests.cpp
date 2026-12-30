@@ -5533,8 +5533,8 @@ struct BlocksKext {
 };
 
 // A pipeline's create names every function linked to it: one of hundreds is larger than the ring
-// takes, and goes in a block, where RealityKit's materials, of 118, were not made and nothing said
-// so (docs/lessons.md). So does every other message whose length the process's own counts decide.
+// takes, and goes in a block, where such a pipeline was not made and nothing said so
+// (docs/lessons.md). So does every other message whose length the process's own counts decide.
 void test_messages_too_large_for_the_ring_go_in_a_block()
 {
 	BlocksKext kext;
