@@ -301,6 +301,9 @@ pub struct RtTexture {
     /// (`super::fault`), and the bytes of a copy a command buffer's use of it syncs
     /// (`super::copied`'s `Used::texture`); unset for any other.
     over: OnceLock<(Weak<RtBuffer>, Range<u64>)>,
+    /// rt's placement of a read-only buffer texture, queried on its first partial blit.
+    /// A view starts with no answer, and cannot supply a root buffer layout.
+    rows_in_place: OnceLock<bool>,
     /// Set where it is rt's texture over both planes of the surface a buffer stands for
     /// (`RtBuffer::ycbcr_texture`), and a view's of one: `over` names plane 0's bytes alone, and
     /// a command buffer's use of it syncs every byte of the buffer in a copy (`super::copied`'s
@@ -453,6 +456,7 @@ impl RtTexture {
             tiled_over: OnceLock::new(),
             copied: OnceLock::new(),
             over: OnceLock::new(),
+            rows_in_place: OnceLock::new(),
             two_plane: OnceLock::new(),
             held: OnceLock::new(),
             named: super::fault::Named::default(),
@@ -531,6 +535,39 @@ impl RtTexture {
     /// The guest's object id for it (`super::fault`).
     pub(super) fn named(&self) -> &super::fault::Named {
         &self.named
+    }
+
+    /// The source and layout of a plain root image over a mutable read-only copy.
+    /// On a Shared block of rt's own, its placement query holds for the block's lifetime
+    /// (`Buffer::texture_copy_cause`). The import-budget exception concerns dma-bufs alone.
+    /// An image in an allocation of its own may read the entire backing buffer even when
+    /// the blit reads a small rectangle, so it takes the ordinary full range.
+    pub(super) fn read_rows(&self) -> Option<(Arc<RtBuffer>, super::diag::InBuffer)> {
+        let copy = self.copied().filter(|copy| copy.rereads_pages())?;
+        let layout = self.made().in_buffer()?;
+        if self.is_two_plane() || self.tiled_over().is_some() || self.tiled().is_some() {
+            return None;
+        }
+        let (under, span) = self.over()?;
+        let buffer = under.upgrade()?;
+        if buffer.pending().is_some()
+            || !Arc::ptr_eq(copy, buffer.copied()?)
+            || span.start != layout.offset
+            || buffer.byte_length() != layout.buffer_length
+        {
+            return None;
+        }
+        let placed = self.rows_in_place.get_or_init(|| {
+            matches!(
+                buffer.rt().texture_copy_cause(
+                    self.rt().descriptor(),
+                    layout.offset,
+                    layout.bytes_per_row,
+                ),
+                Ok(None)
+            )
+        });
+        placed.then_some((buffer, layout))
     }
 
     /// Notes that it lies over `bytes` of `buffer`: once, as the buffers' piece makes it.

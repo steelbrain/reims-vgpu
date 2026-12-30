@@ -66,10 +66,13 @@
 //!   its members; a shader reaches another resource's bytes only through that resource's
 //!   address, which makes the copy escaped (below), and no header names a byte past a buffer's
 //!   length as the buffer's. Ranges join where their 4 KiB chunks overlap or touch, keeping up
-//!   to [`MAX_RANGES`] runs each for reads and writes. A sync visits those chunks alone
+//!   to [`MAX_RANGES`] runs each for reads and writes. A read of a copy whose writes are
+//!   dropped can also keep a longer series of equally spaced rows ([`ReadRows`]). A sync
+//!   visits those chunks alone
 //!   ("Compared a chunk at a time"). Every other use syncs the whole of the copy: a
 //!   heap over the copy, whose resources its work may reach through their addresses; a texture
-//!   over a heap in it, or over a buffer that went; a range apart from [`MAX_RANGES`] others; and
+//!   over a heap in it, or over a buffer that went; a range apart from [`MAX_RANGES`] others
+//!   which do not form such a series; and
 //!   an escaped copy (below). A copy of pages whose GPU writes are dropped is written whole,
 //!   whatever its uses reach, at a commit whose uses can write it as rt finds ("Refined by what
 //!   rt's recorded commands actually write"), at each sync while such a command buffer is in
@@ -924,8 +927,62 @@ impl CopyUse {
 }
 
 /// The most disjoint runs of chunks a command buffer keeps for each of a copy's reads
-/// and writes ([`Ranges`]). One more on either side takes the whole copy on that side.
+/// and writes ([`Ranges`]) before falling back to a regular series of reads or the whole copy.
 const MAX_RANGES: usize = 16;
+
+/// Equally spaced rows of the same byte length, including both ends. Only a read of
+/// [`Kind::Drops`] uses this form. Every row was clamped to the copy before it was added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReadRows {
+    // Keep the payload within the two words beside a Vec's capacity. A buffer's
+    // length fits 32 bits (rt::MAX_BUFFER_LENGTH). Larger block offsets fall back.
+    first: u32,
+    width: u32,
+    pitch: u32,
+    last: u32,
+}
+
+impl ReadRows {
+    /// The existing spans and the next form a regular series. At least a chunk of padding
+    /// separates rows, so their rounded chunk ranges cannot overlap, even at a partial pitch.
+    fn of(spans: &[Range<usize>], next: &Range<usize>) -> Option<Self> {
+        let previous = spans.last()?;
+        // Promote only a row that would overflow the table. A row touching the previous
+        // one's final chunk still coalesces without needing another slot.
+        if previous.end.div_ceil(CHUNK) >= next.start / CHUNK {
+            return None;
+        }
+        let pitch = next.start.checked_sub(previous.start)?;
+        if pitch.checked_sub(next.len())? < CHUNK {
+            return None;
+        }
+        let mut at = next.start;
+        for span in spans.iter().rev() {
+            at = at.checked_sub(pitch)?;
+            if span.start != at || span.len() != next.len() {
+                return None;
+            }
+        }
+        Some(Self {
+            first: u32::try_from(spans.first()?.start).ok()?,
+            width: u32::try_from(next.len()).ok()?,
+            pitch: u32::try_from(pitch).ok()?,
+            last: u32::try_from(next.start).ok()?,
+        })
+    }
+
+    /// Appending one row costs one check, regardless of how many are already recorded.
+    fn push(&mut self, range: &Range<usize>) -> bool {
+        let Some(next) = self.last.checked_add(self.pitch) else {
+            return false;
+        };
+        if range.len() != self.width.to_usize() || range.start != next.to_usize() {
+            return false;
+        }
+        self.last = next;
+        true
+    }
+}
 
 /// The bytes of a copy a command buffer's uses reach, for reading or for writing ([`CopyUse`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -933,6 +990,8 @@ enum Ranges {
     /// Byte spans in the copy, by start, separated by at least one untouched chunk.
     /// A span may include padding within its chunks.
     Known(Vec<Range<usize>>),
+    /// More than [`MAX_RANGES`] disjoint rows, for a read only.
+    Rows(ReadRows),
     /// Every byte of the copy: a use that names no range (the module's docs, "Synced for the
     /// command buffers that use it"), or a range apart from [`MAX_RANGES`] others.
     All,
@@ -947,10 +1006,29 @@ impl Ranges {
         matches!(self, Self::Known(ranges) if ranges.is_empty())
     }
 
+    /// A read of a mutable read-only import can keep exact rows past the ordinary bound.
+    /// Only the transition out of the full small table inspects earlier rows.
+    fn add_read_only(&mut self, bytes: Range<usize>) {
+        if let Self::Known(spans) = self
+            && spans.len() == MAX_RANGES
+            && let Some(rows) = ReadRows::of(spans, &bytes)
+        {
+            *self = Self::Rows(rows);
+            return;
+        }
+        self.add(bytes);
+    }
+
     /// Adds a nonempty range. Syncs visit whole chunks, so two ranges cost one slot
     /// unless a whole untouched chunk lies between them. Keep the byte offsets for
     /// the ranges a refused commit gives back to a Managed buffer ([`Taken::give_back`]).
     fn add(&mut self, bytes: Range<usize>) {
+        if let Self::Rows(rows) = self {
+            if !rows.push(&bytes) {
+                *self = Self::All;
+            }
+            return;
+        }
         let Self::Known(ranges) = self else { return };
         let start = bytes.start / CHUNK;
         let past = bytes.end.div_ceil(CHUNK);
@@ -976,12 +1054,25 @@ impl Ranges {
         other: &'a Self,
         len: usize,
     ) -> impl Iterator<Item = Range<usize>> + 'a {
-        let (mut first, mut second, mut whole) = match (self, other) {
-            (Self::Known(first), Self::Known(second)) => (&first[..], &second[..], None),
-            _ => (&[][..], &[][..], Some(0..len / CHUNK)),
+        let (mut first, mut second, mut whole, stride) = match (self, other) {
+            (Self::Rows(rows), Self::Known(writes)) if writes.is_empty() => {
+                (&[][..], &[][..], None, Some(rows))
+            }
+            (Self::Known(first), Self::Known(second)) => (&first[..], &second[..], None, None),
+            _ => (&[][..], &[][..], Some(0..len / CHUNK), None),
         };
-        let mut end = 0;
+        // The same cursor is the next row's byte offset or the previous run's end
+        // in chunks. Even the last row plus its pitch fits usize on our 64-bit targets.
+        let mut end = stride.map_or(0, |rows| rows.first.to_usize());
         std::iter::from_fn(move || {
+            if let Some(rows) = stride {
+                let at = end;
+                if at > rows.last.to_usize() {
+                    return None;
+                }
+                end += rows.pitch.to_usize();
+                return Some(at / CHUNK..(at + rows.width.to_usize()).div_ceil(CHUNK));
+            }
             if whole.is_some() {
                 return whole.take();
             }
@@ -1101,7 +1192,11 @@ impl Used {
                 }
                 let bytes = CopyUse::within(copied, offset, &bytes);
                 if !bytes.is_empty() {
-                    used.add(bytes);
+                    if !writes && copied.kind == Kind::Drops {
+                        used.add_read_only(bytes);
+                    } else {
+                        used.add(bytes);
+                    }
                 }
             }
         });
@@ -1431,6 +1526,12 @@ fn sync_in(copies: &[CopyUse], commit: bool) -> Result<(), NoBase> {
         };
         let copied_in = u.copied.copy_in_use(chunks, writes);
         tally.note(&u.copied, copied_in, (&clock, at));
+        if matches!(u.reads, Ranges::Rows(_)) && copied_in.1 < u.copied.len.to_u64() {
+            crate::answer::count_measure_by(
+                "rt-copied-read-only-row-saved-bytes",
+                u.copied.len.to_u64() - copied_in.1,
+            );
+        }
     }
     tally.count(commit);
     synced(&IN_BYTES, tally.written, &clock, began);
@@ -1905,6 +2006,11 @@ impl Copied {
     /// The block of rt's that holds the copy; `None` in the tests, whose memory is their own.
     pub(super) fn block(&self) -> Option<&rt::Block> {
         self.block.as_ref()
+    }
+
+    /// A read-only mapping whose underlying bytes the guest can still change.
+    pub(super) fn rereads_pages(&self) -> bool {
+        self.kind == Kind::Drops
     }
 
     /// The bytes its base holds, its chunks' ([`BASE_MOST_KIB_CODE`]).
@@ -2509,6 +2615,141 @@ mod tests {
                 .collect::<Vec<_>>(),
             [2..4, 6..8]
         );
+        Ok(())
+    }
+
+    /// Ordinary reads and writes keep their original footprint. A row start outside
+    /// the compact representation, on promotion or on append, cannot wrap around.
+    #[test]
+    fn strided_reads_fit_the_original_table_and_decline_large_offsets() {
+        assert_eq!(size_of::<Ranges>(), size_of::<Option<Vec<Range<usize>>>>());
+        let pitch = 4 * CHUNK;
+        let limit = u32::MAX.to_usize() + 1;
+        for rows_to_limit in [MAX_RANGES, MAX_RANGES + 1] {
+            let mut ranges = Ranges::EMPTY;
+            let first = limit - rows_to_limit * pitch;
+            for i in 0..rows_to_limit {
+                let at = first + i * pitch;
+                ranges.add_read_only(at..at + 256);
+            }
+            assert_ne!(ranges, Ranges::All);
+            ranges.add_read_only(limit..limit + 256);
+            assert_eq!(ranges, Ranges::All);
+        }
+    }
+
+    /// A 17th sparse row no longer expands a read of a dropping copy to the entire block.
+    /// Chunk rounding follows the true pitch and buffer offset. A byte in a gap is copied
+    /// when a subsequent command buffer reads that gap. Writers still require a full restore.
+    #[test]
+    fn strided_dropping_reads_keep_rows_and_put_back_whole_after_a_write()
+    -> Result<(), &'static str> {
+        let n = 270;
+        let mut pages = chunks(n);
+        let len = n * CHUNK;
+        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
+        // SAFETY: the pages outlive the copy.
+        let copied = Arc::new(unsafe { copy_of(home, len, Kind::Drops) }.ok_or("copy")?);
+        let used = Used::default();
+        let rows = |height: usize, pitch: usize| {
+            (0..height).map(move |i| (i * pitch).to_u64()..(i * pitch + 512).to_u64())
+        };
+        let at = CHUNK - 256;
+        for height in [16, 17, 64] {
+            for pitch in [4 * CHUNK, 4 * CHUNK - 1024] {
+                used.add_ranges(&copied, false, at.to_u64(), rows(height, pitch));
+                let uses = used.take();
+                assert_eq!(
+                    matches!(uses[0].reads, Ranges::Rows(_)),
+                    height > MAX_RANGES
+                );
+                let actual: Vec<_> = uses[0]
+                    .reads
+                    .chunks(&uses[0].writes, len)
+                    .flatten()
+                    .collect();
+                let expected: Vec<_> = (0..height)
+                    .flat_map(|i| {
+                        let first = at + i * pitch;
+                        first / CHUNK..(first + 512).div_ceil(CHUNK)
+                    })
+                    .collect();
+                assert_eq!(actual, expected);
+            }
+        }
+        // SAFETY: a word in a gap and one on the far side of the last row's boundary.
+        let gap = 2 * CHUNK + 32;
+        let last = 253 * CHUNK + 17;
+        unsafe {
+            home.as_ptr().add(gap).write(11);
+            home.as_ptr().add(last).write(22);
+        }
+        used.add_ranges(&copied, false, at.to_u64(), rows(64, 4 * CHUNK));
+        copy_in(&used.take()).map_err(|_| "read")?;
+        let staged = bytes(copied.copy, len);
+        assert_eq!((staged[gap], staged[last]), (0, 22));
+        used.add_ranges(&copied, false, gap.to_u64(), rows(17, 4 * CHUNK));
+        copy_in(&used.take()).map_err(|_| "second read")?;
+        assert_eq!(bytes(copied.copy, len)[gap], 11);
+        used.add_ranges(&copied, false, 0, rows(17, 4 * CHUNK));
+        used.add_ranges(&copied, true, 0, std::iter::once(0..1));
+        let uses = used.take();
+        let flight = InFlightDrops::new(&uses);
+        copy_in(&uses).map_err(|_| "write")?;
+        // SAFETY: simulate a GPU write outside the next read.
+        unsafe { copied.copy.as_ptr().add(gap).write(99) };
+        drop(flight);
+        used.add_ranges(&copied, false, 0, rows(17, 4 * CHUNK));
+        copy_in(&used.take()).map_err(|_| "restore")?;
+        assert_eq!(bytes(copied.copy, len)[gap], 11);
+        assert_eq!(bytes(home, len)[gap], 11);
+        Ok(())
+    }
+
+    /// An irregular row or another use outside the series conservatively takes the whole
+    /// copy. Neither writes nor copies that merge GPU writes adopt a series.
+    #[test]
+    fn strided_reads_keep_the_fallback_for_aliases_and_writable_pages() -> Result<(), &'static str>
+    {
+        let mut pages = chunks(128);
+        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
+        let len = 128 * CHUNK;
+        let rows = || {
+            (0..=MAX_RANGES).map(|i| {
+                let at = (4 * i * CHUNK).to_u64();
+                at..at + 256
+            })
+        };
+        let used = Used::default();
+        for (kind, writes) in [
+            (Kind::Drops, false),
+            (Kind::Drops, true),
+            (Kind::Merges, false),
+        ] {
+            // SAFETY: the pages outlive every copy.
+            let copied = Arc::new(unsafe { copy_of(home, len, kind) }.ok_or("copy")?);
+            used.add_ranges(&copied, writes, 0, rows());
+            let uses = used.take();
+            let ranges = if writes {
+                &uses[0].writes
+            } else {
+                &uses[0].reads
+            };
+            if writes || kind == Kind::Merges {
+                assert_eq!(*ranges, Ranges::All);
+                continue;
+            }
+            assert!(matches!(ranges, Ranges::Rows(_)));
+            let mut irregular = ranges.clone();
+            irregular.add_read_only(1..2);
+            assert_eq!(irregular, Ranges::All);
+            let mut other = Ranges::EMPTY;
+            other.add(3 * CHUNK..4 * CHUNK);
+            assert_eq!(ranges.chunks(&other, len).flatten().count(), len / CHUNK);
+            used.add_ranges(&copied, false, 0, rows());
+            used.add(Some(&copied), false);
+            assert_eq!(used.take()[0].reads, Ranges::All);
+        }
         Ok(())
     }
 
