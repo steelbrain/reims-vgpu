@@ -255,10 +255,11 @@
 //! read-only copy that sync their rows alone ([`TEXTURE_ROWS_CODE`]), and the bytes that a long
 //! series of rows left unsynced ([`ROWS_SAVED_BYTES_CODE`]); the most KiB the live copies' blocks
 //! and their bases held at once ([`LIVE_MOST_KIB_CODE`], [`BASE_MOST_KIB_CODE`]); as each copy of
-//! pages whose writes are dropped is made, its KiB, by whether the pages are unchanging and how
-//! their process maps them ([`UNCHANGING_KIB_CODE`], [`UNCHANGING_COW_KIB_CODE`],
-//! [`READ_ONLY_KIB_CODE`]); and the escaped copies the commits declared to rt
-//! ([`DECLARATIONS_CODE`]), with the commits that declared one ([`DECLARING_COMMITS_CODE`]).
+//! pages whose writes are dropped is made, it and its KiB, by whether the pages are unchanging and
+//! how their process maps them ([`MADE_READ_ONLY_CODE`], [`UNCHANGING_KIB_CODE`],
+//! [`UNCHANGING_COW_KIB_CODE`], [`READ_ONLY_KIB_CODE`]); and the escaped copies the commits
+//! declared to rt ([`DECLARATIONS_CODE`]), with the commits that declared one
+//! ([`DECLARING_COMMITS_CODE`]).
 
 use std::collections::BTreeMap;
 use std::iter::Peekable;
@@ -362,6 +363,18 @@ pub const UNCHANGING_COW_KIB_CODE: &str = "rt-copied-unchanging-cow-kib";
 /// The code whose count is the KiB of the copies made of pages whose GPU writes are dropped and
 /// which may change ([`import`], [`Kind::Drops`]).
 pub const READ_ONLY_KIB_CODE: &str = "rt-copied-read-only-kib";
+
+/// The codes whose counts are the copies made of pages whose GPU writes are dropped, by what their
+/// KiB are counted by: of pages that may change ([`READ_ONLY_KIB_CODE`]), of unchanging pages
+/// with no write in their maximum protection ([`UNCHANGING_KIB_CODE`]), and of unchanging pages
+/// mapped private and copy-on-write ([`UNCHANGING_COW_KIB_CODE`]). Each such copy counts under
+/// one of the three, once, and they sum to `super::buffer`'s
+/// [`IMPORTS_READ_ONLY`](super::buffer::IMPORTS_READ_ONLY).
+pub const MADE_READ_ONLY_CODE: &str = "rt-imports-read-only-mutable";
+/// See [`MADE_READ_ONLY_CODE`].
+pub const MADE_UNCHANGING_CODE: &str = "rt-imports-read-only-unchanging";
+/// See [`MADE_READ_ONLY_CODE`].
+pub const MADE_UNCHANGING_COW_CODE: &str = "rt-imports-read-only-unchanging-cow";
 
 /// The code whose count is the render passes with an attachment over a copy whose writes are
 /// dropped ([`store_outs`]): the 5300M and the UHD 630 complete such a pass, its store dropped
@@ -698,24 +711,19 @@ fn register_copied(
     kind: Kind,
     release: NoCopyDeallocator,
 ) -> Result<rt::Block, Uncopied> {
-    // The three import counts partition IMPORTS_READ_ONLY. Counts of the bytes read
-    // again at commits, including zero for an unchanged texture, are independent.
-    let code = match kind {
+    let codes = match kind {
         Kind::Merges => None,
-        Kind::Drops => Some((READ_ONLY_KIB_CODE, "rt-imports-read-only-mutable")),
+        Kind::Drops => Some((MADE_READ_ONLY_CODE, READ_ONLY_KIB_CODE)),
         Kind::Unchanging {
             copy_on_write: false,
-        } => Some((UNCHANGING_KIB_CODE, "rt-imports-read-only-unchanging")),
+        } => Some((MADE_UNCHANGING_CODE, UNCHANGING_KIB_CODE)),
         Kind::Unchanging {
             copy_on_write: true,
-        } => Some((
-            UNCHANGING_COW_KIB_CODE,
-            "rt-imports-read-only-unchanging-cow",
-        )),
+        } => Some((MADE_UNCHANGING_COW_CODE, UNCHANGING_COW_KIB_CODE)),
     };
-    if let Some((code, imports)) = code {
-        crate::answer::count_measure(imports);
-        crate::answer::count_measure_by(code, len.div_ceil(1024));
+    if let Some((made, kib)) = codes {
+        crate::answer::count_measure(made);
+        crate::answer::count_measure_by(kib, len.div_ceil(1024));
     }
     *copied.release.lock() = Some(release);
     let copied = Arc::new(copied);

@@ -264,8 +264,8 @@ counts! {
     // Rising with `rt-idle-frees-over-bound`: blocks a program takes and returns again and again,
     // each let go of between.
     "rt-shared-remade-after-frees" shared_remade_after_frees;
-    "rt-shared-long-reuses" shared_long_reuses;
     "rt-private-remade-after-frees" private_remade_after_frees;
+    "rt-shared-long-reuses" shared_long_reuses;
     "rt-submit-barriers" submit_barriers;
     "rt-managed-over-releases" managed_over_releases;
     "rt-managed-over-release-copies" managed_over_release_copies;
@@ -749,7 +749,7 @@ fn folded_counts(m: &rt::Metrics) -> Vec<Figure> {
     let mut all: Vec<Figure> = over.collect();
     all.extend(unkept_kind_counts(m).map(measure));
     all.extend(one_field_counts(m));
-    // Shared takes that called vkAllocateMemory on the caller, separately from reuses.
+    // The takes of Shared memory that had to allocate on the calling thread.
     let takes = &m.shared_take_allocations;
     all.push(measure(("rt-shared-take-allocations", takes.count)));
     all.push(measure(("rt-shared-take-allocation-bytes", takes.bytes)));
