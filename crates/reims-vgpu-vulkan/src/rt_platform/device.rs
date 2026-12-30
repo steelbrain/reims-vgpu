@@ -188,6 +188,7 @@ counts! {
     "rt-translations-loaded" translations_loaded;
     "rt-translation-ns" translation_nanos;
     "rt-cache-lookup-ns" cache_lookup_nanos;
+    "rt-pipeline-cache-part-read-ns" pipeline_cache_part_read_nanos;
     "rt-pipelines-created" pipelines_created;
     "rt-pipeline-creation-ns" pipeline_creation_nanos;
     "rt-pipeline-cache-hits" pipeline_cache_hits;
@@ -346,6 +347,7 @@ counts! {
     "rt-rows-content-ns-most" rows_content_max_nanos;
     "rt-pipeline-creation-max-ns" pipeline_creation_max_nanos;
     "rt-cache-lookup-max-ns" cache_lookup_max_nanos;
+    "rt-pipeline-cache-part-read-max-ns" pipeline_cache_part_read_max_nanos;
     "rt-imports-held-most" imports_held_max;
     "rt-imports-held-bytes-most" imports_held_bytes_max;
 }
