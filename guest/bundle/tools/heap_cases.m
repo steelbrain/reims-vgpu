@@ -1024,6 +1024,21 @@ static NSString *fileIO(void)
 	return all("b", b.contents, 56, 0);
 }
 
+// A heap of a size that is no whole number of pages, and a buffer at its very end.
+static NSString *oddSize(void)
+{
+	HEAP_OF(h, MTLHeapTypePlacement, 2 * BYTES + 100);
+	const NSUInteger align = [g_dev heapBufferSizeAndAlignWithLength:BYTES options:h.resourceOptions].align;
+	id<MTLBuffer> b = at(h, (h.size - BYTES) / align * align);
+	if (!b) FAIL(@"no buffer at the end of a heap of %lu bytes", (unsigned long)h.size);
+	id<MTLCommandBuffer> cb = [g_q commandBuffer];
+	blit(cb, filled(57), b);
+	step(cb, b, 1);
+	[cb commit];
+	TRY(ended("the work", cb));
+	return all("the heap's end", b.contents, 57, 1);
+}
+
 // Bytes nobody wrote in a new heap, after a heap full of a pattern went: never another heap's.
 static NSString *unwritten(void)
 {
@@ -1126,7 +1141,8 @@ static const Case kCases[] = {
 	{"behind-held", behindHeld}, {"behind-enqueued", behindEnqueued}, {"held-by-other-queue", heldByOtherQueue},
 	{"signal-not-yet-committed", signalNotYetCommitted}, {"shared-with-held-queue", sharedWithHeldQueue}, {"half-way", halfWay},
 	{"encoded-first", encodedFirst}, {"encoded-first-asked", encodedFirstAsked}, {"ask-while-encoding", askWhileEncoding},
-	{"never-committed", neverCommitted}, {"overlap-placed", overlapPlaced}, {"aliasable", aliasable}, {"new-after-ask", newAfterAsk},
+	{"never-committed", neverCommitted}, {"overlap-placed", overlapPlaced}, {"odd-size", oddSize},
+	{"aliasable", aliasable}, {"new-after-ask", newAfterAsk},
 	{"freed-while-moving", freedWhileMoving}, {"textures", textures}, {"texture-over-buffer", textureOverBuffer},
 	{"gpu-address", gpuAddress}, {"argument-encoder", argumentEncoder}, {"indirect", indirect}, {"between-heaps", betweenHeaps},
 	{"quick", quick}, {"unretained", unretained}, {"two-queues", twoQueues}, {"untracked", untracked},
