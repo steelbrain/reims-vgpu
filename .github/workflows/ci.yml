@@ -247,7 +247,7 @@ jobs:
         qtest/load-tsc-test qtest/ram-settle-test
         qtest/display-screendump-test qtest/pflash-cfi01-test qtest/bios-tables-test
         qtest/qos-test qtest/sync-write-test qtest/vmapple-virtio-blk-test
-        qtest/arm-gtimer-test qtest/vmapple-save-test qtest/migration-test
+        qtest/arm-gtimer-test qtest/vmapple-save-test qtest/vmapple-cpus-test qtest/migration-test
     steps:
       # vendor/qemu alone, at its gitlink, from the fork's public repository; none of QEMU's own
       # submodules.

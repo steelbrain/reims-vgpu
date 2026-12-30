@@ -564,9 +564,9 @@ pub enum Profile {
 }
 
 /// The most vCPUs an arm64 VM is given, and starts with: the most that one has been seen to boot
-/// with. With more, the guest resets itself as its kernel starts: QEMU's board numbers the 17th CPU
-/// 0x100, in a second cluster, where Apple's device tree has 0x10. An arm64 VM seen to boot with
-/// more raises this number alone, up to the board's own most, 32.
+/// with. QEMU's board numbers more of them as Apple's device tree does, but the release of Rootstock
+/// that is pinned ([`crate::rootstock`]) takes no more. An arm64 VM seen to boot with more raises this
+/// number alone, up to the board's own most, 32.
 pub const ARM64_CPUS_MAX: u32 = 16;
 
 /// The most memory, in MiB, that an arm64 VM starts with on Rootstock ([`crate::engine::check_memory`]).
