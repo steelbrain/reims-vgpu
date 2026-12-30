@@ -468,8 +468,8 @@ private:
 
 /// Where the writes `writes` (taken from a command buffer's encoder) are named to the kext: the
 /// region of their surfaces' shared blocks, null where none is of a shared block. A buffer with
-/// one names them after it is posted (rgfxIOSurfaceWritesPosted), and retires them at its
-/// completion (rgfxIOSurfaceRetire) whether or not the naming came first.
+/// one names them once, after it is posted, or at its completion where that comes first
+/// (rgfxIOSurfaceWritesPosted), and then retires them at its completion (rgfxIOSurfaceRetire).
 RgfxRegion *_Nullable rgfxIOSurfaceWritesRegion(const std::vector<std::shared_ptr<void>> &writes);
 
 /// The words that name the surfaces `writes` writes, those with shared blocks in `region`, to the

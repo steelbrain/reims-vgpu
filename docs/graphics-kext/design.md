@@ -5205,7 +5205,10 @@ after it is posted and before its commit returns (selector 0x10c: the queue,
 the buffer's seqno, and a pair of the block's offset and the surface's
 IOSurfaceID for each surface), or in the call by which the kext publishes it ("A
 commit behind held messages is one call"), and its completion retires the
-queue's writes up to it once any copy is written back (selector 9). Only a
+queue's writes up to it once any copy is written back (selector 9). Where the
+host finishes the buffer before the commit has named it, the completion names
+its writes, then retires them: a CPU lock asks for a download only after a write
+the kext was told of. Only a
 holder of a block names it, only for one of its own queues, and the kext keeps a
 block's surface only where the surface's memory holds the block's pages, so no
 process makes another's locks wait (§14, "CPU locks").

@@ -2341,9 +2341,9 @@ bool fourIdChunks(void *context, uint64_t *first)
 // their deliveries wait for it. (They used to retire at their deliveries, behind the handlers:
 // such a lock waited out the kext's 2 s, then went on without the results.) A held buffer (one
 // that waits on an event below its value) that writes the copy and completes with no
-// CB_SCHEDULED, its accesses not yet named, retires there too, and its scheduling at its
-// delivery names none of its writes to the kext: one named after its retire would hold the
-// surface's CPU locks for good.
+// CB_SCHEDULED, its accesses not yet named, has its writes named there, once, before they
+// retire there too, and its scheduling at its delivery names none: one named after its retire
+// would hold the surface's CPU locks for good.
 void test_in_place_writes_retire_at_the_take()
 {
 	struct Source {
@@ -2354,6 +2354,7 @@ void test_in_place_writes_retire_at_the_take()
 		std::mutex lock;
 		std::vector<uint64_t> retired; // the seqnos, in the calls' order
 		std::vector<uint64_t> named;   // the seqnos whose writes are named to the kext
+		bool retiredUnnamed = false;   // whether any retired before it was named
 		// The copied surface, once set, and its first byte at each retire after that.
 		IOSurfaceRef copied = nullptr;
 		std::vector<uint8_t> copiedAtRetire;
@@ -2392,11 +2393,18 @@ void test_in_place_writes_retire_at_the_take()
 			std::lock_guard<std::mutex> hold(lock);
 			return std::find(named.begin(), named.end(), seqno) != named.end();
 		}
+		long timesNamed(uint64_t seqno)
+		{
+			std::lock_guard<std::mutex> hold(lock);
+			return std::count(named.begin(), named.end(), seqno);
+		}
 		static void retire(void *c, uint64_t, uint64_t seqno)
 		{
 			Source *src = static_cast<Source *>(c);
 			std::lock_guard<std::mutex> hold(src->lock);
 			src->retired.push_back(seqno);
+			if (std::find(src->named.begin(), src->named.end(), seqno) == src->named.end())
+				src->retiredUnnamed = true;
 			if (src->copied != nullptr)
 				src->copiedAtRetire.push_back(
 				    *static_cast<const uint8_t *>(IOSurfaceGetBaseAddress(src->copied)));
@@ -2529,9 +2537,9 @@ void test_in_place_writes_retire_at_the_take()
 		CHECK(src.seen() == std::vector<uint64_t>({sa, sb, sc}));
 
 		// Held, writing the copy: not named at its post; its completion, with no CB_SCHEDULED,
-		// written back and retired while the handler before it holds its delivery; scheduled at
-		// its delivery, naming nothing; and the queue holds no buffer after it, whose writes are
-		// named at its post.
+		// named, written back and retired while the handler before it holds its delivery;
+		// scheduled at its delivery, naming nothing more; and the queue holds no buffer after it,
+		// whose writes are named at its post.
 		RgfxSharedEvent *gate = [RgfxSharedEvent sharedEventWithInitialValue:0
 		                                                              device:nil
 		                                                          serializer:&q.ser];
@@ -2561,14 +2569,16 @@ void test_in_place_writes_retire_at_the_take()
 		dispatch_semaphore_signal(letGo);
 		[d waitUntilCompleted];
 		CHECK(d.status == MTLCommandBufferStatusCompleted);
-		CHECK(!src.namedAt(sd));
+		CHECK(src.timesNamed(sd) == 1);
 		id<MTLCommandBuffer> e = draw(tp);
 		[e commit];
 		const uint64_t se = nextSeqno(q);
 		CHECK(src.namedAt(se));
 		hostComplete(q, *driven.kext, se, e);
 		[e waitUntilCompleted];
-		CHECK(e.status == MTLCommandBufferStatusCompleted && !src.namedAt(sd));
+		CHECK(e.status == MTLCommandBufferStatusCompleted && src.timesNamed(sd) == 1);
+		std::lock_guard<std::mutex> g(src.lock);
+		CHECK(!src.retiredUnnamed);
 	}
 }
 

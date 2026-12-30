@@ -2511,7 +2511,8 @@ enum RgfxStage : unsigned {
 	// What its accesses name (rgfxNameAccesses): the views it writes and those it only reads,
 	// and where its writes go to the kext; set by its post, emptied by its write-back or its
 	// delivery (`_namedGone`), all under `_namedLock`, so one that comes first leaves nothing to
-	// name: no write is named to the kext after its retire.
+	// name: no write is named to the kext after its retire, and the write-back names those it
+	// finds unnamed itself (rgfxWriteBackAndRetire:).
 	std::mutex _namedLock;
 	std::vector<std::shared_ptr<void>> _namedWrites;
 	std::vector<std::shared_ptr<void>> _namedReads;
@@ -3094,7 +3095,7 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	// the CPU wrote it since. The buffers of other queues it runs after are named at its post.
 	_surfaceUses = rgfxIOSurfaceNameUses(_encoder, _surfaceWrites, &_surfaceRefills);
 	// The surfaces it writes are named to the kext once it is posted, and retired at its
-	// completion, which may come before the naming: the kext then keeps nothing of them.
+	// completion, which may come before the naming: its write-back then names them.
 	RgfxRegion *writesRegion = rgfxIOSurfaceWritesRegion(_surfaceWrites);
 	_surfaceWritesRegion = writesRegion;
 	_writesInPlace = writesRegion != nullptr && rgfxIOSurfaceWritesInPlace(_surfaceWrites);
@@ -3511,8 +3512,9 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 		{
 			if (!naming.owns_lock())
 				naming.lock();
-			_writesNamed.store(via.named, std::memory_order_release);
+			// Where its write-back came first, it named the writes (rgfxWriteBackAndRetire:).
 			if (!_namedGone) {
+				_writesNamed.store(via.named, std::memory_order_release);
 				_namedWrites = std::move(written);
 				_namedReads = std::move(read);
 				_namedOrder = std::move(order);
@@ -3957,15 +3959,21 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 
 // On the queue's write-back queue, behind the buffers taken before it there: writes back the
 // copies this buffer wrote, then retires the queue's writes up to its `seqno`, so the CPU locks
-// waiting for them go on, and lets its delivery go on. Its accesses not yet named by then (a
-// held buffer whose CB_SCHEDULED did not come, named at its delivery's rgfxReachScheduled; one
-// whose post's naming is still to come) are named to no one: a naming already under way holds
-// `_namedLock`, which this waits for.
+// waiting for them go on, and lets its delivery go on. Its writes not yet named by then (a held
+// buffer whose CB_SCHEDULED did not come; one the host finished before its post named them) are
+// named to the kext here, before the retire: a surface in place may have its pixels in the
+// host's device cache alone, and the kext's count of the writes named is what tells a CPU lock to
+// ask for them (rgfxCacheNoteWrite), so a write named to no one would leave the lock the pages as
+// they were before it. A naming already under way holds `_namedLock`, which this waits for. Its
+// slots in the surfaces' blocks stay unnamed: a buffer that named it would wait for nothing.
 - (void)rgfxWriteBackAndRetire:(uint64_t)seqno
 {
-	// Its accesses named from here would reach the kext after its retire: none are.
 	{
 		std::lock_guard<std::mutex> g(_namedLock);
+		if (!_writesNamed.exchange(true, std::memory_order_acq_rel))
+			rgfxIOSurfaceWritesPosted(_surfaceWritesRegion, _surfaceWrites, [_queue rgfxObjId],
+			                          seqno);
+		// Its accesses named from here would reach the kext after its retire: none are.
 		_namedWrites.clear();
 		_namedReads.clear();
 		_namedOrder.clear();

@@ -1895,6 +1895,8 @@ struct PublishingKext {
 	// Run once, at the next batch call with a publish, before it posts: the bundle's held messages
 	// are locked for the call then.
 	std::function<void()> once = nullptr;
+	// Run once, in the doorbell the bundle rings for a buffer it published itself.
+	std::function<void()> rung = nullptr;
 
 	static bool submitOne(void *context, const void *message, uint32_t size, uint64_t *out_seqno,
 	                      uint32_t *out_status)
@@ -1977,7 +1979,10 @@ struct PublishingKext {
 
 	static void doorbell(void *context, uint32_t)
 	{
-		static_cast<PublishingKext *>(context)->calls += 'D';
+		PublishingKext *kext = static_cast<PublishingKext *>(context);
+		kext->calls += 'D';
+		if (std::function<void()> then = std::exchange(kext->rung, nullptr))
+			then();
 	}
 
 	static constexpr uint32_t kQueueRing = 0x40000;
@@ -2412,7 +2417,9 @@ bool fourIdChunks(void *context, uint64_t *first)
 // retires them, and where it comes before that call returns, after the naming. One with nothing held names them by the call
 // after its post, as does one the kext posts the held for and does not publish, one that writes a
 // copy of a surface, whose view records the seed the naming gave, and, once it is scheduled, one
-// held behind an event.
+// held behind an event. One that completes before any of those named its writes has them named by
+// its completion, before their retire: a CPU lock asks the host for the pixels of a surface in
+// place only where the kext was told of a write.
 void test_a_publish_names_the_surfaces_its_buffer_writes()
 {
 	struct Source {
@@ -2420,6 +2427,7 @@ void test_a_publish_names_the_surfaces_its_buffer_writes()
 		std::vector<uint64_t> named; // each call's seqno, block and surface
 		std::mutex lock;
 		std::vector<uint64_t> retired; // each retire's seqno
+		size_t namedAtRetire = 0;      // the words of `named` at the last retire
 		std::vector<uint64_t> seen()
 		{
 			std::lock_guard<std::mutex> hold(lock);
@@ -2430,6 +2438,7 @@ void test_a_publish_names_the_surfaces_its_buffer_writes()
 			std::lock_guard<std::mutex> hold(lock);
 			retired.clear();
 			named.clear();
+			namedAtRetire = 0;
 		}
 		static RgfxRegion::PagesAnswer pages(void *c, const void *, uint64_t, uint64_t,
 		                                     uint32_t surfaceId, bool,
@@ -2456,6 +2465,7 @@ void test_a_publish_names_the_surfaces_its_buffer_writes()
 		static void writes(void *c, uint64_t, uint64_t seqno, const uint64_t *words, uint32_t count)
 		{
 			Source *src = static_cast<Source *>(c);
+			std::lock_guard<std::mutex> hold(src->lock);
 			src->named.push_back(seqno);
 			src->named.insert(src->named.end(), words, words + 2 * count);
 		}
@@ -2464,6 +2474,7 @@ void test_a_publish_names_the_surfaces_its_buffer_writes()
 			Source *src = static_cast<Source *>(c);
 			std::lock_guard<std::mutex> hold(src->lock);
 			src->retired.push_back(seqno);
+			src->namedAtRetire = src->named.size();
 		}
 	};
 	// Never freed (OUTLIVING QUEUES).
@@ -2625,6 +2636,45 @@ void test_a_publish_names_the_surfaces_its_buffer_writes()
 		CHECK(src.named == called(seqno, words));
 		complete(cb, seqno);
 
+		// The host finishes it, and its completion runs to its retire, in the doorbell of its post,
+		// before the post has named its writes: the completion names them, once, then retires them.
+		// So for a surface in place and for a copy. No publish goes to the kext here, whose call
+		// holds the completion until it returns (above).
+		writer.setBatchPublish(nullptr);
+		for (id<MTLTexture> t : {placed, copy}) {
+			cb = draw(t);
+			std::thread finisher;
+			bool retiredInPost = false;
+			kext.rung = [&] {
+				RgfxMsgHeader h = {};
+				std::vector<uint8_t> bytes;
+				CHECK(submit.next(&h, &bytes) && h.type == RGFX_CMD_COMMAND_BUFFER);
+				seqno = h.seqno;
+				RgfxCbComplete done = {};
+				done.header.type = RGFX_EVT_CB_COMPLETE;
+				done.header.size = sizeof(done);
+				done.header.seqno = seqno;
+				done.cb_obj_id = ((RgfxResource *)cb).rgfxObjId;
+				done.status = RGFX_CB_OK;
+				CHECK(completion.postFromHost(&done, sizeof(done)));
+				finisher = std::thread([&] { reader.pump(); });
+				for (int i = 0; i < 5000 && src.seen().empty(); i++)
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				retiredInPost = !src.seen().empty();
+			};
+			CHECK(ser.postHeldCreates());
+			kext.calls.clear();
+			src.clear();
+			[cb commit];
+			finisher.join();
+			[cb waitUntilCompleted];
+			CHECK(cb.status == MTLCommandBufferStatusCompleted);
+			CHECK(retiredInPost && src.seen() == std::vector<uint64_t>({seqno}));
+			CHECK(src.named == called(seqno, t == placed ? words : copyWords));
+			CHECK(src.namedAtRetire == src.named.size());
+		}
+		writer.setBatchPublish(&PublishingKext::batchPublish);
+
 		// The kext posts the held and does not publish: the bundle does both.
 		kext.keepsHeader = false;
 		cb = draw(placed);
@@ -2656,7 +2706,10 @@ void test_a_publish_names_the_surfaces_its_buffer_writes()
 		seqno = commit(cb, true);
 		CHECK(kext.calls == "PK" && kext.named.empty());
 		CHECK(src.named.empty());
+		// It completes with no CB_SCHEDULED seen: its completion names them.
 		complete(cb, seqno);
+		CHECK(src.named == called(seqno, words));
+		CHECK(src.namedAtRetire == src.named.size());
 		CFRelease(inPlace);
 		CFRelease(copied);
 	}
