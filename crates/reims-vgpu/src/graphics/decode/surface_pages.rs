@@ -37,7 +37,9 @@
 //!   however many views a guest sends again in turn, a working set within the bound is kept
 //!   whole. Of its views no block holds, the latest [`KEPT_IMPORTS`] (96) in that order keep the
 //!   runtime's import of their pages, but a view whose pages were read once, which keeps none
-//!   ("Unchanging pages" below); past them a view's import is dropped and its mapping kept,
+//!   ("Unchanging pages" below). On Windows a miss for a read-only copy longer than a Shared unit
+//!   can return the oldest idle copy of the same size to the runtime first
+//!   ([`SurfaceViews::return_idle_copy`]). Past the count bound a view drops its import too,
 //!   at the release that leaves the view unheld or at the age's next look once the buffers over
 //!   it have let it go, and a block that takes it imports its pages again, outside the views'
 //!   lock: a pages block's on its view's make, at a new address where the platform knows the
@@ -2283,6 +2285,7 @@ impl<P: Platform> SurfaceViews<P> {
                 let run_imports = v.run_imports.clone();
                 drop(v);
                 if again {
+                    Self::return_idle_copy(views, access, length);
                     let asked = (imports, run_imports, access);
                     let at = (block, owner, runs.as_slice());
                     return Self::import_again(views, platform, device, at, view, asked);
@@ -2322,6 +2325,9 @@ impl<P: Platform> SurfaceViews<P> {
                 runs_hash(&runs),
                 runs.len()
             );
+        }
+        if !copies && imports.is_some() {
+            Self::return_idle_copy(views, access, length);
         }
         let clock = platform.clock();
         // The make's steps are timed only where the views' lines are on: no clock is read else.
@@ -2415,6 +2421,41 @@ impl<P: Platform> SurfaceViews<P> {
         p.switch = switch;
         v.counts.private += 1;
         Some(view)
+    }
+
+    /// A read-only copy larger than a Shared unit takes its own Vulkan allocation. On a
+    /// miss, return an idle copy of the same length to the allocator before asking for a new
+    /// one. The cache retains the mapping. A new import reads its own pages and gets its own
+    /// address. A hit on the same pages, a live alias or a block awaiting its view must keep
+    /// its import. The runtime decides when a returned allocation can be reused.
+    fn return_idle_copy(views: &ViewsLock<P>, access: PagesAccess, length: u64) {
+        if !cfg!(windows)
+            || access != PagesAccess::ReadOnly
+            || length <= copy_room::LEAST
+            || reims_vgpu_vulkan::core::platform::made_again::import_asked().is_some()
+        {
+            return;
+        }
+        let mut v = views.lock();
+        let oldest = v.cache.imported().rev().find_map(|(turn, c)| {
+            (c.known
+                && c.access == access
+                && c.view.length() == length
+                && c.idle()
+                && !v.held_known(&c.view)
+                && !v
+                    .private
+                    .values()
+                    .any(|p| p.view.is_none() && p.access == access && p.runs == c.runs))
+            .then_some(turn)
+        });
+        let Some(import) = oldest.and_then(|turn| v.cache.drop_import(turn)) else {
+            return;
+        };
+        v.counts.imports_dropped += 1;
+        drop(v);
+        drop(import);
+        reims_vgpu_vulkan::answer::count_measure("read-only-pages-long-returned");
     }
 
     /// The cache's view of `runs`, taken to the back, with its import, as the view of the pages
@@ -7758,6 +7799,53 @@ pub(in crate::graphics) mod tests {
         );
         assert_eq!(log.lock().1, [made[0], at], "its import forgotten for good");
         assert!(log.lock().2.is_empty(), "none known");
+    }
+
+    /// A different set of pages can reuse an allocation only after the last live alias
+    /// lets it go. The old mapping stays and can be imported again.
+    #[test]
+    fn a_miss_for_a_long_copy_returns_only_an_idle_import_of_its_size() {
+        let page = FakePlatform::new().vm().page_size();
+        let length = copy_room::LEAST + page;
+        let count = length / page;
+        let mut r = rig(3 * count);
+        let log: Arc<Mutex<KnownLog>> = Arc::default();
+        r.dec.set_view_imports(logged_imports(&log, 0x1000_0000));
+        let flags = RGFX_SURFACE_PAGES_PRIVATE | RGFX_SURFACE_PAGES_READ_ONLY;
+        let block = |i: u64| BLOCK + i * 0x8000;
+        let make = |r: &mut Rig, i, index: u64| {
+            assert_eq!(
+                r.pages_flagged(block(i), 0, &[(index * count, count)], length, flags),
+                RGFX_STATUS_OK
+            );
+            let address = r.dec.pages_address(&r.device, block(i));
+            assert_ne!(address, 0);
+            address
+        };
+        let release = |r: &Rig, i| {
+            r.dec
+                .block_released(&r.device, block(i), 0, || (), Box::new(|| ()), no_raise());
+            r.dec.flush_surfaces();
+        };
+        let a = make(&mut r, 0, 0);
+        release(&r, 0);
+        assert_eq!(make(&mut r, 1, 0), a, "same pages keep their import");
+        assert_eq!(make(&mut r, 2, 0), a, "live alias");
+        release(&r, 1);
+        let b = make(&mut r, 3, 1);
+        assert!(log.lock().1.is_empty(), "a live alias holds the first copy");
+        release(&r, 2);
+        release(&r, 3);
+        let _ = make(&mut r, 4, 2);
+        if !cfg!(windows) {
+            assert!(log.lock().1.is_empty(), "the usual cache limit applies");
+            assert_eq!(make(&mut r, 6, 0), a, "same mapping and import");
+            return;
+        }
+        assert_eq!(log.lock().1, [a], "oldest returned");
+        assert_eq!(make(&mut r, 5, 1), b, "newer import stayed");
+        assert_ne!(make(&mut r, 6, 0), a, "same mapping, fresh import");
+        assert_eq!(r.dec.views_of_surfaces().counts().imports_again, 1);
     }
 
     /// Two block offsets can take the same cached import. Replacing one

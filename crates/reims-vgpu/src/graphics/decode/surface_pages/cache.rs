@@ -210,7 +210,7 @@ impl<P: Platform> Cache<P> {
 
     /// The views that hold an import, with their turns, the latest first: those alone, however
     /// many views keep their mapping alone (the module doc).
-    pub(super) fn imported(&self) -> impl Iterator<Item = (Turn, &Cached<P>)> {
+    pub(super) fn imported(&self) -> impl DoubleEndedIterator<Item = (Turn, &Cached<P>)> {
         (self.imported.iter().rev())
             .filter_map(|&turn| self.by_turn.get(&turn).map(|cached| (turn, cached)))
     }
