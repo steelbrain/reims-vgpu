@@ -2294,6 +2294,19 @@ hw/usb/host-libusb.c):
   for libusb and, for the ring, an emulated disk
   (tests/qtest/usb-hcd-xhci-test.c); not with a phone, and the rate of such
   transfers isn't measured. Transfers of up to 4 MiB go as they did.
+- A device is closed only once libusb has given back every transfer of it,
+  however it goes: unplugged, taken out with `device_del`, or as QEMU ends
+  (`usb_host_abort_xfers` in `hw/usb/host-libusb.c`). They are canceled, and
+  QEMU waits for them for a quarter of a second at most. Past that the handle
+  stays open until the last one is done (`usb_host_close_handle`), and QEMU
+  doesn't open that device again before. Until 2026-12-30 the isochronous ones
+  were left in flight, and QEMU could end on a Windows host as a sound card
+  was taken out while it played or recorded: a user reported one such crash.
+  The cause is **read from code**, of QEMU and of libusb 1.0.30, and fits the
+  crash's addresses. A Mac's libusb can do the same; on Linux only the memory
+  of the transfers was lost. **Tested** with a stand-in for libusb
+  (`/xhci/pci/usb-host/iso-close`, `iso-close-late` and `bulk-close-late` in
+  tests/qtest/usb-hcd-xhci-test.c), not with a device pulled out of a host.
 - QEMU takes a device from the host's drivers as it opens it
   (`libusb_detach_kernel_driver`), so a file system the host has mounted from
   a USB stick or disk loses its disk mid-use, with what the host had not
