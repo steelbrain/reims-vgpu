@@ -1424,8 +1424,7 @@ fn sync_in(copies: &[CopyUse], commit: bool) -> Result<(), NoBase> {
             true => Some((&u.writes, u.copied.room()?)),
             false => None,
         };
-        let self_writes = usize::from(commit && writes.is_some());
-        let copied_in = u.copied.copy_in_use_tracked(chunks, writes, self_writes);
+        let copied_in = u.copied.copy_in_use(chunks, writes);
         tally.note(&u.copied, copied_in, (&clock, at));
     }
     tally.count(commit);
@@ -1443,27 +1442,23 @@ pub(super) fn before_cpu_write(texture: &super::texture::RtTexture) -> Result<()
     let Some(copied) = texture.copied() else {
         return Ok(());
     };
-    copied.copy_may_differ.store(true, Ordering::Release);
     let used = Used::default();
     used.texture_bytes(copied, texture, true);
     sync_in(&used.take(), false)
 }
 
-/// Tracks writing commits in flight over [`Kind::Drops`] and [`Kind::Merges`] copies so their
-/// `writers_in_flight` count is always released after `merge_back` completes or on a refused
-/// commit.
+/// Tracks writing commits in flight over [`Kind::Drops`] copies so their `writers_in_flight` count
+/// is always released when the command buffer completes or is dropped on a refused commit.
 struct InFlightDrops(Vec<Arc<Copied>>);
 
 impl InFlightDrops {
     fn new(copies: &[CopyUse]) -> InFlightDrops {
         let tracked: Vec<Arc<Copied>> = copies
             .iter()
-            .filter(|u| u.is_written() && matches!(u.copied.kind, Kind::Drops | Kind::Merges))
+            .filter(|u| u.is_written() && u.copied.kind == Kind::Drops)
             .map(|u| {
                 u.copied.writers_in_flight.fetch_add(1, Ordering::AcqRel);
-                if u.copied.kind == Kind::Drops {
-                    u.copied.gpu_dirty.store(true, Ordering::Release);
-                }
+                u.copied.gpu_dirty.store(true, Ordering::Release);
                 Arc::clone(&u.copied)
             })
             .collect();
@@ -1474,9 +1469,7 @@ impl InFlightDrops {
 impl Drop for InFlightDrops {
     fn drop(&mut self) {
         for copied in &self.0 {
-            if copied.kind == Kind::Drops {
-                copied.gpu_dirty.store(true, Ordering::Release);
-            }
+            copied.gpu_dirty.store(true, Ordering::Release);
             copied.writers_in_flight.fetch_sub(1, Ordering::AcqRel);
         }
     }
@@ -1656,7 +1649,6 @@ fn merge_back(copies: &[CopyUse], reset: bool) {
         let at = clock.now_mono();
         let bytes = match u.copied.kind {
             Kind::Merges if reset => {
-                u.copied.copy_may_differ.store(true, Ordering::Release);
                 skipped += 1;
                 continue;
             }
@@ -1875,13 +1867,9 @@ pub struct Copied {
     /// For [`Kind::Drops`]: whether a command buffer whose uses can write the copy was committed
     /// since the copy was last written whole with none in flight ([`Self::copy_drops`]).
     gpu_dirty: AtomicBool,
-    /// For [`Kind::Drops`] and [`Kind::Merges`]: how many committed command buffers with a writing
-    /// use are still in flight over this copy (for [`Kind::Merges`], released after `merge_back`).
+    /// For [`Kind::Drops`]: how many committed command buffers with a writing use are still in
+    /// flight over this copy.
     writers_in_flight: AtomicUsize,
-    /// Set once a CPU write through rt (`before_cpu_write` / `replaceRegion:`) or a reset-skipped
-    /// merge may have left unmerged bytes in `self.copy` that differ from the baseline. While
-    /// `false` and no other writer is in flight, `copy_in_use_tracked` can write whole `u64` words.
-    copy_may_differ: AtomicBool,
 }
 
 // SAFETY: the pointers are to the pages, which stay mapped until the copy's release runs, and to
@@ -2003,7 +1991,6 @@ impl Copied {
             release: Mutex::new(None),
             gpu_dirty: AtomicBool::new(false),
             writers_in_flight: AtomicUsize::new(0),
-            copy_may_differ: AtomicBool::new(false),
         })
     }
 
@@ -2017,20 +2004,10 @@ impl Copied {
     /// chunks, or the whole of the pages where a use can write it ([`Self::copy_drops`]); nothing
     /// into one of unchanging pages ("Unchanging pages"). The base of a use that can write it has
     /// its memory ([`Self::room`]).
-    #[cfg(test)]
     fn copy_in_use(
         &self,
         chunks: impl Iterator<Item = Range<usize>>,
         writes: Option<(&Ranges, Room)>,
-    ) -> (u64, u64) {
-        self.copy_in_use_tracked(chunks, writes, 0)
-    }
-
-    fn copy_in_use_tracked(
-        &self,
-        chunks: impl Iterator<Item = Range<usize>>,
-        writes: Option<(&Ranges, Room)>,
-        self_writes: usize,
     ) -> (u64, u64) {
         match self.kind {
             Kind::Merges => {}
@@ -2040,8 +2017,6 @@ impl Copied {
         let mut base = self.base.lock();
         let none = Ranges::EMPTY;
         let mut writes = writes.map(|(set, Room(()))| set.chunks(&none, self.len).peekable());
-        let quiescent = self.writers_in_flight.load(Ordering::Acquire) <= self_writes
-            && !self.copy_may_differ.load(Ordering::Acquire);
         let mut now = [0_u64; WORDS];
         let mut copy_words = [0_u64; 8];
         let (mut written, mut scanned, mut made) = (0_u64, 0_u64, 0_usize);
@@ -2070,17 +2045,8 @@ impl Copied {
                         if word != prev {
                             // SAFETY: the word lies in the copy's first bytes, 8-aligned.
                             let to = unsafe { self.copy.as_ptr().add(at + 8 * i) };
-                            if quiescent {
-                                // SAFETY: no other GPU writer is in flight, no `replaceRegion:` or
-                                // reset-skipped merge left unmerged bytes in `self.copy`, and
-                                // `self.base` is locked, so one 64-bit store avoids byte-by-byte
-                                // writes on `HOST_CACHED` mappings while keeping `written` exact.
-                                unsafe { to.cast::<u64>().write(word) };
-                                written += changed_bytes(word ^ prev);
-                            } else {
-                                // SAFETY: as above.
-                                written += unsafe { store(to, word, prev, None) };
-                            }
+                            // SAFETY: as above.
+                            written += unsafe { store(to, word, prev, None) };
                             was[i] = word;
                         }
                     }
@@ -2139,7 +2105,7 @@ impl Copied {
 
     /// Syncs a read-only use of `self` over `chunks`.
     fn copy_in(&self, chunks: impl Iterator<Item = Range<usize>>) -> (u64, u64) {
-        self.copy_in_use_tracked(chunks, None, 0)
+        self.copy_in_use(chunks, None)
     }
 
     /// Writes the pages into a copy of them whose GPU writes are dropped ("Writes dropped"), for
@@ -4046,60 +4012,64 @@ mod tests {
         Ok(())
     }
 
+    /// The CPU and the GPU change different bytes of one word of a chunk with a base: a commit's copy
+    /// in writes the CPU's bytes alone into the copy, whether the GPU's work that wrote there is in
+    /// flight, its command buffer went with no merge back, or its merge back was left at a reset; and
+    /// a merge back writes the GPU's alone into the pages. A store of the whole word would put the
+    /// base's bytes over the other side's.
     #[test]
-    fn baseline_present_write_respects_writers_in_flight_and_copy_may_differ()
-    -> Result<(), &'static str> {
-        let len = CHUNK;
+    fn a_word_both_sides_write_keeps_the_bytes_of_each() -> Result<(), &'static str> {
         let mut pages = chunks(1);
-        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
+        let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("the pages")?;
         // SAFETY: the pages outlive the copy.
-        let copied = Arc::new(unsafe { copy_of(home, len, Kind::Merges) }.ok_or("copy")?);
-        let all = || std::iter::once(0..1);
-        // Give chunk 0 its baseline (all zeros).
-        let room = copied.room().map_err(|_| "room")?;
-        assert_eq!(copied.copy_in_use(all(), Some((&Ranges::All, room))).0, 0);
-
-        // With another writer in flight, an adjacent byte in `copy` must survive.
-        let used = Used::default();
-        used.add(Some(&copied), true);
-        let uses = used.take();
-        let in_flight = InFlightDrops::new(&uses);
-        // SAFETY: inside `copy` and `home`.
-        unsafe {
-            copied.copy.as_ptr().add(0).write(0xAA);
-            home.as_ptr().add(1).write(0xBB);
-        }
-        let (written, _) = copied.copy_in_use_tracked(all(), None, 0);
-        assert_eq!(written, 1);
-        assert_eq!(bytes(copied.copy, 2), vec![0xAA, 0xBB]);
-        drop(in_flight);
-
-        // With `copy_may_differ` set, an adjacent byte in `copy` must also survive.
-        copied.copy_may_differ.store(true, Ordering::Release);
-        // SAFETY: inside `copy` and `home`.
-        unsafe {
-            copied.copy.as_ptr().add(8).write(0xCC);
-            home.as_ptr().add(9).write(0xDD);
-        }
-        let (written, _) = copied.copy_in_use_tracked(all(), None, 0);
-        assert_eq!(written, 1);
-        assert_eq!(bytes(copied.copy, 10)[8..10], [0xCC, 0xDD]);
-
-        // Quiescent (`writers_in_flight == 0`, `copy_may_differ == false`) counts exact bytes.
-        copied.copy_may_differ.store(false, Ordering::Release);
-        // SAFETY: inside `home`.
-        unsafe {
-            home.as_ptr().add(16).write(0x11);
-            home.as_ptr().add(18).write(0x22);
-        }
-        let (written, _) = copied.copy_in_use_tracked(all(), None, 0);
-        assert_eq!(written, 2);
-        assert_eq!(bytes(copied.copy, 19)[16..19], [0x11, 0x00, 0x22]);
-
-        // Reset-skipped merge marks `copy_may_differ`.
-        copied.copy_may_differ.store(false, Ordering::Release);
+        let copied = Arc::new(unsafe { copy_of(home, CHUNK, Kind::Merges) }.ok_or("a copy")?);
+        // A command buffer that can write the copy, or only reads it, counted and copied in as at
+        // its commit.
+        let commit = |writes: bool| {
+            let used = Used::default();
+            used.add(Some(&copied), writes);
+            let uses = used.take();
+            let tracked = InFlightDrops::new(&uses);
+            copy_in(&uses).expect("bases");
+            (uses, tracked)
+        };
+        // One case a word: the GPU writes byte 0 of it, then the CPU byte 1.
+        let write = |word: usize| {
+            // SAFETY: inside the copy and the pages.
+            unsafe {
+                copied.copy.as_ptr().add(8 * word).write(0xaa);
+                home.as_ptr().add(8 * word + 1).write(0xbb);
+            }
+        };
+        let both = |at: NonNull<u8>, word: usize, why: &str| {
+            // SAFETY: inside the copy and the pages.
+            let held = bytes(unsafe { at.add(8 * word) }, 8);
+            assert_eq!(held, [0xaa, 0xbb, 0, 0, 0, 0, 0, 0], "{why}");
+        };
+        let writer = commit(true);
+        write(0);
+        drop(commit(false));
+        both(copied.copy, 0, "a commit that reads, the writer in flight");
+        write(1);
+        drop(commit(true));
+        both(copied.copy, 1, "a commit that writes, the writer in flight");
+        write(2);
+        drop(writer);
+        let (uses, tracked) = commit(true);
+        both(copied.copy, 2, "the writer gone with no merge back");
+        write(3);
         merge_back(&uses, true);
-        assert!(copied.copy_may_differ.load(Ordering::Acquire));
+        drop(tracked);
+        let (uses, tracked) = commit(true);
+        both(copied.copy, 3, "the writer's merge back left at a reset");
+        write(4);
+        merge_back(&uses, false);
+        drop(tracked);
+        for word in 0..5 {
+            both(home, word, "the pages, merged");
+        }
+        drop(commit(false));
+        assert_eq!(bytes(copied.copy, CHUNK), bytes(home, CHUNK), "they agree");
         Ok(())
     }
 }
