@@ -163,7 +163,7 @@ impl RtBlitEncoder {
         self.kept.uses().add(texture, Use::Blitted);
         self.kept.takes().used(texture);
         self.kept.copies().buffer_ranges(&buffer, false, ranges);
-        crate::answer::count_measure("rt-copied-read-only-texture-regions");
+        crate::answer::count_measure(super::copied::TEXTURE_ROWS_CODE);
         Some(())
     }
 
