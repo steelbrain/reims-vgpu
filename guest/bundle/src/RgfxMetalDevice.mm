@@ -46,6 +46,7 @@
 #include "RgfxFeatureProfile.hpp"
 #include "RgfxFormatTable.hpp"
 #include "RgfxHeapSizes.hpp"
+#include "RgfxKextMessage.hpp"
 #include "RgfxKnownPipelines.hpp"
 #include "RgfxLibraryStream.hpp"
 #include "RgfxGLCaller.hpp"
@@ -70,10 +71,6 @@
 extern std::atomic<uint64_t> gRgfxGpuNsPending;
 
 namespace {
-// The largest object-lifecycle message the kext takes (ReimsGraphics::kLifecycleMessageMax):
-// half the control ring.
-constexpr uint32_t kLifecycleMessageMax = RGFX_CONTROL_RING_DATA_SIZE / 2;
-
 // What the lifecycle's forward reaches: the user client, and the reader its replies go to. A
 // pipeline create posted without waiting (rgfxKextSubmitDeferred) has its answer kept by the
 // kext until the process takes it (rgfxKextAwaitAnswer, rgfxKextDrainAnswers), one take at a
@@ -82,6 +79,9 @@ struct RgfxKextLink {
 	io_connect_t conn = IO_OBJECT_NULL;
 	// The kext's own features (kRgfxKextFeature*).
 	uint64_t kextFeatures = 0;
+	// Where a message too large for the control ring goes, null where the kext takes none in a block
+	// (RgfxKextMessage).
+	RgfxRegion *messageBlocks = nullptr;
 	RgfxReplyReader *reader = nullptr;
 	std::mutex takeLock;
 	std::atomic<uint32_t> deferredPosts{0};
@@ -106,6 +106,19 @@ io_connect_t rgfxKextConn(void *context)
 	if (link->control != nullptr)
 		link->control->flushLater();
 	return link->conn;
+}
+
+// The one call that hands the kext a message of the process's (kRgfxAccelMethodSubmit): every sender
+// below makes its RgfxKextMessage, which finds a message too large for the ring its block, or logs
+// that it cannot go (kIOReturnMessageTooLarge). tests/kext_message_check.sh keeps it the one.
+kern_return_t rgfxKextSubmitMessage(io_connect_t conn, const RgfxKextMessage &message,
+                                    const uint64_t *in, uint32_t inCount, uint64_t *out,
+                                    uint32_t *outCount, void *reply, size_t *replySize)
+{
+	if (message.bytes() == nullptr)
+		return kIOReturnMessageTooLarge;
+	return IOConnectCallMethod(conn, kRgfxAccelMethodSubmit, in, inCount, message.bytes(),
+	                           message.size(), out, outCount, reply, replySize);
 }
 
 // The answers to deferred creates one take carries at most: an inline struct out (4 KiB).
@@ -170,8 +183,9 @@ bool rgfxKextSubmitDeferred(void *context, const void *message, uint32_t size,
 	uint32_t outCount = 1;
 	uint8_t reply[128];
 	size_t replySize = sizeof(reply);
-	kern_return_t kr = IOConnectCallMethod(link->conn, kRgfxAccelMethodSubmit, &flags, 1, message,
-	                                       size, &seqno, &outCount, reply, &replySize);
+	const RgfxKextMessage carried(link->messageBlocks, message, size);
+	kern_return_t kr = rgfxKextSubmitMessage(link->conn, carried, &flags, 1, &seqno, &outCount,
+	                                         reply, &replySize);
 	if (kr != KERN_SUCCESS)
 		return false;
 	*out_seqno = seqno;
@@ -204,9 +218,9 @@ bool rgfxKextSubmitShared(void *context, const void *message, uint32_t size, con
 	uint32_t outCount = 2;
 	uint8_t reply[128];
 	size_t replySize = sizeof(reply);
-	kern_return_t kr = IOConnectCallMethod(link->conn, kRgfxAccelMethodSubmit, in,
-	                                       1 + kRgfxSubmitKeyWords, message, size, out, &outCount,
-	                                       reply, &replySize);
+	const RgfxKextMessage carried(link->messageBlocks, message, size);
+	kern_return_t kr = rgfxKextSubmitMessage(link->conn, carried, in, 1 + kRgfxSubmitKeyWords, out,
+	                                         &outCount, reply, &replySize);
 	if (kr != KERN_SUCCESS)
 		return false;
 	*out_seqno = out[0];
@@ -245,9 +259,9 @@ RgfxAwaitPost rgfxKextPostAwait(void *context, uint64_t obj_id, uint64_t *out_se
 	uint32_t outCount = 1;
 	uint8_t reply[128];
 	size_t replySize = sizeof(reply);
-	const kern_return_t kr =
-	    IOConnectCallMethod(rgfxKextConn(context), kRgfxAccelMethodSubmit, &flags, 1, &message,
-	                        sizeof(message), out_seqno, &outCount, reply, &replySize);
+	const RgfxKextMessage carried(nullptr, &message, sizeof(message));
+	const kern_return_t kr = rgfxKextSubmitMessage(rgfxKextConn(context), carried, &flags, 1,
+	                                               out_seqno, &outCount, reply, &replySize);
 	return kr == KERN_SUCCESS             ? RgfxAwaitPost::kPosted
 	       : kr == kIOReturnNoResources ? RgfxAwaitPost::kFull
 	                                    : RgfxAwaitPost::kRefused;
@@ -295,8 +309,9 @@ bool rgfxKextSubmit(void *context, const void *message, uint32_t size, uint64_t 
 	uint32_t outCount = 1;
 	uint8_t reply[128];
 	size_t replySize = sizeof(reply);
-	kern_return_t kr = IOConnectCallMethod(link->conn, kRgfxAccelMethodSubmit, nullptr, 0, message,
-	                                       size, &seqno, &outCount, reply, &replySize);
+	const RgfxKextMessage carried(link->messageBlocks, message, size);
+	kern_return_t kr = rgfxKextSubmitMessage(link->conn, carried, nullptr, 0, &seqno, &outCount,
+	                                         reply, &replySize);
 	if (kr != KERN_SUCCESS)
 		return false;
 	RgfxMsgHeader header = {};
@@ -327,8 +342,9 @@ bool rgfxKextSubmitAnswered(void *context, const void *message, uint32_t size,
 	uint32_t outCount = 1;
 	RgfxComplete complete = {};
 	size_t replySize = sizeof(complete);
-	if (IOConnectCallMethod(link->conn, kRgfxAccelMethodSubmit, &flags, 1, message, size, &seqno,
-	                        &outCount, &complete, &replySize) != KERN_SUCCESS)
+	const RgfxKextMessage carried(link->messageBlocks, message, size);
+	if (rgfxKextSubmitMessage(link->conn, carried, &flags, 1, &seqno, &outCount, &complete,
+	                          &replySize) != KERN_SUCCESS)
 		return false;
 	if (out_status)
 		*out_status = replySize >= sizeof(complete) ? complete.status : kRgfxNoAnswer;
@@ -396,8 +412,9 @@ bool rgfxKextAsk(void *context, const void *message, uint32_t size, void *reply,
 	uint64_t seqno = 0;
 	uint32_t outCount = 1;
 	size_t replySize = capacity;
-	if (IOConnectCallMethod(conn, kRgfxAccelMethodSubmit, nullptr, 0, message, size, &seqno,
-	                        &outCount, reply, &replySize) != KERN_SUCCESS)
+	const RgfxKextMessage carried(static_cast<RgfxKextLink *>(context)->messageBlocks, message, size);
+	if (rgfxKextSubmitMessage(conn, carried, nullptr, 0, &seqno, &outCount, reply, &replySize) !=
+	    KERN_SUCCESS)
 		return false;
 	*reply_size = static_cast<uint32_t>(replySize);
 	return true;
@@ -1406,7 +1423,9 @@ RGFX_LOG_UNRECOGNIZED
 	// the replies (a pipeline's reflection).
 	_replyReader = new RgfxReplyReader();
 	_link.reader = _replyReader;
-	_controlRing = std::make_unique<RgfxRingWriter>(&rgfxKextSubmit, &_link, kLifecycleMessageMax);
+	_controlRing = std::make_unique<RgfxRingWriter>(&rgfxKextSubmit, &_link, kRgfxRingMessageMax);
+	if ((_caps.kextFeatures() & kRgfxKextFeatureMessageInBlock) != 0)
+		_link.messageBlocks = _region;
 	// The process's destroys, and its creates and writes no one waits for that name no block, go
 	// together in one call (RgfxRingWriter::postLater).
 	_controlRing->setBatch(&rgfxKextSubmitBatch, kRgfxSubmitBatchBytes);

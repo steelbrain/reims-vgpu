@@ -20,7 +20,8 @@ constexpr unsigned kRgfxMaxRegionSpans = 2;
 
 // The spans of the region the `size`-byte `message` of `type` names: a heap's or a buffer's block
 // over host memory, the pages block a buffer over pages lies over, a library chunk's bytes and its
-// ack slot, and the block an argument layout's answer is written into. Writes them to `spans` and
+// ack slot, the block an argument layout's answer is written into, and the block a message too large
+// for the ring lies in, with the answer's of an argument layout there. Writes them to `spans` and
 // answers how many (0 for a message that names none); -1 for a message of one of those types too
 // short to hold its record.
 inline int rgfxRegionSpans(uint32_t type, const uint8_t *message, uint64_t size,
@@ -58,6 +59,17 @@ inline int rgfxRegionSpans(uint32_t type, const uint8_t *message, uint64_t size,
 		__builtin_memcpy(&m, message, sizeof(m));
 		spans[0] = { m.region_offset, m.byte_length };
 		spans[1] = { m.ack_offset, sizeof(uint64_t) };
+		return 2;
+	}
+	case RGFX_CMD_MESSAGE_IN_BLOCK: {
+		RgfxMessageInBlock m;
+		if (size < sizeof(m))
+			return -1;
+		__builtin_memcpy(&m, message, sizeof(m));
+		spans[0] = { m.region_offset, m.byte_length };
+		if (m.message_type != RGFX_CMD_ARGUMENT_LAYOUT)
+			return 1;
+		spans[1] = { m.reply_offset, m.reply_length };
 		return 2;
 	}
 	case RGFX_CMD_ARGUMENT_LAYOUT: {

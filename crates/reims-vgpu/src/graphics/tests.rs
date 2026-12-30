@@ -6969,6 +6969,86 @@ fn a_destroy_of_a_pending_library_keeps_the_pipeline_before_it() {
     assert_eq!(device.decoder_object_count(), 1);
 }
 
+/// A pipeline create larger than ring 0 itself, in a block of its process's, makes its pipeline and
+/// is answered as one the ring carries. And a reference to a block that holds no such message is
+/// answered with what the guest's kext waits for of the message's type, a refusal: none leaves its
+/// process waiting.
+#[test]
+fn a_create_too_large_for_the_ring_is_taken_from_its_block() {
+    const BLOCK: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET;
+    const SIZE: u64 = 0x4_0000;
+    let raised = Arc::new(AtomicU32::new(0));
+    let (device, _platform) = headless_on(&raised);
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let offered = device.mmio_read(RGFX_REG_FEATURES_EXT.into());
+    assert_ne!(offered & RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK, 0);
+    let mut guest = Guest::new(&device);
+    make_library(&device, &mut guest, obj(1, 10));
+    guest.send(&device, block_grant(1, BLOCK, SIZE));
+
+    let label = vec![b'l'; 4 * RGFX_CONTROL_RING_DATA_SIZE as usize];
+    let mut create = compute_pipeline_create(obj(1, 11), obj(1, 10));
+    let (mut head, _) = RgfxComputePipelineCreate::read_from_prefix(&create).unwrap();
+    head.label_offset = create.len() as u32;
+    head.label_len = label.len() as u32;
+    create.extend_from_slice(&label);
+    head.header.size = create.len() as u32;
+    create[..size_of::<RgfxComputePipelineCreate>()].copy_from_slice(head.as_bytes());
+    // SAFETY: as `Guest`'s helpers; the block lies in the region.
+    unsafe { guest.write(BLOCK as usize, &create) };
+    let reference = RgfxMessageInBlock {
+        header: RgfxMsgHeader::of(RGFX_CMD_MESSAGE_IN_BLOCK, 0, 0),
+        obj_id: obj(1, 11),
+        region_offset: BLOCK,
+        byte_length: create.len() as u64,
+        message_type: RGFX_CMD_COMPUTE_PIPELINE_CREATE,
+        ..RgfxMessageInBlock::default()
+    };
+    guest.send(&device, reference.as_bytes().to_vec());
+    let bytes = next_event(&mut guest, RGFX_EVT_PIPELINE_REFLECTION);
+    let reflection = RgfxPipelineReflection::read_from_bytes(&bytes).unwrap();
+    assert_eq!(reflection.header.seqno, guest.seqno);
+    assert_eq!(reflection.obj_id, obj(1, 11));
+    assert_eq!(reflection.status, RGFX_PIPELINE_OK);
+    assert_eq!(device.decoder_object_count(), 2);
+
+    for (message_type, answer) in [
+        (
+            RGFX_CMD_RENDER_PIPELINE_CREATE,
+            RGFX_EVT_PIPELINE_REFLECTION,
+        ),
+        (
+            RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
+            RGFX_EVT_PIPELINE_REFLECTION,
+        ),
+        (
+            RGFX_CMD_COMPUTE_PIPELINE_CREATE,
+            RGFX_EVT_PIPELINE_REFLECTION,
+        ),
+        (
+            RGFX_CMD_FUNCTION_HANDLE_CREATE,
+            RGFX_EVT_FUNCTION_POINTER_STATE,
+        ),
+        (RGFX_CMD_RATE_MAP_CREATE, RGFX_EVT_RATE_MAP_STATE),
+        (RGFX_CMD_RATE_MAP_RESET, RGFX_EVT_RATE_MAP_STATE),
+        (RGFX_CMD_ARGUMENT_LAYOUT, RGFX_EVT_COMPLETE),
+    ] {
+        let missing = RgfxMessageInBlock {
+            obj_id: obj(1, 12),
+            message_type,
+            ..reference
+        };
+        guest.send(&device, missing.as_bytes().to_vec());
+        let bytes = next_event(&mut guest, answer);
+        let (header, rest) = RgfxMsgHeader::read_from_prefix(&bytes).unwrap();
+        assert_eq!(header.seqno, guest.seqno, "{message_type:#x}");
+        if answer != RGFX_EVT_COMPLETE {
+            assert_eq!(rest[..8], obj(1, 12).to_le_bytes(), "{message_type:#x}");
+        }
+    }
+    assert_eq!(device.decoder_object_count(), 2);
+}
+
 /// A pipeline create refused at its op is answered at once, refused, as its process waits for the
 /// reply: one naming another process's library, and one whose function name lies outside it
 #[test]

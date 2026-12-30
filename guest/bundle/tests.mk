@@ -369,6 +369,7 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TEST
 		bash tests/gl_lowering_sources_check.sh $(GL_LOWERING_SRCS)
 	bash tests/bundle_sync_check.sh $(BUNDLEBIN) src
 	bash tests/bundle_log_check.sh $(BUNDLEBIN) Info.plist src/RgfxLog.hpp
+	bash tests/kext_message_check.sh src
 	python3 -I -B tests/bundle_autorelease_check.py --sources src $(BUNDLEBIN)
 	python3 -I -B tests/copy_reserve_check.py src
 

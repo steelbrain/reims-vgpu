@@ -358,7 +358,7 @@ bool RgfxRingWriter::tryPostAnswered(uint32_t type, const void *message, uint32_
 {
 	if (!answers())
 		return tryPost(type, message, size, out_seqno, out_status);
-	if (size < kHeaderBytes || size % kMsgAlign != 0 || size > m_dataSize)
+	if (size < kHeaderBytes || size % kMsgAlign != 0)
 		return false;
 	if (out_status)
 		*out_status = kRgfxNoAnswer;
@@ -371,7 +371,7 @@ bool RgfxRingWriter::tryPostKnown(uint32_t type, const void *message, uint32_t s
 	*out_deferred = false;
 	if (!defers())
 		return tryPost(type, message, size, out_seqno);
-	if (size < kHeaderBytes || size % kMsgAlign != 0 || size > m_dataSize)
+	if (size < kHeaderBytes || size % kMsgAlign != 0)
 		return false;
 	// What postLater() holds goes first.
 	if (!flushLater())
@@ -396,7 +396,7 @@ bool RgfxRingWriter::tryPostShared(uint32_t type, const void *message, uint32_t 
 	*out_deferred = false;
 	if (!shares())
 		return tryPost(type, message, size, out_seqno);
-	if (size < kHeaderBytes || size % kMsgAlign != 0 || size > m_dataSize)
+	if (size < kHeaderBytes || size % kMsgAlign != 0)
 		return false;
 	if (!flushLater())
 		return false;
@@ -508,13 +508,16 @@ bool RgfxRingWriter::tryPost(uint32_t type, const void *message, uint32_t size, 
                              const std::function<void(uint64_t)> &beforePublish, bool answered,
                              uint32_t stampAt, RgfxPublishVia *via)
 {
-	if (size < kHeaderBytes || size % kMsgAlign != 0 || size > m_dataSize)
+	if (size < kHeaderBytes || size % kMsgAlign != 0)
 		return false;
 	if (out_status)
 		*out_status = kRgfxNoAnswer;
 
+	// The forward takes a message of any size (RgfxRingWriter's forwarding constructor).
 	if (m_forward)
 		return forwardPost(m_forward, type, message, size, out_seqno, out_status, beforePublish);
+	if (size > m_dataSize)
+		return false;
 
 	std::lock_guard<std::mutex> guard(m_lock);
 

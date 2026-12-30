@@ -88,7 +88,8 @@
 //!   `SURFACE_PAGES` decides, which is answered before any process learns of the block.
 //! - `QUEUE_CREATE` (its rings), `COMMAND_BUFFER_IN_REGION` (its bytes),
 //!   `BUFFER_AT_OFFSET`, `BUFFER_OVER_HOST_MEMORY`, `HEAP_OVER_HOST_MEMORY`,
-//!   `LIBRARY_FROM_REGION`, `ARGUMENT_LAYOUT` and `ICB_SLOTS` (their spans): spans of the
+//!   `LIBRARY_FROM_REGION`, `ARGUMENT_LAYOUT` and `ICB_SLOTS` (their spans), and
+//!   `MESSAGE_IN_BLOCK` (its message, read as the context's lane carries it out): spans of the
 //!   process's own blocks, checked against the region's grants and holds, which no block lane's
 //!   job changes; the host waits for no block's pages for them.
 //! - `ICB_SLOTS_IN_PAGES`: names pages blocks of its context's own, each described by a

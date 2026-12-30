@@ -138,6 +138,7 @@ int main()
 	check(rgfxWaiterKind(RGFX_CMD_RENDER_PIPELINE_CREATE) == kRgfxWaitersPipeline &&
 	          rgfxWaiterKind(RGFX_CMD_MESH_RENDER_PIPELINE_CREATE) == kRgfxWaitersPipeline &&
 	          rgfxWaiterKind(RGFX_CMD_COMPUTE_PIPELINE_CREATE) == kRgfxWaitersPipeline &&
+	          rgfxWaiterKind(RGFX_CMD_MESSAGE_IN_BLOCK) == kRgfxWaitersPipeline &&
 	          rgfxWaiterKind(RGFX_CMD_FUNCTION_HANDLE_CREATE) == kRgfxWaitersPipeline &&
 	          rgfxWaiterKind(RGFX_CMD_FUNCTION_TABLE_CREATE) == kRgfxWaitersPipeline,
 	      "the creates answered behind a compile take pipeline waiters");

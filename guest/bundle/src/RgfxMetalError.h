@@ -47,13 +47,14 @@ static inline NSError *RgfxMakeError(RgfxMetalErrorCode code, NSString *message)
 }
 
 /// The error of a create the device was not sent: the kext takes none once the device has stopped,
-/// and none the ring has no room for. `what` names what was to be made.
+/// none the ring has no room for, and none that can lie in no block where it is too large for the
+/// ring, which RgfxKextMessage logs. `what` names what was to be made.
 static inline NSError *RgfxNotSentError(NSString *what)
 {
 	return RgfxMakeError(
 	    RgfxMetalErrorNotSent,
-	    [what stringByAppendingString:@": the device took no create, as it has stopped or its ring "
-	                                  @"stayed full"]);
+	    [what stringByAppendingString:@": the device took no create, as it has stopped, its ring "
+	                                  @"stayed full or the create was too large"]);
 }
 
 /// Ends the process as Metal does at a failed assertion of its validation, at a call every Mac

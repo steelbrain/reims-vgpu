@@ -94,6 +94,7 @@ enum {
 // (RgfxBlockZero.hpp), Pool, PoolAddresses and PoolTake's write-combined blocks, which Features
 // leaves out where the device has no pool (poolMemory), PrivateBlocks, PrivateHolds, PrivateMixes,
 // ImportAddresses, UnchangingPages, SoleHolderPages, GpuTime, QueueCount and SharedEventTokens.
+// Features adds what hangs on the device's FEATURES_EXT, MessageInBlock among it.
 // Each bit is set by the change that lands its call.
 constexpr uint64_t kRgfxKextFeatureWord = kRgfxKextFeaturePagesBlock |
                                           kRgfxKextFeaturePagesChunked |

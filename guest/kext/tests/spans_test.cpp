@@ -65,6 +65,21 @@ int main()
 	CHECK(s[0].offset == 0xb000000 && s[0].length == 0x4000);
 	CHECK(spansOf(RGFX_CMD_ARGUMENT_LAYOUT, layout, 40, s) == -1);
 
+	// A message in a block: the message's span, and an argument layout's answer's.
+	RgfxMessageInBlock block = {};
+	block.region_offset = 0xc000000;
+	block.byte_length = 0x18000;
+	block.message_type = RGFX_CMD_RENDER_PIPELINE_CREATE;
+	CHECK(spansOf(RGFX_CMD_MESSAGE_IN_BLOCK, block, sizeof(block), s) == 1);
+	CHECK(s[0].offset == 0xc000000 && s[0].length == 0x18000);
+	block.message_type = RGFX_CMD_ARGUMENT_LAYOUT;
+	block.reply_offset = 0xb000000;
+	block.reply_length = 0x4000;
+	CHECK(spansOf(RGFX_CMD_MESSAGE_IN_BLOCK, block, sizeof(block), s) == 2);
+	CHECK(s[0].offset == 0xc000000 && s[0].length == 0x18000);
+	CHECK(s[1].offset == 0xb000000 && s[1].length == 0x4000);
+	CHECK(spansOf(RGFX_CMD_MESSAGE_IN_BLOCK, block, sizeof(block) - 8, s) == -1);
+
 	// Messages that name no span of the region, whatever their size.
 	RgfxObjectCreate event = {};
 	CHECK(spansOf(RGFX_CMD_EVENT_CREATE, event, sizeof(event), s) == 0);

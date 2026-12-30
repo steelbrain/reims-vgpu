@@ -69,9 +69,9 @@ fn write_samples(at: *mut u32, bits: &[u32]) {
 impl<P: Platform> GraphicsDecoder<P> {
     /// The platform's descriptor of the map `m` describes, with its layers set; else the status
     /// its create or reset answers: [`RGFX_STATUS_INVALID_ARGUMENT`] where the message does not
-    /// hold a layer's record or samples, which every layer is read for before the platform makes
-    /// any, and [`RGFX_STATUS_REFUSED`] where the platform makes no layer of a layer's sample
-    /// counts, or makes one of other counts.
+    /// hold a layer's record or samples, each layer's its own, which every layer is read for before
+    /// the platform makes any, and [`RGFX_STATUS_REFUSED`] where the platform makes no layer of a
+    /// layer's sample counts, or makes one of other counts.
     fn rate_map_descriptor(
         &self,
         message: &[u8],
@@ -84,6 +84,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         });
         let stride = size_of::<RgfxRateMapLayer>() as u64;
         let mut layers = Vec::new();
+        // The samples the message has room for: layers that all named the same ones would have the
+        // host copy them for each.
+        let mut room = message.len() / size_of::<u32>();
         for index in 0..u64::from(m.layer_count) {
             let Some(layer) = u32::try_from(u64::from(m.layers_offset) + index * stride)
                 .ok()
@@ -98,6 +101,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             else {
                 return Err(RGFX_STATUS_INVALID_ARGUMENT);
             };
+            room = (room.checked_sub(bits.len())).ok_or(RGFX_STATUS_INVALID_ARGUMENT)?;
             layers.push((layer, bits));
         }
         for (index, (layer, bits)) in (0..).zip(layers) {
@@ -393,6 +397,35 @@ mod tests {
         );
         assert_eq!(read(layer.vertical_sample_storage().as_ptr(), 1), [0.25]);
         let _ = p;
+    }
+
+    /// A create whose layers all name the same samples, more together than the message holds, is
+    /// answered invalid, and makes nothing: a message in a block may hold hundreds of thousands of
+    /// layers, and the host would copy the samples for each.
+    #[test]
+    fn a_rate_map_create_of_layers_that_share_their_samples_is_invalid() {
+        let (p, dec) = decoder();
+        let samples = [1.0; 32];
+        let layer: (&[f32], &[f32]) = (&samples, &samples);
+        let mut message = create(RGFX_CMD_RATE_MAP_CREATE, 8, 8, None, &[layer; 8]);
+        let layers = size_of::<RgfxRateMapCreate>();
+        let stride = size_of::<RgfxRateMapLayer>();
+        let first = RgfxRateMapLayer::read_from_prefix(&message[layers..])
+            .unwrap()
+            .0;
+        for index in 0..8 {
+            message[layers + index * stride..][..stride].copy_from_slice(first.as_bytes());
+        }
+        message.truncate(first.samples_offset as usize + 64 * size_of::<u32>());
+        let mark = p.call_log().mark();
+        let state = dec
+            .rate_map_state(&p.device(), &message, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.status, RGFX_STATUS_INVALID_ARGUMENT);
+        assert!(dec.named(MAP).is_none());
+        let sels = p.call_log().sels_since(mark);
+        assert!(!sels.contains(&"initWithSampleCount:"), "{sels:?}");
     }
 
     /// A create whose layer records or samples run past the message is answered invalid, and

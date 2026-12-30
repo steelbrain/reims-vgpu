@@ -3251,6 +3251,167 @@ fn a_command_buffer_in_region_is_taken_from_its_block() {
     );
 }
 
+/// A `MESSAGE_IN_BLOCK` naming `message`, which lies at `region_offset`, as the guest's kext posts it.
+fn message_in_block(region_offset: u64, message: &[u8]) -> RgfxMessageInBlock {
+    let (header, rest) = RgfxMsgHeader::read_from_prefix(message).unwrap();
+    RgfxMessageInBlock {
+        header: RgfxMsgHeader::of(
+            RGFX_CMD_MESSAGE_IN_BLOCK,
+            size_of::<RgfxMessageInBlock>(),
+            0,
+        ),
+        obj_id: u64::from_le_bytes(rest[..8].try_into().unwrap()),
+        region_offset,
+        byte_length: message.len() as u64,
+        reply_offset: 0,
+        reply_length: 0,
+        message_type: header.r#type,
+        reserved_3c: 0,
+    }
+}
+
+/// A host that keeps every Metal message it is handed, whole.
+struct KeepsMessages(Arc<Mutex<Vec<Vec<u8>>>>);
+
+impl Host for KeepsMessages {
+    fn raise_interrupt(&self, _vector: u32) {}
+    fn metal_message(&self, _completion: &crate::device::CompletionPoster, message: &[u8]) {
+        self.0.lock().push(message.to_vec());
+    }
+}
+
+/// A `MESSAGE_IN_BLOCK` hands the host the whole message in the block it names, larger than the ring
+/// itself, with the reference's seqno, right behind the block's grant and with its release behind
+/// it. One that names no whole message of what it says in a block of its process's hands the host a
+/// message of its type cut off after its object's id, which the host refuses and answers; one of a
+/// type no block holds stays a reference, which the host does not know.
+#[test]
+fn a_message_in_a_block_is_carried_out_as_if_the_ring_had_carried_it() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut rig = Rig::with_host(Box::new(KeepsMessages(Arc::clone(&seen))));
+    rig.start();
+    const OBJECT: u64 = (5 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 9;
+    const BLOCK: u64 = QUEUE_COMPLETE + 0x10_0000;
+    const OTHER: u64 = BLOCK + 0x10_0000;
+    const SIZE: u64 = 0x10_0000;
+    let of_type = |r#type: u32, obj_id: u64, length: usize| {
+        let mut message = RgfxMsgHeader::of(r#type, length, 0).as_bytes().to_vec();
+        message.extend_from_slice(&obj_id.to_le_bytes());
+        message.extend((message.len()..length).map(|i| i as u8 ^ 0x5a));
+        message
+    };
+    let large = 3 * RGFX_CONTROL_RING_DATA_SIZE as usize;
+    let cut_off = |r#type: u32, seqno: u64| {
+        let mut bytes = RgfxMsgHeader::of(r#type, 24, seqno).as_bytes().to_vec();
+        bytes.extend_from_slice(&OBJECT.to_le_bytes());
+        bytes
+    };
+    rig.send(block_message(RGFX_CMD_BLOCK_GRANT, 6, OTHER, SIZE));
+
+    // Each type a block holds, its block granted right before it and released right behind it.
+    let mut want = Vec::new();
+    for r#type in [
+        RGFX_CMD_RENDER_PIPELINE_CREATE,
+        RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
+        RGFX_CMD_COMPUTE_PIPELINE_CREATE,
+        RGFX_CMD_FUNCTION_HANDLE_CREATE,
+        RGFX_CMD_RATE_MAP_CREATE,
+        RGFX_CMD_RATE_MAP_RESET,
+        RGFX_CMD_ARGUMENT_LAYOUT,
+    ] {
+        let mut whole = of_type(r#type, OBJECT, large);
+        let mut reference = message_in_block(BLOCK, &whole);
+        if r#type == RGFX_CMD_ARGUMENT_LAYOUT {
+            (reference.reply_offset, reference.reply_length) = (BLOCK + 0x8_0000, 0x100);
+            whole[24..32].copy_from_slice(&reference.reply_offset.to_le_bytes());
+            whole[32..40].copy_from_slice(&reference.reply_length.to_le_bytes());
+        }
+        rig.region().write(BLOCK, &whole);
+        rig.send(block_message(RGFX_CMD_BLOCK_GRANT, 5, BLOCK, SIZE));
+        let seqno = rig.send(reference.as_bytes().to_vec());
+        let release = rig.send(block_message(RGFX_CMD_BLOCK_RELEASE, 5, BLOCK, SIZE));
+        assert_eq!(rig.complete(), (release, RGFX_STATUS_OK));
+        whole[8..16].copy_from_slice(&seqno.to_le_bytes());
+        want.push(whole);
+    }
+    assert_eq!(*seen.lock(), want);
+    seen.lock().clear();
+
+    // What names no whole message of what it says.
+    let pipeline = of_type(RGFX_CMD_RENDER_PIPELINE_CREATE, OBJECT, large);
+    let good = message_in_block(BLOCK, &pipeline);
+    rig.send(block_message(RGFX_CMD_BLOCK_GRANT, 5, BLOCK, SIZE));
+    rig.region().write(BLOCK, &pipeline);
+    rig.region().write(OTHER, &pipeline);
+    let mut wants = Vec::new();
+    for bad in [
+        RgfxMessageInBlock {
+            region_offset: 0x1000,
+            ..good
+        },
+        RgfxMessageInBlock {
+            region_offset: OTHER,
+            ..good
+        },
+        RgfxMessageInBlock {
+            region_offset: BLOCK + 4,
+            ..good
+        },
+        RgfxMessageInBlock {
+            region_offset: u64::MAX - 7,
+            ..good
+        },
+        RgfxMessageInBlock {
+            byte_length: good.byte_length + 8,
+            ..good
+        },
+        RgfxMessageInBlock {
+            byte_length: 16,
+            ..good
+        },
+        RgfxMessageInBlock {
+            byte_length: SIZE + 8,
+            ..good
+        },
+        RgfxMessageInBlock {
+            byte_length: RGFX_MESSAGE_IN_BLOCK_MAX + 8,
+            ..good
+        },
+        RgfxMessageInBlock {
+            byte_length: u64::MAX - 7,
+            ..good
+        },
+        RgfxMessageInBlock {
+            message_type: RGFX_CMD_COMPUTE_PIPELINE_CREATE,
+            ..good
+        },
+        RgfxMessageInBlock {
+            reply_length: 8,
+            ..good
+        },
+    ] {
+        let seqno = rig.send(bad.as_bytes().to_vec());
+        wants.push(cut_off(bad.message_type, seqno));
+    }
+    // Another object's message, of the same process's.
+    rig.region().write(
+        BLOCK,
+        &of_type(RGFX_CMD_RENDER_PIPELINE_CREATE, OBJECT + 1, large),
+    );
+    let seqno = rig.send(good.as_bytes().to_vec());
+    wants.push(cut_off(RGFX_CMD_RENDER_PIPELINE_CREATE, seqno));
+    // A type no block holds.
+    let mut unknown = RgfxMessageInBlock {
+        message_type: RGFX_CMD_OBJECT_DESTROY,
+        ..good
+    };
+    unknown.header.seqno = rig.send(unknown.as_bytes().to_vec());
+    wants.push(unknown.as_bytes().to_vec());
+    let release = rig.send(block_message(RGFX_CMD_BLOCK_RELEASE, 5, BLOCK, SIZE));
+    assert_eq!(rig.complete(), (release, RGFX_STATUS_OK));
+    assert_eq!(*seen.lock(), wants);
+}
+
 /// A `BLOCK_GRANT` is kept where it lies in the processes' blocks, or in the scanout's span (the
 /// kext grants it to the context that draws the display into it), and ignored where it reaches
 /// the device info before the scanout, crosses from the scanout into the blocks, or reaches the

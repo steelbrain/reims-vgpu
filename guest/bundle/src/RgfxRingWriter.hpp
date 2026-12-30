@@ -163,7 +163,9 @@ public:
 
 	/// A writer that hands each message to `forward` instead of writing a ring: the
 	/// process's object lifecycle, which the kext posts on the control ring. `max_size` is
-	/// the largest message it takes (dataSize()).
+	/// the largest message the ring takes (dataSize()), which a sender that can split what it sends
+	/// keeps to. A larger one is handed over as any other: the forward finds it a block, or refuses
+	/// it with a line in the log (RgfxKextMessage).
 	RgfxRingWriter(RgfxForward forward, void *forward_context, uint32_t max_size);
 
 	/// Logs the room line once more where its posts slept since the last one (noteSleep), and
@@ -171,7 +173,7 @@ public:
 	~RgfxRingWriter();
 
 	/// Writes a message of `size` bytes (its payload in `message`, a multiple of
-	/// 8, at least the header and at most `data_size`) and publishes it, stamping
+	/// 8, at least the header and, on a ring, at most `data_size`) and publishes it, stamping
 	/// the header's `type`, `size` and `seqno`. Returns false, writing nothing,
 	/// when the ring has no room until the host consumes more, or when the
 	/// arguments are out of range. On success `*out_seqno` (when not null) holds

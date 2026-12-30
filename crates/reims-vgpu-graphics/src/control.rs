@@ -168,6 +168,11 @@ pub(crate) fn unheld(shared: &Shared, message: &Message, epoch: u64) -> Option<V
             display_color(shared, message);
             None
         }
+        // One too large for the ring: from its block, and from here on as if the ring had carried it.
+        RGFX_CMD_MESSAGE_IN_BLOCK => match shared.message_in_block(message) {
+            Some(whole) => lifecycle(shared, &whole, epoch),
+            None => lifecycle(shared, message, epoch),
+        },
         _ => lifecycle(shared, message, epoch),
     }
 }

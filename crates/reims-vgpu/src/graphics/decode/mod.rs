@@ -7013,16 +7013,23 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// The `count` linked functions at byte `offset` of `message`: each one's library resolved
     /// from the table, its name, constants and options, and its list. A library that names none is
     /// [`DecodeError::BadReference`]; a span the message does not cover, a name that is not UTF-8,
-    /// or a list Metal has none of is [`DecodeError::Malformed`].
+    /// or a list Metal has none of is [`DecodeError::Malformed`]. So are functions whose names and
+    /// constants together are longer than the message: a guest writes each one's own, and records
+    /// that all named the same span would have the host copy it for each.
     fn linked_tail(
         &self,
         message: &[u8],
         offset: u32,
         count: u32,
     ) -> Result<Vec<LinkedRef<P>>, DecodeError> {
+        let mut room = message.len();
         records_tail::<RgfxLinkedFunction>(message, offset, count)?
             .iter()
             .map(|r| {
+                let constants = r.constant_count as usize * size_of::<RgfxFunctionConstant>();
+                let named = [r.name_len, r.group_len, r.specialized_name_len];
+                let copied = named.iter().fold(constants, |n, &len| n + len as usize);
+                room = room.checked_sub(copied).ok_or(DecodeError::Malformed)?;
                 let list = match r.list {
                     RGFX_LINKED_FUNCTIONS => LinkedList::Functions,
                     RGFX_LINKED_BINARY_FUNCTIONS => LinkedList::Binary,
@@ -12809,6 +12816,42 @@ lacks {part}"
             ]
         );
         assert_eq!(dec.object_count(), 1, "only the library");
+    }
+
+    /// Linked functions whose names and constants are together longer than their message, as records
+    /// that all name one span are, are malformed, and nothing is made: a message in a block may hold
+    /// tens of thousands of records, and the host would copy the span for each.
+    #[test]
+    fn linked_functions_that_name_one_span_are_malformed() {
+        let (p, mut dec, replies) = pipeline_decoder();
+        let device = p.device();
+        let mut bytes = compute_create(100);
+        let (offset, _) = append_linked(
+            &mut bytes,
+            1,
+            &[("fa", RGFX_LINKED_FUNCTIONS, 0, "", &[], "")],
+        );
+        let at = offset as usize;
+        let (first, _) = RgfxLinkedFunction::read_from_prefix(&bytes[at..]).unwrap();
+        // Each names the message's own first bytes as its constants.
+        let shared = RgfxLinkedFunction {
+            constants_offset: 0,
+            constant_count: 1,
+            ..first
+        };
+        let count = 256;
+        bytes.truncate(at);
+        bytes.extend((0..count).flat_map(|_| shared.as_bytes().to_vec()));
+        edit_head(&mut bytes, |m: &mut RgfxComputePipelineCreate| {
+            (m.linked_offset, m.linked_count) = (offset, count);
+        });
+        let mark = p.call_log().mark();
+        assert_eq!(
+            dec.decode(&device, &bytes).unwrap(),
+            Err(DecodeError::Malformed)
+        );
+        assert_eq!(replies.lock()[0].status, RGFX_PIPELINE_REFUSED);
+        assert_eq!(p.call_log().sels_since(mark), Vec::<&str>::new());
     }
 
     /// No reason a refused create gives, which the host's log writes, names a function the

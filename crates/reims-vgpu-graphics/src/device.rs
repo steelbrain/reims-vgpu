@@ -4270,6 +4270,22 @@ fn raises_here() -> bool {
     RAISE_ELSEWHERE.with(|depth| depth.get() == 0)
 }
 
+/// Whether a block may hold a ring-0 message of type `r#type` ([`RGFX_CMD_MESSAGE_IN_BLOCK`]): those
+/// whose length a process's own counts decide, which can pass what the ring takes. The guest's kext
+/// keeps the same list (`rgfxLiesInBlock`, `guest/kext/src/RgfxSubmitGate.hpp`).
+fn lies_in_block(r#type: u32) -> bool {
+    matches!(
+        r#type,
+        RGFX_CMD_RENDER_PIPELINE_CREATE
+            | RGFX_CMD_MESH_RENDER_PIPELINE_CREATE
+            | RGFX_CMD_COMPUTE_PIPELINE_CREATE
+            | RGFX_CMD_ARGUMENT_LAYOUT
+            | RGFX_CMD_FUNCTION_HANDLE_CREATE
+            | RGFX_CMD_RATE_MAP_CREATE
+            | RGFX_CMD_RATE_MAP_RESET
+    )
+}
+
 /// Whether a message of `type` on a queue's submission ring is a command buffer, which the host
 /// carries out: a `COMMAND_BUFFER`, or a `COMMAND_BUFFER_IN_REGION`.
 fn is_command_buffer(r#type: u32) -> bool {
@@ -6235,6 +6251,71 @@ impl Shared {
             self.post_waiting(&answer, epoch);
         }
         Took::One
+    }
+
+    /// What the `MESSAGE_IN_BLOCK` `message` stands for: the message in the block it names, copied
+    /// out once, with the reference's seqno. Called as the reference is carried out, on its
+    /// context's lane, so the block's grant came before it and its release comes after it. Where the
+    /// span lies in no block of the sender's ([`Region::held_by`]), or holds no whole message of the
+    /// reference's type, length, object and reply span, it stands for a message of its type cut off
+    /// after its `obj_id`, which the host refuses and answers as its process waits for. `None` for a
+    /// reference too short, or of a type no block holds ([`lies_in_block`]).
+    pub(crate) fn message_in_block(&self, message: &Message) -> Option<Message> {
+        let (r, _) = RgfxMessageInBlock::read_from_prefix(&message.bytes).ok()?;
+        if !lies_in_block(r.message_type) {
+            return None;
+        }
+        if let Some(whole) = self.whole_in_block(&r) {
+            return Some(whole);
+        }
+        log::warn!(
+            "ring 0 carried a MESSAGE_IN_BLOCK (seqno {}) that names no whole message of type \
+             {:#x} in a block of its process's: refused",
+            message.header.seqno,
+            r.message_type
+        );
+        let header = RgfxMsgHeader::of(
+            r.message_type,
+            size_of::<RgfxMsgHeader>() + 8,
+            r.header.seqno,
+        );
+        let mut bytes = header.as_bytes().to_vec();
+        bytes.extend_from_slice(&r.obj_id.to_le_bytes());
+        Some(Message { header, bytes })
+    }
+
+    /// The message `r` names ([`Self::message_in_block`]); `None` where it names no whole one.
+    fn whole_in_block(&self, r: &RgfxMessageInBlock) -> Option<Message> {
+        // The header and the `obj_id` every such message starts with.
+        let least = size_of::<RgfxMsgHeader>() + 8;
+        let length = usize::try_from(r.byte_length).ok()?;
+        if !r.region_offset.is_multiple_of(8)
+            || !r.byte_length.is_multiple_of(8)
+            || length < least
+            || r.byte_length > RGFX_MESSAGE_IN_BLOCK_MAX
+        {
+            return None;
+        }
+        let context = (r.obj_id >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32;
+        let mut bytes = self.region.read_held(context, r.region_offset, length)?;
+        let (mut header, _) = RgfxMsgHeader::read_from_prefix(&bytes).ok()?;
+        let reply = match r.message_type {
+            RGFX_CMD_ARGUMENT_LAYOUT => {
+                let (m, _) = RgfxArgumentLayoutQuery::read_from_prefix(&bytes).ok()?;
+                (m.reply_offset, m.reply_length)
+            }
+            _ => (0, 0),
+        };
+        if header.r#type != r.message_type
+            || u64::from(header.size) != r.byte_length
+            || bytes.get(least - 8..least)? != r.obj_id.to_le_bytes()
+            || reply != (r.reply_offset, r.reply_length)
+        {
+            return None;
+        }
+        header.seqno = r.header.seqno;
+        bytes[..size_of::<RgfxMsgHeader>()].copy_from_slice(header.as_bytes());
+        Some(Message { header, bytes })
     }
 
     /// Whether every ring-0 message of context `context`'s through count `through` is carried out:

@@ -9,6 +9,7 @@
 #include "RgfxLogOnce.hpp"
 
 #include "RgfxIcbSlotTable.hpp"
+#include "RgfxKextMessage.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -65,14 +66,17 @@ struct TailAppend {
 	}
 };
 
-/// The message of the `head_n` bytes at `head` and `tail` after them, zeros to a multiple of 8;
-/// empty where it is longer than `max`.
-std::vector<uint8_t> wholeMessage(const void *head, uint32_t head_n,
-                                  const std::vector<uint8_t> &tail, uint32_t max)
+/// The message of `type` of the `head_n` bytes at `head` and `tail` after them, zeros to a multiple
+/// of 8; empty, and logged, where it is longer than any message may be (RGFX_MESSAGE_IN_BLOCK_MAX).
+/// One too large for the control ring goes in a block (RgfxKextMessage).
+std::vector<uint8_t> wholeMessage(uint32_t type, const void *head, uint32_t head_n,
+                                  const std::vector<uint8_t> &tail)
 {
 	const uint64_t total = roundUp8(head_n + tail.size());
-	if (total > max)
+	if (total > RGFX_MESSAGE_IN_BLOCK_MAX) {
+		rgfxLogUnsent(type, total, "it is larger than any message may be");
 		return {};
+	}
 	std::vector<uint8_t> message(static_cast<size_t>(total), 0);
 	std::memcpy(message.data(), head, head_n);
 	if (!tail.empty())
@@ -82,12 +86,11 @@ std::vector<uint8_t> wholeMessage(const void *head, uint32_t head_n,
 
 /// wholeMessage of `msg` with its header stamped, as a question to the device goes (`ask`).
 template <typename Msg>
-std::vector<uint8_t> wholeQuestion(uint32_t type, Msg &msg, const std::vector<uint8_t> &tail,
-                                   uint32_t max)
+std::vector<uint8_t> wholeQuestion(uint32_t type, Msg &msg, const std::vector<uint8_t> &tail)
 {
 	msg.header.type = type;
 	msg.header.size = static_cast<uint32_t>(roundUp8(sizeof(msg) + tail.size()));
-	return wholeMessage(&msg, sizeof(msg), tail, max);
+	return wholeMessage(type, &msg, sizeof(msg), tail);
 }
 
 } // namespace
@@ -325,8 +328,8 @@ bool RgfxSerializer::heapTextureSizeAndAlign(const RgfxTextureDescriptor &desc, 
 // kRgfxNoAnswer.
 template <typename Fill>
 static uint32_t askArgumentLayout(RgfxSerializer::AskFn ask, void *askContext, RgfxIdSpace &ids,
-                                  uint32_t max_size, uint32_t source, uint64_t reply_offset,
-                                  uint64_t reply_length, Fill fill)
+                                  uint32_t source, uint64_t reply_offset, uint64_t reply_length,
+                                  Fill fill)
 {
 	if (ask == nullptr)
 		return kRgfxNoAnswer;
@@ -338,7 +341,7 @@ static uint32_t askArgumentLayout(RgfxSerializer::AskFn ask, void *askContext, R
 	msg.reply_length = reply_length;
 	msg.source = source;
 	fill(msg, append);
-	const std::vector<uint8_t> buf = wholeQuestion(RGFX_CMD_ARGUMENT_LAYOUT, msg, tail, max_size);
+	const std::vector<uint8_t> buf = wholeQuestion(RGFX_CMD_ARGUMENT_LAYOUT, msg, tail);
 	if (buf.empty())
 		return kRgfxNoAnswer;
 	RgfxComplete answer = {};
@@ -355,8 +358,8 @@ uint32_t RgfxSerializer::argumentLayoutOfDescriptors(const RgfxArgumentDescripto
                                                      uint64_t reply_length)
 {
 	return askArgumentLayout(
-	    m_ask, m_askContext, m_ids, m_control.dataSize(), RGFX_ARGUMENT_SOURCE_DESCRIPTORS,
-	    reply_offset, reply_length, [&](RgfxArgumentLayoutQuery &msg, auto &append) {
+	    m_ask, m_askContext, m_ids, RGFX_ARGUMENT_SOURCE_DESCRIPTORS, reply_offset, reply_length,
+	    [&](RgfxArgumentLayoutQuery &msg, auto &append) {
 		    append.run(descriptors, count, msg.descriptors_offset, msg.count);
 	    });
 }
@@ -367,8 +370,8 @@ uint32_t RgfxSerializer::argumentLayoutOfFunction(RgfxObjId library, const char 
                                                   uint64_t reply_offset, uint64_t reply_length)
 {
 	return askArgumentLayout(
-	    m_ask, m_askContext, m_ids, m_control.dataSize(), RGFX_ARGUMENT_SOURCE_FUNCTION,
-	    reply_offset, reply_length, [&](RgfxArgumentLayoutQuery &msg, auto &append) {
+	    m_ask, m_askContext, m_ids, RGFX_ARGUMENT_SOURCE_FUNCTION, reply_offset, reply_length,
+	    [&](RgfxArgumentLayoutQuery &msg, auto &append) {
 		    msg.library_obj_id = library;
 		    msg.buffer_index = buffer_index;
 		    append.name(entry_point, msg.name_offset, msg.name_len);
@@ -1336,10 +1339,10 @@ RgfxCreated RgfxSerializer::createSampler(const RgfxSamplerParams &params)
 
 // One RATE_MAP_CREATE or RATE_MAP_RESET of `shape` under `obj_id` through `ask`: the head, the
 // layers' records, then their samples, each the bits of its float. Answers the RATE_MAP_STATE's
-// status, with the state in `*state`, or kRgfxNoAnswer (nothing posted where the message is past
-// `max_size`).
+// status, with the state in `*state`, or kRgfxNoAnswer (nothing posted where the message is longer
+// than any may be).
 static uint32_t askRateMap(RgfxSerializer::AskFn ask, void *askContext, uint32_t type,
-                           RgfxObjId obj_id, const RgfxRateMapShape &shape, uint32_t max_size,
+                           RgfxObjId obj_id, const RgfxRateMapShape &shape,
                            RgfxRateMapState *state)
 {
 	*state = {};
@@ -1351,8 +1354,10 @@ static uint32_t askRateMap(RgfxSerializer::AskFn ask, void *askContext, uint32_t
 	for (const RgfxRateMapShape::Layer &layer : shape.layers)
 		total += layer.samples.size() * sizeof(uint32_t);
 	total = (total + 7) & ~uint64_t(7);
-	if (total > max_size)
+	if (total > RGFX_MESSAGE_IN_BLOCK_MAX) {
+		rgfxLogUnsent(type, total, "it is larger than any message may be");
 		return kRgfxNoAnswer;
+	}
 	std::vector<uint8_t> buf(static_cast<size_t>(total), 0);
 	RgfxRateMapCreate msg = {};
 	msg.header.type = type;
@@ -1398,7 +1403,7 @@ RgfxCreated RgfxSerializer::createRateMap(const RgfxRateMapShape &shape, RgfxRat
 		return out;
 	out.obj_id = m_ids.allocObjId();
 	out.status = askRateMap(m_ask, m_askContext, RGFX_CMD_RATE_MAP_CREATE, out.obj_id, shape,
-	                        m_control.dataSize() / 2, state);
+	                        state);
 	out.posted = out.status != kRgfxNoAnswer;
 	out.seqno = out.posted ? state->header.seqno : 0;
 	return out;
@@ -1410,8 +1415,7 @@ uint32_t RgfxSerializer::resetRateMap(RgfxObjId map, const RgfxRateMapShape &sha
 	*state = {};
 	if (!m_rateMaps)
 		return kRgfxNoAnswer;
-	return askRateMap(m_ask, m_askContext, RGFX_CMD_RATE_MAP_RESET, map, shape,
-	                  m_control.dataSize() / 2, state);
+	return askRateMap(m_ask, m_askContext, RGFX_CMD_RATE_MAP_RESET, map, shape, state);
 }
 
 uint32_t RgfxSerializer::queryRateMap(RgfxObjId map, uint32_t query, uint64_t at,
@@ -1792,7 +1796,7 @@ void RgfxSerializer::postPipeline(uint32_t type, const void *head, uint32_t head
                                   const std::vector<uint8_t> &tail, RgfxCreated &out,
                                   RgfxPipelinePost *post)
 {
-	const std::vector<uint8_t> built = wholeMessage(head, head_n, tail, m_control.dataSize());
+	const std::vector<uint8_t> built = wholeMessage(type, head, head_n, tail);
 	if (built.empty()) {
 		out.posted = false;
 		return;
@@ -1984,7 +1988,7 @@ RgfxCreated RgfxSerializer::createFunctionHandle(RgfxObjId pipeline,
 	msg.pipeline_obj_id = pipeline;
 	msg.function = linkedFunctionRecord(append, function);
 	const std::vector<uint8_t> buf =
-	    wholeQuestion(RGFX_CMD_FUNCTION_HANDLE_CREATE, msg, tail, m_control.dataSize() / 2);
+	    wholeQuestion(RGFX_CMD_FUNCTION_HANDLE_CREATE, msg, tail);
 	if (buf.empty())
 		return out;
 	askFunctionPointer(m_ask, m_askContext, buf.data(), static_cast<uint32_t>(buf.size()), out,

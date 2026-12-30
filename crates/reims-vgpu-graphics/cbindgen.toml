@@ -68,6 +68,7 @@ include = [
     "RgfxColorEntry",
     "RgfxCommandBuffer",
     "RgfxCommandBufferInRegion",
+    "RgfxMessageInBlock",
     "RgfxCommandBufferPiece",
     "RgfxComplete",
     "RgfxHeapBinding",

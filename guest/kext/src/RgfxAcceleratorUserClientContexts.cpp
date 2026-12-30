@@ -453,6 +453,7 @@ IOReturn RgfxAcceleratorUserClient::contextMethod(uint32_t selector,
 			                               kRgfxKextFeaturePoolWriteCombined);
 		kext = rgfxAwaitKextWord(kext, owner->featureExt());
 		kext = rgfxBarrierKextWord(kext, owner->featureExt());
+		kext = rgfxBlockMessageKextWord(kext, owner->featureExt());
 		kext = rgfxHoldKextWord(rgfxShtexKextWord(kext, owner->featureExt()),
 		                        owner->surfaceHold() ? RGFX_FEATURE_EXT_SURFACE_HOLD : 0);
 		const uint32_t taken = owner->featureExtTaken();
@@ -603,6 +604,9 @@ static bool lastLibraryChunk(const UInt8 *message, UInt64 size)
 // kRgfxAccelMethodTakeAnswers; one with kRgfxSubmitShared is so posted where the kext keeps an
 // equal create's answer by its pipeline key (RgfxSharedPipelines.hpp), which it answers at once.
 // A PIPELINE_AWAIT goes deferred alone, and is refused where no slot is free.
+// A message too large for the ring comes as a MESSAGE_IN_BLOCK, a reference to it in a block of the
+// client's: it is admitted, waited for and followed as the message it says it stands for
+// (rgfxSubmitAsks), and the device takes no other for it.
 // Every answer to a pipeline create the kext waited for that carries a made pipeline's key is
 // kept so, and a kept answer whose equal create the device then refuses is forgotten.
 IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
@@ -649,10 +653,13 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 	} else {
 		memcpy(message, a->structureInput, size);
 	}
-	UInt32 type = 0;
+	// The type posted, and the one the device is asked for, which a reference to a message in a
+	// block says.
+	UInt32 posts = 0;
 	UInt64 objId = 0;
-	memcpy(&type, message, sizeof(type));
+	memcpy(&posts, message, sizeof(posts));
 	memcpy(&objId, message + kObjIdOffset, sizeof(objId));
+	const UInt32 type = rgfxSubmitAsks(posts, message, size, owner->featureExt());
 	// Creates and destroys of the client's own objects only: QUEUE_CREATE goes through its own
 	// selector (its rings are checked), CONTEXT_CLOSE is the kext's (RgfxSubmitGate.hpp).
 	const bool pipeline = rgfxSubmitIsPipelineCreate(type);
@@ -681,7 +688,7 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 	RgfxRegionSpan spans[kRgfxMaxRegionSpans];
 	RgfxBlockPin pins[kRgfxMaxRegionSpans];
 	int pinned = 0;
-	int spanCount = r == kIOReturnSuccess ? rgfxRegionSpans(type, message, size, spans) : 0;
+	int spanCount = r == kIOReturnSuccess ? rgfxRegionSpans(posts, message, size, spans) : 0;
 	if (spanCount < 0)
 		r = kIOReturnBadArgument;
 	for (int i = 0; i < spanCount && r == kIOReturnSuccess; i++) {
@@ -736,7 +743,7 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 	if (sharedAsked)
 		memcpy(key, &a->scalarInput[1], sizeof(key));
 	if (checked && (deferAsked || (sharedAsked && owner->findSharedPipeline(key, 0, objId, &kept)))) {
-		r = owner->postDeferred(ctx, type, message, static_cast<UInt32>(size), &seqno,
+		r = owner->postDeferred(ctx, posts, message, static_cast<UInt32>(size), &seqno,
 		                        sharedAsked ? key : nullptr);
 		deferred = r == kIOReturnSuccess;
 		if (r == kIOReturnNoResources && !rgfxSubmitOnlyDeferred(type))
@@ -749,7 +756,7 @@ IOReturn RgfxAcceleratorUserClient::submitMethod(IOExternalMethodArguments *a)
 		}
 	}
 	if (checked && !deferred && r == kIOReturnSuccess) {
-		r = owner->postLifecycle(type, message, static_cast<UInt32>(size), replyType, reply,
+		r = owner->postLifecycle(posts, message, static_cast<UInt32>(size), replyType, reply,
 		                         sizeof(reply), &replyLength, &seqno, kAnswerWait);
 		if (r == kIOReturnSuccess && pipeline)
 			owner->learnSharedPipeline(reply, replyLength);

@@ -123,6 +123,7 @@ constexpr RgfxWaiterKind rgfxWaiterKind(uint32_t type)
 	case RGFX_CMD_RENDER_PIPELINE_CREATE:
 	case RGFX_CMD_MESH_RENDER_PIPELINE_CREATE:
 	case RGFX_CMD_COMPUTE_PIPELINE_CREATE:
+	case RGFX_CMD_MESSAGE_IN_BLOCK: // a pipeline's create, most of them
 	case RGFX_CMD_FUNCTION_HANDLE_CREATE:
 	case RGFX_CMD_FUNCTION_TABLE_CREATE:
 		return kRgfxWaitersPipeline;

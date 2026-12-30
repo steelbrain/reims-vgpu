@@ -101,6 +101,56 @@ inline uint32_t rgfxSubmitBatchSize(uint32_t type)
 	}
 }
 
+// Whether a block of the process's own may hold a message of `type` too large for the ring
+// (RGFX_CMD_MESSAGE_IN_BLOCK): those whose length a process's own counts decide. The device keeps
+// the same list (`lies_in_block`, crates/reims-vgpu-graphics/src/device.rs).
+inline bool rgfxLiesInBlock(uint32_t type)
+{
+	switch (type) {
+	case RGFX_CMD_RENDER_PIPELINE_CREATE:
+	case RGFX_CMD_MESH_RENDER_PIPELINE_CREATE:
+	case RGFX_CMD_COMPUTE_PIPELINE_CREATE:
+	case RGFX_CMD_ARGUMENT_LAYOUT:
+	case RGFX_CMD_FUNCTION_HANDLE_CREATE:
+	case RGFX_CMD_RATE_MAP_CREATE:
+	case RGFX_CMD_RATE_MAP_RESET:
+		return true;
+	default:
+		return false;
+	}
+}
+
+// What the `size`-byte `message` of `type` asks of the device: its own type, or, for a
+// MESSAGE_IN_BLOCK, the type its reference says the message in the block has, which decides what is
+// waited for and made; the device takes no message of another type for it. 0, a type no client may
+// submit, for a reference too short, one of a type no block holds, one longer than the device takes,
+// one with a reply span whose type has none, and any where the device does not offer
+// MESSAGE_IN_BLOCK in FEATURES_EXT (`featuresExt`): a host built before it answers none.
+inline uint32_t rgfxSubmitAsks(uint32_t type, const uint8_t *message, uint64_t size,
+                               uint32_t featuresExt)
+{
+	if (type != RGFX_CMD_MESSAGE_IN_BLOCK)
+		return type;
+	RgfxMessageInBlock m;
+	if ((featuresExt & RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK) == 0 || size < sizeof(m))
+		return 0;
+	__builtin_memcpy(&m, message, sizeof(m));
+	const bool replies = m.message_type == RGFX_CMD_ARGUMENT_LAYOUT;
+	if (!rgfxLiesInBlock(m.message_type) || m.byte_length > RGFX_MESSAGE_IN_BLOCK_MAX ||
+	    (!replies && (m.reply_offset != 0 || m.reply_length != 0)))
+		return 0;
+	return m.message_type;
+}
+
+// The kext's word the Features call answers (`kext`) with kRgfxKextFeatureMessageInBlock where the
+// device offers MESSAGE_IN_BLOCK in FEATURES_EXT (`featuresExt`).
+inline uint64_t rgfxBlockMessageKextWord(uint64_t kext, uint32_t featuresExt)
+{
+	return (featuresExt & RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK) != 0
+	           ? kext | kRgfxKextFeatureMessageInBlock
+	           : kext & ~static_cast<uint64_t>(kRgfxKextFeatureMessageInBlock);
+}
+
 // Whether an accepted `type` is a pipeline create: a render, mesh render or compute pipeline's,
 // which the device answers with a PIPELINE_REFLECTION, and which alone a client may post shared
 // (kRgfxSubmitShared).
@@ -112,10 +162,12 @@ inline bool rgfxSubmitIsPipelineCreate(uint32_t type)
 
 // The event that answers a message of an accepted `type` a client may post deferred
 // (kRgfxSubmitDeferred): a pipeline create's PIPELINE_REFLECTION, and a PIPELINE_AWAIT's COMPLETE;
-// 0 for a type no client may post so.
+// 0 for a type no client may post so. A MESSAGE_IN_BLOCK posted so stands for a pipeline create:
+// submitMethod asks this of what it stands for first (rgfxSubmitAsks).
 inline uint32_t rgfxSubmitDeferredReply(uint32_t type)
 {
-	return rgfxSubmitIsPipelineCreate(type) ? RGFX_EVT_PIPELINE_REFLECTION
+	return rgfxSubmitIsPipelineCreate(type) || type == RGFX_CMD_MESSAGE_IN_BLOCK
+	           ? RGFX_EVT_PIPELINE_REFLECTION
 	       : type == RGFX_CMD_PIPELINE_AWAIT ? RGFX_EVT_COMPLETE
 	                                         : 0;
 }

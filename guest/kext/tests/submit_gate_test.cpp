@@ -123,6 +123,7 @@ int main()
 	    RGFX_CMD_RATE_MAP_RESET, RGFX_CMD_RATE_MAP_QUERY, RGFX_CMD_FUNCTION_TABLE_SET,
 	    RGFX_CMD_ICB_SLOTS_IN_PAGES, RGFX_CMD_BUFFER_ESCAPED, RGFX_CMD_MANAGED_TEXTURE_PLACE,
 	    RGFX_CMD_PIPELINE_AWAIT,
+	    RGFX_CMD_MESSAGE_IN_BLOCK, // which submitMethod takes as what it stands for, below
 	};
 	for (uint32_t t : makes)
 		check(rgfxSubmitAdmitted(t) && rgfxSubmitMakes(t), "a create makes an object");
@@ -227,6 +228,52 @@ int main()
 	                          ~RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES) ==
 	          kRgfxKextFeaturePagesBlock,
 	      "not offered: no barrier's bit");
+
+	// And a message in a block.
+	check(rgfxBlockMessageKextWord(kRgfxKextFeaturePagesBlock, RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK) ==
+	          (kRgfxKextFeaturePagesBlock | uint64_t(1) << 36),
+	      "offered: the bit of a message in a block");
+	check(rgfxBlockMessageKextWord(kRgfxKextFeaturePagesBlock | kRgfxKextFeatureMessageInBlock,
+	                               ~RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK) == kRgfxKextFeaturePagesBlock,
+	      "not offered: no such bit");
+
+	// A MESSAGE_IN_BLOCK is taken as the message it says it stands for, of the types whose length a
+	// process decides, and as no message a client may submit where the device does not offer it, it
+	// is too short or names a message the device does not take. Any other message is what it is.
+	const uint32_t inBlock[] = {
+	    RGFX_CMD_RENDER_PIPELINE_CREATE, RGFX_CMD_MESH_RENDER_PIPELINE_CREATE,
+	    RGFX_CMD_COMPUTE_PIPELINE_CREATE, RGFX_CMD_ARGUMENT_LAYOUT, RGFX_CMD_FUNCTION_HANDLE_CREATE,
+	    RGFX_CMD_RATE_MAP_CREATE, RGFX_CMD_RATE_MAP_RESET,
+	};
+	auto asks = [](const RgfxMessageInBlock &m, uint64_t size, uint32_t offered) {
+		return rgfxSubmitAsks(RGFX_CMD_MESSAGE_IN_BLOCK, reinterpret_cast<const uint8_t *>(&m), size,
+		                      offered);
+	};
+	const uint32_t offered = RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK;
+	for (uint32_t type = 0; type <= RGFX_CMD_COMMAND_BUFFER; type++) {
+		bool listed = false;
+		for (uint32_t t : inBlock)
+			listed = listed || t == type;
+		RgfxMessageInBlock m = {};
+		m.message_type = type;
+		m.byte_length = RGFX_MESSAGE_IN_BLOCK_MAX;
+		check(rgfxLiesInBlock(type) == listed && asks(m, sizeof(m), offered) == (listed ? type : 0),
+		      "a block holds the types whose length a process decides, and no other");
+		check(asks(m, sizeof(m), ~offered) == 0 && asks(m, sizeof(m) - 8, offered) == 0,
+		      "none where the device offers it not, nor of a reference too short");
+		m.byte_length += 8;
+		check(asks(m, sizeof(m), offered) == 0, "none longer than the device takes");
+		m.byte_length = 64;
+		m.reply_length = 8;
+		check(asks(m, sizeof(m), offered) == (type == RGFX_CMD_ARGUMENT_LAYOUT ? type : 0),
+		      "a reply's span is an argument layout's alone");
+		if (type != RGFX_CMD_MESSAGE_IN_BLOCK)
+			check(rgfxSubmitAsks(type, reinterpret_cast<const uint8_t *>(&m), sizeof(m), 0) == type,
+			      "any other message is what it is");
+	}
+	check(!rgfxSubmitAdmitted(0), "what a refused reference stands for is no message a client posts");
+	check(rgfxSubmitDeferredReply(RGFX_CMD_MESSAGE_IN_BLOCK) == RGFX_EVT_PIPELINE_REFLECTION,
+	      "one posted deferred is answered as the pipeline create it stands for");
 
 	// A destroy follows a create only where it was posted and made something, and either its wait
 	// ended unanswered (its thread aborted) or its context closed since the submit's check.

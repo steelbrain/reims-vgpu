@@ -1757,7 +1757,8 @@
 // [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], [`RGFX_FEATURE_EXT_RESUMED`],
 // [`RGFX_FEATURE_EXT_MANAGED_PLACE`], [`RGFX_FEATURE_EXT_PIPELINE_AWAIT`],
 // [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`], [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`],
-// [`RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES`] and [`RGFX_FEATURE_EXT_PAGES_NO_MEMORY`] where the host offers them; 0 from a host older than
+// [`RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES`], [`RGFX_FEATURE_EXT_PAGES_NO_MEMORY`] and
+// [`RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK`] where the host offers them; 0 from a host older than
 // it, as at any offset a host does not know. A write is ignored. Bit 1 is offered by no host:
 // hosts built before the hold word left the block's header offered `SURFACE_HOLD` there, with the
 // word in the header, and kexts built before it take it; a write of it takes nothing, so such a
@@ -1980,6 +1981,13 @@
 // [`RGFX_STATUS_NO_MEMORY`] where the host has too little memory left for its copy of the pages.
 // Used with no take. Every host offers it.
 #define RGFX_FEATURE_EXT_PAGES_NO_MEMORY (1 << 15)
+
+// `FEATURES_EXT` bit 16, feature bit 80, `MESSAGE_IN_BLOCK`: ring 0 carries
+// [`RGFX_CMD_MESSAGE_IN_BLOCK`], an object's message too large for the ring, which lies in a block
+// of its process's own. A guest without it, or on a host that does not offer it, makes no object
+// whose message is too large: a pipeline of more linked functions than one ring message holds is
+// then refused in the guest. Used with no take. Every host offers it.
+#define RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK (1 << 16)
 
 // `GUEST_CLOCK`, WO: what the guest's kext does at a [`RGFX_EVT_RESUMED`]. An arm64 guest's kext
 // writes [`RGFX_GUEST_CLOCK_SETS`] once a start, so the host knows that the guest makes up for time
@@ -2803,6 +2811,20 @@
 // messages before it, the create among them; it holds up nothing behind it and makes nothing. The
 // device's reset drops it unanswered, as every answer.
 #define RGFX_CMD_PIPELINE_AWAIT 579
+
+// Command `MESSAGE_IN_BLOCK` ([`RgfxMessageInBlock`]), where the host offers
+// [`RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK`]: a ring-0 message of the sender's too large for the ring,
+// which lies in a block of its own: a render, mesh render or compute pipeline's create, an
+// `ARGUMENT_LAYOUT`, a `FUNCTION_HANDLE_CREATE`, a `RATE_MAP_CREATE` or a `RATE_MAP_RESET`. The
+// host copies it out of the block as it carries the reference out, after the sender's messages
+// before it, and carries it out and answers it as if the ring had carried it, with the reference's
+// `seqno`. The block may be freed behind the reference. A reference that names no such message is
+// carried out as a message of its kind too short to read, which makes nothing and is answered as
+// refused.
+#define RGFX_CMD_MESSAGE_IN_BLOCK 580
+
+// The most bytes a message in a block has: 4 MiB.
+#define RGFX_MESSAGE_IN_BLOCK_MAX (4 << 20)
 
 // `CONTEXT_CLOSE` ([`RgfxContextClose`]), on ring 0 from the accelerator kext: the process that
 // held context `context` closed the device or died. The host ends the context's command queues
@@ -4755,6 +4777,32 @@ typedef struct {
   // The message's length: a multiple of 8.
   uint64_t byte_length;
 } RgfxCommandBufferInRegion;
+
+// `MESSAGE_IN_BLOCK`: the ring-0 message of `byte_length` bytes at region offset `region_offset`, in
+// one block of the sender's. The message there is whole: its header's `type` is `message_type`, its
+// `size` is `byte_length`, and its `obj_id` is this reference's; its `seqno` is this reference's
+// too, whatever it says. So that the guest's kext can tell what the message is and which spans it
+// names, though the process may still write the block, the reference says both, and the host takes
+// no message that says another: `reply_offset` and `reply_length` are an `ARGUMENT_LAYOUT`'s, and
+// 0 for the others, which name no span.
+typedef struct {
+  // [`RGFX_CMD_MESSAGE_IN_BLOCK`].
+  RgfxMsgHeader header;
+  // The message's own `obj_id`.
+  uint64_t obj_id;
+  // Where the message starts in the device's region: 8-aligned.
+  uint64_t region_offset;
+  // The message's length: a multiple of 8, at most [`RGFX_MESSAGE_IN_BLOCK_MAX`].
+  uint64_t byte_length;
+  // An `ARGUMENT_LAYOUT`'s `reply_offset`, 0 for another message.
+  uint64_t reply_offset;
+  // An `ARGUMENT_LAYOUT`'s `reply_length`, 0 for another message.
+  uint64_t reply_length;
+  // The message's type, one a block may hold.
+  uint32_t message_type;
+  // Zero.
+  uint32_t reserved_3c;
+} RgfxMessageInBlock;
 
 // `COMMAND_BUFFER_PIECE`: `op_bytes` bytes of whole ops at region offset `region_offset`, the ops
 // of command buffer `cb_obj_id` that follow the `before` bytes its pieces before this one hold.

@@ -241,6 +241,12 @@ const COMMANDS: &[(&[&str], Leaves)] = &[
         Leaves::Elsewhere("the object's record, as the last change of the whole object"),
     ),
     (
+        &["MESSAGE_IN_BLOCK"],
+        Leaves::Elsewhere(
+            "what the message in the block leaves: it is copied out as it is carried out",
+        ),
+    ),
+    (
         &["OBJECT_DESTROY"],
         Leaves::Elsewhere("nothing: the object's record goes with it"),
     ),

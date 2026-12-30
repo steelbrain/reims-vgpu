@@ -623,6 +623,10 @@ enum {
 	// PrivateTake's (18) third output, whether the device's blocks hold anything whatever they are
 	// taken for (RGFX_PRIVATE_MIXES); the x86-64 and arm64e kexts.
 	kRgfxKextFeaturePrivateMixes = 1ull << 35,
+	// Submit's MESSAGE_IN_BLOCK, a message too large for the control ring in a block of the
+	// process's own; set only where the device offers RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK in
+	// FEATURES_EXT (rgfxBlockMessageKextWord, RgfxSubmitGate.hpp); the x86-64 and arm64e kexts.
+	kRgfxKextFeatureMessageInBlock = 1ull << 36,
 };
 
 // PoolTake's flags.
