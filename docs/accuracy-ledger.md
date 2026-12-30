@@ -360,6 +360,30 @@ the destination's colour outside a multiply, the blend colour or a reverse subtr
 function reads two planes for the destination's alpha, and overlapping fragments of one draw have no
 order through the feedback loop, so such a blend can mix an older colour with a newer alpha. A
 factor of the function's own second output stays refused (`Translation-Format`).
+
+A fragment function's `[[stencil]]` output is the fragment's own stencil reference where the
+driver lists `VK_EXT_shader_stencil_export`, as in Metal. NVIDIA's drivers don't list it, and the
+runtime does without (metal2vulkan's README and code; its measurements, on an RTX 2080). A
+function that writes a stencil, or a stencil and a depth, and nothing else is drawn once for each
+bit, and fragments of one draw that meet at a sample leave the OR of their values, where Metal
+keeps the last one's. Since metal2vulkan caac229c99, one that writes a colour or memory beside it
+is drawn once and its values are stored behind it, as Metal's come out; its pipeline was refused
+before (`Translation-StencilExport`), and all its draws were lost. Refused there now: at the draw,
+which the encoder skips (rt's `Draw` gap of `StencilOutput`), a stencil compare that the output
+decides and, beside a colour or memory, faces that replace other bits, a `Replace` where a test
+fails and any other change of the stencil beside a `Replace`; and as the state is made, eight
+colours, a blend of two sources, a logic operation, mesh pipelines whose function writes the
+stencil alone, and indirect command buffers. The draws added are counted (`rt-stencil-bit-draws`).
+
+On a Radeon of the RDNA 3 generation under Mesa's RADV, a blended draw, a draw without blending and
+a blended draw over the same pixels, with no barrier between them, can leave a few pixels where the
+last blended over what lay there before the second (metal2vulkan's measurements, with a plain Vulkan
+program on an integrated one whose clock was low; whether the driver or the card does it is open).
+RADV clears a small colour target of one sample by such a draw. A pass that begins with a clear
+waits for the blended draws before it on every RADV device since metal2vulkan 8b666ee684. The three
+draws inside one pass can still come out so, where the second covers a few hundred pixels at most
+and its fragments read no texture and no memory. Metal keeps their order.
+
 Since metal2vulkan 3369f2f19a, the runtime takes a device without Vulkan's `dualSrcBlend`.
 There the function computes a `BGR10_XR` blend whose colour's destination factor is the source's
 colour or one minus it, over a read of the attachment, which the attachment feedback loop orders
@@ -397,7 +421,11 @@ second lowering, where Metal makes none. The padded 10-bit planes, `R10Unorm_X6`
 metal2vulkan 9a44008f05, by a function lowered again while one that shaders may reach lives; the
 handle's upper half names the format, which the guest's bundle writes (`RgfxManagedLayout.hpp`).
 Work encoded while none lived, which then reaches one so, reads values Vulkan leaves undefined,
-where Metal's reads the codes (read from code). Since metal2vulkan 37c2dccc50, a view of an `RGB10A8_2P_XR10` texture in
+where Metal's reads the codes (read from code). A linear sample of a `BGRA10_XR` texture filters
+its texels' alphas as they are and clamps the sum to `[0, 1]`, where Metal clamps each texel's
+first: up to 0.36 apart in a texture of random bytes (metal2vulkan's measurement against an M3
+Max). Only bytes the program wrote itself hold an alpha outside that range: a pass and a
+function's write clamp it. Since metal2vulkan 37c2dccc50, a view of an `RGB10A8_2P_XR10` texture in
 that format, over a texture that holds its alpha plane, is made too: it takes that plane of its
 own levels and slices. Since metal2vulkan 37fb6b7e91, so is a view in that format of a texture over a surface's two planes: it takes both planes of the surface, and rt's copies of them where it copies them. Since metal2vulkan ea3ae5c095, a texture of it over plane 0 of a two-plane
 IOSurface that is not a view of a shape's image of the surface's device cache is rt's texture over
