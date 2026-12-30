@@ -283,12 +283,14 @@ impl Record {
         Ok(None)
     }
 
-    /// Whether nothing wrote the VM's files since it was suspended, its guest neither. A device's
-    /// node keeps its time as the disk behind it is written, so with one there is no telling.
+    /// Whether nothing wrote a disk of the VM's since it was suspended, its guest neither: not
+    /// where there is no telling, as with a device, whose node keeps its time while the disk behind
+    /// it is written, or with extra arguments, which may give the guest a disk that no file here is.
     fn fits(&self) -> bool {
         !self.changing
             && !self.files.is_empty()
             && self.files.iter().all(|f| f.path.is_file())
+            && extras(&self.args).is_some_and(<[String]>::is_empty)
             && matches!(self.changed(), Ok(None))
     }
 
@@ -776,11 +778,12 @@ fn run_from(dir: &Path, vm: &Vm, q: &mut Qmp) -> Result<()> {
     crate::os::rename_held(dir, &used, crate::os::HELD_FOLDER)?;
     if let Err(e) = q.cont() {
         let mut fits = !q.resumed();
-        // A QEMU that doesn't answer may run the guest yet, and one that ends may still write.
+        // A QEMU that doesn't answer may run the guest yet, and one that closed QMP may still write
+        // until its process is gone, which an unknown one never shows.
         if !fits
             && !e.is::<Unanswered>()
             && q.execute("query-status", None).is_err()
-            && qemu.is_none_or(|p| runtime::wait_gone(p, END_WAIT))
+            && qemu.is_some_and(|p| runtime::wait_gone(p, END_WAIT))
         {
             fits = record.is_some_and(|r| r.fits());
         }
@@ -1768,6 +1771,13 @@ fn files_of(vm: &Vm, args: &[String]) -> Vec<PathBuf> {
         }
     }
     files
+}
+
+/// What a VM's own extra arguments gave of `args`, a command of reims-ctl's: all after its last
+/// option ([`crate::qemu::LAST`]). `None` where it has none such.
+fn extras(args: &[String]) -> Option<&[String]> {
+    let last = args.iter().position(|a| a == crate::qemu::LAST)?;
+    args.get(last + 2..)
 }
 
 /// The files that `args` have QEMU open: its disks, its firmware and its devices' option ROMs.

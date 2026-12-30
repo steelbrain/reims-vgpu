@@ -892,54 +892,99 @@ fn a_load_refused_at_any_step_keeps_the_state_or_uses_it_up() {
     assert_eq!(bad, Vec::<String>::new());
 }
 
-/// A QEMU that ends at its `cont` without an answer, once it said that it lets the guest run, has
-/// used the state up where one of the VM's files changed, as the state may no longer fit it, and
-/// the start says that the VM boots next. Where none did the guest wrote nothing, and the state is
-/// kept for the next start, which brings the VM back.
-#[test]
-fn a_qemu_that_ends_as_the_guest_runs_uses_its_state_up_where_a_disk_changed() {
-    for wrote in [None, Some("disk.img"), Some("OVMF_VARS.fd")] {
-        let env = Env::new("suspend-load-ends");
-        let (vm, _, answer) = suspended(&env, "sus-le", json!({ "status": "completed" }));
-        answer.unwrap();
-        let was = files_of(&vm.dir);
-        let writes = wrote.map(|file| vm.dir.join(file));
-        let fake = Fake::new("sus-le-load", move |command, _| match command {
-            "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
-            "cont" => {
-                if let Some(file) = &writes {
-                    std::fs::write(file, "the guest's").unwrap();
-                }
-                Some(Err(ENDS_RUNNING.to_string()))
-            }
-            _ => None,
-        });
-        let s = open(&vm).unwrap();
-        let e = s.load_on(&mut fake.connect(), &vm, &[&GO]).unwrap_err();
-        assert_eq!(saved(&vm), wrote.is_none(), "{wrote:?}: {e:#}");
-        if wrote.is_some() {
-            assert_eq!(
-                kept(&vm, &e),
-                "t came back, and its QEMU ended as it ran on: QMP closed the connection. What was \
-                 unsaved in its open apps is lost; reims-ctl start t boots it"
-            );
-            continue;
-        }
-        assert!(files_of(&vm.dir) == was);
-        assert_eq!(
-            kept(&vm, &e),
-            "t could not be brought back: QMP closed the connection. Its suspended state is kept as \
-             it was, and the next start tries it again. Or reims-ctl start t --discard-suspended \
-             gives that state up and boots it fresh, which loses what was unsaved in its open apps"
-        );
-        let fake = Fake::new("sus-le-again", |command, _| match command {
-            "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
-            _ => None,
-        });
-        let s = open(&vm).unwrap();
-        s.load_on(&mut fake.connect(), &vm, &[&GO]).unwrap();
-        assert!(!saved(&vm));
+/// What a start says of the VM of [`ends_as_it_runs`], whose state is used up.
+#[cfg(unix)]
+const USED_UP: &str = "t came back, and its QEMU ended as it ran on: QMP closed the connection. \
+                       What was unsaved in its open apps is lost; reims-ctl start t boots it";
+
+/// Suspends a VM with the extra arguments `more`, and brings it back in a QEMU that ends at its
+/// `cont` without an answer, once it said that it lets the guest run, and wrote `wrote` of the VM's
+/// files by then. Whether its pid file names it is `known`. What the start says, where the VM's
+/// state is used up, or `None` where it and the files are as they were.
+#[cfg(unix)]
+fn ends_as_it_runs(env: &Env, more: &[&str], known: bool, wrote: Option<&str>) -> Option<String> {
+    let own = [crate::qemu::LAST, "qemu.pid"];
+    let more: Vec<String> = own.iter().chain(more).map(|a| a.to_string()).collect();
+    let done = json!({ "status": "completed" });
+    let (vm, _, answer) = suspended_with(env, "sus-le", done, &more);
+    answer.unwrap();
+    let mut qemu = runtime::test_qemu(&vm.pidfile());
+    if !known {
+        std::fs::remove_file(vm.pidfile()).unwrap();
     }
+    let was = files_of(&vm.dir);
+    let writes = wrote.map(|file| vm.dir.join(file));
+    let fake = Fake::new("sus-le-load", move |command, _| match command {
+        "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+        "cont" => {
+            if let Some(file) = &writes {
+                std::fs::write(file, "the guest's").unwrap();
+            }
+            qemu.kill().unwrap();
+            qemu.wait().unwrap();
+            Some(Err(ENDS_RUNNING.to_string()))
+        }
+        _ => None,
+    });
+    let s = open(&vm).unwrap();
+    let e = s.load_on(&mut fake.connect(), &vm, &[&GO]).unwrap_err();
+    let said = kept(&vm, &e);
+    if !saved(&vm) {
+        return Some(said);
+    }
+    assert!(files_of(&vm.dir) == was);
+    assert_eq!(
+        said,
+        "t could not be brought back: QMP closed the connection. Its suspended state is kept as it \
+         was, and the next start tries it again. Or reims-ctl start t --discard-suspended gives \
+         that state up and boots it fresh, which loses what was unsaved in its open apps"
+    );
+    let fake = Fake::new("sus-le-again", |command, _| match command {
+        "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+        _ => None,
+    });
+    let s = open(&vm).unwrap();
+    s.load_on(&mut fake.connect(), &vm, &[&GO]).unwrap();
+    assert!(!saved(&vm));
+    None
+}
+
+/// A QEMU that ends as the guest runs has used the state up where one of the VM's files changed, as
+/// the state may no longer fit it, and where its end can't be seen, as it may write them yet. Where
+/// it is gone and none did the guest wrote nothing, and the next start brings the VM back.
+#[test]
+#[cfg(unix)]
+fn a_qemu_that_ends_as_the_guest_runs_uses_its_state_up_unless_no_file_changed() {
+    let ends = |known, wrote| ends_as_it_runs(&Env::new("suspend-load-ends"), &[], known, wrote);
+    assert_eq!(ends(true, None), None);
+    for (known, wrote) in [
+        (true, Some("disk.img")),
+        (true, Some("OVMF_VARS.fd")),
+        (false, None),
+    ] {
+        let said = ends(known, wrote);
+        assert_eq!(said.as_deref(), Some(USED_UP), "{known} {wrote:?}");
+    }
+}
+
+/// The extra arguments of a VM are told from reims-ctl's own, whatever machine it is, and any of
+/// them uses the state of a QEMU that ends as the guest runs up, as they may give it a disk that no
+/// file of the VM's is.
+#[test]
+#[cfg(unix)]
+fn a_vm_with_extra_arguments_uses_the_state_of_a_qemu_that_ends_up() {
+    use crate::qemu::tests::{arm64_ctx, arm64_vm, ctx, linux, q35_vm};
+    let given = ["-device", "vhost-user-blk-pci,chardev=c"].map(String::from);
+    for (mut vm, ctx) in [(q35_vm(), ctx(linux())), (arm64_vm(), arm64_ctx(linux()))] {
+        for more in [&[][..], &given] {
+            vm.config.extra_args = more.to_vec();
+            let args = crate::qemu::invocation(&vm, &ctx).unwrap().args;
+            assert_eq!(extras(&args), Some(more), "{args:?}");
+        }
+    }
+    let env = Env::new("suspend-load-ends");
+    let said = ends_as_it_runs(&env, &["-hdb", "/dev/null"], true, None);
+    assert_eq!(said.as_deref(), Some(USED_UP));
 }
 
 /// The state of a suspended VM that a snapshot keeps comes back whole, or the VM says that it

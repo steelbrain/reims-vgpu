@@ -395,6 +395,10 @@ fn optp(p: &Path) -> String {
     opt(&p.to_string_lossy())
 }
 
+/// The last option of reims-ctl's own in a VM's command: what follows its value is the VM's extra
+/// arguments, as a suspend tells them apart ([`crate::suspend`]).
+pub const LAST: &str = "-pidfile";
+
 pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
     let c = &vm.config;
     let mut a: Vec<String> = Vec::new();
@@ -1616,7 +1620,7 @@ fn common(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         push(&["-global", &format!("usb-kbd.layout={}", kind.as_str())]);
     }
     push(&["-trace", SHUTDOWN_TRACE]);
-    push(&["-pidfile", &vm.pidfile().to_string_lossy()]);
+    push(&[LAST, &vm.pidfile().to_string_lossy()]);
     Ok(())
 }
 
@@ -1881,7 +1885,7 @@ pub(crate) mod tests {
     use crate::vm::*;
     use std::collections::BTreeMap;
 
-    fn linux() -> Host {
+    pub(crate) fn linux() -> Host {
         Host {
             os: Os::Linux,
             arch: Arch::X86_64,
@@ -2013,7 +2017,7 @@ pub(crate) mod tests {
         vm
     }
 
-    fn arm64_ctx(host: Host) -> Ctx {
+    pub(crate) fn arm64_ctx(host: Host) -> Ctx {
         Ctx {
             graphics_rom: std::path::PathBuf::new(),
             arm64: Some(Arm64Boot {
