@@ -33,6 +33,11 @@
  * only copies may use unless the GPU shares the CPU's memory, and Skia's are Managed or Private on
  * a GPU of no Apple family. What it holds for machine learning makes Shared ones too, and draws
  * nothing. All this was read from the sources of Chrome 159.0.8154.113, whose ANGLE writes as said.
+ *
+ * In a product on an older Chromium the framework is taken too, though its ANGLE is a library of
+ * its own, for its Dawn's and Skia's buffers alone. Those of nine releases from Chromium 90 to 146
+ * were read, and keep to the same: Dawn's mappable buffers and its staging ones are only copied
+ * from and to, and what Skia's Ganesh draws from is Managed or Private.
  */
 
 #ifndef RGFX_ANGLE_CALLER_HPP_
