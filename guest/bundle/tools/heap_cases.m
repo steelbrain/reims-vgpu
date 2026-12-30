@@ -1108,12 +1108,13 @@ static NSString *unwritten(void)
 // Private memory, for a look beside the Shared heaps: private-fill fills every kind below with 0x5a and
 // ends; private-look, run after it, reads what new ones hold that nobody wrote, then fills as much with
 // 0xa6 itself, lets it go and reads new ones again.
-enum { PRIVATE_KINDS = 7 };
+enum { PRIVATE_KINDS = 9 };
 static const char *const kPrivate[PRIVATE_KINDS] = {
 	"buffer of 32 MiB", "buffer of 64 KiB", "heap's only buffer, 32 MiB", "heap's buffers of 1 MiB",
 	"texture of 32 MiB", "texture of 256 KiB", "heap's texture, 32 MiB",
+	"heaps of 1 MiB, a buffer each", "heaps of 1 MiB, a texture each",
 };
-static const int kPrivateCount[PRIVATE_KINDS] = {4, 256, 4, 128, 4, 128, 4};
+static const int kPrivateCount[PRIVATE_KINDS] = {4, 256, 4, 128, 4, 128, 4, 128, 128};
 static MTLTextureDescriptor *privateTexture(NSUInteger width, NSUInteger height)
 {
 	MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:width height:height mipmapped:NO];
@@ -1126,8 +1127,8 @@ static NSArray<id<MTLResource>> *privates(int kind)
 	NSMutableArray *all = [NSMutableArray new];
 	id<MTLHeap> h = nil;
 	for (int i = 0; i < kPrivateCount[kind]; i++) {
-		if (kind == 2 || kind == 6 || (kind == 3 && i % 32 == 0)) {
-			MTLHeapDescriptor *d = shape(kind == 6 ? 40 << 20 : 32 << 20, MTLHeapTypeAutomatic);
+		if (kind == 2 || kind >= 6 || (kind == 3 && i % 32 == 0)) {
+			MTLHeapDescriptor *d = shape(kind >= 7 ? 1 << 20 : kind == 6 ? 40 << 20 : 32 << 20, MTLHeapTypeAutomatic);
 			d.storageMode = MTLStorageModePrivate;
 			h = [g_dev newHeapWithDescriptor:d];
 		}
@@ -1140,6 +1141,8 @@ static NSArray<id<MTLResource>> *privates(int kind)
 		case 4: r = [g_dev newTextureWithDescriptor:privateTexture(4096, 2048)]; break;
 		case 5: r = [g_dev newTextureWithDescriptor:privateTexture(256, 256)]; break;
 		case 6: r = [h newTextureWithDescriptor:privateTexture(4096, 2048)]; break;
+		case 7: r = [h newBufferWithLength:1 << 20 options:h.resourceOptions]; break;
+		case 8: r = [h newTextureWithDescriptor:privateTexture(256, 512)]; break;
 		}
 		if (r) [all addObject:r];
 	}
