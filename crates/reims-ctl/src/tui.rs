@@ -4673,7 +4673,7 @@ fn cores_field(profile: Profile, now: u32) -> Field {
     )
     .tip("")
     .unit(&create::cores_unit(profile))
-    .over(create::cores_over())
+    .over(create::cores_over(profile))
     .most(profile.cpus_max())
 }
 

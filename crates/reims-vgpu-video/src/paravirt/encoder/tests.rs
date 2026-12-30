@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use super::*;
 use crate::codec::encode::FrameType;
 use crate::core::fourcc::FourCc;
-use crate::core::runtime::StdRuntime;
+use crate::core::runtime::virtual_time::VirtualRuntime;
 use crate::core::sync::Mutex;
 use crate::paravirt::image_description::tests::hand_written;
 use crate::paravirt::message::{MessageHeader, read_header};
@@ -416,8 +416,12 @@ impl Guest {
         });
         let (sender, sent) = mpsc::channel();
         let counted = Counted::default();
+        // The session's clock is virtual, and stands still: on the real one a machine too busy to
+        // run the session's thread within 700 ms of a message leaves a test waiting for a reply
+        // the host no longer sends.
+        let time = Arc::<VirtualRuntime>::default();
         let guest = Self {
-            host: Host::default().with_encoders(encoders, backend, StdRuntime::shared()),
+            host: Host::default().with_encoders(encoders, backend, time),
             link: Arc::new(FakeLink(Mutex::new(sender), Arc::clone(&counted))),
             sent,
             uuid: GuestUuid([0x5e; 16]),
@@ -736,7 +740,7 @@ fn a_session_s_end_line_counts_each_frame_as_the_guest_was_told() {
     );
 
     guest.host.end_sessions();
-    assert_eq!(guest.host.sessions_left(NO_HANG), 0);
+    assert!(guest.host.sessions_end_within(NO_HANG));
     let line = shared.end_line().expect("its end line");
     let says = "hardware video: a VideoToolbox encoder session of H.264 ended after 6 frames: 1 \
                 emitted with a sample; 1 dropped by the encoder; 1 failed by the encoder \
@@ -1236,8 +1240,9 @@ fn a_reset_waits_for_the_read_in_hand_and_no_session_reads_past_it() {
     guest.frame(1, 31, None);
 
     guest.host.end_sessions();
+    std::thread::sleep(Duration::from_millis(200));
     assert_eq!(
-        guest.host.sessions_left(Duration::from_millis(200)),
+        guest.host.sessions_left(Duration::ZERO),
         1,
         "an encode in hand may still read"
     );
@@ -1246,7 +1251,7 @@ fn a_reset_waits_for_the_read_in_hand_and_no_session_reads_past_it() {
     for _ in 0..2 {
         held.release.send(()).unwrap();
     }
-    assert_eq!(guest.host.sessions_left(NO_HANG), 0);
+    assert!(guest.host.sessions_end_within(NO_HANG));
     assert_eq!(
         guest.read(),
         [30],

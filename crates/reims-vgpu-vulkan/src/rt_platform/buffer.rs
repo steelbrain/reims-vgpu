@@ -2193,7 +2193,9 @@ fn by_pointer(
     // Windows' kernel writes the first byte of each page back as it found it, so the guest, whose
     // memory it may be, is held meanwhile. Where it cannot be, the pages go to rt as a copy.
     #[cfg(windows)]
-    let guest = match crate::guest_hold::hold_over_import(len) {
+    // SAFETY: the creators' `HostRange` contracts keep the bytes mapped and readable until their
+    // deallocator runs, which no path here has let run yet.
+    let guest = match unsafe { crate::guest_hold::hold_over_import(at, len) } {
         Ok(guest) => guest,
         Err(why) => {
             let how = (Kind::Merges, None);

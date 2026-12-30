@@ -25,6 +25,7 @@
 //! Every other VM asks nothing, and where QEMU lists no such name, nothing is said.
 
 use crate::ask;
+use crate::create::Threads;
 use crate::host::{Arch, Host, Os, Profile, ROOTSTOCK_MEMORY_MAX_MIB};
 use crate::vm::Vm;
 use anyhow::{Result, bail};
@@ -65,6 +66,15 @@ pub const OWN_LEAST_MIB: u64 = 1024;
 
 /// What Rootstock says on Windows as it ends a start for want of [`OWN_LEAST_MIB`].
 pub const NO_MEMORY: &str = "of memory for the monitor beside the guest's";
+
+/// The most vCPUs a VM on an accelerator of the QEMU's own gets on Windows: this share of the host's
+/// threads, a numerator and a denominator, and never more than [`WINDOWS_CPUS_MAX`]. With one for each
+/// of 12 threads, macOS 27.3 did not reach its desktop in four minutes there. Rootstock is to mend that:
+/// the move of its pin to a release that has it takes both limits, and [`threads`], away.
+const WINDOWS_CPUS_SHARE: (u32, u32) = (2, 3);
+
+/// See [`WINDOWS_CPUS_SHARE`].
+const WINDOWS_CPUS_MAX: u32 = 8;
 
 /// What a QEMU has for arm64 VMs beside its emulation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -188,6 +198,23 @@ pub fn commits_mib(
         .then_some(2 * memory_mib + 1024)
 }
 
+/// What a `host` that gives this process `present` logical CPUs has for the vCPUs of a VM that the
+/// accelerator `engine` of QEMU's own runs, or none: on Windows fewer than all
+/// ([`WINDOWS_CPUS_SHARE`]).
+pub fn threads(host: Host, engine: Option<&str>, present: u32) -> Threads {
+    let (share, of) = WINDOWS_CPUS_SHARE;
+    let most = (present * share / of).clamp(1, WINDOWS_CPUS_MAX);
+    Threads {
+        present,
+        most: (host.os == Os::Windows && engine.is_some()).then_some(most),
+    }
+}
+
+/// [`threads`] of this host for `vm`, by what runs it or would ([`of`]).
+pub fn threads_for(vm: &Vm, host: Host) -> Threads {
+    threads(host, of(vm, host).as_deref(), crate::create::host_cpus())
+}
+
 /// Refuses a start of `vm` with more memory than the accelerator of QEMU's own that would run it on
 /// `host` takes ([`ROOTSTOCK_MEMORY_MAX_MIB`]), and says how to give it less, which a create and a
 /// `set` say too. TCG takes more. A suspended VM comes back on what it was suspended on, with the
@@ -236,7 +263,7 @@ pub fn found(profile: Profile, host: Host, qemu: &Path, macos: Option<&str>) -> 
     if let Some(found) = kept(qemu, macos) {
         return found;
     }
-    let found = ask(qemu, macos);
+    let found = ask(host, qemu, macos);
     let mut all = FOUND.lock().unwrap_or_else(|e| e.into_inner());
     all.get_or_insert_default()
         .insert(question(qemu, macos), found.clone());
@@ -551,7 +578,18 @@ fn accel_in(line: &[u8]) -> Option<String> {
     Some(name.to_string())
 }
 
-fn ask(qemu: &Path, macos: Option<&str>) -> Found {
+/// Why the accelerator `name` of QEMU's own isn't asked whether it runs a VM on `host`, whose CPU
+/// `vendor` made, a clause; None where it is asked, and its answer decides.
+///
+/// On Windows Rootstock runs on Intel's CPUs alone, as nobody has run macOS on it on another there. It
+/// needs the timer of the TSC deadline, which KVM makes for a VM on any CPU and Windows not on each;
+/// `check` asks Windows for it. This goes once macOS was run on another CPU there.
+fn not_here(host: Host, name: &str, vendor: &str) -> Option<&'static str> {
+    (host.os == Os::Windows && name == "rootstock" && vendor != "GenuineIntel")
+        .then_some("on a Windows PC, macOS has been tested with it only on Intel processors so far")
+}
+
+fn ask(host: Host, qemu: &Path, macos: Option<&str>) -> Found {
     let mut found = Found::default();
     let mut help = Command::new(qemu);
     help.args(["-accel", "help"]);
@@ -560,7 +598,8 @@ fn ask(qemu: &Path, macos: Option<&str>) -> Found {
     };
     let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
     for name in listed.lines().filter_map(|l| own(l.trim())) {
-        match checked(qemu, &name, macos) {
+        let not_here = not_here(host, &name, &crate::host::cpu_vendor());
+        match not_here.map_or_else(|| checked(qemu, &name, macos), |why| Err(why.into())) {
             Ok(says) => {
                 found.name = Some(name);
                 found.says = says;
@@ -1003,7 +1042,7 @@ mod tests {
         let most = ROOTSTOCK_MEMORY_MAX_MIB;
         vm.config.memory_mib = most;
         assert!(check_memory(&vm, LINUX).is_ok());
-        (vm.config.memory_mib, older.config.memory_mib) = (48 << 10, 48 << 10);
+        (vm.config.memory_mib, older.config.memory_mib) = (256 << 10, 256 << 10);
         let name = vm.name().to_owned();
         std::fs::write(vm.dir.join("aux.img"), "").unwrap();
         let starts = |vm: &Vm| crate::runtime::preflight(vm, LINUX);
@@ -1011,21 +1050,49 @@ mod tests {
             assert_eq!(
                 refused.unwrap_err().to_string(),
                 format!(
-                    "{name} has 48 GB of memory, and arm64 VMs take at most 32 GB for now: lower \
-                     Memory in its settings, or run reims-ctl set {name} --memory 32G"
+                    "{name} has 256 GB of memory, and arm64 VMs take at most 192 GB for now: lower \
+                     Memory in its settings, or run reims-ctl set {name} --memory 192G"
                 )
             );
         }
         assert!(check_memory(&older, LINUX).is_ok());
-        assert_eq!(crate::vm::parse_size_mib("32G").unwrap(), most);
+        assert_eq!(crate::vm::parse_size_mib("192G").unwrap(), most);
         if Host::current() == LINUX || Host::current() == WINDOWS {
-            let said = "Arm64 VMs take at most 32 GB for now.";
+            let said = "Arm64 VMs take at most 192 GB for now.";
             assert_eq!(memory_over(most + 1, ARM).as_deref(), Some(said));
             assert_eq!(memory_over(most, ARM), None);
             assert_eq!(memory_over(most + 1, Profile::Q35X86_64), None);
         }
         std::fs::create_dir(vm.dir.join("suspended")).unwrap();
         starts(&vm).unwrap();
+    }
+
+    /// On Windows a VM on the accelerator gets part of the host's threads as vCPUs, and a start says
+    /// so; on TCG, and on Linux, one for each thread. The settings keep what the VM asks for.
+    #[test]
+    fn a_vm_on_the_accelerator_gets_fewer_vcpus_on_windows() {
+        let own = Some("swift");
+        for (present, most) in [(4, 2), (12, 8), (32, 8), (1, 1)] {
+            assert_eq!(threads(WINDOWS, own, present).most, Some(most), "{present}");
+            for (host, engine) in [(WINDOWS, None), (LINUX, own), (LINUX, None)] {
+                assert_eq!(threads(host, engine, present), present.into());
+            }
+        }
+        let env = Env::new("engine-cpus");
+        let mut vm = vm_with(&env, "27.3");
+        vm.config.cpus = 16;
+        let smp = |host, engine: Option<&str>| {
+            let ctx = crate::qemu::Ctx {
+                host_cpus: 12,
+                engine: engine.map(String::from),
+                ..crate::qemu::tests::arm64_ctx(host)
+            };
+            let args = crate::qemu::invocation(&vm, &ctx).unwrap().args;
+            args[args.iter().position(|a| a == "-smp").unwrap() + 1].clone()
+        };
+        assert_eq!(smp(WINDOWS, own), "8");
+        assert_eq!(smp(WINDOWS, None), "12");
+        assert_eq!(smp(LINUX, own), "12");
     }
 
     /// A report doesn't say of the accelerator that runs the VM that it can't, as where the disk was
@@ -1167,6 +1234,38 @@ mod tests {
             env.set("REIMS_CTL_QEMU", stand_in(&env, at, names, check));
             assert_eq!(wants_hypervisor_platform(WINDOWS), wants, "{at}");
             assert!(!wants_hypervisor_platform(LINUX), "{at}");
+        }
+    }
+
+    /// On Windows Rootstock runs the VMs of a PC with an Intel processor, and TCG those of another,
+    /// where Rootstock isn't asked, and doctor, a start and the create screen say why. On Linux it is
+    /// asked on any.
+    #[test]
+    fn rootstock_runs_on_windows_on_an_intel_processor_only() {
+        let env = Env::new("engine-vendor");
+        let why = "on a Windows PC, macOS has been tested with it only on Intel processors so far";
+        for (at, host, vendor, runs) in [
+            ("windows-intel", WINDOWS, "GenuineIntel", true),
+            ("windows-amd", WINDOWS, "AuthenticAMD", false),
+            ("linux-amd", LINUX, "AuthenticAMD", true),
+        ] {
+            env.set("REIMS_CTL_QEMU", stand_in(&env, at, "rootstock\\n", CAN));
+            crate::host::tests::with_cpu_vendor(vendor, || {
+                let found = installed(ARM, host);
+                assert_eq!(found.name.as_deref(), runs.then_some("rootstock"), "{at}");
+                assert_eq!(asked(&env, at).len(), if runs { 2 } else { 1 }, "{at}");
+                let note = format!(
+                    "arm64 VMs run on TCG, QEMU's emulation, which is slower, and not on \
+                     Rootstock: {why}"
+                );
+                assert_eq!(
+                    refused_note(&found, "arm64 VMs run"),
+                    (!runs).then_some(note)
+                );
+                let slow = format!("Rootstock can't run it: {why}.");
+                assert_eq!(why_slow(ARM, host), (!runs).then_some(slow), "{at}");
+                assert!(!wants_hypervisor_platform(host), "{at}");
+            });
         }
     }
 

@@ -473,13 +473,21 @@ it.
 A residency set, which only arm64 guests make, tells the host of what it holds that the host works
 on only where a command buffer names it (read from code): its textures over an IOSurface, its
 buffers over the app's own memory, and its Managed buffers as they join it and at each
-`didModifyRange:` (`RgfxResidentChanges.hpp`). A texture over a buffer whose texels the device keeps
-in an image of their own (rows it doesn't take, or an app's own memory on a GPU with memory of its
-own), reached through a set and a handle alone, reads old bytes over a Shared buffer, and a kernel's
-write of one never reaches the buffer (measured on an RTX 2080 in a macOS 27.3 guest,
-`guest/bundle/tools/residency_probe.m`). `useResource:usage:` in the encoder makes both right by the
-runtime's rule for its copies (read from code). The rest needs no telling, as the GPU reaches it by
-address, and its indirect command buffers are `rt-unbuilt-icb`'s. Three kinds of texture that a
+`didModifyRange:` (`RgfxResidentChanges.hpp`). Each compute and render encoder declares its textures
+over a buffer, whose texels the device may keep in an image of their own (rows it doesn't take, or
+an app's own memory on a GPU with memory of its own). One that joins after the encoder began, by a
+set the queue is given or a set's commit, is not declared there and may show old bytes, which the
+guest's log says once; nor is one over a heap's buffer, as another of the heap's textures may lie
+over the same bytes, and a write declared of the one would cost the other its contents. One that a
+shader may write is declared written, so that what a kernel writes in it reaches the buffer. A write
+of the buffer itself is lost there where a kernel that could write a texture through a handle writes
+the buffer by its address, while such a texture over the same bytes is in a set: the runtime can't
+tell which of the two was written, and copies the texture's texels, older than the write, back over
+the buffer (measured on an RTX 2080 in a macOS 27.3 guest, `guest/bundle/tools/residency_probe.m`,
+which keeps the case as a known one). That one write arrived before the encoders declared a set's
+textures. `useResource:usage:` with write usage meets the same limit (read from code). The rest
+needs no telling, as the GPU reaches it by address, and its indirect command buffers are
+`rt-unbuilt-icb`'s. Three kinds of texture that a
 shader reaches through a handle, with neither `useResource:usage:` nor `useHeap:`, differ from
 Metal's, with nothing refused or counted. In a format the device has no storage images of (an sRGB,
 a 5-bit or a shared-exponent one), a write is lost and a read answers zeros. A render target the

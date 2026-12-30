@@ -34,8 +34,9 @@ struct Process<'a> {
     /// Whether it lends each buffer as it is asked for one, and the asks it has not answered.
     lends: bool,
     asked: Vec<MessageHeader>,
-    /// How many buffers it lent.
+    /// How many buffers it lent, and how many of their surfaces came back.
     lent: u8,
+    given_back: usize,
 }
 
 impl<'a> Process<'a> {
@@ -51,6 +52,7 @@ impl<'a> Process<'a> {
             lends: true,
             asked: Vec::new(),
             lent: 0,
+            given_back: 0,
         }
     }
 
@@ -170,6 +172,7 @@ impl<'a> Process<'a> {
         while let Some(message) = self.queue.pop_front() {
             // A `rels` is the kext's.
             let Ok(header) = read_header(&message, 0) else {
+                self.given_back += (message.len() - 8) / 8;
                 continue;
             };
             if header.flags.contains(MessageFlags::REPLY_TO_GUEST) {
@@ -212,7 +215,7 @@ fn unopened_on(time: &Arc<VirtualRuntime>) -> (Guest, Held) {
         |fake| Arc::new(fake),
         None,
         Some(gate),
-        Arc::<VirtualRuntime>::clone(time),
+        Arc::clone(time),
     );
     guest.host.keep_for_save();
     (guest, held)
@@ -262,7 +265,8 @@ fn a_slow_picture_leaves_the_guest_its_frames_and_its_ears() {
     for _ in 0..3 {
         held.release.send(()).unwrap();
     }
-    process.hears(|process| process.waits.is_empty() && process.landed.len() == 3);
+    // The last surface goes back behind the last picture, by when the thread may lose its processor.
+    process.hears(|process| process.waits.is_empty() && process.given_back == 3);
     assert_eq!(process.landed, [0, 1, 2]);
     assert_eq!(process.gave_up, [FourCc::new(*b"dfin")]);
     assert!(guest.quiet());

@@ -661,6 +661,23 @@ pub(crate) fn allocate_aliasable(len: u64) -> Result<HostAddr, KernReturn> {
     WindowsVm::new().allocate_anywhere(len)
 }
 
+/// Has the `len` bytes of whole pages at `at` in memory, and in this view of theirs, by a read of each
+/// page. A page of a view is mapped only as it is first used, and one of the guest's may be on the disk:
+/// a driver's import by pointer does that for every page of it, while the guest is held (`guest_hold`).
+/// What is there already costs a read a page. Pages may go again at once, so nothing relies on it.
+///
+/// # Safety
+///
+/// The bytes are mapped and readable until this returns.
+pub(crate) unsafe fn bring_in(at: std::ptr::NonNull<u8>, len: u64) {
+    let page = page_size();
+    for offset in (0..len).step_by(page.to_usize()) {
+        // SAFETY: inside the caller's bytes. The guest may write them meanwhile, and what is read
+        // is not used.
+        let _ = unsafe { at.as_ptr().add(offset.to_usize()).read_volatile() };
+    }
+}
+
 /// Mach VM's calls on Windows (module docs).
 #[derive(Debug, Default)]
 pub struct WindowsVm;

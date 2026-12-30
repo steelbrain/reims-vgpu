@@ -132,7 +132,7 @@ impl Source {
         }
     }
 
-    fn of(exe: &Path) -> Result<Source> {
+    pub(crate) fn of(exe: &Path) -> Result<Source> {
         Ok(match crate::install::packaged(exe)? {
             Some(p) => match p.channels.clone() {
                 Some(program) => Source::System(p, program),

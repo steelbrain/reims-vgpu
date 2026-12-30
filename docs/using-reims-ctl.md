@@ -85,18 +85,30 @@ on an x86-64 host), then restarts the VM on its own to finish it. Keep `reims-ct
 interface) open until then; if it's closed first, `reims-ctl start` finishes the VM the next time.
 
 On an x86-64 Linux host, macOS 14, 15, 26 and 27 run on Rootstock, where it runs on your CPU. Where
-it doesn't, and on Windows, they are emulated, several times slower. A prebuilt release has Rootstock
+it doesn't, they are emulated, several times slower. A prebuilt release has Rootstock
 from the nightly of 30 December 2026 or the weekly release of 4 January 2027 on, and
 `reims-ctl update --channel nightly` takes the nightly; an earlier one emulates every version.
 [install.md](install.md) says more, and `reims-ctl show mac` says what runs a VM.
 
+On Windows, Rootstock needs a PC with an Intel processor and the Windows Hypervisor Platform. A prebuilt
+release has it there from the nightly of 31 December 2026 or the weekly release of 4 January 2027 on.
+`reims-ctl doctor` says whether that is on and whether Rootstock runs on your CPU. If it doesn't, the VM
+is emulated, and a start says why. A VM on Rootstock takes more memory there than its RAM: one with 6 GB
+took 12.4 GB, its graphics included, on a PC with Intel graphics. A start warns you when Windows has
+less left to give than about twice the VM's RAM, its page file included, or when the VM would leave your
+PC short of free memory. If the VM then doesn't start, close programs or give it less memory. Such a VM
+can't be suspended.
+
 Rootstock keeps what it translates of macOS in the VM's folder, in a file named `translated-code`,
 for the next starts. The file grows to 64 GiB at most, or to a tenth of what your disk has free as
 the VM starts, if that is less. Once it is full, the oldest part makes room for the new. `ls -l`
-shows that limit as its size, and `du -h` the space it takes: 850 MB after two starts of a macOS
+shows that limit as its size, and `du -h` the space it takes (on Windows, "Size on disk" in the
+file's Properties): 850 MB after two starts of a macOS
 26.6.2 VM. It is in no snapshot or bug report, needs no clearing after a macOS update, and goes when
-you delete the VM with its files. You can delete it while the VM is shut down, not suspended; the next
-start then translates everything again.
+you delete the VM with its files. A copy of the folder made on Windows can take the file's whole size,
+so leave it out. You can delete it while the VM is shut down, not suspended; the next
+start then translates everything again. So does the first start after an update that brings a new
+Rootstock, and it takes longer for that once.
 
 ### From a VM you have in UTM
 
@@ -137,14 +149,16 @@ GPU, audio and logs, change its installer, print the exact QEMU command it runs,
 with the host's details into Downloads for a bug report. A VM asking for more vCPUs than the host
 has threads gets one for each thread.
 
-An arm64 VM takes at most 16 vCPUs, as none has been seen to start with more. On a PC, more vCPUs in
-it help work that uses all of them, such as compiling, and fewer keep windows smooth.
+An arm64 VM takes at most 16 vCPUs for now, as we haven't run one with more. On a PC, more vCPUs in
+it help work that uses all of them, such as compiling, and fewer keep windows smooth. On Windows, one
+that runs on Rootstock gets at most two thirds of your PC's threads for now, and at most 8, whatever it
+asks for; its start says so.
 
 A new VM gets half your computer's memory, at most 16 GB. An arm64 VM that runs on Rootstock takes
-up to 4 GB more beside its own, so a new one gets half of the rest, and you can give it at most 32 GB
-for now. If you give a VM more than a new one gets and that leaves less than 16 GB for everything
-else, reims-ctl says so, and the VM runs all the same. Give it less if the computer gets slow or the
-VM stops for moments.
+up to 4 GB more beside its own, so a new one gets half of the rest, and you can give it at most 192
+GB. If you give a VM more than a new one gets and that leaves less than 16 GB for everything else,
+reims-ctl says so, and the VM runs all the same. Give it less if the computer gets slow or the VM
+stops for moments.
 
 Right-click a VM in the window's list to start or stop it, open its settings or delete it. **Create
 shortcut** there puts a shortcut with the VM's name on your desktop, which starts the VM without

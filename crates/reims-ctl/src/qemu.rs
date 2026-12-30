@@ -961,7 +961,8 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     if let Some((_, object)) = &ram {
         push(&["-object", object]);
     }
-    let cpus = crate::create::vm_cpus(c.cpus, ctx.host_cpus);
+    let threads = crate::engine::threads(ctx.host, engine, ctx.host_cpus);
+    let cpus = crate::create::vm_cpus(c.cpus, threads);
     push(&["-smp", &cpus.to_string()]);
     push(&["-bios", &boot.ambrosia.to_string_lossy()]);
     let aux = optp(&vm.aux_trimmed());

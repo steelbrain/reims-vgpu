@@ -755,6 +755,65 @@ fn the_guests_untouched_pages_are_unresident_on_windows() {
     assert_eq!(vm.deallocate(at, LEN), KernReturn::SUCCESS);
 }
 
+/// What is brought in before an import is resident, and holds what it held. Windows may take a page
+/// back at once.
+#[cfg(windows)]
+#[test]
+fn pages_brought_in_are_resident() {
+    use crate::core::num::ToU64 as _;
+    use crate::core::platform::os::vm::{HostVm as _, KernReturn};
+    const LEN: u64 = 16 << 20;
+    let vm = crate::os::OsVm::new();
+    let at = vm.allocate_anywhere(LEN).expect("a section's view");
+    let range = [(at.addr().to_u64(), LEN)];
+    assert_eq!(host::unresident(&range), LEN);
+    let first = std::ptr::NonNull::new(at.as_ptr::<u8>()).expect("a view");
+    // SAFETY: the view is this test's, mapped until the deallocation below.
+    unsafe {
+        first.write(7);
+        crate::os::bring_in(first, LEN);
+        assert_eq!(first.read(), 7);
+    }
+    let left = host::unresident(&range);
+    assert!(left <= LEN / 16, "{left}");
+    assert_eq!(vm.deallocate(at, LEN), KernReturn::SUCCESS);
+}
+
+/// The guest is asked to stand still over an import once the import's pages are in memory, and not
+/// before: it would stand for the disk.
+#[cfg(windows)]
+#[test]
+fn an_imports_pages_are_in_before_the_guest_is_held() {
+    use crate::core::num::ToU64 as _;
+    use crate::core::platform::os::vm::{HostVm as _, KernReturn};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    const LEN: u64 = 16 << 20;
+    let vm = crate::os::OsVm::new();
+    let at = vm.allocate_anywhere(LEN).expect("a section's view");
+    let range = [(at.addr().to_u64(), LEN)];
+    assert_eq!(host::unresident(&range), LEN);
+    let left = Arc::new(AtomicU64::new(u64::MAX));
+    let seen = Arc::clone(&left);
+    let guest = crate::guest_hold::guest(Some(Arc::new(move |on| {
+        if on {
+            seen.store(host::unresident(&range), Ordering::SeqCst);
+        }
+        true
+    })));
+    let first = std::ptr::NonNull::new(at.as_ptr::<u8>()).expect("a view");
+    // SAFETY: the view is this test's, mapped until the deallocation below.
+    let held = unsafe { crate::guest_hold::hold_over_import(first, LEN) };
+    assert!(matches!(held, Ok(Some(_))));
+    drop((held, guest));
+    // Windows may take a page back at once.
+    let left = left.load(Ordering::SeqCst);
+    assert!(
+        left <= LEN / 16,
+        "{left} bytes were not in memory as the guest was held"
+    );
+    assert_eq!(vm.deallocate(at, LEN), KernReturn::SUCCESS);
+}
+
 /// The room is what the host has free less what the guest has still to touch, and no more than
 /// processes may still commit, out of which the guest's untouched RAM does not come again.
 #[test]

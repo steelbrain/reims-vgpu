@@ -114,7 +114,7 @@ fn dropped_until_the_random_access_point(
     want.resize(samples.len(), (Some(0), Some(0), Some(buffer)));
     assert_eq!(told, want, "{codec:?}: what the guest was told");
     guest.host.end_sessions();
-    assert_eq!(guest.host.sessions_left(Duration::from_secs(5)), 0);
+    assert!(guest.host.sessions_end_within(NO_HANG));
     let line = shared.end_line().expect("its end line");
     let landed = samples.len() - PAST;
     let says = format!(

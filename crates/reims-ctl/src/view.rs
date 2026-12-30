@@ -19,12 +19,12 @@
 //! report's ask for the counts and the interface's probes get in while it runs, also while it
 //! sends input as a frame is still being drawn.
 //!
-//! QEMU's USB keyboard queues 16 scancodes, drops a key whose scancodes do not fit, and gives the
+//! QEMU's USB keyboard queues 512 scancodes, drops a key whose scancodes do not fit, and gives the
 //! guest one each time it polls the keyboard (hw/input/hid.c). Keys go out at most 12 scancodes
-//! ahead of one each 10 ms, a tap's events together, so typing and pasting never overrun the
-//! queue. Its tablet turns each `input-send-event` into one report, so a button change ends the
-//! command it is in: a press and its release in one would leave the buttons as they were, and
-//! the guest would see no click.
+//! ahead of one each 10 ms, a tap's events together, so typing and pasting overrun the queue only
+//! where the guest reads nothing for five seconds. Its tablet turns each `input-send-event` into
+//! one report, so a button change ends the command it is in: a press and its release in one would
+//! leave the buttons as they were, and the guest would see no click.
 //!
 //! Frames come as fast as the terminal takes them, at most `fps` a second: a capture waits until
 //! the frame before it is written. QEMU writes the PPM under its big lock, so captures are at

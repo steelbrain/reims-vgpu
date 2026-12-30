@@ -12,7 +12,8 @@ library, which runs it on Vulkan through [`metal2vulkan`](https://github.com/ste
 and draws the guest's display into a window of its own. On a Mac the library runs on Vulkan too,
 on Mesa's KosmicKrisp driver rather than on Metal, and the guest's side is built there. x86-64 VMs
 run on Linux and Windows hosts, and arm64 VMs under HVF on Apple silicon Macs, under KVM on arm64
-Linux and under TCG on x86-64 Linux and Windows ([qemu.md](qemu.md), "arm64 guests").
+Linux and, on x86-64 Linux and Windows, on Rootstock where it can run them, else under TCG
+([qemu.md](qemu.md), "arm64 guests").
 
 The library's C API (`crates/reims-vgpu-c/include/reims_vgpu.h`, specified in [api.md](api.md)) is
 its interface to QEMU: `cargo xtask dist` writes the library, the header and a pkg-config package
@@ -123,12 +124,13 @@ LICENSE                     the license, and LICENSES/ its texts ("License", bel
 
 ## What you need
 
-- A Linux host for the library and for VMs (on x86-64, x86-64 VMs under KVM and arm64 VMs under TCG;
+- A Linux host for the library and for VMs (on x86-64, x86-64 VMs under KVM and arm64 VMs on
+  Rootstock or under TCG;
   on arm64, arm64 VMs under KVM; VMs on our GPU need Linux 7.2 or later), and an Apple silicon Mac
   for the metallibs and the guest's kexts, where arm64 VMs run under HVF. Every Rust binary built on
   the Mac is arm64 (`aarch64-apple-darwin`): rustc's arm64e target has no pointer authentication,
   and its binaries crash before `main` (`rust-toolchain.toml`). An x86-64 Windows PC runs x86-64 VMs
-  under WHPX and arm64 VMs under TCG, with the library and QEMU built in MSYS2's CLANG64 shell
+  under WHPX and arm64 VMs on Rootstock or under TCG, with the library and QEMU built in MSYS2's CLANG64 shell
   (`scripts/install.ps1`).
 - The toolchain `rust-toolchain.toml` pins: nightly-2026-11-03 with rustfmt and clippy, for rustc's
   parallel front end (`-Zthreads`, in `.cargo/config.toml`) and for builds of one crate that share

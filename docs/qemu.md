@@ -15,8 +15,8 @@ builds in an `aarch64-softmmu` build, for Ambrosia, our own arm64
 firmware ("arm64 guests", below). `reims-ctl` makes an arm64 VM by
 restoring macOS from an IPSW onto its disk (`crates/reims-restore`), and
 starts it on `vmapple`: under HVF on an arm64 Mac, under KVM on arm64
-Linux, and on x86-64 Linux and Windows under TCG, or on x86-64 Linux on
-Rootstock where that can run it ("arm64 guests"). `scripts/install-ctl.sh`
+Linux, and on x86-64 Linux and Windows on Rootstock where that can run it,
+or under TCG ("arm64 guests"). `scripts/install-ctl.sh`
 builds the `qemu-system-aarch64` it runs on each of those hosts, beside
 `qemu-system-x86_64` on x86-64 Linux and Windows. Each VM needs one boot
 before it is ready: macOS makes its Data volume at its first boot and
@@ -4168,8 +4168,8 @@ it. Where Ambrosia stops, or the disk keeps no logo, the display shows
 Ambrosia's log instead.
 
 Its accelerator is the host's: `hvf,kernel-irqchip=on` on an arm64 Mac,
-`kvm` on arm64 Linux, `tcg,thread=multi` on x86-64 Windows, and on x86-64
-Linux `rootstock`, or `tcg,thread=multi` where Rootstock can't run the VM.
+`kvm` on arm64 Linux, and on x86-64 Linux and Windows `rootstock`, or
+`tcg,thread=multi` where Rootstock can't run the VM.
 There a start first asks QEMU whether
 [Rootstock](https://github.com/steelbrain/rootstock) can run the macOS on the
 VM's disk on this CPU (`-machine none -accel rootstock,check=26.6.2`, which
@@ -4177,6 +4177,13 @@ answers with a sentence and its exit status: 0 where it can, 1 where it can't, 2
 where nobody has tried that macOS). Where it can, the VM runs on
 `-accel rootstock,store=FILE`, FILE being `translated-code` in the VM's directory,
 and otherwise on TCG, and the start says why (`crates/reims-ctl/src/engine.rs`).
+On Windows Rootstock runs the guest's CPUs on the Windows Hypervisor Platform, and can't
+save a VM. So far it does so on Intel's CPUs alone: nobody has run macOS on it
+on another CPU under Windows yet, so there reims-ctl takes TCG without asking.
+Windows commits the guest's RAM as QEMU starts, and Rootstock's own memory as it
+is used, in pieces of 2 MiB and up to 4 GiB: a VM of 6 GiB with macOS 27.3
+committed 12.4 GiB at most, 8.7 of it in RAM (measured with an earlier QEMU,
+which took more at a time).
 KVM runs the guest on the host's CPU, which needs pointer authentication
 and the Armv8.1 atomics (`paca`, `pacg` and `atomics` in `/proc/cpuinfo`):
 reims-ctl refuses to make or start an arm64 VM on a CPU without them.
@@ -4191,7 +4198,7 @@ asks for 40 bits of guest physical address, which macOS's kernel maps (its `TCR_
 bits, read from xnu's source), or for the host's most where that is fewer; HVF's default is 36, and
 the guest reads the size as its `ID_AA64MMFR0_EL1.PARange`. Under KVM the
 VM has KVM's largest IPA size, and under TCG the `max` CPU's `PARange` is 52
-bits. On Windows an arm64 VM runs under TCG, much slower
+bits. On Windows an arm64 VM under TCG is much slower
 than on an arm64 host. **Unmeasured** by us there: the one run so far is a
 contributor's report (PR 203), macOS 27.2.1 (26B131) restored, finished and
 booted to its desktop with 4 vCPUs on Windows 11, on an Intel Core

@@ -452,7 +452,7 @@ microphone.
 
 ## An emulated Apple silicon VM has no sound
 
-Where QEMU emulates its CPU, as on Windows, and on x86-64 Linux where Rootstock doesn't run it, an
+Where QEMU emulates its CPU, as on an x86-64 computer where Rootstock doesn't run it, an
 Apple silicon VM has neither a speaker nor a microphone. On Rootstock and on an arm64 Linux host it
 has both, and we haven't tried to record there. Prebuilt releases before the nightly of 30 December
 2026 and the weekly one of 4 January 2027 have no Rootstock, and emulate every version on x86-64
@@ -467,27 +467,17 @@ the same macOS, on Rootstock and emulated, but its CPU signs nothing and every c
 working out each signature makes a VM slower. On an Apple silicon Mac, in macOS or Linux, a VM uses the
 Mac's own pointer authentication.
 
-## A program or macOS can crash in an Apple silicon VM on Rootstock, in rare cases
-
-This version of [Rootstock](https://github.com/steelbrain/rootstock), which runs Apple silicon
-(arm64) VMs on an x86-64 computer, has a fault: in rare cases a program in the VM, or macOS itself,
-can crash or misbehave. We haven't seen it happen in a VM, but it could also save wrong data. A
-later version of reims-ctl will fix it.
-
-Until then, keep a backup of such a VM: shut it down and copy its folder, without the file
-`translated-code`. Keep important work outside the VM too. If a program crashes or misbehaves, start
-it again; if macOS does, restart the VM. `reims-ctl show NAME` says whether Rootstock runs your VM.
-
-## An Apple silicon VM on Rootstock takes at most 32 GB of memory
-
-Apple silicon (arm64) VMs take at most 32 GB for now where
-[Rootstock](https://github.com/steelbrain/rootstock) runs them, and reims-ctl doesn't start one that
-has more. Lower **Memory** in its settings, or run `reims-ctl set NAME --memory 32G`.
-
 ## An iOS simulator's first start can take several minutes on Rootstock
 
 In an Apple silicon (arm64) VM that [Rootstock](https://github.com/steelbrain/rootstock) runs, the
 first start of an iOS simulator can take several minutes.
+
+## On a busy Windows PC, macOS in an Apple silicon VM can stand still
+
+On Windows, while other programs use every core of the PC, macOS can stand still in an Apple silicon
+(arm64) VM that [Rootstock](https://github.com/steelbrain/rootstock) runs. It goes on once they leave
+a core free. Giving the VM fewer virtual CPUs helps, about a third of the PC's threads. We have seen
+this only while macOS starts.
 
 ## Safari pages can hang in an emulated Apple silicon VM
 
@@ -514,13 +504,24 @@ We got both messages by letting lookups on the host fail. One failed lookup in t
 the download made the installer give up and start again from zero, and so did 12 seconds without a
 network. A VM now holds such a failure back for up to 30 seconds, so macOS asks again. In our test
 the installer then got through 10 to 16 seconds of failed lookups at each of these moments, and
-through a minute without a route to Apple's servers. We don't know what made the lookups fail on the
-host in the report.
+through a minute without a route to Apple's servers. On the host in the report, Tailscale's DNS
+server later answered every lookup of an Apple server with an error, where a public one answered.
+The host's DNS settings had changed by then, so this may not be what stopped the install.
 
 The installer still stops if lookups fail for longer than 30 seconds. A VM asks one DNS server: on a
 Linux host, the first IPv4 one listed in `/etc/resolv.conf`, and never the others on the list. With
 Tailscale's DNS on, that is Tailscale's, `100.100.100.100`. A VPN or a filter that always refuses a
 name still refuses it to the VM, up to 30 seconds later the first time.
+
+To check that server, put its address in place of `SERVER`:
+
+```sh
+dig @SERVER swscan.apple.com
+```
+
+If it says `status: SERVFAIL`, the VM can't look the name up either. Mend your host's DNS, or use
+another server until macOS has downloaded: `tailscale set --accept-dns=false` turns Tailscale's DNS
+off, and `--accept-dns=true` turns it on again.
 
 If an online install fails this way, make the VM with the offline installer. Your host downloads
 all of macOS first, and the install then needs no network:
@@ -1307,7 +1308,8 @@ to do. Where we can, the VM's CPUs stand still for that moment, so that nothing 
 | On Linux with an AMD or NVIDIA graphics card, or AMD's integrated graphics | We have seen no case |
 | On Linux with Intel's integrated graphics | Only while a program makes a texture over memory in more than 1,024 pieces, which is rare, or over any memory if you have no access to `/dev/udmabuf` |
 | An Intel (x86-64) VM on Windows, or any VM on a Mac | No, its CPUs stand still. Only if your computer is so busy that they can't be stopped in time |
-| An Apple silicon VM on Windows | Yes, in rare cases, while a program gives memory to the GPU: its CPUs can't be stopped there |
+| An Apple silicon VM on Windows, on Rootstock | No, its CPUs stand still. Only if your computer is so busy that they can't be stopped in time |
+| An Apple silicon VM on Windows, emulated | Yes, in rare cases, while a program gives memory to the GPU: its CPUs can't be stopped there |
 
 If you want to know whether it could have happened in your VM, look for `guest-not-held` or
 `guest-holds-ran-out` in QEMU's log.

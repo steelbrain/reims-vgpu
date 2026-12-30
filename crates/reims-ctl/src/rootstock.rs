@@ -10,9 +10,9 @@
 //! VMs run on TCG.
 
 /// The release's archive.
-pub const URL: &str = "https://github.com/steelbrain/rootstock/releases/download/v0.1.0-beta.5.1/rootstock-0.1.0-beta.5.1-x86_64.tar.gz";
+pub const URL: &str = "https://github.com/steelbrain/rootstock/releases/download/v0.1.0-beta.6/rootstock-0.1.0-beta.6-x86_64.tar.gz";
 /// Its SHA-256.
-pub const SHA256: &str = "22bc19181ee5c57f7a007add5af490715bb2711f44cdfdfb80e9e5ccb90adf1e";
+pub const SHA256: &str = "0adeb04ce205d7fe421dbb8aae6fd255a639d28477676e3c31bda107c1d4d41e";
 /// The version of what the monitor and QEMU share, which QEMU's `accel/rootstock` has to be of too.
 pub const ABI: u32 = 8;
 
@@ -41,6 +41,20 @@ mod tests {
         assert!(SHA256.len() == 64 && SHA256.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(SHA256, SHA256.to_lowercase());
         assert_ne!(ABI, 0);
+    }
+
+    /// QEMU looks for the monitor in its data folder, which is share/qemu by itself on Linux alone:
+    /// for Windows its source names share. An install there says share/qemu too, as it, the packing
+    /// of a release and [`crate::engine`] put the monitor there or read it from there.
+    #[test]
+    fn a_windows_qemu_keeps_its_data_where_the_monitor_goes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let install = std::fs::read_to_string(root.join("scripts/install-ctl.sh")).unwrap();
+        let (_, windows) = install.split_once("PLATFORM=windows-x86_64\n").unwrap();
+        let (windows, _) = windows.split_once("\n    ;;\n").unwrap();
+        let (_, configure) = windows.split_once("QEMU_CONFIGURE=(").unwrap();
+        assert!(configure.contains("--with-suffix=qemu"), "{configure}");
+        assert!(install.contains("rootstock.rs\" \"$STAGE$PREFIX/share/qemu\"\n"));
     }
 
     /// QEMU is configured with Rootstock only where its source has the option, as it ends on one it

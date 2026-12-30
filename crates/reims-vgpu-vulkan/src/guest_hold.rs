@@ -107,6 +107,14 @@ const ASK_PAUSE: Duration = Duration::from_millis(5);
 /// A hold longer than this is counted by itself: a quarter of a 60 Hz frame.
 const LONG: Duration = Duration::from_millis(4);
 
+/// A hold longer than this has a line in the log: the guest's clocks begin to leave one out there
+/// (QEMU's `vcpu-gate.h`), and an arm64 macOS panics at 125 ms by them.
+const VERY_LONG: Duration = Duration::from_millis(50);
+
+/// How many very long holds, and how many that ran out, have a line each. One that ran out may have
+/// cost a write, so a log has more than the first: what each was over and how long it took.
+const SAID_MOST: u64 = 16;
+
 /// The least time the guest runs between two holds.
 const REST_LEAST: Duration = Duration::from_millis(1);
 
@@ -308,12 +316,29 @@ fn unheld(over: Over, why: NoHold) {
     );
 }
 
-/// Holds the guests over an import of `len` bytes by their pointer, on Windows, whose kernel writes
-/// some of them back: the hold, or none where the process has no guest, or one that the host has no
-/// way to hold, which is counted. `Err`, why in words, where the host refused and the import is to be
-/// a copy instead.
+/// Holds the guests over an import by their pointer of the `len` bytes of whole pages at `at`, on
+/// Windows, whose kernel writes some of them back: as [`over_import`] answers. What of the pages is
+/// not in memory, or not in this view of it yet, comes before the guest is asked to stand still
+/// ([`crate::os::bring_in`]), as else the guest stands still while the import brings it in.
+///
+/// # Safety
+///
+/// The bytes are mapped and readable until this returns.
+#[cfg(windows)]
+pub(crate) unsafe fn hold_over_import(
+    at: std::ptr::NonNull<u8>,
+    len: u64,
+) -> Result<Option<Held>, &'static str> {
+    // SAFETY: the caller's.
+    unsafe { crate::os::bring_in(at, len) };
+    over_import(len)
+}
+
+/// The hold over an import of `len` bytes, or none where the process has no guest, or one that the
+/// host has no way to hold, which is counted. `Err`, why in words, where the host refused and the
+/// import is to be a copy instead.
 #[cfg(any(windows, test))]
-pub(crate) fn hold_over_import(len: u64) -> Result<Option<Held>, &'static str> {
+fn over_import(len: u64) -> Result<Option<Held>, &'static str> {
     match hold(Over::Import(len)) {
         Ok(held) => Ok(Some(held)),
         Err(NoHold::NoGuest) => Ok(None),
@@ -363,14 +388,10 @@ impl Drop for Held {
         let now = OsClock::new().now_mono();
         let lasted = now.saturating_duration_since(self.began);
         if ran_out {
-            counted!(
-                warn,
-                RAN_OUT_CODE,
-                "the guest could not be held still to the end of {}: a write of its own in the {} ms \
-                 before this may be lost ({RAN_OUT_CODE}), counted from here",
-                self.over,
-                lasted.as_millis()
-            );
+            crate::answer::count_kind(RAN_OUT_CODE);
+        }
+        if let Some((level, line)) = said_of(self.over, lasted, ran_out) {
+            log::log!(level, "{line}");
         }
         let mut guests = GUESTS.lock();
         guests.held = guests.held.saturating_sub(1);
@@ -395,6 +416,40 @@ impl Drop for Held {
 /// `lasted` in microseconds.
 fn us(lasted: Duration) -> u64 {
     u64::try_from(lasted.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// The line on a hold over `over` that lasted `lasted`, where it has one, and its level: one that
+/// `ran_out`, or a very long one, each until there were [`SAID_MOST`] of its kind. Only the first that
+/// ran out is a warning, as the logger writes one a kind.
+fn said_of(over: Over, lasted: Duration, ran_out: bool) -> Option<(log::Level, String)> {
+    static RAN_OUT: AtomicU64 = AtomicU64::new(0);
+    static LASTED: AtomicU64 = AtomicU64::new(0);
+    if !ran_out && lasted < VERY_LONG {
+        return None;
+    }
+    let said = if ran_out { &RAN_OUT } else { &LASTED };
+    let before = said.fetch_add(1, Ordering::Relaxed);
+    if before >= SAID_MOST {
+        return None;
+    }
+    let level = if ran_out && before == 0 {
+        log::Level::Warn
+    } else {
+        log::Level::Info
+    };
+    let ms = lasted.as_millis();
+    let line = if ran_out {
+        format!(
+            "the guest could not be held still to the end of {over}: a write of its own in the \
+             {ms} ms before this may be lost ({RAN_OUT_CODE}; the first {SAID_MOST} have a line)"
+        )
+    } else {
+        format!(
+            "the guest stood still for {ms} ms, for {over} ({HELD_MOST_CODE}; the first \
+             {SAID_MOST} so long have a line)"
+        )
+    };
+    Some((level, line))
 }
 
 /// Counts a hold that lasted `lasted`.
@@ -454,6 +509,29 @@ mod tests {
             true
         });
         (guest(Some(hold)), depth)
+    }
+
+    /// The log says of each hold that ran out what it was over and how long it took, and of each very
+    /// long one, up to so many of each kind, and nothing of a short one.
+    #[test]
+    fn a_hold_that_ran_out_says_over_what_and_how_long() {
+        let _one = ONE.lock();
+        let ms = Duration::from_millis;
+        assert_eq!(said_of(Over::Import(1 << 26), ms(49), false), None);
+        for n in 0..SAID_MOST {
+            let (level, line) = said_of(Over::Import(1 << 26), ms(262), true).expect("said");
+            let first = n == 0;
+            assert_eq!(level == log::Level::Warn, first, "{line}");
+            assert!(line.contains("an import of 65536 KiB"), "{line}");
+            assert!(
+                line.contains("262 ms") && line.contains(RAN_OUT_CODE),
+                "{line}"
+            );
+        }
+        assert_eq!(said_of(Over::Import(1 << 26), ms(262), true), None);
+        let (level, line) = said_of(Over::Texture, ms(60), false).expect("of another kind");
+        assert_eq!(level, log::Level::Info);
+        assert!(line.contains("60 ms, for the make of a texture"), "{line}");
     }
 
     /// A host that refuses at first is asked again, and one that goes on refusing is counted and
@@ -527,19 +605,19 @@ mod tests {
     fn an_import_is_held_over_or_copied_or_counted() {
         let _one = ONE.lock();
         let unheld = counted(UNHELD_CODE);
-        assert!(matches!(hold_over_import(1), Ok(None)));
+        assert!(matches!(over_import(1), Ok(None)));
         let (first, depth) = counting(true);
-        let held = hold_over_import(8 << 30).expect("held over");
+        let held = over_import(8 << 30).expect("held over");
         assert_eq!(depth.load(Ordering::SeqCst), 1);
         drop(held);
         assert_eq!(depth.load(Ordering::SeqCst), 0);
         drop(first);
         let (refuses, _) = counting(false);
-        assert!(hold_over_import(1).is_err());
+        assert!(over_import(1).is_err());
         assert_eq!(counted(UNHELD_CODE), unheld);
         drop(refuses);
         let _no_way = guest(None);
-        assert!(matches!(hold_over_import(1), Ok(None)));
+        assert!(matches!(over_import(1), Ok(None)));
         assert_eq!(counted(UNHELD_CODE), unheld + 1);
     }
 

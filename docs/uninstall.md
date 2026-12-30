@@ -15,6 +15,7 @@ later install, keep the `vms` folder and `~/.config/reims-ctl`.
 | the rest of `~/.local/share/reims-ctl` | QEMU, and the install's record |
 | `~/.config/reims-ctl` | the list of your VMs, by which `reims-ctl` finds them |
 | `~/.cache/reims-ctl` | files from building, which the next install makes again |
+| `~/.cache/rootstock`, on Windows `%LOCALAPPDATA%\rootstock` | that Rootstock has tested this computer's CPU |
 | `~/.cache/reims-vgpu-rt`, `~/.cache/reims-vgpu-vulkan` and, from older versions, `~/.cache/reims-vgpu-pipeline-answers`, on Windows `%LOCALAPPDATA%\reims-vgpu` | compiled shaders and answers about your GPU, made again as VMs run |
 | `reims-ctl`, `reims-ctl-gui`, `reims-util` and, from older versions, `reims-restore` in `~/.cargo/bin` | the programs |
 | `~/.local/share/applications/reims-ctl-gui.desktop` and `reims-vgpu.desktop` beside it | `reims-ctl` in the desktop's menu of apps, on Linux; the menu no longer shows it once the programs are deleted |

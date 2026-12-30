@@ -434,6 +434,11 @@ fn a_suspend_that_fails_lets_the_guest_run_on() {
             "pre-save for rootstock failed: the monitor's own vCPU has not come to a stop",
             LATE,
         ),
+        (
+            "pre-save for rootstock failed: the VM has only just been started, and can't be saved yet",
+            "t was not suspended, and runs on: it has only just been started. Suspend t again in a \
+             moment",
+        ),
     ];
     for (why, said) in answers {
         let env = Env::new("suspend-fails");
@@ -1064,6 +1069,42 @@ fn a_state_of_another_graphics_driver_is_kept_and_the_ways_on_told() {
     });
     let s = open(&vm).unwrap();
     s.load_on(&mut fake.connect(), &vm, &[&GO]).unwrap();
+}
+
+/// An update of reims-vgpu alone is said to be fine, as the VM keeps the QEMU it ran on, and one of a
+/// whole system to bring a new driver, perhaps; of a package that the system's own command updates,
+/// nothing is said.
+#[test]
+fn what_an_update_of_reims_vgpu_itself_means_is_said() {
+    let fine = ". Updating reims-vgpu itself is fine";
+    let package = |channels: Option<&str>| crate::install::Packaged {
+        update: "sudo pacman -Syu".into(),
+        channels: channels.map(Into::into),
+    };
+    let system = Source::System(package(Some("/c")), "/c".into());
+    assert_eq!(own_update(Some(&Source::Checkout)), fine);
+    assert_eq!(
+        own_update(Some(&system)),
+        ". Here reims-ctl update can bring a new graphics driver too"
+    );
+    assert_eq!(own_update(Some(&Source::Package(package(None)))), "");
+    let env = Env::new("suspend-own-update");
+    let root = env.root.join("reims");
+    for d in ["bin", "qemu"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    let version = "reims-vgpu 2026-12-05.c5bc54c\ncommit c5bc54c0\nplatform linux-x86_64\n";
+    std::fs::write(root.join("VERSION"), version).unwrap();
+    let archive = Source::of(&root.join("bin").join("reims-ctl")).unwrap();
+    assert!(matches!(archive, Source::Archive(_)));
+    assert_eq!(own_update(Some(&archive)), fine);
+    let (vm, _, answer) = suspended(&env, "sus-own", json!({ "status": "completed" }));
+    answer.unwrap();
+    let said = before_an_update(&vm);
+    assert!(
+        said.ends_with(&format!("open apps is lost{fine}")),
+        "{said}"
+    );
 }
 
 /// A state the graphics card has no room for now is kept, with the device's words on what to do and

@@ -270,6 +270,8 @@ public:
 	/// Whether an encoder is open on the stream: a begin op written and its end not yet. The
 	/// command buffer's event calls end the process then, as Metal's do.
 	bool encoderOpen() const { return m_encoderOpen; }
+	/// The begin op of the open encoder (RGFX_OP_ENCODER_BEGIN_*), 0 where none is open.
+	uint32_t openEncoderOp() const { return m_encoderOpen ? m_encoderOp : 0; }
 
 	// --- video ops (RGFX_OP_VIDEO_*, group 4) ----------------------------------
 
@@ -494,6 +496,13 @@ public:
 	/// encoders wrote in each Managed upload chunk, RgfxUploadArena::tellWritten) before the op
 	/// stream's first op, as prependCommitOrder does; nothing where `count` is 0.
 	void prependUploadsWritten(const RgfxUploadWritten *written, size_t count);
+	/// Puts a compute pass that declares the `count` resources `named` with `usage`, and does nothing
+	/// else, before the op stream's first op, as prependCommitOrder does; nothing where `count` is 0.
+	/// The host carries out a long buffer in parts, each on the GPU before the next is recorded, so
+	/// what all of them need is in the first.
+	void prependPassNaming(const RgfxComputeResourceRef *named, size_t count, uint64_t usage);
+	/// No op from here goes to the host before the message (setPieces).
+	void sendNoMorePieces() { endPieces(); }
 	/// Where the device's word holds RGFX_FEATURE_GUEST_TIMES: the finished stream starts with
 	/// RGFX_OP_GUEST_TIMES (the last op put first, by finish), the buffer made at `beganNs`, the
 	/// guest's clock (rgfxGuestClockNs), committed as noteCommitted says, and posted as its message
@@ -673,9 +682,10 @@ private:
 	/// Cuts the open render pass, at `pass`, for cut(), and answers as it does.
 	const char *cutRenderPass(uint8_t *pass, RgfxEncoder &rest);
 	/// An encoder opens with the next op.
-	void opened()
+	void opened(uint32_t op)
 	{
 		m_encoderOpen = true;
+		m_encoderOp = op;
 		m_encoderAt = streamBytes();
 	}
 	/// Room for `bytes` more of the prefix, before the ops: the ops move up where the room the
@@ -862,6 +872,7 @@ private:
 	uint32_t m_renderStateSet = 0;
 	// Whether an encoder is open (encoderOpen).
 	bool m_encoderOpen = false;
+	uint32_t m_encoderOp = 0; // openEncoderOp
 	bool m_renders = false; // renders
 	// Where the latest encoder's ops begin in the stream (streamBytes), and what the stream has
 	// before its own first op (hasOps).
