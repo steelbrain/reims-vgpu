@@ -90,7 +90,7 @@ impl<S> Kept<S> {
     }
 
     /// How many sessions of `node` are kept.
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(super) fn count(&self, node: &str) -> usize {
         self.0.lock().iter().filter(|(n, ..)| n == node).count()
     }
