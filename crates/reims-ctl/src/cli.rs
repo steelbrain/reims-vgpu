@@ -2628,8 +2628,8 @@ fn list(json: bool) -> Result<()> {
         "{:<20} {:<10} {:>5} {:>7} {:<11} DIR",
         "NAME", "STATE", "CPUS", "MEMORY", "GRAPHICS"
     );
-    // Why each paused VM is paused, how to see a headless one's screen, and which is still on an
-    // older reims-vgpu, below the table.
+    // Why each paused VM is paused, how to see a headless one's screen, which the system ended for
+    // memory, and which is still on an older reims-vgpu, below the table.
     let mut notes = Vec::new();
     for e in &reg.vms {
         match Vm::load(&e.dir) {
@@ -2644,6 +2644,10 @@ fn list(json: bool) -> Result<()> {
                         "{} runs headless, with no window: reims-ctl view {} shows its screen",
                         e.name, e.name
                     ));
+                } else if state == State::Stopped
+                    && let Some(end) = runtime::last_end(&vm)
+                {
+                    notes.extend(end.listed(&e.name));
                 }
                 println!(
                     "{:<20} {:<10} {:>5} {:>7} {:<11} {}",

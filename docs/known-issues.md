@@ -803,6 +803,16 @@ holds all of it from the start. On a Windows host it takes all of it within seco
 once only a quarter of the computer's memory is free, what macOS has used so far; on a Mac it holds
 all that macOS has used so far. Shut the VM down to get it back.
 
+## Linux can end a VM when memory runs short
+
+When your programs need more memory than the computer has, Linux ends one of them, and a VM is often
+the largest. The VM then stops as if its power were cut, and what you hadn't saved in it is lost. The
+app says so on the VM's page, and so do `reims-ctl show NAME` and `reims-ctl list`. Close programs
+before you start the VM again, or lower **Memory** in its settings.
+
+reims-ctl asks Linux to end the VM last. Some systems don't follow that, as when systemd-oomd watches
+all of your programs as one group.
+
 ## An app can pause when it asks for a lot of graphics memory at once
 
 When an app in the guest asks for more graphics memory at once than QEMU has spare, the host's GPU

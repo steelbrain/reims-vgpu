@@ -735,9 +735,14 @@ pub fn reset_waiting(vm: &Vm) -> Option<String> {
     ))
 }
 
+/// How the last run of the stopped `vm` ended ([`ended`]).
+pub fn last_end(vm: &Vm) -> Option<Stopped> {
+    ended(vm, &run_log(&vm.qemu_log()))
+}
+
 /// Why the stopped `vm` stopped ([`ended`]).
 pub fn stopped_why(vm: &Vm) -> Option<String> {
-    ended(vm, &run_log(&vm.qemu_log())).map(|s| s.why)
+    last_end(vm).map(|s| s.why)
 }
 
 /// What the lists say of the first boot of the stopped `vm`, which is left
@@ -784,7 +789,7 @@ pub enum End {
     Fault,
     /// QEMU ended with no word of it in its log, as it does when it is killed or crashes.
     Untold,
-    /// The host ran out of memory, and the system killed QEMU for it ([`ended`]).
+    /// The host ran short of memory, and the system killed QEMU for it ([`ended`]).
     OutOfMemory,
 }
 
@@ -792,6 +797,13 @@ impl Stopped {
     /// Whether QEMU exited by itself ([`End::Exited`]).
     pub fn exited(&self) -> bool {
         self.end == End::Exited
+    }
+
+    /// What the list of VMs says below its table of the VM `name` that the system ended as memory ran
+    /// short, which nobody asked for and QEMU's log doesn't tell; None for every other end.
+    pub fn listed(&self, name: &str) -> Option<String> {
+        let next = self.next(name).filter(|_| self.end == End::OutOfMemory)?;
+        Some(format!("{name} is stopped: {}. {next}", self.why))
     }
 
     /// What to do next with the VM `name`; None where its end was asked for.
@@ -810,7 +822,8 @@ impl Stopped {
 /// How `vm`'s last run ended: as its QEMU log `log` tells ([`stopped`]), and where that knows no
 /// cause, as the user's journal does of the VM's scope. Under memory pressure the kernel's OOM
 /// killer, or systemd-oomd, kills QEMU with nothing in its log, and the user's systemd manager
-/// writes which into its journal.
+/// writes which into its journal. That is the one place that tells it: the scope is gone from
+/// systemd by then, and its result with it (measured on a VM that systemd-oomd ended).
 pub fn ended(vm: &Vm, log: &str) -> Option<Stopped> {
     ended_by(log, &|| scope_journal(vm))
 }
@@ -820,7 +833,7 @@ fn ended_by(log: &str, journal: &dyn Fn() -> Option<String>) -> Option<Stopped> 
     let run = stopped(log)?;
     if run.end == End::Untold && journal().is_some_and(|j| killed_for_memory(&j)) {
         return Some(Stopped {
-            why: "this computer ran out of memory, and the system ended the VM".into(),
+            why: "this computer ran short of memory, and the system ended the VM".into(),
             end: End::OutOfMemory,
         });
     }
@@ -8378,8 +8391,16 @@ mod tests {
             assert_eq!(end.end, End::OutOfMemory, "{line}");
             assert_eq!(
                 format!("{}. {}", end.why, end.next("kv-26").unwrap()),
-                "this computer ran out of memory, and the system ended the VM. Close programs, or \
+                "this computer ran short of memory, and the system ended the VM. Close programs, or \
                  give it less with reims-ctl set kv-26 --memory SIZE, and start it again"
+            );
+            assert_eq!(
+                end.listed("kv-26").unwrap(),
+                format!(
+                    "kv-26 is stopped: {}. {}",
+                    end.why,
+                    end.next("kv-26").unwrap()
+                )
             );
             // A cause in the log stands.
             assert_eq!(said(signal, line).end, End::Exited);
@@ -8387,6 +8408,7 @@ mod tests {
             assert_eq!(said(fatal, line).end, End::Fault);
         }
         assert_eq!(said("", other).why, killed);
+        assert_eq!(said("", other).listed("kv-26"), None);
         assert!(said("", "").next("kv-26").unwrap().contains("report kv-26"));
         assert_eq!(ended_by(&run(traced, ""), &|| None).unwrap().why, killed);
         // A run of an earlier reims-ctl, and no run.
