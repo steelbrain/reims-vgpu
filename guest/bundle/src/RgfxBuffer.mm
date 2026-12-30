@@ -3,6 +3,7 @@
  */
 
 #import "RgfxBuffer.h"
+#import "RgfxHeap.h"
 #import "RgfxInterop.h"
 #import "RgfxMetalError.h"
 #import "RgfxMetalPrivate.h"
@@ -877,6 +878,9 @@ RGFX_ANSWERS(std::shared_ptr<RgfxMemoryShadow>, rgfxShadow, _shadow)
 
 - (void)dealloc
 {
+	// No move of its heap makes it again from here.
+	if (_rgfxHome != nullptr)
+		[static_cast<RgfxHeap *>(self.heap) rgfxForgetBuffer:_objId];
 	// The copy goes before what it lies over.
 	_drawCopy = nil;
 	if (_drawCopyBytes != 0)
@@ -907,6 +911,7 @@ RGFX_ANSWERS(std::shared_ptr<RgfxMemoryShadow>, rgfxShadow, _shadow)
 - (void *)contents
 {
 	RgfxAskedOf(self);
+	RgfxSettleHeap(self);
 	return _contents;
 }
 
@@ -922,6 +927,7 @@ RGFX_ANSWERS(NSUInteger, allocatedSize, _allocatedSize != 0 ? _allocatedSize : _
 {
 	RgfxEndDrawCopies(self); // a shader may write through it
 	RgfxEscapes(self, RGFX_BUFFER_ESCAPED_GPU_ADDRESS);
+	RgfxSettleHeap(self);
 	uint64_t at = __atomic_load_n(&_gpuAddress, __ATOMIC_RELAXED);
 	// Where the host placed it, asked of the host at the first read, which answers once the
 	// buffer lies there; a read on another thread meanwhile asks too, and is answered the same.
@@ -1015,6 +1021,7 @@ RGFX_RESOURCE_SPI
 - (void *)virtualAddress
 {
 	RgfxAskedOf(self);
+	RgfxSettleHeap(self);
 	if (_contents == nullptr && self.heap != nil) {
 		return reinterpret_cast<void *>(static_cast<uintptr_t>(self.rgfxHeapPlacement));
 	}
@@ -1645,8 +1652,10 @@ void *RgfxBufferContents(__unsafe_unretained id<MTLBuffer> buffer)
 {
 	if (buffer == nil)
 		return nullptr;
-	if ([buffer isKindOfClass:[RgfxBuffer class]])
+	if ([buffer isKindOfClass:[RgfxBuffer class]]) {
+		RgfxSettleHeap(buffer);
 		return ((RgfxBuffer *)buffer)->_contents;
+	}
 	NS_VALID_UNTIL_END_OF_SCOPE id<MTLBuffer> held = buffer;
 	return [held contents];
 }

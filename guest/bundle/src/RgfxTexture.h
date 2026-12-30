@@ -366,6 +366,10 @@ void rgfxEndAtUnalignableLinearFormat(MTLPixelFormat format, id<MTLDevice> _Null
 /// and kept with the device; nil for a nil device.
 id<MTLCommandQueue> _Nullable rgfxCopyQueue(id<MTLDevice> _Nullable device);
 
+/// Commits `cb`, a copy on that queue, and waits for it: whether the device made it. `reads` says it
+/// copies out of a texture for the CPU, which leaves the rows read ahead as they are.
+bool rgfxMakeCopy(id<MTLDevice> _Nullable device, id<MTLCommandBuffer> _Nullable cb, bool reads);
+
 #ifdef __cplusplus
 /// A device whose texture uploads need not be waited for: textureUploads, null where its host
 /// orders no queue's buffers after another's (RgfxTextureUploads.hpp).

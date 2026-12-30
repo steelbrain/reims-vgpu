@@ -62,6 +62,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <thread>
+#include <utility>
 #include <os/lock.h>
 #include <vector>
 
@@ -161,6 +163,34 @@ bool logEventOp(std::atomic<uint64_t> &count, uint64_t *n)
 	*n = count.fetch_add(1, std::memory_order_relaxed);
 	return *n == 0;
 }
+
+// The process's command buffers posted and held: every queue's rgfxHeldBuffers together.
+std::atomic<uint32_t> gHeldBuffers{0};
+// The process's command buffers between their look at that count and their place on their rings, of
+// those that may run with a Shared heap in the GPU's memory (RgfxHeapPost).
+std::atomic<uint32_t> gHeapPosts{0};
+
+/// One such buffer's count, from begin() to end() or its scope's end.
+class RgfxHeapPost {
+public:
+	RgfxHeapPost() = default;
+	RgfxHeapPost(const RgfxHeapPost &) = delete;
+	RgfxHeapPost &operator=(const RgfxHeapPost &) = delete;
+	~RgfxHeapPost() { end(); }
+	void begin()
+	{
+		gHeapPosts.fetch_add(1, std::memory_order_seq_cst);
+		m_counted = true;
+	}
+	void end()
+	{
+		if (std::exchange(m_counted, false))
+			gHeapPosts.fetch_sub(1, std::memory_order_seq_cst);
+	}
+
+private:
+	bool m_counted = false;
+};
 
 std::atomic<uint64_t> g_foreignEvents{0};
 std::atomic<uint64_t> g_bytesDropped{0};
@@ -379,6 +409,8 @@ __attribute__((always_inline)) inline uint64_t rgfxNote(RgfxEncoder *enc, __unsa
 		if (__atomic_load_n(&r->_rgfxKeptBy, __ATOMIC_RELAXED) != stamp) {
 			__atomic_store_n(&r->_rgfxKeptBy, stamp, __ATOMIC_RELAXED);
 			enc->keep((__bridge const void *)obj, true);
+			if (__builtin_expect(r->_rgfxHome != nullptr, 0))
+				enc->noteHeapHome(*r->_rgfxHome);
 		}
 		// A buffer's shadow, its texture's backing buffer and a view's
 		// parent are fixed at creation. A lookup that found no shadow on
@@ -1398,6 +1430,7 @@ RGFX_ANSWERS(uint32_t, rgfxHeldBuffers, _heldBuffers.load(std::memory_order_acqu
 - (void)rgfxNoteHeld
 {
 	_heldBuffers.fetch_add(1, std::memory_order_acq_rel);
+	gHeldBuffers.fetch_add(1, std::memory_order_seq_cst);
 	if (_textureUploads != nullptr)
 		_textureUploads->held();
 }
@@ -1405,6 +1438,7 @@ RGFX_ANSWERS(uint32_t, rgfxHeldBuffers, _heldBuffers.load(std::memory_order_acqu
 - (void)rgfxNoteHeldGone
 {
 	_heldBuffers.fetch_sub(1, std::memory_order_acq_rel);
+	gHeldBuffers.fetch_sub(1, std::memory_order_seq_cst);
 	if (_textureUploads != nullptr)
 		_textureUploads->heldGone();
 }
@@ -2444,6 +2478,9 @@ enum RgfxStage : unsigned {
 	// names leaves the host before it runs, as Metal's buffer with retained references keeps what
 	// it encodes.
 	RgfxKept _kept;
+	// The Shared heaps it names that lie in the GPU's memory while it runs (RgfxHeapHome.hpp),
+	// entered at its post and left once the host is done with it.
+	std::vector<std::shared_ptr<RgfxHeapHome>> _heapHomes;
 	// The IOSurface copies this buffer writes, written back to their surfaces' pages
 	// when it completes (RgfxIOSurface.h).
 	std::vector<std::shared_ptr<void>> _surfaceWrites;
@@ -2624,6 +2661,7 @@ enum RgfxStage : unsigned {
 	// what it kept go with it, out of flight.
 	rgfxShadowsLetGo(_shadowWrites);
 	_kept.land();
+	[self rgfxLeaveHeapHomes];
 	[self rgfxGiveSlotBack];
 	[self rgfxLeaveFlight];
 	// And the block its message lay in, as its completion would have: a buffer posted with a
@@ -3142,6 +3180,37 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 		[self rgfxNoteCommitReturns];
 }
 
+// The Shared heaps it names go to the GPU's memory, or are in it, while it runs, but where it may
+// wait for the app: then they are in the pool for good (RgfxHeapHome.hpp). It may where any command
+// buffer of the process is held (rgfxPost), itself among them: the host runs it after those of other
+// queues before it that use a tracked resource it uses. It counts itself (`post`) before it looks, and a
+// held one counts itself before it waits for such posts, so one of the two sees the other: this one
+// settles, or the held one goes on its ring after it and names it. Entered in the heaps' order, so of
+// two buffers that name the same two heaps neither holds the one the other waits for.
+- (void)rgfxEnterHeapHomes:(RgfxHeapPost &)post
+{
+	std::vector<std::shared_ptr<RgfxHeapHome>> homes = _encoder->takeHeapHomes();
+	if (__builtin_expect(homes.empty(), 1))
+		return;
+	std::sort(homes.begin(), homes.end(),
+	          [](const auto &a, const auto &b) { return a->serial() < b->serial(); });
+	post.begin();
+	const bool mayWait = _reader == nullptr || !_reader->driven() ||
+	                     gHeldBuffers.load(std::memory_order_seq_cst) != 0;
+	if (mayWait)
+		post.end();
+	for (const std::shared_ptr<RgfxHeapHome> &home : homes) {
+		if (home->enter(mayWait))
+			_heapHomes.push_back(home);
+	}
+}
+
+- (void)rgfxLeaveHeapHomes
+{
+	for (const std::shared_ptr<RgfxHeapHome> &home : std::exchange(_heapHomes, {}))
+		home->leave();
+}
+
 // Posts the committed buffer's message on its queue's submission ring, on the thread of the
 // commit that made it the oldest ready buffer of the queue (rgfxPostReady).
 - (void)rgfxPost
@@ -3277,10 +3346,31 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 			whileWaiting = [reader] { reader->pump(); };
 	}
 
+	// Held: it waits on an event not at its value as far as this process knows, or is posted
+	// behind a held buffer of its queue. Metal submits such a buffer only once it is scheduled,
+	// and orders no access of another queue or process after it, nor a CPU lock of a surface it
+	// writes, until then (measured on the 5300M and the 630, macOS 26.7.1: another process's
+	// blit of the surface, and its CPU lock, went on at once while the write waited on its
+	// event); so its accesses are named at its CB_SCHEDULED, not here.
+	const bool held = [queue rgfxHeldBuffers] > 0 || ![self rgfxWaitsMet];
+	if (held) {
+		[queue rgfxNoteHeld];
+		// A buffer that found none held, and so may leave a heap in the GPU's memory, goes on its
+		// ring first and is named below: the host then never runs it after this one. It waits for
+		// nothing of the app's (RgfxHeapPost).
+		while (gHeapPosts.load(std::memory_order_seq_cst) != 0)
+			std::this_thread::sleep_for(std::chrono::microseconds(20));
+	}
+
 	// The buffers of the process's other queues put on their rings since this queue last named
 	// them, which the host commits this one after, as Metal orders a tracked resource across
 	// queues by commit (RgfxCommitOrder.hpp); read before this one goes on its ring.
 	[queue rgfxPrependCommitOrder:_encoder];
+	// The Shared heaps it names whose bytes nobody asked for go to the GPU's memory: decided once the
+	// buffers it runs after are named, so a held one among them is known. Counted until it is on its
+	// ring, or fails.
+	RgfxHeapPost heapPost;
+	[self rgfxEnterHeapHomes:heapPost];
 
 	// Post the command buffer on the queue's submission ring, waiting for room; one too
 	// large for the ring lies in the block of the queue's pool it went to, which the ring
@@ -3325,15 +3415,6 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 			writesPosted = serializer->postWaitingWrites();
 		}
 	}
-	// Held: it waits on an event not at its value as far as this process knows, or is posted
-	// behind a held buffer of its queue. Metal submits such a buffer only once it is scheduled,
-	// and orders no access of another queue or process after it, nor a CPU lock of a surface it
-	// writes, until then (measured on the 5300M and the 630, macOS 26.7.1: another process's
-	// blit of the surface, and its CPU lock, went on at once while the write waited on its
-	// event); so its accesses are named at its CB_SCHEDULED, not here.
-	const bool held = [queue rgfxHeldBuffers] > 0 || ![self rgfxWaitsMet];
-	if (held)
-		[queue rgfxNoteHeld];
 	// The surfaces it writes, all in place, go to the kext with its publish, where the kext makes
 	// that (rgfxNameAccesses): one call where two were made. A copy's go in a call of their own
 	// after its post, as the copy records the seed the kext's naming gave its surface. The naming
@@ -3425,6 +3506,7 @@ RGFX_ANSWERS(uint32_t, rgfxPresentWaits, _presentWaits.load(std::memory_order_ac
 	} else {
 		[queue rgfxCancelCommitOrder];
 	}
+	heapPost.end();
 	if (posted) {
 		{
 			if (!naming.owns_lock())
@@ -3853,6 +3935,7 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
 	// earlier handlers; else once the copies are written back (rgfxWriteBackCopies).
 	if (_writtenBack == nil)
 		_kept.land();
+	[self rgfxLeaveHeapHomes];
 	[self rgfxNoteGPUTimes:msg];
 	if (_whole != nil) {
 		// Told as its record is taken, before the whole's own.

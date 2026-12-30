@@ -57,6 +57,11 @@ void RgfxResourceWaitsStop(void)
 	g_landedWake.notify_all();
 }
 
+bool RgfxResourceWaitsStopped(void)
+{
+	return g_waitsStopped.load();
+}
+
 BOOL RgfxResourceIsComplete(__unsafe_unretained RgfxResource *r)
 {
 	return __atomic_load_n(r->_rgfxInFlightAt, __ATOMIC_SEQ_CST) == 0;

@@ -40,6 +40,8 @@
 #include <memory>
 #include <objc/runtime.h>
 
+#include "RgfxHeapHome.hpp"
+
 class RgfxAllocationCount;
 class RgfxSerializer;
 #endif
@@ -82,6 +84,10 @@ NS_ASSUME_NONNULL_BEGIN
 	// a texture's buffer), which it holds. Read and written by atomic builtins.
 	uint32_t _rgfxInFlight;
 	uint32_t *_Nonnull _rgfxInFlightAt;
+	// Where the bytes of the heap the object is, or of the heap the buffer it is lies in, may move
+	// between the Shared pool and the GPU's memory (RgfxHeapHome.hpp): null for every other. The
+	// heap's own, which the object holds. Set as the object is made, before any other thread sees it.
+	RgfxHeapHome *_Nullable _rgfxHome;
 }
 
 /// The object's guest-picked id (0 names no object).
@@ -226,6 +232,18 @@ inline void RgfxEscapes(__unsafe_unretained RgfxResource *_Nonnull r, uint32_t k
 		[r rgfxNoteEscape:kind];
 }
 
+/// Every act by which the CPU may reach `r`'s bytes, or by which a shader may reach them with no
+/// command buffer naming it (its address or identity leaves, or a texture lies over it): the Shared
+/// heap it is or lies in is in the pool from here, for good (RgfxHeapHome.hpp). May wait for the
+/// command buffers in flight that name the heap. A load for any other object.
+inline void RgfxSettleHeap(__unsafe_unretained id _Nullable obj)
+{
+	if (!RgfxIsResource(obj))
+		return;
+	if (RgfxHeapHome *home = ((RgfxResource *)obj)->_rgfxHome)
+		home->settle();
+}
+
 /// The slow path of RgfxEndDrawCopies.
 void RgfxEndDrawCopiesOf(RgfxResource *_Nonnull buffer);
 
@@ -284,6 +302,9 @@ void RgfxResourceWaitUntilComplete(__unsafe_unretained RgfxResource *r);
 /// started), so a count in flight may not fall until a waiter of a command buffer takes them. A
 /// wait then returns at once, as it did before any wait was kept.
 void RgfxResourceWaitsStop(void);
+
+/// Whether RgfxResourceWaitsStop was called.
+bool RgfxResourceWaitsStopped(void);
 #endif
 
 /// The modes `resourceOptions` holds, of a class that answers those: in its @implementation.

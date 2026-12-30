@@ -233,6 +233,7 @@ RGFX_ANSWERS(NSUInteger, layerCount, static_cast<NSUInteger>([self rgfxState].la
 {
 	const uint64_t size = [self rgfxState].parameter_size;
 	const uint64_t bufferId = RgfxResourceId(buffer);
+	RgfxSettleHeap(buffer); // the host's CPU writes it
 	if (bufferId != 0 && buffer.storageMode == MTLStorageModePrivate)
 		endsTheProcess("copyParameterDataToBuffer:offset:");
 	const bool inPlace = bufferId != 0 && [buffer isKindOfClass:[RgfxBuffer class]] &&

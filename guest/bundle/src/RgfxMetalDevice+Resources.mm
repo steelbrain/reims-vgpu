@@ -536,6 +536,17 @@ const char *noCopyCause(NSUInteger length, NSUInteger maxLength)
 
 // --- heaps -------------------------------------------------------------------
 
+// A test's (guest/bundle/tools/heap_cases.m), which finds them by their selectors.
+- (uint64_t)rgfxSharedHeapsToGpu
+{
+	return ::rgfxSharedHeapsToGpu();
+}
+
+- (uint64_t)rgfxSharedHeapsBack
+{
+	return ::rgfxSharedHeapsBack();
+}
+
 - (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)descriptor
 {
 	// A Shared heap lives in a block of the Shared pool where the device has one, else in the

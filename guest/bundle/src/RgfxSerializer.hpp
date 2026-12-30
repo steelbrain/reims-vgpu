@@ -516,6 +516,24 @@ public:
 	RgfxCreated createHeapOverPoolAt(uint64_t size_bytes, uint32_t options, int32_t heap_type,
 	                                 uint64_t pool_offset, uint64_t gpu_address);
 
+	/// A heap the process holds made again under its id, `heap`, in the GPU's memory, as createHeap
+	/// makes one: the host's table holds the new one in place of the old, which it lets go once no
+	/// buffer lies in it (the decoder's tables, "a make over a live id"). obj_id 0, the pick given
+	/// back, where no address is left for it, the device never got it, or the host refused it: the
+	/// id then names no heap, for the caller to make again.
+	RgfxCreated makeHeapAgain(RgfxObjId heap, uint64_t size_bytes, uint32_t options,
+	                          int32_t heap_type);
+
+	/// As createHeapOverPoolAt, made again under the id `heap` the process holds: whether the
+	/// device got it.
+	bool makeHeapOverPoolAgain(RgfxObjId heap, uint64_t size_bytes, uint32_t options,
+	                           int32_t heap_type, uint64_t pool_offset, uint64_t gpu_address);
+
+	/// As createBufferAtOffset, made again under the id `buffer` the process holds: whether the
+	/// device got it, or gets it before anything posted after this.
+	bool makeBufferAtOffsetAgain(RgfxObjId buffer, RgfxObjId heap, uint64_t offset,
+	                             uint64_t length, uint32_t options);
+
 	// --- buffers --------------------------------------------------------------
 
 	/// A device buffer of `length` bytes at a picked GPU address, in a Private block where the
@@ -1210,6 +1228,10 @@ private:
 	// committed after it (postHeldCreates), `*out_seqno` left as it is; else at once, as tryPost
 	// posts it. Whether it is held or posted.
 	bool postUnwaited(uint32_t type, const void *message, uint32_t size, uint64_t *out_seqno);
+
+	// Posts the create of `buffer` at `offset` in `heap`, unwaited: whether it went or is held.
+	bool postBufferAtOffset(RgfxObjId buffer, RgfxObjId heap, uint64_t offset, uint64_t length,
+	                        uint32_t options, uint64_t *seqno);
 
 	// The ICB records waiting for flushIcbWrites(), under m_icbLock: one ICB_WRITE message for
 	// each buffer's run of records, in the order the runs began. m_icbPending is set as a record

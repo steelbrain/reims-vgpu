@@ -406,6 +406,7 @@ const char *RgfxEncoder::cut(RgfxEncoder &rest)
 	rest.m_surfaceUses = m_surfaceUses;
 	rest.m_surfaceSyncs = m_surfaceSyncs;
 	rest.m_compiles = m_compiles;
+	rest.m_heapHomes = m_heapHomes;
 	rest.m_indirectTextureWrites = m_indirectTextureWrites;
 	return nullptr;
 }

@@ -5819,6 +5819,28 @@ device's life, and the kext reads it once.
   none, which fails its command buffer as out of memory. The rings, command buffers' bodies,
   surface copy blocks, the scanout and the cursor stay in the region, and
   the ICB slots where they were (the kext's chunks, else the region).
+- **Where a Shared heap's bytes lie.** Over its block, as made, and where
+  the GPU has memory of its own (`hasUnifiedMemory` NO), in that memory from
+  the post of the first command buffer that names the heap or a buffer in it
+  until an app asks for what only the block can give: a buffer's `contents`,
+  a GPU address in the heap, a texture in it. macOS 27's MPSGraph keeps a
+  graph's intermediates in Shared heaps and never asks, and over the block
+  every kernel read and write of them crosses the PCIe link. The bundle makes
+  the heap again under its own id, `HEAP_CREATE` as a Private one and later
+  `HEAP_OVER_POOL` over its block, and each buffer in it with
+  `BUFFER_AT_OFFSET`, so the host sees only commands it had: it lets go of
+  what an id named before once nothing uses that any more. The first ask waits
+  for the command buffers in flight that name the heap, has the bytes copied
+  once into the block and leaves the heap there for good, so the CPU and the
+  GPU never have two copies to keep in step. A heap goes to the GPU's memory
+  only while the process's such heaps take at most half of
+  `recommendedMaxWorkingSetSize` and all it holds at most the whole, and only
+  by a command buffer that cannot wait for the app: one that waits for an
+  event not yet at its value, and any posted while the process has such a one
+  posted, puts the heaps it names over their blocks for good. A process that
+  asked for eight such heaps' bytes, and for more than half of all that went,
+  keeps its next heaps over their blocks. The block stays the heap's
+  throughout (`RgfxHeapHome.hpp`).
 - **Empty slabs kept.** A class keeps two empty slabs of the pool, and
   large buffers' own slabs are cached, as the region's are ("Shared and
   Managed buffers lie in slabs", above), each for 2 s at most, the cache up

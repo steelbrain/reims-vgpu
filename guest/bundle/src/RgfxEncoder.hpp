@@ -47,6 +47,7 @@
 #include <mutex>
 #include <vector>
 
+#include "RgfxHeapHome.hpp"
 #include "RgfxMemoryShadow.hpp"
 #include "RgfxObjectModel.hpp"
 #include "RgfxRingWriter.hpp"
@@ -613,6 +614,22 @@ public:
 	}
 	/// The uses recorded so far, which the caller now holds.
 	std::vector<RgfxShadowUse> takeShadowUses() { return std::move(m_shadowUses); }
+	/// Records that the command buffer names a Shared heap whose bytes may move (RgfxHeapHome.hpp),
+	/// or a buffer in it, once. No more ops go in pieces (setPieces) from here: the host would record
+	/// them with the heap where it lies now, and its bytes may move before the commit.
+	void noteHeapHome(RgfxHeapHome &home)
+	{
+		for (const std::shared_ptr<RgfxHeapHome> &noted : m_heapHomes) {
+			if (noted.get() == &home)
+				return;
+		}
+		if (home.settled())
+			return;
+		m_heapHomes.push_back(home.weak_from_this().lock());
+		endPieces();
+	}
+	/// The heaps recorded so far, which the caller now holds.
+	std::vector<std::shared_ptr<RgfxHeapHome>> takeHeapHomes() { return std::move(m_heapHomes); }
 
 	// --- parallel render passes ---------------------------------------------------
 
@@ -855,6 +872,7 @@ private:
 	std::vector<std::shared_ptr<void>> m_surfaceUses;
 	std::vector<std::shared_ptr<void>> m_surfaceSyncs;
 	std::vector<RgfxShadowUse> m_shadowUses;
+	std::vector<std::shared_ptr<RgfxHeapHome>> m_heapHomes;
 	std::vector<std::shared_ptr<std::atomic<bool>>> m_compiles;
 	std::vector<Drawn> m_drawn;
 	bool m_indirectTextureWrites = false;

@@ -483,16 +483,58 @@ RgfxCreated RgfxSerializer::createHeapOverPoolAt(uint64_t size_bytes, uint32_t o
 	RgfxCreated out = {};
 	out.gpu_address = gpu_address;
 	out.obj_id = m_ids.allocObjId();
+	out.posted = makeHeapOverPoolAgain(out.obj_id, size_bytes, options, heap_type, pool_offset,
+	                                   gpu_address);
+	return out;
+}
 
+bool RgfxSerializer::makeHeapOverPoolAgain(RgfxObjId heap, uint64_t size_bytes, uint32_t options,
+                                           int32_t heap_type, uint64_t pool_offset,
+                                           uint64_t gpu_address)
+{
 	// HEAP_OVER_HOST_MEMORY's message, its region_offset the block's offset in the pool.
 	RgfxHeapOverHostMemory msg = {};
-	msg.obj_id = out.obj_id;
-	msg.gpu_address = out.gpu_address;
+	msg.obj_id = heap;
+	msg.gpu_address = gpu_address;
 	msg.region_offset = pool_offset;
 	msg.size_bytes = size_bytes;
 	msg.options = RgfxHostResourceOptions(options);
 	msg.heap_type = heap_type;
+	RgfxCreated out = {};
 	post(RGFX_CMD_HEAP_OVER_POOL, msg, out);
+	return out.posted;
+}
+
+RgfxCreated RgfxSerializer::makeHeapAgain(RgfxObjId heap, uint64_t size_bytes, uint32_t options,
+                                          int32_t heap_type)
+{
+	bool elsewhere = false;
+	RgfxCreated out = {};
+	out.gpu_address = m_ids.allocPrivateAddress(RgfxPrivateHolds::Anything, size_bytes,
+	                                            kDefaultAddressAlign, kHeapAddressAlign, &elsewhere);
+	if (out.gpu_address == 0)
+		return out;
+	out.obj_id = heap;
+	RgfxHeapCreate msg = {};
+	msg.obj_id = heap;
+	msg.gpu_address = out.gpu_address;
+	msg.size_bytes = size_bytes;
+	msg.options = RgfxHostResourceOptions(options);
+	msg.heap_type = heap_type;
+	post(RGFX_CMD_HEAP_CREATE, msg, out);
+	// Where the host gave no block for it, it says whether it made one, and where (atHostAddress),
+	// but the id stays the caller's.
+	RgfxPagesAnswer answer = {};
+	const bool answered = out.posted && elsewhere && askAddress(heap, &answer);
+	if (!out.posted || (answered && answer.status == RGFX_STATUS_REFUSED)) {
+		releaseAddress(out.gpu_address);
+		return RgfxCreated{};
+	}
+	if (answered && answer.status == RGFX_STATUS_OK && answer.gpu_address != 0) {
+		releaseAddress(out.gpu_address); // nothing lies at the pick
+		out.gpu_address = answer.gpu_address;
+		out.sharesAddress = true;
+	}
 	return out;
 }
 
@@ -811,17 +853,29 @@ RgfxCreated RgfxSerializer::createBufferAtOffset(RgfxObjId heap, uint64_t offset
 {
 	RgfxCreated out = {};
 	out.obj_id = m_ids.allocObjId();
+	out.posted = postBufferAtOffset(out.obj_id, heap, offset, length, options, &out.seqno);
+	return out;
+}
+
+bool RgfxSerializer::makeBufferAtOffsetAgain(RgfxObjId buffer, RgfxObjId heap, uint64_t offset,
+                                             uint64_t length, uint32_t options)
+{
+	uint64_t seqno = 0;
+	return postBufferAtOffset(buffer, heap, offset, length, options, &seqno);
+}
+
+bool RgfxSerializer::postBufferAtOffset(RgfxObjId buffer, RgfxObjId heap, uint64_t offset,
+                                        uint64_t length, uint32_t options, uint64_t *seqno)
+{
 	// A heap-placed buffer's address is the heap's plus the offset; the host
 	// derives it from the heap it pinned, so none is sent.
-
 	RgfxBufferAtOffset msg = {};
-	msg.obj_id = out.obj_id;
+	msg.obj_id = buffer;
 	msg.heap_obj_id = heap;
 	msg.offset = offset;
 	msg.length = length;
 	msg.options = RgfxHostResourceOptions(options);
-	out.posted = postUnwaited(RGFX_CMD_BUFFER_AT_OFFSET, &msg, sizeof(msg), &out.seqno);
-	return out;
+	return postUnwaited(RGFX_CMD_BUFFER_AT_OFFSET, &msg, sizeof(msg), seqno);
 }
 
 bool RgfxSerializer::postUnwaited(uint32_t type, const void *message, uint32_t size,

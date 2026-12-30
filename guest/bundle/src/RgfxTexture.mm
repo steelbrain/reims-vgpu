@@ -306,6 +306,8 @@ std::shared_ptr<RgfxTextureUploads> rgfxTextureUploads(id<MTLDevice> device)
 	return [(id<RgfxTextureUploading>)device textureUploads];
 }
 
+} // namespace
+
 // Commits `cb`, a copy on `device`'s copy queue, out of a texture where `reads`, else into one, and
 // waits for it: whether the device made it.
 bool rgfxMakeCopy(id<MTLDevice> device, id<MTLCommandBuffer> cb, bool reads)
@@ -321,6 +323,8 @@ bool rgfxMakeCopy(id<MTLDevice> device, id<MTLCommandBuffer> cb, bool reads)
 	[cb waitUntilCompleted];
 	return cb.status == MTLCommandBufferStatusCompleted;
 }
+
+namespace {
 
 // Copies the rows of `shape` from `src` to `dst`, each side's rows and images its own bytes apart.
 void rgfxCopyRows(const RgfxCopyShape &shape, uint8_t *dst, uint64_t dstRow, uint64_t dstImage,
@@ -1552,6 +1556,7 @@ bool rgfxShadersReadBorders(void)
 		return nil;
 	}
 	RgfxEndDrawCopies(buffer); // the texture's writes are the buffer's
+	RgfxSettleHeap(buffer);    // and the CPU may reach its texels
 	RgfxTextureDescriptor desc = rgfxTextureDescriptorFromMTL(descriptor);
 	// Over a buffer over the app's own pages, the create returns once the device made the
 	// texture, where the kext takes such creates answered: a make over pages may copy their bytes

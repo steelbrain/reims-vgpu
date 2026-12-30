@@ -99,6 +99,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// resources lie at their offsets; NULL for a heap of any other storage mode.
 @property(nonatomic, readonly, nullable) void *rgfxContents;
 
+/// A buffer in the heap goes, `buffer` its id: no move of the heap makes it again (RgfxHeapHome.hpp).
+- (void)rgfxForgetBuffer:(uint64_t)buffer;
+
 /// Gives back the `size` bytes at `offset` that one of the heap's Automatic placements held
 /// (RgfxResource's rgfxHoldHeapRange:size:). Thread-safe.
 - (void)rgfxGiveRangeAt:(uint64_t)offset size:(uint64_t)size;
@@ -106,6 +109,11 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 #ifdef __cplusplus
+/// How many Shared heaps of the process went to the GPU's memory (RgfxHeapHome.hpp), and how many
+/// came back, asked for: what a test in a guest reads to tell where its heaps lay.
+uint64_t rgfxSharedHeapsToGpu(void);
+uint64_t rgfxSharedHeapsBack(void);
+
 /// heapTextureSizeAndAlignWithDescriptor:'s answer for `descriptor`: the host device's, through
 /// `serializer` (HEAP_TEXTURE_SIZE_AND_ALIGN), else, where none came back, the bound of Metal's
 /// that RgfxHeapSizes.hpp computes, logged the first time `cls` is asked `cmd`. 0 bytes for a

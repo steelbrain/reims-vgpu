@@ -16,7 +16,10 @@
 #include <dlfcn.h>
 #include <memory>
 #include <mutex>
+#include <thread>
+#include <unordered_map>
 
+#include "RgfxHeapHome.hpp"
 #include "RgfxHeapRanges.hpp"
 #include "RgfxHeapSizes.hpp"
 #include "RgfxLog.hpp" // rgfxNoteNil
@@ -50,6 +53,205 @@ MTLSizeAndAlign rgfxHeapTextureSizeAndAlign(RgfxSerializer *serializer,
 	return {static_cast<NSUInteger>(sa.size), static_cast<NSUInteger>(sa.align)};
 }
 
+namespace {
+
+// The bytes of the process's Shared heaps that lie in the GPU's memory.
+std::atomic<uint64_t> gHeapBytesOnGpu{0};
+
+// The Shared heaps that went to the GPU's memory since the process's start, and those that came back.
+std::atomic<uint64_t> gHeapsToGpu{0};
+std::atomic<uint64_t> gHeapsBack{0};
+
+// Whether the process asks for most of the bytes its heaps had in the GPU's memory, past the first
+// few: each way back is a wait and a copy, so its next heaps stay in the pool.
+bool readsHeapsBack()
+{
+	const uint64_t back = gHeapsBack.load();
+	return back >= 8 && back > gHeapsToGpu.load() / 2;
+}
+
+// The options a Shared heap, or a buffer in one, is made with in the GPU's memory: Private, whose
+// CPU cache mode is the default.
+uint32_t gpuOptions(MTLResourceOptions options)
+{
+	const MTLResourceOptions cpu = MTLResourceStorageModeMask | MTLResourceCPUCacheModeMask;
+	return static_cast<uint32_t>((options & ~cpu) | MTLResourceStorageModePrivate);
+}
+
+// The moves of a Shared heap over a block of the pool (RgfxHeapHome.hpp): the heap, and each buffer
+// in it, is made again on the host under the id it has, where it goes. The app sees none of it: the
+// heap and its buffers keep their modes, sizes and offsets, their contents the block's and their GPU
+// addresses the block's, which leave only once the heap is there.
+class HeapMoves final : public RgfxHeapHome::Moves {
+public:
+	struct Placed {
+		uint64_t offset;
+		uint64_t length;
+		MTLResourceOptions options;
+	};
+
+	HeapMoves(RgfxSerializer *serializer, id<MTLDevice> device, RgfxObjId heap, uint64_t size,
+	          MTLResourceOptions options, int32_t type, uint64_t poolOffset, uint64_t address)
+	    : home(std::make_shared<RgfxHeapHome>(*this)), m_serializer(serializer), m_device(device),
+	      m_heap(heap), m_size(size), m_options(options), m_type(type), m_poolOffset(poolOffset),
+	      m_address(address)
+	{
+	}
+	~HeapMoves() override { leaveGpu(); }
+
+	// Only where the bytes of the process's such heaps stay within half of what the device
+	// recommends a process keeps in the GPU's memory, and everything the process holds, the heap
+	// among it, within all of it: so on a card with little memory a heap stays where it is. And only
+	// in a process that leaves most of its heaps there.
+	bool toGpu() override
+	{
+		if (readsHeapsBack())
+			return false;
+		id<MTLDevice> device = m_device;
+		const uint64_t most = [device recommendedMaxWorkingSetSize];
+		if ([device currentAllocatedSize] > most ||
+		    gHeapBytesOnGpu.fetch_add(m_size) + m_size > most / 2) {
+			gHeapBytesOnGpu.fetch_sub(m_size);
+			return false;
+		}
+		m_counted = true;
+		const RgfxCreated made =
+		    m_serializer->makeHeapAgain(m_heap, m_size, gpuOptions(m_options), m_type);
+		if (made.obj_id == 0) {
+			leaveGpu();
+			makeOverPool();
+			return false;
+		}
+		pick = made.sharesAddress ? 0 : made.gpu_address;
+		// What the heap's bytes come back from, made while the heap can still stay where it is.
+		m_whole = whole(gpuOptions(m_options));
+		if (m_whole == nil) {
+			leaveGpu();
+			makeOverPool();
+			return false;
+		}
+		makeBuffers(true);
+		gHeapsToGpu.fetch_add(1);
+		return true;
+	}
+
+	void toShared() override
+	{
+		// The buffer over all of the heap where it was keeps the memory it lies in on the host
+		// past the heap's making again.
+		makeOverPool();
+		makeBuffers(false);
+		copy(m_whole, whole(m_options));
+		m_whole = nil;
+		leaveGpu();
+		gHeapsBack.fetch_add(1);
+	}
+
+	// The heap goes: what it holds of the GPU's memory goes ahead of its own destroy.
+	void letGo()
+	{
+		home->drop();
+		m_whole = nil;
+	}
+
+	bool waitsEnded() const override { return RgfxResourceWaitsStopped(); }
+
+	// The address the heap was given in the GPU's memory, the process's to give back once the host
+	// let go of the heap; 0 for none.
+	uint64_t pick = 0;
+	// The buffers in the heap, by id, under the home's lock.
+	std::unordered_map<RgfxObjId, Placed> buffers;
+	const std::shared_ptr<RgfxHeapHome> home;
+
+private:
+	void leaveGpu()
+	{
+		if (std::exchange(m_counted, false))
+			gHeapBytesOnGpu.fetch_sub(m_size);
+	}
+
+	// Asked again where the kext refuses it, as it does while its control ring stays full: the
+	// heap's buffers have nowhere else to lie. Until the device is gone.
+	void makeOverPool()
+	{
+		while (!m_serializer->makeHeapOverPoolAgain(m_heap, m_size,
+		                                            static_cast<uint32_t>(m_options), m_type,
+		                                            m_poolOffset, m_address) &&
+		       !waitsEnded())
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+
+	// Under the home's lock, so a buffer that goes meanwhile is not made again after its destroy.
+	void makeBuffers(bool onGpu)
+	{
+		home->locked([&] {
+			for (const auto &[id, at] : buffers)
+				m_serializer->makeBufferAtOffsetAgain(
+				    id, m_heap, at.offset, at.length,
+				    onGpu ? gpuOptions(at.options) : static_cast<uint32_t>(at.options));
+		});
+	}
+
+	// The heap's bytes: its size rounded up to Metal's page, as the host rounds it.
+	uint64_t rounded() const { return (m_size + kHeapPage - 1) & ~(kHeapPage - 1); }
+
+	// A buffer over all of the heap, where it lies now; nil where the device never got it.
+	RgfxBuffer *whole(MTLResourceOptions options)
+	{
+		const RgfxCreated created = m_serializer->createBufferAtOffset(
+		    m_heap, 0, rounded(), static_cast<uint32_t>(options));
+		if (m_serializer->refused(created))
+			return nil;
+		return [[RgfxBuffer alloc] initWithObjId:created.obj_id
+		                              gpuAddress:0
+		                                  length:rounded()
+		                                 options:options
+		                                contents:nullptr
+		                             deallocator:nil
+		                                  device:m_device
+		                              serializer:m_serializer];
+	}
+
+	void copy(RgfxBuffer *from, RgfxBuffer *to)
+	{
+		id<MTLDevice> device = m_device;
+		id<MTLCommandBuffer> cb = [rgfxCopyQueue(device) commandBuffer];
+		if (cb != nil && from != nil && to != nil) {
+			id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+			[blit copyFromBuffer:from
+			         sourceOffset:0
+			             toBuffer:to
+			    destinationOffset:0
+			                 size:rounded()];
+			[blit endEncoding];
+			if (rgfxMakeCopy(device, cb, true))
+				return;
+		}
+		// The device is gone: all that the copy needs was there before, its place among it.
+		static std::atomic<bool> logged{false};
+		if (!logged.exchange(true))
+			rgfxLogLine(@"RGFX: the %llu bytes of a Shared heap did not come back from the GPU's "
+			            @"memory: the device is gone",
+			            static_cast<unsigned long long>(m_size));
+	}
+
+	RgfxSerializer *const m_serializer;
+	__weak id<MTLDevice> const m_device;
+	const RgfxObjId m_heap;
+	const uint64_t m_size;
+	const MTLResourceOptions m_options;
+	const int32_t m_type;
+	const uint64_t m_poolOffset;
+	const uint64_t m_address;
+	bool m_counted = false; // in gHeapBytesOnGpu
+	RgfxBuffer *m_whole = nil; // over all of the heap in the GPU's memory, while it lies there
+};
+
+} // namespace
+
+uint64_t rgfxSharedHeapsToGpu(void) { return gHeapsToGpu.load(); }
+uint64_t rgfxSharedHeapsBack(void) { return gHeapsBack.load(); }
+
 @interface RgfxHeap () <RgfxMetalHeapInternals>
 // Returned retained, as the new… members that return them are, so no autorelease pool holds them.
 - (nullable RgfxBuffer *)rgfxBufferAt:(uint64_t)offset
@@ -76,6 +278,9 @@ MTLSizeAndAlign rgfxHeapTextureSizeAndAlign(RgfxSerializer *serializer,
 	std::unique_ptr<RgfxHeapRanges> _ranges;
 	std::mutex _rangesLock;
 	uint64_t _traceId; // globalTraceObjectID
+	// A Shared heap's moves between the pool and the GPU's memory, where the GPU has memory of its
+	// own; null for every other heap.
+	std::unique_ptr<HeapMoves> _moves;
 }
 
 // Its trace id (RgfxInterop.h), taken as it was made.
@@ -89,11 +294,16 @@ RGFX_ANSWERS(uint64_t, globalTraceObjectID, _traceId)
 	void (^deallocator)(void) = _deallocator;
 	RgfxSerializer *serializer = _serializer;
 	uint64_t address = _hostAddress ? 0 : _gpuAddress;
-	[self rgfxRetireThen:[deallocator, serializer, address] {
+	if (_moves != nullptr)
+		_moves->letGo();
+	const uint64_t pick = _moves != nullptr ? _moves->pick : 0;
+	[self rgfxRetireThen:[deallocator, serializer, address, pick] {
 		if (deallocator != nil)
 			deallocator();
 		if (serializer != nullptr && address != 0)
 			serializer->releaseAddress(address);
+		if (serializer != nullptr && pick != 0)
+			serializer->releaseAddress(pick);
 	}];
 }
 
@@ -220,6 +430,12 @@ RGFX_ANSWERS(uint64_t, globalTraceObjectID, _traceId)
 	heap->_deallocator = ^{
 		pool->give(memory);
 	};
+	if (device != nil && ![device hasUnifiedMemory]) {
+		heap->_moves = std::make_unique<HeapMoves>(serializer, device, created.obj_id, size,
+		                                           descriptor.resourceOptions, type,
+		                                           memory.regionOffset, created.gpu_address);
+		heap->_rgfxHome = heap->_moves->home.get();
+	}
 	return heap;
 }
 
@@ -286,7 +502,11 @@ RGFX_ANSWERS(MTLResourceOptions, unfilteredResourceOptions, self.resourceOptions
 
 // The heap's base: a resource placed at offset 0 lies there, as in Metal's (measured on the M3 Max
 // under macOS 27, a Placement and an Automatic heap alike).
-RGFX_ANSWERS(uint64_t, gpuAddress, _gpuAddress)
+- (uint64_t)gpuAddress
+{
+	RgfxSettleHeap(self); // a shader may reach its resources through it
+	return _gpuAddress;
+}
 
 - (MTLStorageMode)storageMode
 {
@@ -416,8 +636,20 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 	if (_contents != nullptr && (offset > _size || length > _size - offset)) {
 		return nil;
 	}
-	RgfxCreated created = ser->createBufferAtOffset([self rgfxObjId], offset, length,
-	                                                static_cast<uint32_t>(options));
+	const auto create = [&](uint32_t asked) {
+		return ser->createBufferAtOffset([self rgfxObjId], offset, length, asked);
+	};
+	RgfxCreated created;
+	if (HeapMoves *moves = _moves.get(); moves != nullptr && !moves->home->settled())
+		created = moves->home->place([&](bool onGpu) {
+			const RgfxCreated placed =
+			    create(onGpu ? gpuOptions(options) : static_cast<uint32_t>(options));
+			if (placed.posted)
+				moves->buffers[placed.obj_id] = {offset, length, options};
+			return placed;
+		});
+	else
+		created = create(static_cast<uint32_t>(options));
 	if (ser->refused(created))
 		return nil; // the device never got it
 	// At the heap's address plus the offset, where the host places it in the heap it pinned.
@@ -441,7 +673,15 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 	                                     device:self.device
 	                                 serializer:ser];
 	[buffer rgfxSetHeap:self];
+	if (buffer != nil)
+		buffer->_rgfxHome = _rgfxHome;
 	return buffer;
+}
+
+- (void)rgfxForgetBuffer:(uint64_t)buffer
+{
+	if (HeapMoves *moves = _moves.get(); moves != nullptr && !moves->home->settled())
+		moves->home->locked([&] { moves->buffers.erase(buffer); });
 }
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
@@ -467,6 +707,7 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 	    ser->heapTextureSizeAndAlign(rgfxTextureDescriptorFromMTL(descriptor), &bytes, &align) &&
 	    rgfxPlacedPastHeap("MTLHeap newTextureWithDescriptor:offset:", offset, bytes, _size))
 		return nil;
+	RgfxSettleHeap(self); // the CPU may reach its texels
 	RgfxTexture *texture = [RgfxTexture textureWithDescriptor:descriptor
 	                                                     heap:[self rgfxObjId]
 	                                               heapOffset:offset
@@ -564,6 +805,7 @@ static bool rgfxPlacedPastHeap(const char *creator, uint64_t offset, uint64_t si
 	if (![self rgfxTakeRange:sa.size align:sa.align offset:&offset]) {
 		return nil;
 	}
+	RgfxSettleHeap(self); // the CPU may reach its texels
 	RgfxTexture *texture = [RgfxTexture textureWithDescriptor:descriptor
 	                                                     heap:[self rgfxObjId]
 	                                               heapOffset:offset
