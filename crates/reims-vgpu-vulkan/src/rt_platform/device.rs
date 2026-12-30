@@ -280,6 +280,9 @@ counts! {
     "rt-resolves" resolves;
     "rt-resolve-copies" resolve_copies, degrades;
     "rt-resolve-copy-bytes" resolve_copy_bytes;
+    // An ASTC texture the device has no format of, or no Vulkan format is of: its blocks and an
+    // image of 8-bit codes, where Metal's sampler reads the blocks (docs/accuracy-ledger.md).
+    "rt-texture-unpacks" texture_unpacks, degrades;
     "rt-aside-copies" aside_copies, degrades;
     "rt-aside-copy-bytes" aside_copy_bytes;
     "rt-plane-copies-in" plane_copies_in, degrades;
