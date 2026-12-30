@@ -16,7 +16,7 @@ use reims_restore::sys::steps;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct Qmp {
     reader: BufReader<UnixStream>,
@@ -196,8 +196,28 @@ impl Qmp {
         }
     }
 
+    /// Waits for `time`, and reads QEMU's events meanwhile; it ends sooner at QEMU's SHUTDOWN
+    /// ([`Qmp::shut_down`]) or its end. A client that sleeps instead loses that event on Windows
+    /// where QEMU ends before the sleep does: what the connection still holds is gone there
+    /// (measured on Windows 11), where Linux and macOS give it first and then the end.
+    pub fn listen(&mut self, time: Duration) -> Result<()> {
+        let until = Instant::now() + time;
+        while self.shutdown.is_none() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            unless_closed(self.reader.get_ref().set_read_timeout(Some(left)))?;
+            // The time is over, or QEMU has ended, which the next command says.
+            if !matches!(self.next_line(), Ok(Some(_))) {
+                break;
+            }
+        }
+        self.answers_within(self.timeout)
+    }
+
     /// The reason of QEMU's SHUTDOWN event, where this client read it while it waited for an
-    /// answer.
+    /// answer or for time to pass.
     pub fn shut_down(&mut self) -> Option<String> {
         self.shutdown.take()
     }

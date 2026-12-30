@@ -418,7 +418,10 @@ impl Boots for Qemu<'_> {
 fn end_or_crash(qmp: &mut qmp::Qmp, every: Duration) -> Result<Option<String>> {
     let mut console = Console::default();
     loop {
-        std::thread::sleep(every);
+        qmp.listen(every)?;
+        if let Some(reason) = qmp.shut_down() {
+            return Ok(Some(reason));
+        }
         let read = read_console(qmp);
         if let Some(reason) = qmp.shut_down() {
             return Ok(Some(reason));
@@ -852,6 +855,38 @@ mod tests {
         let end = end.recv_timeout(Duration::from_secs(60));
         assert_eq!(end, Ok(Some(CRASHED.into())));
         let _ = std::fs::remove_file(&sock);
+    }
+
+    /// The wait on an emulated first boot hears QEMU's reason the moment QEMU gives it, not at its
+    /// next look at the console: QEMU ends soon after, and on Windows the reason is lost with a
+    /// connection that nobody read.
+    #[test]
+    fn the_wait_on_an_emulated_first_boot_hears_qemus_reason_between_two_looks() {
+        use std::io::{BufRead, BufReader, Write};
+        const EVERY: Duration = Duration::from_secs(40);
+        let dir = crate::testenv::SocketDir::new("reason-between");
+        let sock = dir.0.join("qmp.sock");
+        let listener = crate::os::UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            let mut conn = listener.incoming().next().unwrap().unwrap();
+            conn.write_all(b"{\"QMP\": {}}\n").unwrap();
+            let mut asked = String::new();
+            let mut lines = BufReader::new(conn.try_clone().unwrap());
+            lines.read_line(&mut asked).unwrap();
+            let asked: serde_json::Value = serde_json::from_str(&asked).unwrap();
+            let answer = json!({ "return": {}, "id": asked["id"] });
+            conn.write_all(format!("{answer}\n").as_bytes()).unwrap();
+            // The client waits now; then QEMU resets and is gone a second later.
+            std::thread::sleep(Duration::from_millis(200));
+            let reset = b"{\"event\": \"SHUTDOWN\", \"data\": {\"reason\": \"guest-reset\"}}\n";
+            conn.write_all(reset).unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+        });
+        let mut q = qmp::Qmp::connect(&sock, Duration::from_secs(5)).unwrap();
+        let since = Instant::now();
+        let end = end_or_crash(&mut q, EVERY).unwrap();
+        assert_eq!(end.as_deref(), Some("guest-reset"));
+        assert!(since.elapsed() < EVERY, "it came at the next look");
     }
 
     /// Boots that reset before EACS began are started again up to [`EARLY_MAX`] in a row, each
