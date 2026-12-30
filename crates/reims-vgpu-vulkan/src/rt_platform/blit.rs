@@ -112,6 +112,61 @@ impl RtBlitEncoder {
         }
     }
 
+    /// A partial read of an in-place colour texture needs only the rows of its source.
+    /// Keep the normal texture bookkeeping, replacing just the read of its entire backing
+    /// range. Another use of the same copy still joins these ranges or widens them to all.
+    fn note_blit_rows(
+        &self,
+        texture: &RtObj<RtTexture>,
+        origin: MtlOrigin,
+        extent: MtlSize,
+    ) -> Option<()> {
+        texture.copied()?;
+        let d = texture.rt().descriptor();
+        if d.storage_mode != rt::StorageMode::Shared
+            || d.texture_type != rt::TextureType::Type2D
+            || d.sample_count != 1
+            || d.mipmap_level_count != 1
+            || d.array_length != 1
+            || d.depth != 1
+            || origin.z != 0
+            || extent.depth != 1
+            || extent.width == 0
+            || extent.height == 0
+            || origin.x.checked_add(extent.width)? > u64::from(d.width)
+            || origin.y.checked_add(extent.height)? > u64::from(d.height)
+            || (extent.width == u64::from(d.width) && extent.height == u64::from(d.height))
+            || format::aspects(d.pixel_format)? != metal2vulkan::vk::ImageAspectFlags::COLOR
+            || format::block_extent(d.pixel_format).is_some()
+        {
+            return None;
+        }
+        let bytes = u64::from(format::byte_format(d.pixel_format)?.block()?.size);
+        let (buffer, rows) = texture.read_rows()?;
+        let pitch = rows.bytes_per_row;
+        let x = origin.x.checked_mul(bytes)?;
+        let row = extent.width.checked_mul(bytes)?;
+        if row == 0 || x.checked_add(row)? > pitch {
+            return None;
+        }
+        let at = rows
+            .offset
+            .checked_add(origin.y.checked_mul(pitch)?)?
+            .checked_add(x)?;
+        let end = at
+            .checked_add((extent.height - 1).checked_mul(pitch)?)?
+            .checked_add(row)?;
+        if end > rows.buffer_length || end > texture.over()?.1.end {
+            return None;
+        }
+        let ranges = buffer_image_ranges(d, size(extent).ok()?, layout(at, pitch, 0), NONE)?;
+        self.kept.uses().add(texture, Use::Blitted);
+        self.kept.takes().used(texture);
+        self.kept.copies().buffer_ranges(&buffer, false, ranges);
+        crate::answer::count_measure("rt-copied-read-only-texture-regions");
+        Some(())
+    }
+
     /// Notes `cmd`'s textures in its command buffer's `kept`: its copies' as uses
     /// ([`Kept::used`]), and a mipmap generation's and a synchronize's as tiled textures' uses
     /// alone (`super::tiled`); and the copies these textures and synchronized buffers lie over
@@ -122,7 +177,41 @@ impl RtBlitEncoder {
                 destination_texture,
                 ..
             } => (None, destination_texture),
+            BlitCmd::CopyTextureToBuffer {
+                source_texture: Some(texture),
+                source_slice: 0,
+                source_level: 0,
+                source_origin,
+                source_size,
+                options: None | Some(0),
+                ..
+            } if self
+                .note_blit_rows(texture, source_origin, source_size)
+                .is_some() =>
+            {
+                (None, None)
+            }
             BlitCmd::CopyTextureToBuffer { source_texture, .. } => (source_texture, None),
+            // A distinct destination keeps its usual write tracking. With no copied
+            // backing it cannot alias the source, even through another texture view.
+            BlitCmd::CopyTextureRegion {
+                source_texture,
+                source_slice: 0,
+                source_level: 0,
+                source_origin,
+                source_size,
+                destination_texture,
+                ..
+            } if source_texture.copied().is_some()
+                && destination_texture.copied().is_none()
+                && destination_texture.rt().descriptor().pixel_format
+                    == source_texture.rt().descriptor().pixel_format
+                && self
+                    .note_blit_rows(source_texture, source_origin, source_size)
+                    .is_some() =>
+            {
+                (None, Some(destination_texture))
+            }
             BlitCmd::CopyTextureRegion {
                 source_texture,
                 destination_texture,
