@@ -1021,6 +1021,17 @@ class Here(unittest.TestCase):
         self.assertIn("wait -q --max-wait 30s a-2", said)
         self.assertEqual((self.root / f"{'0' * 12}-ctl-lints.on").read_text(), "node=n1")
 
+    def test_the_lints_find_their_tools_on_a_machine_without_them(self):
+        landing, sent = self.landing(), []
+        landing.send = lambda line, answer: sent.append(line[-1]) or ("a-1", mock.Mock())
+        for tools in ("/shared/tools", ""):
+            config = lambda *words, tools=tools, **_: types.SimpleNamespace(stdout=tools if "land.tools" in words else "")
+            with mock.patch.object(land, "git", config):
+                for name in ("lints", "ctl-lints"):
+                    landing.job(name, 1, land.LEGS[name], land.LEGS[name].steps[0], ["node=n0"])
+        first = 'PATH="$PATH:/shared/tools"\n'
+        self.assertEqual([text.startswith(first) for text in sent], [True, False, False, False])
+
     def one_job(self, *answers):
         """What a leg on the Mac came to and said, with ANSWERS dispatch.sh's: whom it names, or None once it sends."""
         landing, said, answers = self.landing(), [], list(answers)

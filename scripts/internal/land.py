@@ -93,6 +93,7 @@ land.macdriver "DIRECTORY@COMMIT" is a repository to carry to the Mac with Kosmi
 Linux machine has, where the conformance suite keeps its streams between runs
 (scripts/internal/conformance.sh), and where the ignored VA-API tests of reims-vgpu read them. land.qemuimg
 is a qemu-img that runs on every Linux machine, for reims-ctl's tests, which fail on a machine without one.
+land.tools is a directory every Linux machine has, with the cbindgen that the lints run on a machine without one.
 """
 
 import argparse
@@ -752,6 +753,9 @@ class Landing:
         """(exit code, its log's path, its workspace) of one job."""
         tip = self.head()
         text = shell(self.filled(body or step.body))
+        tools = git("config", "--get", "land.tools", cwd=self.repo, check=False).stdout.strip()
+        if tools and leg.kind == "lints":
+            text = f'PATH="$PATH:{tools}"\n{text}'
         log = self.out / f"{tip[:12]}-{name}-{number}.log"
         again = f"-{int(time.time())}" if name in self.options.again else retry
         (self.out / f"{tip[:12]}-{name}.on").write_text(" ".join(words))
