@@ -1923,9 +1923,9 @@ pub struct PoolAllocation {
 /// nothing: rt tells it of each allocation of its pool before it hands out a block of it, and it
 /// counts the allocation on the thread rt made it on (`super::buffer`'s
 /// `pool_allocation_made_here`) and notes when its make began and ended, its length, storage mode
-/// and thread (`super::overlap::pool_made`). It keeps the live ones for a lost device's lines
-/// ([`mistaken`]), under a lock of its own that is held for one push, removal or copy. A handle:
-/// its clones are the same list.
+/// and thread, and why it was made (`super::overlap::pool_made`). It keeps the live ones for a lost
+/// device's lines ([`mistaken`]), under a lock of its own that is held for one push, removal or
+/// copy. A handle: its clones are the same list.
 #[derive(Clone, Default)]
 pub struct Allocations(Arc<Mutex<Vec<PoolAllocation>>>);
 
@@ -1944,6 +1944,11 @@ impl rt::BlockMappings for Allocations {
             allocation.make_nanos,
             allocation.len,
             allocation.class,
+            super::overlap::Why {
+                cause: allocation.make_cause,
+                held: allocation.held,
+                held_len: allocation.held_len,
+            },
         );
         self.0.lock().push(PoolAllocation {
             id: allocation.id.get(),

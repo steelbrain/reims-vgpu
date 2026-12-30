@@ -19,14 +19,15 @@
 //!   or not, is counted with its nanoseconds, by its storage mode and by whether it took
 //!   [`LONG_MAKE_NS`] ([`SLOW_MAKES_CODES`]), and logged at info: the first, every tenth after it,
 //!   and each of [`LONG_MAKE_NS`] or more, which a guest's user sees as a stop ([`slow_line`]). The
-//!   line ends with who asked rt for memory last before the make began, and with the memory the
-//!   host has available after it.
-//! - **Who asked.** rt doesn't say what a make is for: its block-maker thread makes an allocation
-//!   as a take leaves none ready. So the library notes each block it asks rt for just before the
-//!   call ([`asking`]): for what, its length and when, the last [`ASKS`] of each storage mode. A
-//!   make's line names the last one of its storage mode from before its start and how long before
-//!   that was: one within a fraction of a millisecond set the make off, and one long before it says
-//!   that rt asked for memory of its own, as for a command buffer's staging.
+//!   line goes on with why rt made it and what its pool held then ([`Why`]), and ends with who
+//!   asked rt for memory last before the make began, and with the memory the host has available
+//!   after it.
+//! - **Who asked.** rt says why it made an allocation, and not whose take left none ready or
+//!   found no room. So the library notes each block it asks rt for just before the call
+//!   ([`asking`]): for what, its length and when, the last [`ASKS`] of each storage mode. A make's
+//!   line names the last one of its storage mode from before its start and how long before that
+//!   was: one within a fraction of a millisecond set the make off, and one long before it says that
+//!   rt asked for memory of its own, as for a command buffer's staging.
 //! - **Reading a make's time on a CPU.** It is an upper bound: it holds what the thread did since
 //!   its make before too, on rt's block-maker thread the frees between the two. A make that was
 //!   hardly on a CPU waited for something; one that was on a CPU for most of its length worked,
@@ -127,6 +128,37 @@ impl PoolMake {
             self.class,
             self.len as f64 / f64::from(1u32 << 20),
             self.thread.name().unwrap_or(UNNAMED)
+        )
+    }
+}
+
+/// Why rt made an allocation of its pool, and what the pool held as the make began.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Why {
+    /// What asked for it (rt's `AllocationInfo::make_cause`).
+    pub cause: rt::MakeCause,
+    /// How many allocations of its storage mode the pool held, it not among them (rt's
+    /// `AllocationInfo::held`).
+    pub held: u64,
+    /// Their bytes (rt's `AllocationInfo::held_len`).
+    pub held_len: u64,
+}
+
+impl Why {
+    /// It as a line gives it.
+    fn words(&self) -> String {
+        let cause = match self.cause {
+            rt::MakeCause::DeviceMade => "as the device was made",
+            rt::MakeCause::Ahead => "ahead of need",
+            rt::MakeCause::Awaited => "for a take that waited for it",
+            rt::MakeCause::Take => "in a take, on its thread",
+            rt::MakeCause::Replay => "for a replay",
+            _ => "for a cause this library does not know",
+        };
+        format!(
+            "made {cause}, with {} of its storage mode held, {:.3} MiB",
+            self.held,
+            self.held_len as f64 / f64::from(1u32 << 20)
         )
     }
 }
@@ -319,10 +351,10 @@ static MADE: Mutex<VecDeque<PoolMake>> = Mutex::new(VecDeque::new());
 static TOLD: Mutex<VecDeque<u64>> = Mutex::new(VecDeque::new());
 
 /// rt made an allocation of its pool just now, on this thread, `len` bytes of `class`, in a make
-/// that began at `began` of rt's host clock and took `nanos` (`super::fault`'s `Allocations`,
-/// which rt tells of each right after its make, with its `AllocationInfo::make_start` and
-/// `make_nanos`). A slow one is logged ([`slow_line`]).
-pub(super) fn pool_made(began: u64, nanos: u64, len: u64, class: rt::MemoryClass) {
+/// that began at `began` of rt's host clock and took `nanos`, for `why` (`super::fault`'s
+/// `Allocations`, which rt tells of each right after its make, with its
+/// `AllocationInfo::make_start` and `make_nanos`). A slow one is logged ([`slow_line`]).
+pub(super) fn pool_made(began: u64, nanos: u64, len: u64, class: rt::MemoryClass, why: Why) {
     let now = crate::os::thread_cpu_ns();
     let cpu = now.map_or(nanos, |now| {
         now.saturating_sub(CPU_TOLD.replace(now)).min(nanos)
@@ -336,7 +368,7 @@ pub(super) fn pool_made(began: u64, nanos: u64, len: u64, class: rt::MemoryClass
         cpu,
     };
     let asked = || asked_before(class, began);
-    if let Some(line) = slow_line(&make, &SLOW, asked, crate::os::available_memory) {
+    if let Some(line) = slow_line(&make, why, &SLOW, asked, crate::os::available_memory) {
         log::info!(target: TARGET, "{line}");
     }
     let mut made = MADE.lock();
@@ -348,10 +380,11 @@ pub(super) fn pool_made(began: u64, nanos: u64, len: u64, class: rt::MemoryClass
 
 /// Counts `make` in `slow` and under its kind's codes ([`SLOW_MAKES_CODES`]) where it took
 /// [`SLOW_MAKE_NS`] or more; its line where it is the first counted there or a tenth after it, or
-/// took [`LONG_MAKE_NS`] or more, with the ask before it (`asked`) and the host's available bytes
-/// (`available`), both read for the line alone.
+/// took [`LONG_MAKE_NS`] or more, with `why` it was made, the ask before it (`asked`) and the host's
+/// available bytes (`available`), the last two read for the line alone.
 fn slow_line(
     make: &PoolMake,
+    why: Why,
     slow: &AtomicU64,
     asked: impl FnOnce() -> Option<Ask>,
     available: impl FnOnce() -> Option<u64>,
@@ -384,11 +417,12 @@ fn slow_line(
             |bytes| format!("{:.0} MiB", mib(bytes)),
         );
         format!(
-            "a make of rt's pool, number {} of those of {} ms or more: {}; {asked}; the host's \
-             available memory after it: {available}",
+            "a make of rt's pool, number {} of those of {} ms or more: {}; {}; {asked}; the \
+             host's available memory after it: {available}",
             before + 1,
             SLOW_MAKE_NS / 1_000_000,
-            make.words()
+            make.words(),
+            why.words()
         )
     })
 }
@@ -441,6 +475,13 @@ pub fn first_use_waits_met(start: u64, end: u64) -> u64 {
 mod tests {
     use super::*;
 
+    /// A make ahead of need, with seven allocations held.
+    const AHEAD: Why = Why {
+        cause: rt::MakeCause::Ahead,
+        held: 7,
+        held_len: 112 << 20,
+    };
+
     /// A make of rt's pool told on a thread is found in a span it ran in, with its start, its
     /// end, its length, its storage mode and the thread it was told on, and not in one that ended
     /// before it began
@@ -449,7 +490,8 @@ mod tests {
         const LEN: u64 = 0x123_0000;
         let thread = std::thread::Builder::new().name("reims-vgpu.test-maker".into());
         let began = rt::host_time();
-        let told = thread.spawn(move || pool_made(began, 5_000, LEN, rt::MemoryClass::Private));
+        let told =
+            thread.spawn(move || pool_made(began, 5_000, LEN, rt::MemoryClass::Private, AHEAD));
         told.expect("a thread").join().expect("the make told");
         let met = pool_makes_met(began + 1_000, began + 2_000);
         let make = met.iter().find(|make| make.len == LEN);
@@ -484,8 +526,8 @@ mod tests {
     fn makes_over_either_end_of_a_span_are_found_in_the_order_they_began() {
         const LEN: u64 = 0x789_0000;
         let at = rt::host_time();
-        pool_made(at + 3_000, 4_000, LEN + 1, rt::MemoryClass::Shared);
-        pool_made(at, 2_000, LEN, rt::MemoryClass::Shared);
+        pool_made(at + 3_000, 4_000, LEN + 1, rt::MemoryClass::Shared, AHEAD);
+        pool_made(at, 2_000, LEN, rt::MemoryClass::Shared, AHEAD);
         let met = pool_makes_met(at + 1_000, at + 4_000);
         let ours: Vec<u64> = (met.iter())
             .filter(|make| (LEN..LEN + 2).contains(&make.len))
@@ -505,14 +547,14 @@ mod tests {
         let maker = std::thread::Builder::new().spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(80));
             let woke = rt::host_time();
-            pool_made(start, woke - start, LEN, rt::MemoryClass::Shared);
+            pool_made(start, woke - start, LEN, rt::MemoryClass::Shared, AHEAD);
             let cpu = || crate::os::thread_cpu_ns().expect("the thread's CPU time");
             let from = cpu();
             while cpu() - from < SPUN {
                 std::hint::spin_loop();
             }
             let spun = rt::host_time() - woke;
-            pool_made(woke, spun, LEN + 1, rt::MemoryClass::Shared);
+            pool_made(woke, spun, LEN + 1, rt::MemoryClass::Shared, AHEAD);
         });
         maker.expect("a thread").join().expect("the makes told");
         let met = pool_makes_met(start, rt::host_time());
@@ -526,9 +568,10 @@ mod tests {
     }
 
     /// The first make of 20 ms or more, every tenth after it and each of 100 ms or more has a line,
-    /// with its length, its time on a CPU, its storage mode, its bytes, its thread, who asked
-    /// before it and the host's available memory, both read for a line alone; each is counted with
-    /// its nanoseconds under its kind's codes, and a make shorter than 20 ms is not
+    /// with its length, its time on a CPU, its storage mode, its bytes, its thread, why rt made it,
+    /// who asked before it and the host's available memory, the last two read for a line alone;
+    /// each is counted with its nanoseconds under its kind's codes, and a make shorter than 20 ms
+    /// is not
     #[test]
     fn the_first_slow_make_every_tenth_after_it_and_each_long_one_has_a_line() {
         let thread = std::thread::Builder::new().name("reims-vgpu.test-maker".into());
@@ -556,7 +599,7 @@ mod tests {
                 read.set(read.get() + 1);
                 Some(12_345 << 20)
             };
-            super::slow_line(make, slow, || Some(ask), available)
+            super::slow_line(make, AHEAD, slow, || Some(ask), available)
         };
         assert_eq!(slow_line(&make(SLOW_MAKE_NS - 1), &slow), None);
         assert_eq!(slow.load(Ordering::Relaxed), 0);
@@ -566,9 +609,10 @@ mod tests {
         let line = |nth: u32, ms: &str| {
             format!(
                 "a make of rt's pool, number {nth} of those of 20 ms or more: {ms} ms, at most \
-                 0.400 of them on a CPU, a Shared 16.000 MiB on reims-vgpu.test-maker; the last \
-                 ask for Shared memory before it 0.250 ms earlier, 4.000 MiB for a test; the \
-                 host's available memory after it: 12345 MiB"
+                 0.400 of them on a CPU, a Shared 16.000 MiB on reims-vgpu.test-maker; made \
+                 ahead of need, with 7 of its storage mode held, 112.000 MiB; the last ask for \
+                 Shared memory before it 0.250 ms earlier, 4.000 MiB for a test; the host's \
+                 available memory after it: 12345 MiB"
             )
         };
         assert_eq!(lines[0], Some(line(1, "48.779")));
@@ -588,8 +632,13 @@ mod tests {
         rose(0, 1, 11 * 48_779_000 + LONG_MAKE_NS - 1);
         rose(2, 0, 2);
         rose(2, 1, 846_000_000);
-        let line = super::slow_line(&make(LONG_MAKE_NS), &slow, || None, || None);
-        let end = "; no ask for Shared memory is known from before it; the host's available memory \
+        let take = Why {
+            cause: rt::MakeCause::Take,
+            held: 0,
+            held_len: 0,
+        };
+        let line = super::slow_line(&make(LONG_MAKE_NS), take, &slow, || None, || None);
+        let end = "; made in a take, on its thread, with 0 of its storage mode held, 0.000 MiB; no ask for Shared memory is known from before it; the host's available memory \
                    after it: unknown";
         assert!(
             line.as_ref().is_some_and(|line| line.ends_with(end)),
@@ -633,7 +682,7 @@ mod tests {
         let kept = u64::try_from(KEPT).unwrap();
         let before = rt::host_time();
         for n in 0..kept + 4 {
-            pool_made(rt::host_time(), 0, LEN + n, rt::MemoryClass::Shared);
+            pool_made(rt::host_time(), 0, LEN + n, rt::MemoryClass::Shared, AHEAD);
         }
         let met = pool_makes_met(before, rt::host_time());
         let ours: Vec<u64> = (met.iter())
