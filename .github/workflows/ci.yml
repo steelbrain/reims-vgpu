@@ -229,9 +229,10 @@ jobs:
       # libusb's place. sync-write-test runs a small arm64 guest, on qemu-system-aarch64, and holds
       # QEMU's threads with ptrace().
       # vmapple-virtio-blk-test is of the arm64 macOS guests' disk, arm-gtimer-test of their clock
-      # where QEMU emulates the CPU, and vmapple-save-test of what a save and a stop keep of the
-      # machine, all on that QEMU too. Of migration-test, only the cases of a channel that ends early
-      # run.
+      # where QEMU emulates the CPU, vmapple-save-test of what a save and a stop keep of the
+      # machine, and vmapple-cpus-test of its CPUs' numbers, all on that QEMU too, as every
+      # vmapple-*: only it has the machine. Of migration-test, only the cases of a channel that ends
+      # early run.
       FORK_TESTS: >-
         unit/test-cutils unit/test-dsound-ring unit/test-audio-rate unit/test-start-reserve
         unit/test-audio-trim unit/test-whpx-mmio unit/test-reims-pointer unit/test-reims-keys
@@ -359,8 +360,7 @@ jobs:
             cases=()
             export QTEST_QEMU_BINARY=./qemu-system-x86_64
             case "$t" in
-              qtest/sync-write-test | qtest/vmapple-virtio-blk-test | qtest/arm-gtimer-test | \
-              qtest/vmapple-save-test)
+              qtest/sync-write-test | qtest/arm-gtimer-test | qtest/vmapple-*)
                 QTEST_QEMU_BINARY=./qemu-system-aarch64 ;;
             esac
             wants=()
