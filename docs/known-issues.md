@@ -1140,14 +1140,19 @@ X11 session whose touchpad uses the libinput driver, the guest also learns when 
 ends, so pages stretch past their edge and spring back, and they coast on when you lift your fingers.
 We haven't tried the X11 part with a real touchpad yet. With another X11 touchpad driver, and where
 the VM's window goes through XWayland, scrolling stops as you lift your fingers, and pages stop at
-their edge. Pinching zooms under Wayland and on an X server that reports it, once you've scrolled or
-pinched over the window since the guest started; we haven't tried that with a real touchpad yet. Swiping
-sideways scrolls sideways but doesn't go back or forward in Safari or Chrome: use the browser's
-buttons, or Command-[ and Command-].
+their edge.
 
-An Apple silicon (arm64) guest on a Linux host zooms by a pinch the same way, but of a swipe it learns
-only how far your fingers move, under Wayland too: when you lift them, scrolling stops at once, and
-pages don't stretch past their edge. On a Mac host it coasts and stretches, and you zoom by pinching
+Once you've scrolled or pinched over the window since the guest started, more gestures reach a guest on
+a Linux host as a trackpad's. Where scrolling ends when you lift your fingers, as above, swiping sideways
+with two of them goes back and forward in Safari and Chrome. Pinching zooms under Wayland and on an X server that reports it,
+and under Wayland you can turn by twisting. Swipes of three and four fingers reach the guest under
+Wayland alone, while the VM's window has the keyboard, and only where the desktop passes them on to
+apps: GNOME and KDE Plasma keep them for themselves. We haven't tried any of this with a real touchpad
+yet. Where a sideways swipe doesn't go back or forward, use the browser's buttons, or Command-[ and
+Command-].
+
+An Apple silicon (arm64) guest on a Linux host takes the same gestures, and its pages stretch and coast
+with them too. On a Mac host it coasts and stretches, and you zoom by pinching
 and turn by twisting, and a sideways swipe goes back and forward in Safari, once two fingers have
 rested on the trackpad over the window since the guest started. We haven't tried the Mac's pinch, twist
 and sideways swipe with a real trackpad yet.

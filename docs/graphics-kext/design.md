@@ -4653,7 +4653,8 @@ instead, and a wheel's notches do in an arm64 guest ("An arm64 guest" below):
   60 points an event went back a page, and any slower swipe lifted it by a hair
   and let it spring back, however far it went. A gesture counts as sideways
   while it has gone further sideways than up or down, and one told already until
-  it has gone twice as far.
+  it has gone twice as far. A host's window sends the scroller none that begins
+  sideways where the guest has a trackpad ("The guest's trackpad").
 - **The device.** From a guest's `SCROLL_DEVICES` to its next reset, a
   window's scroll (`PointerLink::scroll`) is owed as a `SCROLL_STEP`, or as a
   `SCROLL` where the guest names no `RGFX_SCROLL_DEVICE_GLIDE`, and posted
@@ -4685,8 +4686,8 @@ instead, and a wheel's notches do in an arm64 guest ("An arm64 guest" below):
   | host | what the window is told | source | in the guest |
   |---|---|---|---|
   | macOS | the gesture's phases, and the system's own momentum with its phases | AppKit's `NSEvent` (`phase`, `momentumPhase`) | only arm64 guests run there, and get both through their virtual tablet, not through this kext |
-  | Linux, Wayland | that the fingers scroll and that they lift (`wl_pointer.axis_source`, `axis_stop`); no momentum, which is left to the client | the protocol's text (`wayland.xml`, version 5). SDL 3.4.22 drops both events (read, `SDL_waylandevents.c`), so the window listens beside it (`native/linux/fingers.rs`) | the gesture, then the guest's own coast |
-  | Linux, an X server's touchpad on libinput | that a touchpad scrolls (the driver's `libinput Tapping Enabled` property, which it gives no other device) and that the fingers lift (a scroll event whose valuators have not changed); no momentum | read, not run with fingers on a touchpad: the X server's libinput driver posts libinput's last event of a scroll as it is (`xf86libinput_handle_axis`), and GTK 3 takes it for the end. SDL 3.4.22 sends on each change of the valuators and nothing else (`SDL_x11xinput2.c`), so the window reads the events in SDL's hook ahead of it (`native/linux/x11_fingers.rs`) | the gesture, then the guest's own coast |
+  | Linux, Wayland | that the fingers scroll and that they lift (`wl_pointer.axis_source`, `axis_stop`); no momentum, which is left to the client | the protocol's text (`wayland.xml`, version 5). SDL 3.4.22 drops both events (read, `SDL_waylandevents.c`), so the window listens beside it (`native/linux/fingers.rs`) | up and down, the gesture, then the guest's own coast; sideways, two fingers on the guest's trackpad ("Linux's swipes") |
+  | Linux, an X server's touchpad on libinput | that a touchpad scrolls (the driver's `libinput Tapping Enabled` property, which it gives no other device) and that the fingers lift (a scroll event whose valuators have not changed); no momentum | read, not run with fingers on a touchpad: the X server's libinput driver posts libinput's last event of a scroll as it is (`xf86libinput_handle_axis`), and GTK 3 takes it for the end. SDL 3.4.22 sends on each change of the valuators and nothing else (`SDL_x11xinput2.c`), so the window reads the events in SDL's hook ahead of it (`native/linux/x11_fingers.rs`) | as under Wayland |
   | Linux, XWayland, or an X server's touchpad on another driver | distance alone, as SDL's event has it | read: XWayland sends the event of the lift too, but shows every pointer as one device of its own, a wheel among them, without the property (`xwayland-input.c`) | the distance |
   | Windows 11 with the touchpad calls (`RegisterTouchpadCapableWindow`), a precision touchpad | each finger of a gesture of two, with its place on the touchpad | measured on 26H2 with fingers the system injects (`native/windows/touchpad.rs`), and with none on a touchpad: the lab's Windows host has none | the fingers themselves, on the guest's trackpad ("The guest's trackpad"); no scroll |
   | Windows, any other | distance alone, as SDL's event has it, the system's own coasting among it | `WM_MOUSEWHEEL` and `WM_MOUSEHWHEEL` carry an amount (`SDL_windowsevents.c`); they are what Windows makes of a gesture a window does not take (measured, 26H2) | the distance |
@@ -4755,8 +4756,8 @@ settings.
 - **When it is there.** A guest shows its Trackpad settings for as long as it
   has a trackpad, so the kext makes it only for a host that has a touchpad: at
   the first `TOUCHES`, one of no finger, which the window has sent as the
-  pointer first moves over it, on Linux once a touchpad has scrolled or
-  pinched there, on a Mac once fingers have rested, pinched or twisted there
+  pointer first moves over it, on Linux once a touchpad has scrolled, pinched
+  or swiped there, on a Mac once fingers have rested, pinched or twisted there
   (`PointerLink::has_touchpad`), and which each start of the
   guest gets again. Windows is asked for its touchpads as the window opens: the
   first gesture on one plugged in later scrolls by the wheel, and has the guest
@@ -4775,15 +4776,44 @@ settings.
   (Wayland's `zwp_pointer_gesture_pinch_v1`, the X server's
   `XI_GesturePinchUpdate`, both by SDL): the window puts two fingers of its
   own in the middle of the trackpad and moves them apart and together by as
-  much (`touch::apart`). AppKit tells a Mac's window of a pinch and of a twist
+  much (`touch::turned`). Wayland's compositor also tells how far they turned,
+  which SDL 3.4.22 leaves out (read from its code) and the window hears itself
+  (`native/linux/gestures.rs`), and they turn around each other by as much. AppKit tells a Mac's window of a pinch and of a twist
   (`magnifyWithEvent:`, `rotateWithEvent:`), and the two fingers turn as far
   too (`touch::Turning`).
-- **Linux's sideways swipe** stays a scroll ("Scrolling"), though on this
-  trackpad it could go back in a browser, as macOS then sets how far it
-  scrolls. Fingers on this trackpad scroll 170 points for 30 mm in 1.5 s, 230
-  in 0.6 s, 530 in 0.25 s and 2300 in 0.1 s, the coast included (measured,
-  26.7.2). Linux's scrolling gives 350 points for them at any speed (worked
-  out from libinput's scale), so a slow swipe would go half as far as it does.
+- **Linux's swipes** are told as how far the fingers went, never where they
+  are. The window puts a row of its own on this trackpad for them, which begins
+  with room ahead of it and goes as far (`touch::Row`). libinput gives 0.9 x
+  0.2968 of each 1000th of an inch, whatever the pointer's speed is set to
+  (`touchpad_constant_filter`, read from its code, 1.15 to 1.29).
+  - *Two fingers that begin more sideways than up or down* go there to the
+    lift, so a browser can follow them back and forward, and the window scrolls
+    nothing beside them. By the scroller it can't ("Scrolling").
+  - *Two fingers that begin up or down* stay the scroller's in an x86-64 guest.
+    It coasts and stretches pages there already, and macOS sets how far fingers
+    on this trackpad scroll: 170 points for 30 mm in 1.5 s, 230 in 0.6 s, 530 in
+    0.25 s and 2300 in 0.1 s, the coast included (measured, 26.7.2). Linux's
+    scrolling gives 315 points for them at any speed (worked out from
+    libinput's scale), so a slow swipe would go about half as far as it does.
+    An arm64 guest has no precise scroller, and the host's tablet knows no
+    gesture of Linux's, so there they go to this trackpad too.
+  - *Three fingers and four* go there under Wayland, while the guest gets the
+    shell's keys and from a beginning over the image, where the compositor
+    passes them on (`zwp_pointer_gesture_swipe_v1`). GNOME's shell acts on them
+    over any window, so the window does not ask for them where
+    `XDG_CURRENT_DESKTOP` names GNOME. libinput speeds these up with the hand
+    above 130 mm a second and by the pointer's speed setting
+    (`touchpad_accel_profile_linear`), so the guest's fingers then go farther
+    than the hand.
+  - *A finger more or less* makes another gesture of one under way: libinput
+    ends the first before it begins the second, 100 ms later at the earliest
+    (`DEFAULT_GESTURE_SWITCH_TIMEOUT`). The window lifts the first one's
+    fingers before the next one's touch, also where it hears of the second
+    first, as SDL's events of a pass come before the gestures'.
+
+  All of this is read from the code of the parties and tested with events
+  written by hand. No real touchpad has been tried, and which desktops pass
+  which gestures on has not been.
 - **A Mac's sideways swipe** goes to this trackpad, and the rest of a Mac's
   scrolling to vmapple's tablet. By the tablet no browser follows a swipe: macOS
   takes the first step of its sideways gesture and drops the rest, and Safari
@@ -4796,18 +4826,22 @@ settings.
 - **Coasting.** macOS coasts on from the gesture by itself, until a finger
   touches the trackpad. The host's window knows how long that is from the speed
   the fingers lifted at (`Gesture::coast`, from times measured on 11.7.11,
-  14.8.9 and 26.7.2), and has Windows tell it of a touch meanwhile, or sees it
-  among the Mac's fingers. It then rests a finger on the guest's trackpad for
+  14.8.9 and 26.7.2), and has Windows tell it of a touch meanwhile, sees it
+  among the Mac's fingers, or hears from a Wayland compositor that fingers rest
+  on the touchpad (`zwp_pointer_gesture_hold_v1`), which ends the scroller's
+  coast too. It then rests a finger on the guest's trackpad for
   half a second: macOS stops at once, and makes no click of a touch that long
   with tapping to click on (measured, from 0.4 s).
 - **One movement, one way.** The window decides for each of the touchpad's
   movements, as it begins, whether its fingers go to the guest's trackpad or
   its distance scrolls the guest, and Windows sends a window that takes a
   gesture's fingers no scroll of it. AppKit tells of both, and the window drops
-  the scroll of a swipe whose fingers it sends. An arm64 guest's scrolling is
+  the scroll of a swipe whose fingers it sends. Linux tells of the scroll alone,
+  which becomes one or the other, and a swipe the window ended early stays off
+  both until the fingers lift. An arm64 guest's scrolling is
   vmapple's tablet's, not the kext's: the kext names its trackpad alone, so the
-  device refuses the window's scroll and the window sends it to the tablet, and
-  no scroll and no finger goes both ways.
+  device refuses the window's scroll and the window sends it to the tablet, or a
+  Linux touchpad's to the trackpad, and no scroll and no finger goes both ways.
 - **No finger left behind.** A guest that starts again has a new trackpad with
   none on it, and the device forgets at the guest's reset what it owed the last
   one. A VM that comes back from a suspension has lost the window whose lift
