@@ -511,6 +511,11 @@ a 5-bit or a shared-exponent one), a write is lost and a read answers zeros. A r
 device keeps in a layout of its own is read in that layout, which Vulkan leaves undefined. And a
 heap's texture placed over another resource's bytes, first reached so, may be read before the GPU
 has made it ready.
+Two textures over the same bytes of a heap that an encoder declares written both
+(`useResource:usage:`) keep what was written last. But where shaders go from one to the other
+through handles alone, the runtime can't tell when, so it makes no move of the image that Vulkan
+asks for there, and nothing promises what the second then holds; on a Radeon 780M, an RTX 2080 and
+an Iris Xe no texel was lost (metal2vulkan's measurements).
 
 A compute pipeline state whose kernel calls through a visible function table is made, whether the
 kernel takes its table at a buffer index or from an argument buffer, and its handles and tables are
