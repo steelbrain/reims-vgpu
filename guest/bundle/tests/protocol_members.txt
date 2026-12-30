@@ -436,7 +436,7 @@ compilerPropagatesThreadPriority: base %base-creator
 convertSparsePixelRegions:toTileRegions:withTileSize:alignmentMode:numRegions: base %base-spi
 convertSparseTileRegions:toPixelRegions:withTileSize:numRegions: base %base-spi
 copyIOSurfaceSharedTextureProperties: implemented
-counterSets base %base-spi
+counterSets implemented
 currentAllocatedSize implemented
 currentCommandQueueCount base %base-spi
 currentPerformanceState base %base-spi

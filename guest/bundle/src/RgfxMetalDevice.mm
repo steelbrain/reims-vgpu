@@ -2098,8 +2098,25 @@ RGFX_ANSWERS(BOOL, supportsExtendedXR10Formats, YES)
 	return _caps.supportsFeatureSet(static_cast<uint64_t>(featureSet));
 }
 
+// The device samples no GPU counters. Says in the log, once a process, that it asked by `call`: a
+// program that does may time its passes, and does without.
+static void rgfxNoteCountersAsked(const char *call)
+{
+	static char site;
+	if (rgfxLogFirst(&site))
+		rgfxLogLine(@"RGFX: %s was asked: the device samples no GPU counters", call);
+}
+
+// As the IOGPU base answers it.
+- (NSArray<id<MTLCounterSet>> *)counterSets
+{
+	rgfxNoteCountersAsked("counterSets");
+	return nil;
+}
+
 - (BOOL)supportsCounterSampling:(MTLCounterSamplingPoint)samplingPoint
 {
+	rgfxNoteCountersAsked("supportsCounterSampling:");
 	return _caps.supportsCounterSampling(static_cast<uint64_t>(samplingPoint));
 }
 
