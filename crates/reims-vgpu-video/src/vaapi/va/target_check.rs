@@ -186,7 +186,7 @@ fn name_of(codec: TargetCodec, format: TargetFormat) -> &'static str {
 }
 
 /// The key the answers are kept under (module docs).
-fn key(display: &Display) -> String {
+pub(super) fn key(display: &Display) -> String {
     let node = Path::new(display.path());
     let sysfs = |field: &str| {
         let name = node.file_name()?.to_str()?;
@@ -236,6 +236,11 @@ fn write(file: &Path, key: &str, checks: &TargetChecks) -> std::io::Result<()> {
             Err(why) => writeln!(text, "{name} failed {}", why.replace(['\n', '\r'], " ")),
         };
     }
+    replace(file, &text)
+}
+
+/// Writes `text` to `file`, through a file beside it renamed over it.
+pub(super) fn replace(file: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }

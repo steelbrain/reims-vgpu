@@ -21,7 +21,8 @@
 //! **The check** codes a key frame, then one P picture at two QPs far apart, the second in place of
 //! the first. Coded at the QPs given, the higher takes less than half the lower's bytes; at the key
 //! frame's, both take as many. It runs once for a display, which a VM keeps to its end, as its
-//! first HEVC encoder is made, and goes by what the driver codes, not by its name. A driver that
+//! first HEVC encoder is made, where no earlier start's answer is kept
+//! ([`super::super::kept_answers`]), and goes by what the driver codes, not by its name. A driver that
 //! obeys neither way is rendered to as VA-API says, with a warning.
 //!
 //! **A wrong answer costs nothing.** The second way is taken only once the driver coded the check's
@@ -34,12 +35,14 @@
 //! each driver it runs on to that.
 //!
 //! A change of the check, or of what follows from its answer, raises
-//! [`super::trial::HEVC_TRIAL`], as an HEVC encoder's trial codes at the QPs it leads to.
+//! [`super::trial::HEVC_TRIAL`], as an HEVC encoder's trial codes at the QPs it leads to, and the
+//! number of the kept answers' file.
 
 use super::super::display::{Display, Error};
 use super::super::ffi::encode::{
     VAEncPictureParameterBufferHEVC, VAEncSliceParameterBufferHEVC, hevc_pic_fields::CODING_TYPE,
 };
+use super::super::kept_answers::Answer;
 use super::VideoEncoder;
 use crate::codec::encode::{
     EncoderSettings, InputFormat, InputFrame, Plane, Profile, RateControl, hevc,
@@ -52,6 +55,12 @@ pub(crate) enum PictureQp {
     Own,
     /// The last I picture's: a picture is rendered as one first ([`ahead`]).
     LastIntra,
+}
+
+impl Answer for PictureQp {
+    const CHECK: &'static str = "hevc-picture-qp";
+    const ANSWERS: &'static [(&'static str, Self)] =
+        &[("own", Self::Own), ("last-intra", Self::LastIntra)];
 }
 
 /// The check's pictures: their size, and the QPs of the key frame and of the P picture's two
@@ -82,9 +91,9 @@ pub(super) fn ahead(
 
 /// Whose QP `display`'s driver codes `profile`'s P pictures at (module docs), kept for the display
 /// once the check ran to its end.
-pub(super) fn learn(display: &Display, profile: Profile) -> PictureQp {
+pub(in super::super) fn learn(display: &Display, profile: Profile) -> PictureQp {
     (display.picture_qp())
-        .or_check(|| checked(display, profile))
+        .or_check(|| display.kept_or(|| checked(display, profile)))
         .unwrap_or(PictureQp::Own)
 }
 

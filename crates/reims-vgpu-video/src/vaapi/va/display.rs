@@ -8,7 +8,7 @@ use std::fs::OpenOptions;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 #[cfg(unix)]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::sync::LazyLock;
 use std::sync::{Arc, OnceLock};
@@ -224,6 +224,8 @@ struct DisplayInner {
     picture_qp: Learned<PictureQp>,
     /// What the driver decodes of HEVC Main 10, once asked (`super::main10_check`).
     main10: LearnedMain10,
+    /// Where what those checks find is kept for the next start (`super::kept_answers`).
+    answers_file: OnceLock<PathBuf>,
     /// On Windows, the LUID of the DXGI adapter the display was opened on
     /// (`None`: the adapter the driver picked), and the Direct3D 12 device
     /// on it that the display's pools make their textures with
@@ -482,6 +484,7 @@ impl Display {
                 import_writes: OnceLock::new(),
                 picture_qp: Learned::new(),
                 main10: Learned::new(),
+                answers_file: OnceLock::new(),
                 #[cfg(windows)]
                 adapter,
                 #[cfg(windows)]
@@ -513,6 +516,7 @@ impl Display {
                 import_writes: OnceLock::new(),
                 picture_qp: Learned::new(),
                 main10: Learned::new(),
+                answers_file: OnceLock::new(),
             }),
         }
     }
@@ -589,6 +593,11 @@ impl Display {
     /// What the driver decodes of HEVC Main 10, once known.
     pub(crate) fn main10(&self) -> &LearnedMain10 {
         &self.inner.main10
+    }
+
+    /// Where what the checks of the driver find is kept, once a caller names it.
+    pub(super) fn answers_file(&self) -> &OnceLock<PathBuf> {
+        &self.inner.answers_file
     }
 
     /// The VA-API version libva reports, major and minor.

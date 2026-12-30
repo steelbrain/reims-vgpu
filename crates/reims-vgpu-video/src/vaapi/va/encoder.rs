@@ -88,6 +88,8 @@ use crate::codec::encode::{
 pub use accelerator::QualityLevel;
 use accelerator::{Input, VaAccelerator};
 pub(crate) use picture_qp::PictureQp;
+#[cfg(all(test, unix))]
+pub(super) use picture_qp::learn as learn_picture_qp;
 pub use trial::{HEVC_TRIAL, hevc_to_try, hevc_trial};
 
 impl From<Unsupported> for Error {

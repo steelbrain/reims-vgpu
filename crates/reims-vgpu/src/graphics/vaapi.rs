@@ -434,6 +434,11 @@ impl<P: Platform> VaapiVideo<P> {
     ) -> Result<Self, String> {
         let started = runtime.now();
         let display = at.open(Arc::clone(&runtime)).map_err(|e| e.to_string())?;
+        // Before anything asks for one: a start that finds them there gives the video engine no
+        // work of ours (docs/video/bugs.md, U27).
+        if let Some(checks) = checks {
+            display.keep_answers_in(checks);
+        }
         let capabilities = display.capabilities().map_err(|e| e.to_string())?;
         #[cfg(windows)]
         let hevc = {

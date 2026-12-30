@@ -15,8 +15,8 @@
 //!
 //! **The check** decodes the first two pictures of a stream of ours whose samples are known
 //! ([`crate::known_streams`]), 240x136, 15 by 9 blocks of 16: a key picture and one predicted from
-//! it. It runs once for a display ([`super::learned::Learned`]), and goes by what the driver
-//! decodes, not by its name. A check that saw fewer than both pictures answers nothing.
+//! it. It runs once for a display ([`super::learned::Learned`]), where no earlier start's answer is
+//! kept ([`super::kept_answers`]), and goes by what the driver decodes, not by its name. A check that saw fewer than both pictures answers nothing.
 //!
 //! On Windows it holds the process's turn at the driver throughout (`crate::driver_order`), so that
 //! no trial and no other display's end runs beside it. Where the turn is not had, as a trial hangs
@@ -28,6 +28,7 @@
 use super::HevcDecoder;
 use super::display::{Display, Error};
 use super::frame::{Frame, PlaneRows};
+use super::kept_answers::Answer;
 use super::learned::Learned;
 use super::surface::to_usize;
 use super::target::TargetFormat;
@@ -49,6 +50,14 @@ pub(crate) enum Main10 {
     WithAnEvenSide,
 }
 
+impl Answer for Main10 {
+    const CHECK: &'static str = "hevc-main10";
+    const ANSWERS: &'static [(&'static str, Self)] = &[
+        ("every-size", Self::EverySize),
+        ("with-an-even-side", Self::WithAnEvenSide),
+    ];
+}
+
 /// The display's answer.
 pub(crate) type LearnedMain10 = Learned<Main10>;
 
@@ -66,9 +75,11 @@ impl Display {
     pub fn decodes_main10_at_every_size(&self) -> bool {
         let mut had = true;
         let known = self.main10().or_check(|| {
-            let turn = self.turn("the check of HEVC Main 10");
-            had = turn.is_ok();
-            turn.is_ok().then(|| learn(self)).flatten()
+            self.kept_or(|| {
+                let turn = self.turn("the check of HEVC Main 10");
+                had = turn.is_ok();
+                turn.is_ok().then(|| learn(self)).flatten()
+            })
         });
         had && known != Some(Main10::WithAnEvenSide)
     }
