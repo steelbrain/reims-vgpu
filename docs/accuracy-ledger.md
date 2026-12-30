@@ -363,17 +363,22 @@ factor of the function's own second output stays refused (`Translation-Format`).
 
 A fragment function's `[[stencil]]` output is the fragment's own stencil reference where the
 driver lists `VK_EXT_shader_stencil_export`, as in Metal. NVIDIA's drivers don't list it, and the
-runtime does without (metal2vulkan's README and code; its measurements, on an RTX 2080). A
-function that writes a stencil, or a stencil and a depth, and nothing else is drawn once for each
-bit, and fragments of one draw that meet at a sample leave the OR of their values, where Metal
-keeps the last one's. Since metal2vulkan caac229c99, one that writes a colour or memory beside it
-is drawn once and its values are stored behind it, as Metal's come out; its pipeline was refused
-before (`Translation-StencilExport`), and all its draws were lost. Refused there now: at the draw,
-which the encoder skips (rt's `Draw` gap of `StencilOutput`), a stencil compare that the output
-decides and, beside a colour or memory, faces that replace other bits, a `Replace` where a test
-fails and any other change of the stencil beside a `Replace`; and as the state is made, eight
-colours, a blend of two sources, a logic operation, mesh pipelines whose function writes the
-stencil alone, and indirect command buffers. The draws added are counted (`rt-stencil-bit-draws`).
+runtime does without (metal2vulkan's README and code; its measurements, on an RTX 2080): the draw
+puts its values in an image of the runtime's own, and the runtime's draws behind it store them in
+the stencil. Where fragments of one draw meet at a sample, the last one's value stays, as in Metal.
+Since metal2vulkan 7ecb977178 that is so for a function that writes nothing but a stencil, or a
+stencil and a depth, too. Before, it was drawn once for each bit, and such fragments left the OR of
+their values. It runs again for a state that leaves a sample more than one value, and there, in
+three kinds of state, fragments that meet can still leave a mix of their values
+(`metal2vulkan-degrade-stencil-output-overlap`): a `Replace` where the stencil or the depth test
+fails, a change other than `Zero` of the bits a `Replace` writes, and faces that replace other bits
+under a depth test that writes. Refused there, at the draw, which the encoder skips (rt's `Draw` gap
+of `StencilOutput`): a stencil compare that the output decides and, beside a colour or memory, faces
+that replace other bits, a `Replace` where a test fails and any other change of the stencil beside a
+`Replace`. Refused as the state is made (`Translation-StencilExport`), so that all its draws are
+lost: one for indirect command buffers; one whose function reads all eight colours of its pass; and,
+where the function writes a colour, one with eight colours, a blend of two sources or a logic
+operation. The draws added are counted (`rt-stencil-bit-draws`).
 
 Mesa's RADV shades a draw whose fragment function takes nothing that varies from fragment to
 fragment two by two pixels at a time. On a Radeon of the RDNA 3 generation, such a draw without
@@ -485,14 +490,17 @@ set the queue is given or a set's commit, is not declared there and may show old
 guest's log says once; nor is one over a heap's buffer, as another of the heap's textures may lie
 over the same bytes, and a write declared of the one would cost the other its contents. One that a
 shader may write is declared written, so that what a kernel writes in it reaches the buffer. A write
-of the buffer itself is lost there where a kernel that could write a texture through a handle writes
-the buffer by its address, while such a texture over the same bytes is in a set: the runtime can't
-tell which of the two was written, and copies the texture's texels, older than the write, back over
-the buffer (measured on an RTX 2080 in a macOS 27.3 guest, `guest/bundle/tools/residency_probe.m`,
-which keeps the case as a known one). That one write arrived before the encoders declared a set's
-textures. `useResource:usage:` with write usage meets the same limit (read from code). The rest
-needs no telling, as the GPU reaches it by address, and its indirect command buffers are
-`rt-unbuilt-icb`'s. Three kinds of texture that a
+of the buffer itself is lost there where a kernel whose code writes a texture through a handle, in
+this run of it or not, writes the buffer by its address, while such a texture over the same bytes is
+in a set: the runtime can't tell which of the two was written, and copies the texture's texels,
+older than the write, back over the buffer (measured on an RTX 2080 in a macOS 27.3 guest,
+`guest/bundle/tools/residency_probe.m`, which keeps the case as a known one). That one write arrived
+before the encoders declared a set's textures. Since metal2vulkan 7ecb977178, a kernel that only
+reads through a handle it may write through (`access::read_write`) keeps what it writes in the
+buffer, and so does a command of an indirect command buffer whose kernel writes no texture
+(metal2vulkan's measurements, on a Radeon 780M and an RTX 2080). `useResource:usage:` with write
+usage meets the same limit (read from code). The rest needs no telling, as the GPU reaches it by
+address, and its indirect command buffers are `rt-unbuilt-icb`'s. Three kinds of texture that a
 shader reaches through a handle, with neither `useResource:usage:` nor `useHeap:`, differ from
 Metal's, with nothing refused or counted. In a format the device has no storage images of (an sRGB,
 a 5-bit or a shared-exponent one), a write is lost and a read answers zeros. A render target the
