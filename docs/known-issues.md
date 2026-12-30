@@ -470,10 +470,11 @@ Mac's own pointer authentication.
 
 ## A program can crash or misbehave in an Apple silicon VM on Rootstock, in rare cases
 
-This version of [Rootstock](https://github.com/steelbrain/rootstock), which runs Apple silicon (arm64)
-VMs on an x86-64 computer, has a fault: in rare cases a program in the VM can crash or misbehave. If
-one does, start it again. Keep a copy of important work outside the VM, and update reims-ctl when a
-newer version is out. `reims-ctl show NAME` says whether Rootstock runs your VM.
+This version of [Rootstock](https://github.com/steelbrain/rootstock), which runs Apple silicon
+(arm64) VMs on an x86-64 computer, has a fault: in rare cases a program in the VM can crash or
+misbehave. We know of no case, but it could also save wrong data. If a program crashes or misbehaves,
+start it again. Keep a copy of important work outside the VM, and update reims-ctl when a newer version
+is out. `reims-ctl show NAME` says whether Rootstock runs your VM.
 
 ## An Apple silicon VM on Rootstock takes at most 32 GB of memory
 
