@@ -16,8 +16,17 @@
 //!   the ask, or ended inside the answer, among them. rt tells of a make only once it ended, so a
 //!   make still running when the answer is read is not among them.
 //! - **A slow make by itself.** A make of [`SLOW_MAKE_NS`] or more, whether an answer ran over it
-//!   or not, is logged at info: the first, every tenth after it, and each of [`LONG_MAKE_NS`] or
-//!   more, which a guest's user sees as a stop ([`slow_line`]).
+//!   or not, is counted with its nanoseconds, by its storage mode and by whether it took
+//!   [`LONG_MAKE_NS`] ([`SLOW_MAKES_CODES`]), and logged at info: the first, every tenth after it,
+//!   and each of [`LONG_MAKE_NS`] or more, which a guest's user sees as a stop ([`slow_line`]). The
+//!   line ends with who asked rt for memory last before the make began, and with the memory the
+//!   host has available after it.
+//! - **Who asked.** rt doesn't say what a make is for: its block-maker thread makes an allocation
+//!   as a take leaves none ready. So the library notes each block it asks rt for just before the
+//!   call ([`asking`]): for what, its length and when, the last [`ASKS`] of each storage mode. A
+//!   make's line names the last one of its storage mode from before its start and how long before
+//!   that was: one within a fraction of a millisecond set the make off, and one long before it says
+//!   that rt asked for memory of its own, as for a command buffer's staging.
 //! - **Reading a make's time on a CPU.** It is an upper bound: it holds what the thread did since
 //!   its make before too, on rt's block-maker thread the frees between the two. A make that was
 //!   hardly on a CPU waited for something; one that was on a CPU for most of its length worked,
@@ -46,11 +55,33 @@ use std::thread::Thread;
 
 use metal2vulkan_runtime as rt;
 
+use crate::answer::Counter;
 use crate::core::num::{ToU64 as _, ToUsize as _};
 use crate::core::sync::Mutex;
 
 /// The log target of a slow make's line.
 const TARGET: &str = "reims_vgpu_vulkan::rt_platform";
+
+/// The codes of the makes of rt's pool that took 20 to 100 ms and those that took longer, each of
+/// a Shared and of a Private allocation: how many, and their nanoseconds in all. No degradation.
+pub const SLOW_MAKES_CODES: [[&str; 2]; 4] = [
+    ["rt-pool-makes-20ms-shared", "rt-pool-makes-20ms-shared-ns"],
+    [
+        "rt-pool-makes-20ms-private",
+        "rt-pool-makes-20ms-private-ns",
+    ],
+    [
+        "rt-pool-makes-100ms-shared",
+        "rt-pool-makes-100ms-shared-ns",
+    ],
+    [
+        "rt-pool-makes-100ms-private",
+        "rt-pool-makes-100ms-private-ns",
+    ],
+];
+
+/// The asks for a block of rt's that [`asking`] keeps of each storage mode.
+const ASKS: usize = 256;
 
 /// The makes of rt's pool [`pool_made`] keeps: the last 16.
 pub const KEPT: usize = 16;
@@ -232,6 +263,54 @@ pub fn met(start: u64, end: u64) -> Met {
 /// The makes of [`SLOW_MAKE_NS`] or more so far.
 static SLOW: AtomicU64 = AtomicU64::new(0);
 
+/// Those of each of [`SLOW_MAKES_CODES`], and their nanoseconds.
+static SLOW_MAKES: [[Counter; 2]; 4] = [
+    Counter::each(SLOW_MAKES_CODES[0]),
+    Counter::each(SLOW_MAKES_CODES[1]),
+    Counter::each(SLOW_MAKES_CODES[2]),
+    Counter::each(SLOW_MAKES_CODES[3]),
+];
+
+/// An ask for a block of rt's ([`asking`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ask {
+    /// When, on rt's host clock.
+    at: u64,
+    /// The bytes asked for.
+    len: u64,
+    /// What for, as a line names it.
+    by: &'static str,
+}
+
+/// The last [`ASKS`] asks of each storage mode, the oldest first: Shared, then Private.
+static ASKED: [Mutex<VecDeque<Ask>>; 2] = [const { Mutex::new(VecDeque::new()) }; 2];
+
+/// The place of a storage mode in [`ASKED`] and in each half of [`SLOW_MAKES_CODES`].
+fn place(class: rt::MemoryClass) -> usize {
+    match class {
+        rt::MemoryClass::Shared => 0,
+        rt::MemoryClass::Private => 1,
+    }
+}
+
+/// This thread is about to ask rt for a block of `class` of `len` bytes for `by`, a selector or a
+/// few words: noted for the line of a slow make that the ask sets off (the module's docs, "Who
+/// asked"). A read of the clock and an uncontended lock.
+pub fn asking(by: &'static str, class: rt::MemoryClass, len: u64) {
+    let at = rt::host_time();
+    let mut asked = ASKED[place(class)].lock();
+    if asked.len() == ASKS {
+        asked.pop_front();
+    }
+    asked.push_back(Ask { at, len, by });
+}
+
+/// The last ask of `class` from before `began`, among those kept.
+fn asked_before(class: rt::MemoryClass, began: u64) -> Option<Ask> {
+    let asked = ASKED[place(class)].lock();
+    asked.iter().rev().find(|ask| ask.at <= began).copied()
+}
+
 /// The last [`KEPT`] makes of rt's pool, the oldest first.
 static MADE: Mutex<VecDeque<PoolMake>> = Mutex::new(VecDeque::new());
 
@@ -256,7 +335,8 @@ pub(super) fn pool_made(began: u64, nanos: u64, len: u64, class: rt::MemoryClass
         thread: std::thread::current(),
         cpu,
     };
-    if let Some(line) = slow_line(&make, &SLOW) {
+    let asked = || asked_before(class, began);
+    if let Some(line) = slow_line(&make, &SLOW, asked, crate::os::available_memory) {
         log::info!(target: TARGET, "{line}");
     }
     let mut made = MADE.lock();
@@ -266,17 +346,46 @@ pub(super) fn pool_made(began: u64, nanos: u64, len: u64, class: rt::MemoryClass
     made.push_back(make);
 }
 
-/// Counts `make` in `slow` where it took [`SLOW_MAKE_NS`] or more; its line where it is the first
-/// counted there or a tenth after it, or took [`LONG_MAKE_NS`] or more.
-fn slow_line(make: &PoolMake, slow: &AtomicU64) -> Option<String> {
+/// Counts `make` in `slow` and under its kind's codes ([`SLOW_MAKES_CODES`]) where it took
+/// [`SLOW_MAKE_NS`] or more; its line where it is the first counted there or a tenth after it, or
+/// took [`LONG_MAKE_NS`] or more, with the ask before it (`asked`) and the host's available bytes
+/// (`available`), both read for the line alone.
+fn slow_line(
+    make: &PoolMake,
+    slow: &AtomicU64,
+    asked: impl FnOnce() -> Option<Ask>,
+    available: impl FnOnce() -> Option<u64>,
+) -> Option<String> {
     let took = make.ended.saturating_sub(make.began);
     if took < SLOW_MAKE_NS {
         return None;
     }
+    let long = took >= LONG_MAKE_NS;
+    let [makes, ns] = &SLOW_MAKES[2 * usize::from(long) + place(make.class)];
+    makes.count();
+    ns.count_by(took);
     let before = slow.fetch_add(1, Ordering::Relaxed);
-    (before.is_multiple_of(10) || took >= LONG_MAKE_NS).then(|| {
+    (before.is_multiple_of(10) || long).then(|| {
+        let mib = |bytes: u64| bytes as f64 / f64::from(1u32 << 20);
+        let asked = asked().map_or_else(
+            || format!("no ask for {:?} memory is known from before it", make.class),
+            |ask| {
+                format!(
+                    "the last ask for {:?} memory before it {:.3} ms earlier, {:.3} MiB for {}",
+                    make.class,
+                    make.began.saturating_sub(ask.at) as f64 / 1e6,
+                    mib(ask.len),
+                    ask.by
+                )
+            },
+        );
+        let available = available().map_or_else(
+            || "unknown".to_owned(),
+            |bytes| format!("{:.0} MiB", mib(bytes)),
+        );
         format!(
-            "a make of rt's pool, number {} of those of {} ms or more: {}",
+            "a make of rt's pool, number {} of those of {} ms or more: {}; {asked}; the host's \
+             available memory after it: {available}",
             before + 1,
             SLOW_MAKE_NS / 1_000_000,
             make.words()
@@ -417,8 +526,9 @@ mod tests {
     }
 
     /// The first make of 20 ms or more, every tenth after it and each of 100 ms or more has a line,
-    /// with its length, its time on a CPU, its storage mode, its bytes and its thread; a make
-    /// shorter than 20 ms is not counted
+    /// with its length, its time on a CPU, its storage mode, its bytes, its thread, who asked
+    /// before it and the host's available memory, both read for a line alone; each is counted with
+    /// its nanoseconds under its kind's codes, and a make shorter than 20 ms is not
     #[test]
     fn the_first_slow_make_every_tenth_after_it_and_each_long_one_has_a_line() {
         let thread = std::thread::Builder::new().name("reims-vgpu.test-maker".into());
@@ -432,7 +542,22 @@ mod tests {
             thread: thread.clone(),
             cpu: 400_000,
         };
+        let counts = || SLOW_MAKES_CODES.map(|codes| codes.map(crate::answer::counted));
+        let before = counts();
         let slow = AtomicU64::new(0);
+        let read = Cell::new(0);
+        let slow_line = |make: &PoolMake, slow: &AtomicU64| {
+            let ask = Ask {
+                at: 4_750_000,
+                len: 4 << 20,
+                by: "a test",
+            };
+            let available = || {
+                read.set(read.get() + 1);
+                Some(12_345 << 20)
+            };
+            super::slow_line(make, slow, || Some(ask), available)
+        };
         assert_eq!(slow_line(&make(SLOW_MAKE_NS - 1), &slow), None);
         assert_eq!(slow.load(Ordering::Relaxed), 0);
         let lines: Vec<Option<String>> = (0..11)
@@ -441,7 +566,9 @@ mod tests {
         let line = |nth: u32, ms: &str| {
             format!(
                 "a make of rt's pool, number {nth} of those of 20 ms or more: {ms} ms, at most \
-                 0.400 of them on a CPU, a Shared 16.000 MiB on reims-vgpu.test-maker"
+                 0.400 of them on a CPU, a Shared 16.000 MiB on reims-vgpu.test-maker; the last \
+                 ask for Shared memory before it 0.250 ms earlier, 4.000 MiB for a test; the \
+                 host's available memory after it: 12345 MiB"
             )
         };
         assert_eq!(lines[0], Some(line(1, "48.779")));
@@ -452,6 +579,51 @@ mod tests {
             let line = line(nth, &format!("{ms}.000"));
             assert_eq!(slow_line(&make(ms * 1_000_000), &slow), Some(line));
         }
+        assert_eq!(read.get(), 4, "read for a line alone");
+        // Another test's makes may be counted beside these.
+        let rose = |kind: usize, n: usize, by: u64| {
+            assert!(counts()[kind][n] - before[kind][n] >= by, "{kind} {n}");
+        };
+        rose(0, 0, 12);
+        rose(0, 1, 11 * 48_779_000 + LONG_MAKE_NS - 1);
+        rose(2, 0, 2);
+        rose(2, 1, 846_000_000);
+        let line = super::slow_line(&make(LONG_MAKE_NS), &slow, || None, || None);
+        let end = "; no ask for Shared memory is known from before it; the host's available memory \
+                   after it: unknown";
+        assert!(
+            line.as_ref().is_some_and(|line| line.ends_with(end)),
+            "{line:?}"
+        );
+    }
+
+    /// A make's ask is the last of its storage mode from before its start, not one that came while
+    /// it ran, nor one of the other storage mode
+    #[test]
+    fn a_make_s_ask_is_the_last_of_its_storage_mode_before_it() {
+        const LEN: u64 = 0x654_0000;
+        asking("a test's first", rt::MemoryClass::Private, LEN);
+        asking("a test's second", rt::MemoryClass::Private, LEN + 1);
+        let began = rt::host_time();
+        asking("a test's Shared", rt::MemoryClass::Shared, LEN + 2);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        asking("a test's late one", rt::MemoryClass::Private, LEN + 3);
+        // Another test's asks may lie between; none of theirs has these lengths.
+        let asked = ASKED[place(rt::MemoryClass::Private)].lock();
+        let ours: Vec<Ask> = (asked.iter())
+            .filter(|ask| (LEN..LEN + 4).contains(&ask.len))
+            .copied()
+            .collect();
+        drop(asked);
+        assert_eq!(ours.len(), 3, "{ours:?}");
+        let before = |at| asked_before(rt::MemoryClass::Private, at).expect("an ask");
+        assert_eq!(before(ours[0].at).at, ours[0].at);
+        let found = before(began);
+        assert!(
+            found.at >= ours[1].at && found.at <= began,
+            "{found:?} {ours:?}"
+        );
+        assert!(ours[2].at > began, "{ours:?}");
     }
 
     /// Of more makes than [`KEPT`], the last [`KEPT`] are kept, in the order they began

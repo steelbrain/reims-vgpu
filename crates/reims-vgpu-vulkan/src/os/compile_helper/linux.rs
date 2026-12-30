@@ -84,12 +84,18 @@ const CGROUPS: &str = "/sys/fs/cgroup";
 /// is in ([`cgroup_room`]), whose cap the kernel enforces by killing; `None` where `/proc/meminfo`
 /// does not say.
 pub(super) fn free_memory() -> Option<u64> {
-    let available = available_of(&std::fs::read_to_string("/proc/meminfo").ok()?)?;
+    let available = available_memory()?;
     let own = std::fs::read_to_string("/proc/self/cgroup").ok();
     Some(match own.as_deref().and_then(own_cgroup) {
         Some(path) => available.min(cgroup_room(Path::new(CGROUPS), path)),
         None => available,
     })
+}
+
+/// `/proc/meminfo`'s `MemAvailable`, in bytes, whatever cgroup caps the process; `None` where it
+/// does not say.
+pub(super) fn available_memory() -> Option<u64> {
+    available_of(&std::fs::read_to_string("/proc/meminfo").ok()?)
 }
 
 /// The process's cgroup in the v2 hierarchy that a `/proc/self/cgroup` names (its `0::` line).

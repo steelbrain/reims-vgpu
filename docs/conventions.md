@@ -337,6 +337,13 @@ where core may use `unsafe` and which lints it denies.
     (`rt-first-use-unfinished-waits`). The counts line has the late frames by
     stage too (`late-frame-<stage>`), and the frames judged, in steps of 256
     (`late-frame-of`), so the log of a VM that has ended has them.
+  - **The slow makes of the runtime's memory.** The first allocation of the
+    runtime's pool that took 20 ms or more, every tenth after it and each of
+    100 ms or more has a line, which ends with the library's last ask for
+    such memory before it and the host's available memory
+    (`rt_platform::overlap`). The counts line has all of them, with their
+    nanoseconds: `rt-pool-makes-20ms-shared` and `-private` those under
+    100 ms, `rt-pool-makes-100ms-shared` and `-private` the longer ones.
   - No line at info or above fires per present, frame, draw, command
     buffer, ring message, interrupt or other per-event path: such a line is
     debug or trace, under a target of its own where a tool counts it

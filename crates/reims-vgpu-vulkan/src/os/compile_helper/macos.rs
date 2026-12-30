@@ -40,6 +40,9 @@ pub(super) fn free_memory() -> Option<u64> {
     pages.checked_mul(super::unix::page_size()?)
 }
 
+/// [`free_memory`], which no cap of the process's own lowers here.
+pub(super) use free_memory as available_memory;
+
 /// Nothing of the child's: the helper watches its parent itself ([`watch_parent`]).
 pub(super) fn prepare(_command: &mut Command) {}
 

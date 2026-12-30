@@ -427,6 +427,12 @@ pub(crate) fn free_memory() -> Option<u64> {
     host::free_memory()
 }
 
+/// What the host has available now, in bytes, whatever caps the process (Linux's `MemAvailable`);
+/// `None` where the OS does not say.
+pub(crate) fn available_memory() -> Option<u64> {
+    host::available_memory()
+}
+
 /// The host's room beside the guest's RAM, in bytes (the module's doc): what the OS says it can
 /// give now, less what of the guest's RAM named to it is not resident, and no more than it lets
 /// processes commit; `None` where the OS does not say.

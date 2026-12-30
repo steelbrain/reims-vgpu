@@ -53,6 +53,9 @@ pub(super) fn free_memory() -> Option<u64> {
     memory_status().map(|status| status.ullAvailPhys)
 }
 
+/// [`free_memory`], which no cap of the process's own lowers here.
+pub(super) use free_memory as available_memory;
+
 /// What this process may still commit, in bytes: the least of what the system's commit limit,
 /// its physical memory and page files, leaves, and a job's; `None` where Windows does not say.
 pub(super) fn committable() -> Option<u64> {

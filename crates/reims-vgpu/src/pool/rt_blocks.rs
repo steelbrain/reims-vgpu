@@ -140,6 +140,11 @@ impl RtBlocks {
     ) -> Result<BlockInfo, BlockError> {
         let started = trace::on().then(trace::now);
         let began = reims_vgpu_vulkan::core::long_waits::begin();
+        let what = match class {
+            MemoryClass::Shared => "the guest's Shared pool",
+            MemoryClass::Private => "the guest's Private blocks",
+        };
+        reims_vgpu_vulkan::rt_platform::overlap::asking(what, class, len);
         let (call, taken) = match holds {
             BlockHolds::Anything => (
                 "Device::take_block",

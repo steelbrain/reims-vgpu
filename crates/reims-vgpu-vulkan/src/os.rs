@@ -33,6 +33,11 @@ pub fn free_memory_beside_guest() -> Option<u64> {
 pub fn free_memory() -> Option<u64> {
     compile_helper::free_memory()
 }
+/// What the host has available now, in bytes, whatever caps the process (Linux's `MemAvailable`):
+/// for a line that says how full the host was; `None` where the OS does not say.
+pub(crate) fn available_memory() -> Option<u64> {
+    compile_helper::available_memory()
+}
 /// The host's physical memory, in bytes; `None` where the OS does not say.
 pub fn host_memory() -> Option<u64> {
     compile_helper::host_memory()

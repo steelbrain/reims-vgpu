@@ -1242,9 +1242,9 @@ impl RtObj<RtDevice> {
         let d = rt_texture_descriptor(desc).ok()?;
         let placed = (|| {
             let rt::SizeAndAlign { size, align } = self.rt().heap_texture_size_and_align(&d)?;
-            let block = self
-                .rt()
-                .take_block(rt::MemoryClass::Private, size.max(align))?;
+            let (class, len) = (rt::MemoryClass::Private, size.max(align));
+            super::overlap::asking(sel, class, len);
+            let block = self.rt().take_block(class, len)?;
             let heap = rt::HeapRange {
                 block: block.id,
                 offset: 0,

@@ -583,7 +583,10 @@ pub(super) unsafe fn import(
     release: NoCopyDeallocator,
 ) -> Result<rt::Block, Uncopied> {
     let block = match again {
-        None => device.take_block(rt::MemoryClass::Shared, len),
+        None => {
+            super::overlap::asking("a copy of imported pages", rt::MemoryClass::Shared, len);
+            device.take_block(rt::MemoryClass::Shared, len)
+        }
         Some(again) => {
             device.take_block_replayed(super::again::of(&again), &device.replay_identity())
         }
@@ -648,7 +651,10 @@ pub(super) unsafe fn import_runs(
         }
     };
     let block = match again {
-        None => device.take_block(rt::MemoryClass::Shared, len),
+        None => {
+            super::overlap::asking("a copy of imported pages", rt::MemoryClass::Shared, len);
+            device.take_block(rt::MemoryClass::Shared, len)
+        }
         Some(again) => {
             device.take_block_replayed(super::again::of(&again), &device.replay_identity())
         }

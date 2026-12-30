@@ -1675,6 +1675,7 @@ pub(super) fn take(
     length: u64,
     holds: BlockHolds,
 ) -> Result<rt::Block, NilCause> {
+    super::overlap::asking(sel, class, length);
     let taken = match holds {
         BlockHolds::Anything => device.rt().take_block(class, length),
         BlockHolds::Buffers => device.rt().take_buffer_block(class, length),
