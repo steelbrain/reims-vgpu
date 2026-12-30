@@ -3251,14 +3251,15 @@ pub(crate) mod tests {
             os: Os::Linux,
             arch: crate::host::Arch::X86_64,
         };
-        let serial = |vm: &Vm, host| {
-            let args = invocation(vm, &arm64_ctx(host)).unwrap().args;
+        let serial_in = |vm: &Vm, ctx: &Ctx| {
+            let args = invocation(vm, ctx).unwrap().args;
             let after = |flag: &str| {
                 let at = args.iter().position(|a| a == flag);
                 at.map(|at| args[at + 1].clone())
             };
             (after("-serial").unwrap(), after("-chardev"))
         };
+        let serial = |vm: &Vm, host| serial_in(vm, &arm64_ctx(host));
         let buffer = "ringbuf,id=console,size=1048576";
         let log = vm.serial_log().display().to_string();
         let console = || String::from("chardev:console");
@@ -3271,11 +3272,7 @@ pub(crate) mod tests {
         // Where the counter is faster than a Mac's, it goes to the log.
         let mut ctx = arm64_ctx(linux);
         ctx.arm64.as_mut().unwrap().fast_counter = true;
-        let file = format!("file:{log}");
-        assert!(has(
-            &invocation(&vm, &ctx).unwrap().args,
-            &["-serial", &file]
-        ));
+        assert_eq!(serial_in(&vm, &ctx), (format!("file:{log}"), None));
         for f in [EACS_ISC, EACS_AUX] {
             std::fs::write(vm.dir.join(f), "").unwrap();
         }
