@@ -45,8 +45,8 @@
 //!   pass or its clear wrote (which count in the barriers too), and the copies into the image's
 //!   shadow a draw there that reads otherwise takes first; the draws beyond a draw's own that a pipeline
 //!   state whose fragment function writes `[[stencil]]` takes on a device without
-//!   `VK_EXT_shader_stencil_export`: one for each stencil bit and one for the depth, or, where the
-//!   function writes a colour or memory too, those that store its stencils behind it; the
+//!   `VK_EXT_shader_stencil_export`: those that store its stencils behind it, and where one image
+//!   of them does not hold what the state asks, each further run of the draw with its store; the
 //!   executions of indirect command buffers' commands that render encoders recorded, and the
 //!   commands their ranges named (a range in a buffer, which only the GPU reads, at the indirect
 //!   command buffer's size, the most it runs); the acquires
