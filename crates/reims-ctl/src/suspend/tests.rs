@@ -892,26 +892,54 @@ fn a_load_refused_at_any_step_keeps_the_state_or_uses_it_up() {
     assert_eq!(bad, Vec::<String>::new());
 }
 
-/// A QEMU that ends at its `cont` without an answer has used the state up where it had let the
-/// guest run, whose disks may no longer fit it; the start says that the VM boots next.
+/// A QEMU that ends at its `cont` without an answer, once it said that it lets the guest run, has
+/// used the state up where one of the VM's files changed, as the state may no longer fit it, and
+/// the start says that the VM boots next. Where none did the guest wrote nothing, and the state is
+/// kept for the next start, which brings the VM back.
 #[test]
-fn a_qemu_that_ends_once_the_guest_ran_has_used_its_state_up() {
-    let env = Env::new("suspend-load-ends");
-    let (vm, _, answer) = suspended(&env, "sus-le", json!({ "status": "completed" }));
-    answer.unwrap();
-    let fake = Fake::new("sus-le-load", |command, _| match command {
-        "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
-        "cont" => Some(Err(ENDS_RUNNING.to_string())),
-        _ => None,
-    });
-    let s = open(&vm).unwrap();
-    let e = s.load_on(&mut fake.connect(), &vm, &[&GO]).unwrap_err();
-    assert!(!saved(&vm), "{e:#}");
-    assert_eq!(
-        kept(&vm, &e),
-        "t came back, and its QEMU ended as it ran on: QMP closed the connection. What was unsaved \
-         in its open apps is lost; reims-ctl start t boots it"
-    );
+fn a_qemu_that_ends_as_the_guest_runs_uses_its_state_up_where_a_disk_changed() {
+    for wrote in [None, Some("disk.img"), Some("OVMF_VARS.fd")] {
+        let env = Env::new("suspend-load-ends");
+        let (vm, _, answer) = suspended(&env, "sus-le", json!({ "status": "completed" }));
+        answer.unwrap();
+        let was = files_of(&vm.dir);
+        let writes = wrote.map(|file| vm.dir.join(file));
+        let fake = Fake::new("sus-le-load", move |command, _| match command {
+            "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+            "cont" => {
+                if let Some(file) = &writes {
+                    std::fs::write(file, "the guest's").unwrap();
+                }
+                Some(Err(ENDS_RUNNING.to_string()))
+            }
+            _ => None,
+        });
+        let s = open(&vm).unwrap();
+        let e = s.load_on(&mut fake.connect(), &vm, &[&GO]).unwrap_err();
+        assert_eq!(saved(&vm), wrote.is_none(), "{wrote:?}: {e:#}");
+        if wrote.is_some() {
+            assert_eq!(
+                kept(&vm, &e),
+                "t came back, and its QEMU ended as it ran on: QMP closed the connection. What was \
+                 unsaved in its open apps is lost; reims-ctl start t boots it"
+            );
+            continue;
+        }
+        assert!(files_of(&vm.dir) == was);
+        assert_eq!(
+            kept(&vm, &e),
+            "t could not be brought back: QMP closed the connection. Its suspended state is kept as \
+             it was, and the next start tries it again. Or reims-ctl start t --discard-suspended \
+             gives that state up and boots it fresh, which loses what was unsaved in its open apps"
+        );
+        let fake = Fake::new("sus-le-again", |command, _| match command {
+            "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+            _ => None,
+        });
+        let s = open(&vm).unwrap();
+        s.load_on(&mut fake.connect(), &vm, &[&GO]).unwrap();
+        assert!(!saved(&vm));
+    }
 }
 
 /// The state of a suspended VM that a snapshot keeps comes back whole, or the VM says that it

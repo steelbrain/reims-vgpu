@@ -28,7 +28,8 @@
 //! A state is loaded once: a guest run twice from it, its disk moved on in between, would destroy
 //! its file systems. A start loads it into a QEMU that stands still, renames the directory to
 //! `suspended.used/` once every byte of it is back, and only then lets the guest run. A load that
-//! fails keeps the state whole. For the same reason the record holds the size and the time of
+//! fails keeps the state whole, and so does a QEMU that ends before the guest wrote anything
+//! ([`run_from`]). For the same reason the record holds the size and the time of
 //! last change of each of the VM's files, and a start refuses a state whose files changed; and
 //! while a VM is suspended, what would change them, or its settings, is refused
 //! ([`refuse_saved`]), and so is what another VM that shares one of them would do to it: a start,
@@ -270,6 +271,25 @@ impl Record {
             .enumerate()
             .map(|(i, bytes)| (stream_file(dir, i), *bytes))
             .collect()
+    }
+
+    /// The first of the VM's files that is not as it was when the VM was suspended.
+    fn changed(&self) -> Result<Option<&Path>> {
+        for was in &self.files {
+            if Stamp::of(&was.path)? != *was {
+                return Ok(Some(&was.path));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether nothing wrote the VM's files since it was suspended, its guest neither. A device's
+    /// node keeps its time as the disk behind it is written, so with one there is no telling.
+    fn fits(&self) -> bool {
+        !self.changing
+            && !self.files.is_empty()
+            && self.files.iter().all(|f| f.path.is_file())
+            && matches!(self.changed(), Ok(None))
     }
 
     /// Refuses a record whose command names a file that is not there: its QEMU could not start.
@@ -745,14 +765,26 @@ fn let_go_of_kept(vm: &Vm, runs_on_kept: bool) {
 
 /// Lets the guest of `vm` run in the QEMU at `q`, which stands still at the state in `dir`: from
 /// here that is used, on the disk before the guest runs, so a host that dies after never loads it.
-/// An error leaves it as it was, but where QEMU ended once it let the guest run: the guest may have
-/// written its disks, which the state no longer fits.
+/// An error leaves it as it was, but where the guest may have written its disks, which the state no
+/// longer fits: where QEMU ended once it said that it lets the guest run, and one of them changed.
+/// QEMU says so before a CPU of the guest's runs, and can still end first, as where Rootstock can't
+/// mark the disks as changed. The state then fits them as before.
 fn run_from(dir: &Path, vm: &Vm, q: &mut Qmp) -> Result<()> {
     let used = vm.dir.join(USED);
+    let (record, qemu) = (read(vm).ok(), runtime::pid(vm));
     let _ = steps::remove_dir_all(&used);
     crate::os::rename_held(dir, &used, crate::os::HELD_FOLDER)?;
     if let Err(e) = q.cont() {
-        if !q.resumed() {
+        let mut fits = !q.resumed();
+        // A QEMU that doesn't answer may run the guest yet, and one that ends may still write.
+        if !fits
+            && !e.is::<Unanswered>()
+            && q.execute("query-status", None).is_err()
+            && qemu.is_none_or(|p| runtime::wait_gone(p, END_WAIT))
+        {
+            fits = record.is_some_and(|r| r.fits());
+        }
+        if fits {
             crate::os::rename_held(&used, dir, crate::os::HELD_FOLDER)?;
         }
         return Err(e);
@@ -2021,15 +2053,15 @@ pub fn open(vm: &Vm) -> Result<Saved> {
                 packed::check(&stream)?;
             }
         }
-        for was in &record.files {
-            if !record.changing && Stamp::of(&was.path)? != *was {
-                bail!(
-                    "{} changed since {} was suspended, and the guest, brought back, would \
-                     destroy what is on it now",
-                    crate::paths::tilde(&was.path),
-                    vm.name()
-                );
-            }
+        if !record.changing
+            && let Some(changed) = record.changed()?
+        {
+            bail!(
+                "{} changed since {} was suspended, and the guest, brought back, would destroy \
+                 what is on it now",
+                crate::paths::tilde(changed),
+                vm.name()
+            );
         }
         record.names_what_is_there()?;
         Ok(Saved { record, dir })
