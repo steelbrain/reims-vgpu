@@ -12,6 +12,10 @@
 //! | copies into pageable staging memory | the two `cuMemcpy2DAsync`, which return once copied into pageable memory, made on the decoder's call thread, then the stream | the same copies on the caller's thread |
 //! | an encode | the waiting `nvEncLockBitstream`, made on the session's call thread, whose answer is waited for (`nvenc::locks`, which says why `doNotWait` does not serve) | the same lock on the caller's thread |
 //!
+//! On Windows a CUDA stream can also wake a picture after its copies.
+//! A wake is only a reason to check cuStreamQuery. The query still
+//! decides whether the frame can be unmapped and its memory handed back.
+//!
 //! A picture's waits share one deadline ([`Deadline`]), from the first of
 //! them.
 //!

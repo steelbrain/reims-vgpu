@@ -142,6 +142,19 @@ use crate::nvidia::on_demand::GpuSource;
 use crate::nvidia::wait::{self, Calls, Unfinished};
 use crate::video_delay::{self, Delay, Point};
 
+/// The synchronous HEVC path pays for a stream wait on each picture.
+/// Up to a padded 1080p frame, waking on a short copy on Windows saves
+/// a timer interval. H.264 already pipelines its pictures. Keep its
+/// cheaper polling path and the existing path for larger transfers.
+/// Use the current mapping, which may be smaller than a kept decoder.
+#[cfg(windows)]
+fn notify_copy(spec: &DecoderSpec, (width, height): (u32, u32)) -> bool {
+    spec.codec == NvdecCodec::Hevc
+        && spec.chroma == ChromaFormat::Yuv420
+        && matches!(spec.bit_depth, 8 | 10)
+        && u64::from(width) * u64::from(height) <= 1920 * 1088
+}
+
 /// The call thread's name (ours).
 const CALL_THREAD_NAME: &str = "reims-vgpu-video.nvdec-calls";
 
@@ -1477,6 +1490,8 @@ impl Picture {
             self.chroma(),
         )?;
         let (copies, planned) = plan(&mapped);
+        #[cfg(windows)]
+        let asynchronous = !copies.pageable;
         let copied = match copies.pageable.then(|| inner.caller()).flatten() {
             Some(caller) => {
                 // Held while the call thread's copies are in flight: nothing of the decoder's is
@@ -1509,6 +1524,13 @@ impl Picture {
         // decoder's next picture goes to NVDEC meanwhile.
         #[cfg(test)]
         tests::copies_queued();
+        // On Windows a sleep between two stream queries can last longer
+        // than the map and both copies. Let a successful submission wake
+        // the waiter. A failed submission still drains everything it queued.
+        #[cfg(windows)]
+        if asynchronous && notify_copy(&inner.spec, size) && copied.is_ok() && !delay.holds() {
+            inner.stream().wake_for_copy(&**wait::runtime(), deadline);
+        }
         let done = wait::poll(deadline, || match inner.stream().is_done() {
             _ if delay.holds() => None,
             Ok(false) => None,
@@ -2451,6 +2473,34 @@ pub(crate) mod tests {
                 "the reserved words, {what}"
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_short_hevc_copies_ask_for_a_wake() {
+        for depth in [8, 10] {
+            let mut kept = hevc_4k(depth, 9);
+            assert!(notify_copy(&kept, (1920, 1088)));
+            assert!(notify_copy(&kept, (1088, 1920)));
+            assert!(notify_copy(&kept, (1024, 1024)));
+            assert!(!notify_copy(&kept, (1920, 1089)));
+            assert!(!notify_copy(&kept, (3840, 2160)));
+            assert!(!notify_copy(&kept, (u32::MAX, u32::MAX)));
+            for codec in [NvdecCodec::H264, NvdecCodec::Av1, NvdecCodec::Vp9] {
+                kept.codec = codec;
+                assert!(!notify_copy(&kept, (640, 360)));
+            }
+            kept.codec = NvdecCodec::Hevc;
+            for chroma in [
+                ChromaFormat::Monochrome,
+                ChromaFormat::Yuv422,
+                ChromaFormat::Yuv444,
+            ] {
+                kept.chroma = chroma;
+                assert!(!notify_copy(&kept, (640, 360)));
+            }
+        }
+        assert!(!notify_copy(&hevc_4k(12, 9), (640, 360)));
     }
 
     /// A 4K HEVC decoder's spec at `bit_depth` with `surfaces`.
