@@ -115,8 +115,11 @@ fn mesa_before_27_ends_the_process_at_a_reset() {
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
 fn a_card_not_reset_is_not_cut_off() {
     let node = crate::vaapi::tested_node::render_node();
-    let file = std::fs::File::options().read(true).write(true);
-    let file = file.open(&node).expect("the render node");
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&node)
+        .expect("the render node");
     let amdgpu = super::super::display::kernel_driver(&file).is_some_and(|d| d == "amdgpu");
     let asked = super::amdgpu::asked(&file);
     assert_eq!(
