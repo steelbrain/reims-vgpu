@@ -140,7 +140,7 @@ their build (`cargo nextest run --workspace`, 2260 tests).
 
 | the change touches | check it with |
 |---|---|
-| the library (`crates/reims-vgpu*`), the C API or its header | while the change is being made, `cargo xtask check --since development`, which lints and tests only the crates it reaches; for its landing, `cargo xtask check --lints` and rustdoc, as GitHub's CI runs it, on Linux, and `scripts/internal/mac-lints.sh library` where a file of the Mac's own changes; where a crate whose tests make a GPU device changes (`reims-vgpu`, `-vulkan`, `-c`, `-graphics`, `-video`), the workspace's tests on a GPU of each kind, AMD, NVIDIA, Intel and the Mac's, there but for those that open a window (`scripts/internal/test-archive.sh`, `mac-tests.sh`) |
+| the library (`crates/reims-vgpu*`), the C API or its header | while the change is being made, `cargo xtask check --since development`, which lints and tests only the crates it reaches; for its landing, `cargo xtask check --lints` and rustdoc, as GitHub's CI runs it, on Linux, and `scripts/internal/mac-lints.sh library` where a file of the Mac's own changes; where a crate whose tests make a GPU device changes (`reims-vgpu`, `-vulkan`, `-c`, `-graphics`, `-video`), the workspace's tests on a GPU of each kind, AMD, NVIDIA, Intel and the Mac's, there but for those that open a window (`scripts/internal/test-archive.sh`, `mac-tests.sh`); after the push, but for a change to `-video` alone, those that make an rt device once more, one at a time on an empty machine, from the card's lowest clock (`tests-at-rest`) |
 | what the Vulkan platform ends the process on, or what device info, GPU families or feature queries answer | the library's checks; before it lands, a cold boot of each guest the change can reach (1) |
 | a `.metal` source of the Vulkan crate, `shaders.metal` among them | `cargo xtask metallibs` on a Mac, committing the metallibs it writes with the change; then the library's checks |
 | the video crate (`crates/reims-vgpu-video`), or its arms in `reims-vgpu` | the library's checks; both crates' ignored tests of the arms on an AMD, an Intel and an NVIDIA card (2); where the `vaapi` module's decoders change, the conformance suite, `crates/reims-vgpu-video/tools/h264-check.sh` and `hevc-check.sh`, on a VA-API host (2); where the `videotoolbox` module or its arm changes, `crates/reims-vgpu-video/tools/vt-check.sh` on a Mac (3) |
@@ -340,6 +340,9 @@ agents' and queues' included.
   does runs the Windows tests on the UHD 630 before it lands, as every other
   test device takes the loop and none reaches that path
   ([docs/lessons.md](docs/lessons.md)).
+- **The tests from a card's lowest clock never hold a landing either.** They
+  need a machine with nothing else to do, which can be an hour away, so
+  `land.py` runs them behind the push. A red one is mended forward at once.
 
 ## Rules for changing code
 
@@ -469,7 +472,9 @@ concurrent work.
   itself adds. Contention under such a policy is the code's to fix.
 - **A GPU test can fail beside GPU work or heavy load elsewhere on the
   host**, a check's own included: one that failed under load runs once more
-  alone before it counts, and passing alone, it is not a failure. A test
+  alone before it counts, and passing alone, it is not a failure. The reverse is
+  one: a test that passes in the suite and fails alone, as work beside it keeps
+  the card's clock up and hides some faults ([docs/lessons.md](docs/lessons.md)). A test
   process that died by a signal is one at once, whatever it does alone: load
   makes a test late, and doesn't make it crash. So is a red of the tests a
   landing repeats on one card, up to 20 rounds of those it adds or changes (no
