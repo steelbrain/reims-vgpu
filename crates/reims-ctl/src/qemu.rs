@@ -1645,6 +1645,17 @@ impl Invocation {
         cmd
     }
 
+    /// An error that names the argument or the variable with a NUL in it, where one has: no program
+    /// can be given it, and the system's own error does not say which it is.
+    pub fn no_nul(&self) -> Result<()> {
+        let env = self.env.iter().map(|(k, v)| format!("{k}={v}"));
+        let mut given = self.args.iter().cloned().chain(env);
+        match given.find(|a| a.contains('\0')) {
+            Some(a) => bail!("QEMU can't be given {a:?}: a NUL character is in it"),
+            None => Ok(()),
+        }
+    }
+
     /// A POSIX shell script that runs it, an option and its value to a line, after making the
     /// directories it writes into ([`Invocation::dirs`]), so it runs as printed on a VM that has
     /// never started.
@@ -3674,6 +3685,25 @@ pub(crate) mod tests {
             )
         );
         assert!(!cpu(false).contains("vmx"));
+    }
+
+    /// A NUL in an argument or a variable is said with the text it is in.
+    #[test]
+    fn a_nul_in_an_argument_is_named() {
+        let mut inv = Invocation {
+            program: "qemu".into(),
+            args: vec!["-cpu".into(), "max,model-id=A B".into()],
+            env: vec![("X".into(), "1".into())],
+            unset: Vec::new(),
+            dirs: Vec::new(),
+        };
+        inv.no_nul().unwrap();
+        inv.env[0].1.push('\0');
+        let said = inv.no_nul().unwrap_err().to_string();
+        assert!(said.contains(r#""X=1\0""#), "{said}");
+        inv.args[1].push_str("\0C");
+        let said = inv.no_nul().unwrap_err().to_string();
+        assert!(said.contains(r#""max,model-id=A B\0C""#), "{said}");
     }
 
     /// The guest's CPU gives the host CPU's brand string as its own (`model-id`), its commas

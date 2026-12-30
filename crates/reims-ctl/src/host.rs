@@ -441,8 +441,8 @@ pub fn arm64_cpu_problem(host: Host) -> Option<String> {
     })
 }
 
-/// The host CPU's brand string, as CPUID's leaves 0x80000002 to 0x80000004 give it, without the
-/// spaces and NULs around it: "13th Gen Intel(R) Core(TM) i9-13900H", "AMD Ryzen 7 7840HS w/
+/// The host CPU's brand string, as CPUID's leaves 0x80000002 to 0x80000004 give it, up to its first
+/// NUL and without the spaces around it: "13th Gen Intel(R) Core(TM) i9-13900H", "AMD Ryzen 7 7840HS w/
 /// Radeon 780M Graphics". None on a host other than x86-64, or a CPU without the leaves.
 pub fn cpu_brand() -> Option<String> {
     #[cfg(test)]
@@ -466,9 +466,18 @@ fn cpuid_brand() -> Option<String> {
                 .flat_map(u32::to_le_bytes)
         })
         .collect();
-    let brand = String::from_utf8_lossy(&bytes);
-    let brand = brand.trim_matches(|c: char| c == '\0' || c.is_whitespace());
-    (!brand.is_empty()).then(|| brand.to_string())
+    brand_in(&bytes)
+}
+
+/// The name in the bytes of CPUID's brand string, which ends at the first NUL, as Linux reads it:
+/// firmware that writes a shorter name over a longer one can leave the end of that behind it. Spaces
+/// and NULs before the name are padding.
+#[cfg(any(target_arch = "x86_64", test))]
+fn brand_in(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let name = text.trim_start_matches(|c: char| c == '\0' || c.is_whitespace());
+    let name = name.split('\0').next()?.trim_end();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -1083,6 +1092,33 @@ pub(crate) mod tests {
         } else {
             assert_eq!(brand, None);
         }
+    }
+
+    /// The name ends at its first NUL, whatever is behind that: a NUL in it is one in QEMU's `-cpu`,
+    /// and no program can be started with one in an argument.
+    #[test]
+    fn a_cpus_name_ends_at_its_first_nul() {
+        let padded = |s: &str| {
+            let mut bytes = s.as_bytes().to_vec();
+            bytes.resize(48, 0);
+            bytes
+        };
+        let amd = Some("AMD Custom APU 0405".to_string());
+        assert_eq!(brand_in(&padded("AMD Custom APU 0405")), amd);
+        assert_eq!(brand_in(&padded("AMD Custom APU 0405\0Graphics  \0")), amd);
+        assert_eq!(brand_in(&padded("\0 AMD Custom APU 0405 \0 x")), amd);
+        let intel = "       Intel(R) Core(TM) i7-3770 CPU @ 3.40GHz";
+        assert_eq!(
+            brand_in(&padded(intel)).as_deref(),
+            Some("Intel(R) Core(TM) i7-3770 CPU @ 3.40GHz")
+        );
+        let full = "AMD Ryzen 7 7840HS w/ Radeon 780M Graphics 48byt";
+        assert_eq!(full.len(), 48);
+        assert_eq!(brand_in(full.as_bytes()).as_deref(), Some(full));
+        for nothing in ["", "   ", " \0 \0"] {
+            assert_eq!(brand_in(&padded(nothing)), None);
+        }
+        assert_eq!(brand_in(&[]), None);
     }
 
     /// Linux on x86-64 runs x86-64 guests on KVM in memfd RAM, and arm64 guests on vmapple under

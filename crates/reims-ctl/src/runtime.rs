@@ -3776,6 +3776,7 @@ fn run_qemu(
         writeln!(log, "----")?;
 
         let run = launched(inv.clone(), vm.name(), &launch, manager.systemd_run);
+        run.no_nul()?;
         let mut cmd = run.command();
         cmd.current_dir(&vm.dir);
         crate::suspend::note_program(&mut cmd, &inv.program);
