@@ -93,10 +93,11 @@ from the nightly of 30 December 2026 or the weekly release of 4 January 2027 on,
 On Windows, Rootstock needs a PC with an Intel processor and the Windows Hypervisor Platform. A prebuilt
 release has it there from the nightly of 31 December 2026 or the weekly release of 4 January 2027 on.
 `reims-ctl doctor` says whether that is on and whether Rootstock runs on your CPU. If it doesn't, the VM
-is emulated, and a start says why. A VM on Rootstock takes more memory there than its RAM: up to twice
-its RAM and 1 GB more, of what Windows can give with its page file. A start warns you when Windows has
-less left. If the VM then doesn't start, close programs or give it less memory. Such a VM can't be
-suspended.
+is emulated, and a start says why. A VM on Rootstock takes more memory there than its RAM: one with 6 GB
+took 12.4 GB, its graphics included, on a PC with Intel graphics. A start warns you when Windows has
+less left to give than about twice the VM's RAM, its page file included, or when the VM would leave your
+PC short of free memory. If the VM then doesn't start, close programs or give it less memory. Such a VM
+can't be suspended.
 
 Rootstock keeps what it translates of macOS in the VM's folder, in a file named `translated-code`,
 for the next starts. The file grows to 64 GiB at most, or to a tenth of what your disk has free as
