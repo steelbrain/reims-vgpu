@@ -706,6 +706,103 @@ fn listed_rates(device: &GraphicsDevice<FakePlatform>, guest: &mut Guest) -> Vec
     rates
 }
 
+/// A display without a window offers first the mode the host sets while the device runs
+/// ([`GraphicsDevice::set_headless_mode`]), each side rounded down to even, at the rate it
+/// offered: the guest is told with one `DISPLAY_CHANGED`, the mode it offers already tells it
+/// nothing, and frames are of the new mode. A display at or past the count is refused, and so is
+/// one with a window, its window open or closed.
+#[test]
+fn a_headless_display_offers_the_mode_the_host_sets() {
+    let device = headless_of(1, GraphicsCallbacks::default());
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    let first = |guest: &mut Guest| listed_modes(&device, guest)[0];
+    assert_eq!(first(&mut guest), [1920, 1080, 60_000]);
+    device.set_headless_mode(0, 2560, 1441).unwrap();
+    let changed = next_event(&mut guest, RGFX_EVT_DISPLAY_CHANGED);
+    let changed = RgfxDisplayChanged::read_from_bytes(&changed).unwrap();
+    assert_eq!(changed.display, 0);
+    assert_eq!(first(&mut guest), [2560, 1440, 60_000]);
+    let frame = device.display_frame_at(0, 0).unwrap().expect("a frame");
+    assert_eq!(frame.size(), (2560, 1440));
+    drop(frame);
+    device.set_headless_mode(0, 2560, 1440).unwrap();
+    assert!(
+        guest.quiet_for(100),
+        "no DISPLAY_CHANGED for the mode it offers"
+    );
+    // The width is rounded down to even, as the height, and not to a multiple of 16.
+    device.set_headless_mode(0, 2059, 1373).unwrap();
+    next_event(&mut guest, RGFX_EVT_DISPLAY_CHANGED);
+    assert_eq!(first(&mut guest), [2058, 1372, 60_000]);
+    let frame = device.display_frame_at(0, 0).unwrap().expect("a frame");
+    assert_eq!(frame.size(), (2058, 1372));
+    drop(frame);
+    assert!(matches!(
+        device.set_headless_mode(1, 1280, 720),
+        Err(Error::InvalidArgument)
+    ));
+    let (windowed, _platform) = windowed();
+    assert!(matches!(
+        windowed.set_headless_mode(0, 1280, 720),
+        Err(Error::InvalidArgument)
+    ));
+    // Display 1 has a window, closed while the display is unplugged: refused all the same.
+    let unplugged = plugged_of(2, 0b01);
+    assert!(unplugged.window_of(1).is_none());
+    assert!(matches!(
+        unplugged.set_headless_mode(1, 1280, 720),
+        Err(Error::InvalidArgument)
+    ));
+}
+
+/// The rate a host sets for a display without a window while the device runs
+/// ([`GraphicsDevice::set_headless_refresh`]) is the one the display offers first, before 120 and
+/// 60 Hz where they are below it, to a guest that took `DISPLAY_RATE`: the guest is told of each
+/// change, the size stays, and a mode set later keeps the rate. A rate below 1 Hz or above 1000 is
+/// refused, and so are the displays a mode is refused for.
+#[test]
+fn a_headless_display_refreshes_at_the_rate_the_host_sets() {
+    let device = headless_of(1, GraphicsCallbacks::default());
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_EXT.into(),
+        RGFX_FEATURE_EXT_DISPLAY_RATE,
+    );
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    assert_eq!(listed_rates(&device, &mut guest), [60_000]);
+    for (rate, offered) in [
+        (240_000, &[240_000, 120_000, 60_000][..]),
+        (120_000, &[120_000, 60_000]),
+        (59_940, &[59_940]),
+        (144_000, &[144_000, 120_000, 60_000]),
+    ] {
+        device.set_headless_refresh(0, rate).unwrap();
+        next_event(&mut guest, RGFX_EVT_DISPLAY_CHANGED);
+        assert_eq!(listed_rates(&device, &mut guest), offered);
+        assert_eq!(listed_modes(&device, &mut guest)[0], [1920, 1080, rate]);
+    }
+    device.set_headless_refresh(0, 144_000).unwrap();
+    assert!(
+        guest.quiet_for(100),
+        "no DISPLAY_CHANGED for the rate it offers"
+    );
+    device.set_headless_mode(0, 2560, 1440).unwrap();
+    next_event(&mut guest, RGFX_EVT_DISPLAY_CHANGED);
+    assert_eq!(listed_modes(&device, &mut guest)[0], [2560, 1440, 144_000]);
+    for (display, rate) in [(0, 999), (0, 1_000_001), (1, 60_000)] {
+        assert!(matches!(
+            device.set_headless_refresh(display, rate),
+            Err(Error::InvalidArgument)
+        ));
+    }
+    let (windowed, _platform) = windowed();
+    assert!(matches!(
+        windowed.set_headless_refresh(0, 120_000),
+        Err(Error::InvalidArgument)
+    ));
+}
+
 /// A window's game takes no pointer of a guest that stands still at the hide's first move, with
 /// nothing else on its ring: typing's hide, whose cursor the guest shows once it goes on, drives
 /// nothing, and a game's hide drives the guest's mouse once the guest has answered for the settle

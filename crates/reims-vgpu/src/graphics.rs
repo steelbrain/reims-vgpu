@@ -1985,6 +1985,75 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         })
     }
 
+    /// Has display `display`, which shows no window, offer `width` × `height` first in place of
+    /// the mode it offers: at first the config's ([`GraphicsConfig::headless_mode`], or its own of
+    /// [`GraphicsConfig::headless_modes`]). It is for a host that shows the display in a window of
+    /// its own, which calls it as that window resizes. The rate stays, each side is rounded down
+    /// to even, and a 0 in either is 1920 × 1080 ([`set_mode`]). Where what the display offers
+    /// changes, the guest is told at its next refresh with `DISPLAY_CHANGED`, as at a window's
+    /// resize, and the display's frames are of the new mode from then on
+    /// ([`Self::display_frame_at`]); the mode it offers already changes nothing. Any thread, the
+    /// host's lock held or not; waits for nothing and calls back never. [`Error::InvalidArgument`]
+    /// for a display at or past the device's count, and for one with a window
+    /// ([`GraphicsConfig::window`], [`GraphicsConfig::display_windows`]), open or not, whose mode
+    /// is the window's size.
+    pub fn set_headless_mode(&self, display: u32, width: u16, height: u16) -> Result<(), Error> {
+        entry::run(|| {
+            let (width, height) = set_mode(width, height);
+            self.change_headless(display, |offered| Mode {
+                width,
+                height,
+                ..offered
+            })
+        })
+    }
+
+    /// Refreshes display `display`, which shows no window, at `refresh_mhz` thousandths of a
+    /// hertz, from 1 to 1000 Hz, in place of the rate it offers (60 Hz at first): for a host that
+    /// shows the display in a window of its own, the rate of the screen that window is on. The
+    /// display offers its sizes at that rate first, and then at those of 120 and 60 Hz below it
+    /// ([`headless_rates`]). Its size stays, and [`Self::set_headless_mode`] keeps the rate. The
+    /// guest is told as there, and the rate the display offers already changes nothing.
+    /// [`Error::InvalidArgument`] for a rate out of that range, and for the displays
+    /// [`Self::set_headless_mode`] refuses.
+    pub fn set_headless_refresh(&self, display: u32, refresh_mhz: u32) -> Result<(), Error> {
+        entry::run(|| {
+            if !(1_000..=1_000_000).contains(&refresh_mhz) {
+                return Err(Error::InvalidArgument);
+            }
+            self.change_headless(display, |offered| Mode {
+                refresh_mhz,
+                ..offered
+            })
+        })
+    }
+
+    /// Offers on display `display`, which shows no window, the mode `change` makes of the one it
+    /// offers, where that is another.
+    fn change_headless(
+        &self,
+        display: u32,
+        change: impl FnOnce(Mode) -> Mode,
+    ) -> Result<(), Error> {
+        let plugs = &self.plugs;
+        let _one_at_a_time = plugs.lock.lock();
+        let at = display as usize;
+        let slot = plugs.slots.get(at).ok_or(Error::InvalidArgument)?;
+        if plugs.configs.get(at).is_some_and(Option::is_some) {
+            return Err(Error::InvalidArgument);
+        }
+        let offered = slot.slot.screen().mode();
+        let mode = change(offered);
+        if mode != offered {
+            let headless = HeadlessScreen {
+                shown: Arc::clone(&slot.shown),
+                mode,
+            };
+            drop(slot.slot.swap(Arc::new(headless), &slot.shown));
+        }
+        Ok(())
+    }
+
     /// Opens display `at`'s window, where the device has windows, and gives the display's screen
     /// to it, told what the guest last told the display ([`ScreenSlot::swap`]). At a load, `told`
     /// is the mode the guest was told of it before the save, the window's size then, which it opens
@@ -8727,9 +8796,40 @@ fn headless_mode(asked: Option<(u16, u16)>) -> Mode {
     }
 }
 
+/// The size [`GraphicsDevice::set_headless_mode`] offers for `width` × `height`: each side rounded
+/// down to even, so that a HiDPI mode halves (a side of 1 is kept), and [`FALLBACK_MODE`]'s where
+/// either is 0.
+///
+/// The width is not rounded to [`geometry::MODE_WIDTH_STEP`], as a window's mode is. That step
+/// lets a GPU that shares the CPU's memory draw a desktop surface in place, and leaves up to 15
+/// black columns beside the image in a window of the host's that is not a multiple of it wide. Not
+/// every host's GPU can draw in place, and the host picks its window's size, so it is the host's
+/// to ask for such a width.
+fn set_mode(width: u16, height: u16) -> (u32, u32) {
+    if width == 0 || height == 0 {
+        return (FALLBACK_MODE.width, FALLBACK_MODE.height);
+    }
+    let even = |pixels: u16| u32::from(if pixels > 1 { pixels & !1 } else { pixels });
+    (even(width), even(height))
+}
+
+/// The rates a display without a window offers beside `refresh_mhz`, its own: 120 and 60 Hz where
+/// they are below it, for a guest whose user would rather have fewer frames. None at 60 Hz, the
+/// rate until a host sets another ([`GraphicsDevice::set_headless_refresh`]).
+fn headless_rates(refresh_mhz: u32) -> Vec<u32> {
+    [120_000, 60_000]
+        .into_iter()
+        .filter(|&rate| rate < refresh_mhz)
+        .collect()
+}
+
 impl Screen for HeadlessScreen {
     fn mode(&self) -> Mode {
         self.mode
+    }
+
+    fn rates(&self) -> Vec<u32> {
+        headless_rates(self.mode.refresh_mhz)
     }
 
     fn host_rate(&self) -> Option<u32> {
