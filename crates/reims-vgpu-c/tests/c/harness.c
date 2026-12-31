@@ -718,7 +718,8 @@ static int refused_create(void) {
     memset(&cb, 0, sizeof cb);
     cb.struct_size = sizeof cb;
     RvgGraphicsDeviceConfig c = {
-        sizeof c, &cb, NULL, &map, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
+        sizeof c, &cb, NULL, &map, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0,
+        NULL};
     RvgGraphicsDevice *d = NULL;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
     CHECK(d == NULL);
@@ -747,7 +748,8 @@ static int many_opens(void) {
         memset(&cb, 0, sizeof cb);
         cb.struct_size = sizeof cb;
         RvgGraphicsDeviceConfig c = {
-            sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
+            sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0,
+            NULL};
         RvgGraphicsDevice *d = NULL;
         CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
         CHECK(d != NULL);
