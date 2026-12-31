@@ -1753,6 +1753,35 @@ call the GPU ran it: 48 submissions after pauses of 100 ms to a second, and
   `PowerSettingRegisterNotification` with `GUID_CONSOLE_DISPLAY_STATE` tells
   its state and each change.
 
+### Windows hosts: drawing during a long compute command buffer
+
+**Measured** on an RTX 3070 (621.01), WHPX, x86-64 macOS 26.7.3, 24 GiB,
+display on. Two boots each of `2924cecdc` and `78b2de8e9` with the
+same guest driver. The columns give the old and new results in that order.
+The second pair ran the jobs in reverse order.
+Time from a render's due time to its completion in the guest, including
+late starts. The first render was due 1 ms after the compute queue's
+commit began, then one every 1/120 s per queue. None were dropped.
+
+| work in the guest | renders per build | p95, ms | over 1/30 s |
+|---|---:|---:|---:|
+| Changing filter sizes, one queue drawing | 1,536 | 41.76 → 4.99 | 166 → 15 |
+| 257 dispatches, 1, 2, 4 or 8 queues drawing | 2,400 | 39.08 → 6.04 | 231 → 0 |
+
+The filters used a compute encoder per pass and cleared 16 targets in
+the same process or another. In the second test each encoder updated
+4,718,592 words in alternate Private buffers, 128 threads per group,
+`y[i] = x[i] * 1664525u + 1013904223u`. Each drawing queue copied a
+texture with a full-screen triangle to ten 384 × 216 Private targets.
+The guest checked both the buffers and the pixels after timing.
+
+All 15 renders over 1/30 s came in the first same-process filter burst. Its
+compute buffer took 231 ms to complete, up from 112 ms. On that boot
+the same-process p95 rose from 47.92 to 53.73 ms. The 257-dispatch
+buffers together took 13% longer in the first pair and 11% less in
+the second. These are offscreen renders. A window's input and scanout
+have their own waits.
+
 ### Windows hosts: the guest's disk
 
 On a Windows host every drive takes QEMU's thread pool (`aio=threads`, the
