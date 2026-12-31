@@ -140,6 +140,9 @@
 // prefetchable, over the region's memory, which the guest maps write-back.
 #define RVG_GRAPHICS_PCI_BAR_REGION 2
 
+// The size of BAR 2, what rvg_graphics_device_region answers.
+#define RVG_GRAPHICS_REGION_SIZE 1073741824
+
 // The register the guest writes a ring's id to as its doorbell: the host's `ioeventfd` for it
 // matches the value RVG_GRAPHICS_DOORBELL_CONTROL, 4 bytes wide.
 #define RVG_GRAPHICS_REG_DOORBELL 32
@@ -166,6 +169,9 @@
 // other: 32-bit and prefetchable, over the scanouts' memory, which the guest maps write-back,
 // and which the host maps into the BAR only while rvg_graphics_device_scanouts_open answers 1.
 #define RVG_GRAPHICS_PCI_BAR_SCANOUTS 5
+
+// The size of BAR 5, what rvg_graphics_device_scanouts answers.
+#define RVG_GRAPHICS_SCANOUTS_SIZE 268435456
 
 // The size of BAR 4: RVG_GRAPHICS_DOORBELL_PAGES pages of RVG_GRAPHICS_DOORBELL_PAGE_SIZE bytes.
 #define RVG_GRAPHICS_DOORBELLS_SIZE 4194304
@@ -916,6 +922,15 @@ typedef struct {
   // through each move in several processes, which takes an emulated guest much CPU time. At
   // 0 it is sent each move as it comes. Refused (RVG_ERR_INVALID_ARGUMENT): any other value.
   uint32_t guest_cpu_emulated;
+  // The memory the device's region lies in, for a host that cannot map the library's memory
+  // into the guest and backs BAR 2 with memory of its own that both reach: its first byte,
+  // page-aligned. RVG_GRAPHICS_REGION_SIZE bytes from it are the region
+  // (rvg_graphics_device_region) and, with `connected_displays`, the RVG_GRAPHICS_SCANOUTS_SIZE
+  // bytes after them the scanouts (rvg_graphics_device_scanouts). They stay mapped, readable
+  // and writable, until the process exits, and nothing else of the host's touches them while
+  // the device lives; the create zeroes them. NULL is memory the library makes. Refused
+  // (RVG_ERR_INVALID_ARGUMENT): memory that is not page-aligned.
+  void *region_memory;
 } RvgGraphicsDeviceConfig;
 
 // `write(ctx, data, length)`: take the next `length` bytes of a snapshot, at `data`, which the
@@ -1231,8 +1246,8 @@ bool rvg_check_gpu(void);
 // The device's region: its first byte, page-aligned, and, through `size` where it is not NULL,
 // its size, a power of two. The host maps it into the guest as BAR 2, once; it is memory of the
 // host's process (on Linux a shared mapping of a memfd of the library's, on macOS private
-// anonymous memory), zeroed, mapped while the device lives (rvg_graphics_device_release). Calls
-// back: never.
+// anonymous memory, or what RvgGraphicsDeviceConfig's `region_memory` gives), zeroed, mapped
+// while the device lives (rvg_graphics_device_release). Calls back: never.
 //
 // # Safety
 // `device` is a live graphics device handle; `size` is NULL or writable.

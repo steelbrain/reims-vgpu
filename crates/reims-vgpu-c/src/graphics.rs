@@ -13,7 +13,7 @@ use std::sync::Arc;
 use reims_vgpu::{
     DisplayFrame, GraphicsCallbacks, GraphicsConfig, GraphicsDevice, GraphicsRaiseFn, GuestArch,
     GuestHoldFn, GuestSetsClockFn, PoolAddFn, PoolConfig, PoolRemoveFn, RawDoorbell, Refused,
-    ScanoutWrittenFn,
+    RegionMemory, ScanoutWrittenFn,
 };
 #[cfg(not(windows))]
 use reims_vgpu::{DoorbellAt, GraphicsRouteDoorbellFn};
@@ -58,6 +58,9 @@ pub const RVG_GRAPHICS_MSIX_VECTORS: u32 = 1;
 /// prefetchable, over the region's memory, which the guest maps write-back.
 pub const RVG_GRAPHICS_PCI_BAR_REGION: u32 = 2;
 
+/// The size of BAR 2, what rvg_graphics_device_region answers.
+pub const RVG_GRAPHICS_REGION_SIZE: u64 = 0x4000_0000;
+
 /// The register the guest writes a ring's id to as its doorbell: the host's `ioeventfd` for it
 /// matches the value RVG_GRAPHICS_DOORBELL_CONTROL, 4 bytes wide.
 pub const RVG_GRAPHICS_REG_DOORBELL: u32 = 0x020;
@@ -85,6 +88,9 @@ pub const RVG_GRAPHICS_PCI_BAR_DOORBELLS: u32 = 4;
 /// and which the host maps into the BAR only while rvg_graphics_device_scanouts_open answers 1.
 pub const RVG_GRAPHICS_PCI_BAR_SCANOUTS: u32 = 5;
 
+/// The size of BAR 5, what rvg_graphics_device_scanouts answers.
+pub const RVG_GRAPHICS_SCANOUTS_SIZE: u64 = 0x1000_0000;
+
 /// The size of BAR 4: RVG_GRAPHICS_DOORBELL_PAGES pages of RVG_GRAPHICS_DOORBELL_PAGE_SIZE bytes.
 pub const RVG_GRAPHICS_DOORBELLS_SIZE: u32 = 0x40_0000;
 
@@ -111,12 +117,14 @@ const _: () = {
     assert!(RVG_GRAPHICS_MSIX_OFFSET == wire::RGFX_MSIX_OFFSET);
     assert!(RVG_GRAPHICS_MSIX_VECTORS == wire::RGFX_MSIX_VECTORS);
     assert!(RVG_GRAPHICS_PCI_BAR_REGION == wire::RGFX_PCI_BAR_REGION);
+    assert!(RVG_GRAPHICS_REGION_SIZE == reims_vgpu_graphics::REGION_SIZE);
     assert!(RVG_GRAPHICS_REG_DOORBELL == wire::RGFX_REG_DOORBELL);
     assert!(RVG_GRAPHICS_DOORBELL_CONTROL == wire::RGFX_CONTROL_RING_ID);
     assert!(RVG_GRAPHICS_DOORBELL_ROUTES == reims_vgpu_graphics::device::MAX_DOORBELL_ROUTES);
     assert!(RVG_GRAPHICS_ALLOCATIONS_OFFSET == wire::RGFX_ALLOCATIONS_OFFSET);
     assert!(RVG_GRAPHICS_PCI_BAR_DOORBELLS == wire::RGFX_PCI_BAR_DOORBELLS);
     assert!(RVG_GRAPHICS_PCI_BAR_SCANOUTS == wire::RGFX_PCI_BAR_SCANOUTS);
+    assert!(RVG_GRAPHICS_SCANOUTS_SIZE == wire::RGFX_SCANOUTS_SPAN);
     assert!(RVG_GRAPHICS_DOORBELLS_SIZE == wire::RGFX_DOORBELLS_SIZE);
     assert!(RVG_GRAPHICS_DOORBELL_PAGE_SIZE == wire::RGFX_DOORBELL_PAGE_SIZE);
     assert!(RVG_GRAPHICS_DOORBELL_PAGES == wire::RGFX_DOORBELL_PAGES);
@@ -546,6 +554,15 @@ pub struct RvgGraphicsDeviceConfig {
     /// through each move in several processes, which takes an emulated guest much CPU time. At
     /// 0 it is sent each move as it comes. Refused (RVG_ERR_INVALID_ARGUMENT): any other value.
     pub guest_cpu_emulated: u32,
+    /// The memory the device's region lies in, for a host that cannot map the library's memory
+    /// into the guest and backs BAR 2 with memory of its own that both reach: its first byte,
+    /// page-aligned. RVG_GRAPHICS_REGION_SIZE bytes from it are the region
+    /// (rvg_graphics_device_region) and, with `connected_displays`, the RVG_GRAPHICS_SCANOUTS_SIZE
+    /// bytes after them the scanouts (rvg_graphics_device_scanouts). They stay mapped, readable
+    /// and writable, until the process exits, and nothing else of the host's touches them while
+    /// the device lives; the create zeroes them. NULL is memory the library makes. Refused
+    /// (RVG_ERR_INVALID_ARGUMENT): memory that is not page-aligned.
+    pub region_memory: *mut c_void,
 }
 
 // SAFETY: repr(C), a u32 first; pointers and u32s.
@@ -754,6 +771,7 @@ unsafe fn create(
         headless_modes,
         connected_displays: (c.connected_displays != 0).then_some(c.connected_displays),
         loads_snapshot,
+        region_memory: (!c.region_memory.is_null()).then(|| RegionMemory(c.region_memory.cast())),
     };
     match GraphicsDevice::with_platform(<Plat as reims_vgpu::ApiPlatform>::process(), config) {
         Ok(d) => {
@@ -1027,8 +1045,8 @@ pub extern "C" fn rvg_check_gpu() -> bool {
 /// The device's region: its first byte, page-aligned, and, through `size` where it is not NULL,
 /// its size, a power of two. The host maps it into the guest as BAR 2, once; it is memory of the
 /// host's process (on Linux a shared mapping of a memfd of the library's, on macOS private
-/// anonymous memory), zeroed, mapped while the device lives (rvg_graphics_device_release). Calls
-/// back: never.
+/// anonymous memory, or what RvgGraphicsDeviceConfig's `region_memory` gives), zeroed, mapped
+/// while the device lives (rvg_graphics_device_release). Calls back: never.
 ///
 /// # Safety
 /// `device` is a live graphics device handle; `size` is NULL or writable.

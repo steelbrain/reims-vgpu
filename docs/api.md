@@ -508,9 +508,11 @@ Everything a host can set that shapes what the library does, beside the guest's 
   screen shows them to set the rate), the guest's RAM with the files behind it, through which the
   GPU reaches an app's no-copy memory in the guest's own pages and, on a host GPU that shares the
   CPU's memory, set the device's `recommendedMaxWorkingSetSize` (three quarters of that RAM, at most
-  the host GPU's answer), and the guest's architecture, which the device's
+  the host GPU's answer), the guest's architecture, which the device's
   `isFramebufferReadSupported` follows: the host GPU's answer for an arm64 guest, no for an x86-64
-  one. Zero is every field's default (section 1): an x86-64 guest.
+  one, and the memory the device's region lies in (`region_memory`), for a host that cannot map the
+  library's into the guest. Zero is every field's default (section 1): an x86-64 guest, and a
+  region the library makes.
 - **The environment.** The library reads these once per process; an unset or unparsable value is
   the default.
 
