@@ -3856,7 +3856,11 @@ impl<P: Platform> GraphicsDecoder<P> {
         } else {
             walk >= self.split_after()
         };
-        if !cuts
+        let early = !cuts
+            && s.paced
+            && self.paces_here()
+            && super::split::early_grid(s.work.part(walk), s.parts.as_deref());
+        if !(cuts || early)
             || !encoder_follows(rest)
             || s.in_flight.load(Ordering::Acquire) >= TAKE_IN_FLIGHT_MAX
             || !self.may_commit_now()
@@ -3865,6 +3869,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let cut = self.cut_part(cb, s, walk, |cb| cb.split())?;
         if let Some(parts) = cut {
+            if early {
+                reims_vgpu_vulkan::answer::count_measure(super::split::DISPATCH_CUTS);
+            }
             if s.paced && self.paces_here() {
                 s.paced = self.pace(&parts, s.context, &s.marks);
             }
@@ -17947,6 +17954,69 @@ pub(super) mod tests {
         );
         p.world().complete_all(CompleteOn::Caller);
         let completes: Vec<_> = (answered(&posted).into_iter())
+            .filter(|(kind, _)| *kind == RGFX_EVT_CB_COMPLETE)
+            .collect();
+        assert_eq!(completes, [(RGFX_EVT_CB_COMPLETE, RGFX_CB_OK)]);
+    }
+
+    /// A complete burst can be encoded before the first walk-time cut.
+    /// No earlier command or queue provides an estimate. The first two
+    /// outstanding parts bound the walk, and a fast completion widens the
+    /// budget without introducing a second guest completion.
+    #[test]
+    fn an_early_grid_cut_paces_a_burst_on_an_idle_device() {
+        let Split {
+            p, mut dec, posted, ..
+        } = pacing();
+        dec.set_cut_behind_work(false);
+        let device = p.device();
+        let clock = Arc::clone(&p);
+        dec.set_walk_hook(Some(Arc::new(move |_| {
+            clock.virtual_clock().advance(Duration::from_micros(1));
+        })));
+        let small = command_buffer_message(420, 150, &dispatches(8, 256));
+        assert_eq!(dec.decode(&device, &small).unwrap(), Ok(()));
+        assert_eq!(dec.parts_cut(), 0);
+        p.world().complete_all(CompleteOn::Caller);
+        posted.lock().clear();
+
+        let decoders = dec.decoders();
+        let message = command_buffer_message(421, 151, &dispatches(48, 32_768));
+        std::thread::scope(|scope| {
+            let walk = scope.spawn(|| dec.decode(&device, &message).unwrap());
+            let held = crate::graphics::tests::eventually(|| {
+                walk.is_finished() || decoders.pace_waits() > 0
+            });
+            let out = p.world().committed();
+            // A fast first sample may only double the next part. Drive
+            // every subsequent wait too, leaving the final submissions
+            // outstanding to check the single guest completion below.
+            let mut finished = 0;
+            let drained = crate::graphics::tests::eventually(|| {
+                if walk.is_finished() {
+                    return true;
+                }
+                let pending = p.world().committed();
+                if pending.len() >= 2 {
+                    assert!(p.world().set_gpu_times(pending[0], 1_000, 126_000));
+                    assert!(p.world().complete(
+                        pending[0],
+                        CommandBufferStatus::COMPLETED,
+                        None,
+                        CompleteOn::Caller
+                    ));
+                    finished += 1;
+                }
+                false
+            });
+            assert_eq!(walk.join().unwrap(), Ok(()));
+            assert!(drained && held && decoders.pace_waits() > 0);
+            assert!((2..6).contains(&finished), "{finished} parts drained");
+            assert_eq!(out.len(), 2);
+        });
+        p.world().complete_all(CompleteOn::Caller);
+        let completes: Vec<_> = answered(&posted)
+            .into_iter()
             .filter(|(kind, _)| *kind == RGFX_EVT_CB_COMPLETE)
             .collect();
         assert_eq!(completes, [(RGFX_EVT_CB_COMPLETE, RGFX_CB_OK)]);
