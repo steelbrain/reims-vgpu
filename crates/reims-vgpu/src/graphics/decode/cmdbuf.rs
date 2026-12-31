@@ -949,6 +949,9 @@ pub(super) struct Splitting {
     /// its last part, nor once a buffer of its context waited for its last commit, a wait was
     /// cut short or a part failed.
     paced: bool,
+    /// A peer needs the host commit. Keep bounded parts for the device
+    /// queue, without waiting for their completions on this thread.
+    queue_waiter: bool,
 }
 
 /// A chunk of a command buffer dealt to two threads, walked ([`GraphicsDecoder::walk_dealt`]).
@@ -2835,6 +2838,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             work_names,
             early_copy,
             filled,
+            computes,
             early,
             ..
         } = begun;
@@ -2879,6 +2883,17 @@ impl<P: Platform> GraphicsDecoder<P> {
         // What is recorded of its pieces ([`super::early`]), its command buffer the buffer's from
         // here on; its begin's, where that holds anything, goes ahead of it as a part of its own.
         self.pieces_held.set(early.is_some());
+        let inspect = early.is_none()
+            && !filled
+            && early_copy.is_none()
+            && uses.is_none()
+            && !ordered
+            && !order
+            && !whole
+            && !behind
+            && held.is_none()
+            && !waits_for_order
+            && failure == Failure::None;
         // Recorded again, ahead of its own ops, where a texture was changed since.
         let again = (early.as_ref()).and_then(|early| early.outdated(self.own_changes.get()));
         let again = again.map(|first| [&first, ops].concat());
@@ -2925,6 +2940,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 rate: Arc::clone(&rate),
                 marks: Arc::clone(&marks),
                 paced: true,
+                queue_waiter: false,
             });
         // Dealt to two threads at once, where it may be cut and its queue holds room for a command
         // buffer of each chunk but its first ([`super::split`], "Two threads at once"); in two
@@ -3052,6 +3068,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         let unposted = scheduled.clone().filter(|s| !s.is_posted());
         let submission = submission_handler(submitted.clone(), held.clone(), unposted);
         let submission = taken_with(submission, order_hold.clone());
+        let inspect =
+            inspect && !early && signalled.is_none() && told.is_none() && failure == Failure::None;
+        let split_dispatch = computes && split_hold.is_some();
+        let whole_render = !computes && parts.is_none() && split_hold.is_none();
         let handler = self.completed_handler(
             cb_obj_id,
             seqno,
@@ -3122,6 +3142,18 @@ impl<P: Platform> GraphicsDecoder<P> {
             (None, Some(context)) => Some(self.waiting(|| self.shared.split_gate.commit(context))),
             _ => None,
         };
+        // Every ticket, named commit, range and split has been waited for
+        // above. The platform can keep a committed dispatch in its queue
+        // if a whole render cannot read or write any of its storage.
+        if inspect {
+            use reims_vgpu_vulkan::core::platform::command::SplitAccess;
+
+            if split_dispatch && self.only_buffers(ops) {
+                cb.split_access(SplitAccess::Buffers);
+            } else if whole_render && cb.check_images() && self.only_images(ops) {
+                cb.split_access(SplitAccess::Images);
+            }
+        }
         match uses {
             // Its end event signalled for the caches' later copies under their lock, committed
             // with it let go, still among their users
@@ -3514,6 +3546,168 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
+    /// The complete stream, not just its first part, must be confined to
+    /// buffer slots of known pipelines. No event, fence, indirect dispatch,
+    /// table, surface, upload or unknown op may be hidden in a later part.
+    /// Use the same table view and op reader as the walk. Looking up a
+    /// pipeline cannot force a late buffer's import.
+    fn only_buffers(&self, mut ops: &[u8]) -> bool {
+        use reims_vgpu_graphics::ops::compute::{
+            RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS, RGFX_OP_COMPUTE_DISPATCH_THREADS,
+            RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE, RGFX_OP_COMPUTE_SET_BUFFER_OFFSET,
+            RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE, RGFX_OP_COMPUTE_SET_BUFFERS,
+            RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES, RGFX_OP_COMPUTE_SET_STAGE_IN_REGION,
+            RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH,
+        };
+        use reims_vgpu_vulkan::core::platform::resource::ComputePipeline as _;
+
+        let mut in_pass = false;
+        let mut bound = false;
+        let mut dispatched = false;
+        let mut last = None;
+        while !ops.is_empty() {
+            let Some((tag, body, len)) = next_op(ops) else {
+                return false;
+            };
+            match tag {
+                RGFX_OP_ENCODER_BEGIN_COMPUTE if !in_pass => {
+                    in_pass = true;
+                    bound = false;
+                }
+                RGFX_OP_ENCODER_END if in_pass => in_pass = false,
+                RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE if in_pass => {
+                    let Some(state) = state_named(body) else {
+                        return false;
+                    };
+                    if last != Some(state) {
+                        let Some(ObjHandle::ComputePipeline(pipeline)) =
+                            self.entry_unforced(state).map(|e| &e.handle)
+                        else {
+                            return false;
+                        };
+                        if !pipeline.bound_buffers_only() {
+                            return false;
+                        }
+                        last = Some(state);
+                    }
+                    bound = true;
+                }
+                RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS | RGFX_OP_COMPUTE_DISPATCH_THREADS
+                    if in_pass && bound =>
+                {
+                    dispatched = true
+                }
+                RGFX_OP_COMPUTE_SET_BUFFERS
+                | RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES
+                | RGFX_OP_COMPUTE_SET_BUFFER_OFFSET
+                | RGFX_OP_COMPUTE_SET_BUFFER_OFFSET_ATTRIBUTE_STRIDE
+                | RGFX_OP_COMPUTE_SET_THREADGROUP_MEMORY_LENGTH
+                | RGFX_OP_COMPUTE_SET_STAGE_IN_REGION
+                | RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE
+                    if in_pass => {}
+                RGFX_OP_COMMIT_ORDER
+                | RGFX_OP_SUBMITTED
+                | RGFX_OP_SCHEDULED_WANTED
+                | RGFX_OP_GUEST_TIMES
+                    if !in_pass => {}
+                _ => return false,
+            }
+            ops = &ops[len..];
+        }
+        dispatched && !in_pass
+    }
+
+    /// All attachments, including resolves, must have their own storage.
+    /// A Private texture placed in a heap can alias a buffer. A view can
+    /// hide such a parent, so neither carries the proof.
+    fn own_attachments(&self, body: &[u8]) -> bool {
+        let Some(pass) = read::<RgfxRenderPassDesc>(body) else {
+            return false;
+        };
+        if pass.flags & (RGFX_PASS_FLAG_VISIBILITY_RESULT | RGFX_PASS_FLAG_RATE_MAP) != 0 {
+            return false;
+        }
+        let mut any = false;
+        let mut own = |id| {
+            if id == 0 {
+                return true;
+            }
+            any = true;
+            self.entry_unforced(id).is_some_and(|e| e.own_image)
+        };
+        if !own(pass.depth.texture_obj_id)
+            || !own(pass.depth.resolve_texture_obj_id)
+            || !own(pass.stencil.texture_obj_id)
+            || !own(pass.stencil.resolve_texture_obj_id)
+        {
+            return false;
+        }
+        let stride = size_of::<RgfxRenderPassColorAttachment>();
+        let mut at = RGFX_RENDER_PASS_COLOR_OFFSET as usize;
+        for _ in 0..pass.color_count {
+            let Some(a) = body
+                .get(at..at + stride)
+                .and_then(|s| RgfxRenderPassColorAttachment::read_from_bytes(s).ok())
+            else {
+                return false;
+            };
+            if !own(a.texture_obj_id) || !own(a.resolve_texture_obj_id) {
+                return false;
+            }
+            at += stride;
+        }
+        any
+    }
+
+    /// The walk has finished. Its platform must also rule out memory
+    /// reached by a shader without a binding. In particular an indexed
+    /// draw names a buffer and a draw using argument tables may reach
+    /// one even if it names no buffer here.
+    fn only_images(&self, mut ops: &[u8]) -> bool {
+        let mut found = |id| {
+            self.entry_unforced(id).is_some_and(|e| {
+                e.own_image
+                    || matches!(
+                        e.handle,
+                        ObjHandle::Sampler(_)
+                            | ObjHandle::DepthStencil(_)
+                            | ObjHandle::RenderPipeline(_)
+                    )
+            })
+        };
+        let mut in_pass = false;
+        let mut rendered = false;
+        while !ops.is_empty() {
+            let Some((tag, body, len)) = next_op(ops) else {
+                return false;
+            };
+            match tag {
+                RGFX_OP_ENCODER_BEGIN_RENDER if !in_pass && self.own_attachments(body) => {
+                    in_pass = true;
+                    rendered = true;
+                }
+                RGFX_OP_ENCODER_END if in_pass => in_pass = false,
+                RGFX_OP_COMMIT_ORDER
+                | RGFX_OP_SUBMITTED
+                | RGFX_OP_SCHEDULED_WANTED
+                | RGFX_OP_GUEST_TIMES
+                    if !in_pass => {}
+                RGFX_OP_RENDER_UPDATE_FENCE
+                | RGFX_OP_RENDER_WAIT_FOR_FENCE
+                | RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER
+                | RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT
+                | RGFX_OP_RENDER_USE_RESOURCES
+                | RGFX_OP_RENDER_USE_RESOURCES_STAGES => return false,
+                _ if in_pass
+                    && op_group(tag) == RGFX_OP_GROUP_RENDER
+                    && render::names(tag, body, &mut found) == Some(true) => {}
+                _ => return false,
+            }
+            ops = &ops[len..];
+        }
+        rendered && !in_pass
+    }
+
     /// Waits, with no lock held, until the command buffer may be committed: after the buffers of
     /// its queue taken before it ([`super::lane`]), every buffer of its context answered
     /// `CB_SUBMITTED` before its begin, and its context's range messages that came before its begin
@@ -3857,7 +4051,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             walk >= self.split_after()
         };
         let early = !cuts
-            && s.paced
+            && (s.paced || s.queue_waiter)
             && self.paces_here()
             && super::split::early_grid(s.work.part(walk), s.parts.as_deref());
         if !(cuts || early)
@@ -3873,7 +4067,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 reims_vgpu_vulkan::answer::count_measure(super::split::DISPATCH_CUTS);
             }
             if s.paced && self.paces_here() {
-                s.paced = self.pace(&parts, s.context, &s.marks);
+                (s.paced, s.queue_waiter) = self.pace(&parts, s.context, &s.marks);
             }
             s.since = clock.now_mono();
         }
@@ -4005,8 +4199,9 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// once where a reset of the device begins, the buffer's queue ends (`marks`), a buffer of
     /// its context waits for its last commit ([`Self::held_back`]), or [`PACE_WAIT_MOST`] passes
     /// with none of its parts seen complete.
-    /// Whether the walk goes on paced: not where the wait was cut short or a part failed.
-    fn pace(&self, parts: &Parts, context: u32, marks: &Marks) -> bool {
+    /// Whether the walk goes on paced and whether it stopped waiting
+    /// specifically for a peer. The latter may still cut between encoders.
+    fn pace(&self, parts: &Parts, context: u32, marks: &Marks) -> (bool, bool) {
         let clock = self.shared.platform.clock();
         let began = clock.now_mono();
         let cancel = &self.shared.commit_cancel;
@@ -4056,7 +4251,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 ],
             );
         }
-        paced
+        (paced, cut.get() == 3)
     }
 
     /// Whether a command buffer of `context` waits for the last commit of the buffer of its queue
@@ -4809,6 +5004,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let event = matches!(tag, RGFX_OP_SIGNAL_EVENT | RGFX_OP_WAIT_EVENT);
                     if event && let Some(s) = split.as_mut() {
                         s.paced = false;
+                        s.queue_waiter = false;
                     }
                     // Counted as a stand-in reads the buffer's event ops ([`event_ops`]), for
                     // where a video op's hand-off lies among them ([`video::HandOff`]).
@@ -6237,6 +6433,99 @@ pub(super) mod tests {
         let mut body = pass.as_bytes().to_vec();
         body.extend_from_slice(color.as_bytes());
         body
+    }
+
+    #[test]
+    fn only_private_images_can_leave_buffer_parts_queued() {
+        let (p, mut dec) = setup();
+        for id in [6, 7] {
+            let t = RgfxTextureCreate {
+                header: RgfxMsgHeader::of(
+                    RGFX_CMD_TEXTURE_CREATE,
+                    size_of::<RgfxTextureCreate>(),
+                    0,
+                ),
+                obj_id: id,
+                desc: RgfxTextureDescriptor {
+                    pixel_format: 80,
+                    texture_type: 2,
+                    width: 256,
+                    height: 256,
+                    depth: 1,
+                    mipmap_level_count: 1,
+                    array_length: 1,
+                    sample_count: 1,
+                    usage: 5,
+                    options: super::super::surface_cache::STORAGE_PRIVATE as u32,
+                    ..RgfxTextureDescriptor::default()
+                },
+                resource_id: id,
+                ..RgfxTextureCreate::default()
+            };
+            assert_eq!(dec.decode(&p.device(), t.as_bytes()).unwrap(), Ok(()));
+        }
+        let pass = |texture_obj_id, resolve_texture_obj_id, flags, draws: &[u8]| {
+            let mut body = RgfxRenderPassDesc {
+                color_count: 1,
+                flags,
+                ..RgfxRenderPassDesc::default()
+            }
+            .as_bytes()
+            .to_vec();
+            body.extend(
+                RgfxRenderPassColorAttachment {
+                    texture_obj_id,
+                    resolve_texture_obj_id,
+                    ..RgfxRenderPassColorAttachment::default()
+                }
+                .as_bytes(),
+            );
+            let mut ops = op(RGFX_OP_ENCODER_BEGIN_RENDER, &body);
+            ops.extend_from_slice(draws);
+            ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+            ops
+        };
+        let images = pass(6, 7, 0, &[]);
+        assert!(dec.only_images(&images));
+        assert!(dec.only_images(&pass(
+            7,
+            0,
+            0,
+            &op(
+                RGFX_OP_RENDER_DRAW_PRIMITIVES,
+                RgfxOpDrawPrimitives::default().as_bytes()
+            )
+        )));
+        for other in [0, 1, 2, 4, 99] {
+            assert!(!dec.only_images(&pass(other, 0, 0, &[])));
+            if other != 0 {
+                assert!(!dec.only_images(&pass(6, other, 0, &[])));
+            }
+        }
+        assert!(!dec.only_images(&pass(6, 0, RGFX_PASS_FLAG_VISIBILITY_RESULT, &[])));
+        assert!(!dec.only_images(&pass(6, 0, RGFX_PASS_FLAG_RATE_MAP, &[])));
+        assert!(!dec.only_images(&images[..images.len() - 1]));
+        for tag in [
+            RGFX_OP_RENDER_UPDATE_FENCE,
+            RGFX_OP_RENDER_WAIT_FOR_FENCE,
+            RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER,
+            RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT,
+            RGFX_OP_RENDER_USE_RESOURCES,
+            RGFX_OP_RENDER_USE_RESOURCES_STAGES,
+        ] {
+            assert!(!dec.only_images(&pass(6, 0, 0, &op(tag, &[]))));
+        }
+        for tag in [
+            RGFX_OP_WAIT_EVENT,
+            RGFX_OP_SIGNAL_EVENT,
+            RGFX_OP_ENCODER_BEGIN_BLIT,
+            RGFX_OP_QUEUE_BARRIER,
+            RGFX_OP_SURFACE_USE,
+            RGFX_OP_RENDER_WAIT_FOR_FENCE,
+        ] {
+            assert!(!dec.only_images(&[images.clone(), op(tag, &[])].concat()));
+        }
+        assert!(!dec.only_buffers(&images));
     }
 
     /// The reference render ops, as the op stream carries them.

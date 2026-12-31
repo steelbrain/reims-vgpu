@@ -301,8 +301,29 @@ pub trait CommandQueue<P: Platform>: Handle {
     fn set_label(&self, label: &str);
 }
 
+/// What the entire command buffer, all parts included, can access.
+/// The platform may use this only to decide whether work already
+/// committed to another queue needs to be sent now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SplitAccess {
+    /// Direct dispatches confined to their bound buffers.
+    Buffers,
+    /// A whole render over standalone Private textures.
+    Images,
+}
+
 /// `id<MTLCommandBuffer>` (`MTLCommandBufferSPI` included).
 pub trait CommandBuffer<P: Platform>: Handle {
+    /// Whether it is worth checking this render's bindings against
+    /// earlier buffer work. False for work with any indirect access.
+    fn check_images(&self) -> bool {
+        false
+    }
+
+    /// The decoder proved this before the final commit. No host wait
+    /// or handler changes with it.
+    fn split_access(&self, _access: SplitAccess) {}
+
     /// sel: addCompletedHandler:
     /// The handler runs on a Metal thread after completion or error; a thread with no handler
     /// (6.2).

@@ -156,8 +156,9 @@
 //!   commits the work so far and answers the next part, `part` makes one uncommitted, and
 //!   `commit_part` commits the command buffer as a part, raising where it may not be cut. rt's
 //!   submit thread groups the queue's submissions itself. A group held for room may be passed
-//!   by another queue. The final commit of a split buffer asks rt to send through that part
-//!   before core lets another buffer commit. Event waits still hold.
+//!   by another queue. Send through the last part before any commit that may use its
+//!   results. For parts confined to bound buffers, a whole render confined to independent
+//!   Private images needs no such hint ([`Dispatches`]). Event waits still hold.
 //!   A command buffer may be cut but while an
 //!   encoder is open, and once committed. rt's indirect command buffers are read by the GPU as an
 //!   execution runs, whichever part holds it (`super::icb`), and rt builds no rate map, residency
@@ -210,7 +211,7 @@ use metal2vulkan_runtime as rt;
 use crate::core::collections::KeyBuild;
 use crate::core::platform::command::{
     CommandBuffer, CompletedHandler, CompletedInfo, EscapedCopies, PassMoved, PassWhole,
-    ScheduledHandler, WorkNames, run_completed,
+    ScheduledHandler, SplitAccess, WorkNames, run_completed,
 };
 use crate::core::platform::event::EventRef;
 use crate::core::platform::os::Clock as _;
@@ -658,6 +659,57 @@ fn finished(cb: &rt::CommandBuffer) -> bool {
     )
 }
 
+/// At most one committed buffer prefix which rt may hold for room on
+/// this device. Until something can read or overwrite its bytes, let rt
+/// choose another queue's ready group. The next possible consumer sends
+/// the whole prefix before its own commit, as does installing a new one.
+///
+/// No wait on a queue, submission, or completion is made under this
+/// lock. Only rt's send hint, which sets a FIFO position and wakes its
+/// submit thread. No handler takes this lock. Drop the old handles outside.
+#[derive(Default)]
+pub(super) struct Dispatches {
+    pending: AtomicBool,
+    tail: Mutex<Option<(rt::CommandQueue, rt::CommandBuffer)>>,
+}
+
+impl Dispatches {
+    fn pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
+    fn before(&self, access: Option<SplitAccess>) {
+        if !self.pending() {
+            return;
+        }
+        let mut tail = self.tail.lock();
+        if let Some((queue, buffer)) = &*tail {
+            if access == Some(SplitAccess::Images) && !finished(buffer) {
+                crate::answer::count_measure("renders-with-queued-dispatches");
+                return;
+            }
+            queue.send_now(buffer);
+        }
+        let old = tail.take();
+        self.pending.store(false, Ordering::Release);
+        drop(tail);
+        drop(old);
+    }
+
+    fn remember(&self, queue: &rt::CommandQueue, buffer: &rt::CommandBuffer) {
+        let mut tail = self.tail.lock();
+        let prior = tail.replace((queue.clone(), buffer.clone()));
+        // Another context may have finished a split since our first part.
+        if let Some((queue, buffer)) = &prior {
+            queue.send_now(buffer);
+        }
+        self.pending.store(true, Ordering::Release);
+        drop(tail);
+        drop(prior);
+        crate::answer::count_measure("queued-buffer-dispatches");
+    }
+}
+
 /// `id<MTLCommandBuffer>` on metal2vulkan-runtime.
 pub struct RtCommandBuffer {
     /// rt's command buffer.
@@ -1009,6 +1061,8 @@ fn say_lost(line: &str) {
 struct Held {
     /// Whether the command buffer was committed: a handler added since is refused.
     committed: bool,
+    /// What the complete buffer can reach, where the decoder proved it.
+    access: Option<SplitAccess>,
     /// The event signals rt took for it, each with its value, for where rt never runs it
     /// ([`signal_unrun`]).
     signals: Vec<(rt::Event, u64)>,
@@ -1607,6 +1661,7 @@ impl RtObj<RtCommandBuffer> {
                 owes,
                 recorder,
                 signals,
+                access,
             ) = {
                 let mut held = self.held.lock();
                 if held.committed {
@@ -1625,8 +1680,10 @@ impl RtObj<RtCommandBuffer> {
                     std::mem::take(&mut held.owes),
                     held.recorder.take(),
                     std::mem::take(&mut held.signals),
+                    held.access,
                 )
             };
+            self.device.dispatches.before(access);
             submission.extend(scheduled);
             // Core's own stay with `handed` where a refusal is to run them.
             let mut handlers = Vec::new();
@@ -1836,6 +1893,8 @@ impl RtObj<RtCommandBuffer> {
                     let flight = self.failure.flight.swap(0, Ordering::SeqCst);
                     loss.flights.remove(flight);
                     settle.settled();
+                } else if split_end && access == Some(SplitAccess::Buffers) {
+                    self.device.dispatches.remember(&self.queue, &self.rt);
                 } else if split_end {
                     // A reader on another queue could otherwise see only the first parts.
                     // One hint covers the whole prefix and waits for no GPU work.
@@ -1912,6 +1971,14 @@ fn keeps_opengl_s_depths(says: bool, takes: bool) -> bool {
 }
 
 impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+    fn check_images(&self) -> bool {
+        self.device.dispatches.pending() && !self.rt.reads_unbound() && !self.rt.writes_unbound()
+    }
+
+    fn split_access(&self, access: SplitAccess) {
+        self.held.lock().access = Some(access);
+    }
+
     /// Held until the commit, behind the completion-seen handlers (the module's docs).
     fn add_completed_handler(&self, block: CompletedHandler) {
         let handler = completed(block, Arc::clone(&self.failure), self.kept.0.failed.clone());
@@ -3919,6 +3986,17 @@ mod tests {
     /// reader must see the last fill, even before a CPU wait on the writer.
     #[test]
     fn the_last_part_precedes_a_reader_on_another_queue_on_vulkan() {
+        split_reader(false);
+    }
+
+    /// A reader whose buffers could overlap the earlier split sends
+    /// even the parts known to touch only buffers.
+    #[test]
+    fn a_buffer_reader_sends_the_last_dispatch_part_on_vulkan() {
+        split_reader(true);
+    }
+
+    fn split_reader(only_buffers: bool) {
         use crate::core::num::ToUsize as _;
 
         const HALF: u64 = 32 << 20;
@@ -3974,8 +4052,13 @@ mod tests {
                 writer = writer.split().expect("cut").expect("another part");
             }
         }
+        if only_buffers {
+            writer.split_access(SplitAccess::Buffers);
+        }
         writer.commit().unwrap();
+        assert_eq!(device.dispatches.pending(), only_buffers);
         reader.commit().unwrap();
+        assert!(!device.dispatches.pending());
         reader.wait_until_completed();
         writer.wait_until_completed();
         assert_eq!(writer.parts.read(), (5, true));

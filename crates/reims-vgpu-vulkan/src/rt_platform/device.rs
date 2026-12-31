@@ -938,6 +938,8 @@ pub struct RtDevice {
     memory_limit: Option<u64>,
     /// The merges its command buffers owe the guest's pages (`super::owed_merges`).
     owed_merges: Arc<OwedMerges>,
+    /// The last split of direct dispatches the runtime may hold for room.
+    pub(super) dispatches: super::command::Dispatches,
     /// Held while a commit takes the bytes of its tiled textures (`super::tiled`'s `Takes::take`).
     /// No import's release may take it, nor a no-copy buffer's or heap's deallocator, which run in
     /// one: a commit that maps a guest's pages for a take has rt free what it was given back while
@@ -1519,6 +1521,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
         guessed: Guessed::default(),
         memory_limit,
         owed_merges: Arc::default(),
+        dispatches: super::command::Dispatches::default(),
         tiled_takes: crate::core::sync::Mutex::new(()),
         _heaps: heaps,
     }))

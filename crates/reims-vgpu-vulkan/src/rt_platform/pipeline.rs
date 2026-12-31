@@ -232,6 +232,9 @@ pub struct RtComputePipeline {
     lease: Lease,
     /// Its `uniqueIdentifier`.
     unique_identifier: u64,
+    /// Whether the kernel touches only bound buffers, from the same
+    /// interface. Computed once for every variant.
+    buffers_only: bool,
     /// The texture slots the kernel may write ([`written_slots`]).
     written: Box<[u32]>,
     /// Its device's stage fills, which its makes ahead start.
@@ -439,7 +442,11 @@ fn make(
     let (rt, lease) = naming_functions(named, || taking.made(sel, made))?;
     let notes = rt.precision_notes();
     super::precision::noted(sel, notes.iter().copied());
-    let written = written_slots(rt.texture_accesses());
+    let textures = rt.texture_accesses();
+    // An unbound read or write sets every bit. A kernel using all 32
+    // slots gets the slower path even if it never follows a pointer.
+    let buffers_only = textures.is_empty() && rt.buffer_masks().0 != u32::MAX;
+    let written = written_slots(textures);
     let hash = match &descriptor.kernel {
         rt::StageSource::Function(f) => Some(f.function.info().air_hash),
         rt::StageSource::Compiled(_) => None,
@@ -449,6 +456,7 @@ fn make(
         rt,
         lease,
         unique_identifier,
+        buffers_only,
         written,
         fills: Arc::clone(device.stage_fills()),
         kernel,
@@ -587,6 +595,10 @@ impl<'a> Taking<'a> {
 }
 
 impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
+    fn bound_buffers_only(&self) -> bool {
+        self.buffers_only
+    }
+
     /// rt's number, which a kernel gives an indirect command by: one of the process's, no other
     /// state's, compute or render, and 0, Metal's, without `supportIndirectCommandBuffers`. rt runs
     /// an execution of commands whose states a kernel may have set once under each live state it
