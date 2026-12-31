@@ -36,12 +36,13 @@ std::string spliced(const std::string &text, const std::string &step, const std:
 }
 
 // The register accesses in `text`, in order: the call, and the register, an offset from the
-// mapping's address where the call takes an address.
+// mapping's address where the call takes an address, or the argument after the mailbox page
+// (RgfxRegisterMailbox.hpp).
 std::vector<Access> accesses(const std::string &text)
 {
 	static const std::regex call(
-	    R"(\b(readRegister|writeRegister|rgfxRegisterRead32|rgfxRegisterWrite32)\s*\(\s*)"
-	    R"((?:\w+\s*\+\s*)?(\w*))");
+	    R"(\b(readRegister|writeRegister|rgfxRegisterRead32|rgfxRegisterWrite32|rgfxMailboxRead|)"
+	    R"(rgfxMailboxWrite)\s*\(\s*(?:\w+\s*[+,]\s*)?(\w*))");
 	std::vector<Access> out;
 	for (auto it = std::sregex_iterator(text.begin(), text.end(), call); it != std::sregex_iterator();
 	     ++it)
@@ -57,7 +58,7 @@ const std::regex kWaits(R"(\b(IOSleep\w*|IODelay|IOPause|IOLockSleep\w*|commandS
 
 bool reads(const Access &a)
 {
-	return a.call == "readRegister" || a.call == "rgfxRegisterRead32";
+	return a.call == "readRegister" || a.call == "rgfxRegisterRead32" || a.call == "rgfxMailboxRead";
 }
 
 void checkStart(const char *file, const char *head)
