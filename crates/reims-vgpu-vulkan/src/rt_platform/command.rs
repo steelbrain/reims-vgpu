@@ -155,7 +155,10 @@
 //! - **Parts.** A part is an ordinary rt command buffer of the same queue, committed on it: `split`
 //!   commits the work so far and answers the next part, `part` makes one uncommitted, and
 //!   `commit_part` commits the command buffer as a part, raising where it may not be cut. rt's
-//!   submit thread groups the queue's submissions itself. A command buffer may be cut but while an
+//!   submit thread groups the queue's submissions itself. A group held for room may be passed
+//!   by another queue. The final commit of a split buffer asks rt to send through that part
+//!   before core lets another buffer commit. Event waits still hold.
+//!   A command buffer may be cut but while an
 //!   encoder is open, and once committed. rt's indirect command buffers are read by the GPU as an
 //!   execution runs, whichever part holds it (`super::icb`), and rt builds no rate map, residency
 //!   or command predication, so nothing else keeps one whole. The guest buffer's status, error,
@@ -1782,10 +1785,12 @@ impl RtObj<RtCommandBuffer> {
                 // Not complete until its first completed handler runs, which a refusal never runs.
                 let loss = &self.failure.loss;
                 let work = self.failure.work.get();
+                let last = !self.cut.load(Ordering::Relaxed);
                 let part = super::fault::PartOf {
-                    at: self.parts.committed(!self.cut.load(Ordering::Relaxed)),
+                    at: self.parts.committed(last),
                     parts: Arc::clone(&self.parts),
                 };
+                let split_end = last && part.at > 1;
                 let number = loss.flights.add(super::fault::Flight {
                     cb: work.map(|work| work.cb()),
                     part: Some(part),
@@ -1831,6 +1836,10 @@ impl RtObj<RtCommandBuffer> {
                     let flight = self.failure.flight.swap(0, Ordering::SeqCst);
                     loss.flights.remove(flight);
                     settle.settled();
+                } else if split_end {
+                    // A reader on another queue could otherwise see only the first parts.
+                    // One hint covers the whole prefix and waits for no GPU work.
+                    self.queue.send_now(&self.rt);
                 }
                 committed
             };
@@ -3903,6 +3912,84 @@ mod tests {
         let recent = device.rt().recent_command_buffers();
         let tagged = recent.iter().filter(|recent| recent.tag == id).count();
         assert_eq!(tagged, 2, "{recent:?}");
+    }
+
+    /// A guest makes one writer, then commits a reader on a second queue.
+    /// Give the host enough earlier parts to fill the first queue. The
+    /// reader must see the last fill, even before a CPU wait on the writer.
+    #[test]
+    fn the_last_part_precedes_a_reader_on_another_queue_on_vulkan() {
+        use crate::core::num::ToUsize as _;
+
+        const HALF: u64 = 32 << 20;
+        const CHECK: u64 = 4096;
+        let platform = RtPlatform::new();
+        let device = platform.system_default_device().expect("a GPU device");
+        let work = device.new_command_queue().expect("writer");
+        let display = device.new_command_queue().expect("reader");
+        let scratch = device.new_buffer_of_length(2 * HALF, 0x20).unwrap();
+        let source = device.new_buffer_of_length(CHECK, 0).unwrap();
+        let observed = device.new_buffer_of_length(CHECK, 0).unwrap();
+        let reader = display.command_buffer().unwrap();
+        let read = reader.blit_encoder().unwrap();
+        let recorded = crate::core::platform::Encoded::RECORDED;
+        assert_eq!(
+            read.encode(BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(&source),
+                source_offset: 0,
+                destination_buffer: Some(&observed),
+                destination_offset: 0,
+                size: CHECK,
+            }),
+            recorded
+        );
+        assert_eq!(read.encode(BlitCmd::EndEncoding), recorded);
+        let mut writer = work.command_buffer().unwrap();
+        for part in 1..=5 {
+            let blit = writer.blit_encoder().unwrap();
+            if part < 5 {
+                for i in 0..12_u64 {
+                    assert_eq!(
+                        blit.encode(BlitCmd::CopyBufferToBuffer {
+                            source_buffer: Some(&scratch),
+                            source_offset: (i % 2) * HALF,
+                            destination_buffer: Some(&scratch),
+                            destination_offset: ((i + 1) % 2) * HALF,
+                            size: HALF,
+                        }),
+                        recorded
+                    );
+                }
+            }
+            assert_eq!(
+                blit.encode(BlitCmd::FillBuffer {
+                    buffer: &source,
+                    range: NsRange::new(0, CHECK),
+                    value: part,
+                }),
+                recorded
+            );
+            assert_eq!(blit.encode(BlitCmd::EndEncoding), recorded);
+            if part < 5 {
+                writer = writer.split().expect("cut").expect("another part");
+            }
+        }
+        writer.commit().unwrap();
+        reader.commit().unwrap();
+        reader.wait_until_completed();
+        writer.wait_until_completed();
+        assert_eq!(writer.parts.read(), (5, true));
+        for buffer in [&writer, &reader] {
+            assert_eq!(buffer.status(), CommandBufferStatus::COMPLETED);
+        }
+        for buffer in [&source, &observed] {
+            // SAFETY: both Shared buffers hold CHECK bytes. All commands
+            // accessing them have completed, and no more are recorded.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(buffer.contents().as_ptr::<u8>(), CHECK.to_usize())
+            };
+            assert_eq!(bytes.iter().copied().find(|&byte| byte != 5), None);
+        }
     }
 
     /// On the GPU the test holds, work committed on any command queue once a command buffer was
