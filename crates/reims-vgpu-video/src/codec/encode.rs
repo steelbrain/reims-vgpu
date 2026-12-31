@@ -424,6 +424,10 @@ pub struct EncoderSettings {
     /// reordered then, whatever the settings above, and the SPS says one
     /// frame may come out of display order.
     pub coding_order: bool,
+    /// Whether each P picture predicts from the last picture alone, as one that is to be placed in
+    /// another stream must (`codec::hevc::place`). NVENC's slower presets take several; VA-API's
+    /// encoder here has no other to predict it from.
+    pub one_reference: bool,
     /// The level as the bitstream numbers it (`level_idc`, or HEVC's
     /// `general_level_idc`); none, or one that does not hold the stream, to
     /// choose the lowest that does.
@@ -460,6 +464,7 @@ impl EncoderSettings {
             allow_frame_reordering: true,
             max_frame_delay: None,
             coding_order: false,
+            one_reference: false,
             level: None,
             entropy: None,
             quality_level: None,

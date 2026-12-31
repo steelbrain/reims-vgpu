@@ -275,6 +275,7 @@ pub(super) fn params_of(
         },
         gop_length: (settings.key_frame_interval > 0).then_some(settings.key_frame_interval),
         coding_order: settings.flags & RGFX_VIDEO_ENCODE_REORDERED != 0,
+        one_reference: false,
         level: (settings.level > 0).then_some(settings.level),
         cabac: match settings.entropy {
             RGFX_VIDEO_ENTROPY_CAVLC => Some(false),

@@ -234,7 +234,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::codec::encode::hevc::tests::{TOOLS, sps as ours};
     use crate::codec::encode::{ColourDescription, Profile};
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     use crate::codec::encode::{InputFrame, Plane};
     use crate::codec::hevc::rps::ShortTermRps;
 
@@ -318,7 +318,7 @@ pub(crate) mod tests {
     /// one three before it, decode as each encoder's do in a stream of their own, byte for byte.
     /// `coded` is what one of the encoders makes of a frame at a QP, its sample's data and its
     /// record where that is new, and `decoded` the pictures of a record's samples.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn placed_pictures_decode_as_in_their_own(
         settings: &EncoderSettings,
         mut coded: impl FnMut(usize, &InputFrame<'_>, u8) -> (Vec<u8>, Option<Arc<[u8]>>),

@@ -169,6 +169,7 @@ impl Strips {
         settings.key_frame_interval = None;
         settings.key_frame_interval_duration = None;
         settings.allow_frame_reordering = false;
+        settings.one_reference = true;
         Self {
             backend,
             config,

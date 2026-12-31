@@ -392,9 +392,11 @@ The properties that the sender sets for that are listed only where the arm's HEV
 plan (`Encoder::takes_plans`): it codes at a constant QP that may change with each picture, and
 predicts each picture from the last alone, with no temporal motion vectors. VA-API's does on a Linux
 host, where the driver codes each HEVC profile it lists at a constant QP (`guest_encoders` in
-`graphics/vaapi/encode.rs`). NVENC and a Mac host's VideoToolbox are not driven so. Without the
-properties the sender sends none of its frames, and the client's window stays black (**measured**
-between two arm64 macOS 27.3.1 guests, 2026-12-31; [known-issues.md](../known-issues.md)).
+`graphics/vaapi/encode.rs`). NVENC does once it is asked to predict from one picture alone
+(`EncoderSettings::one_reference`), where a preset above the fastest may take several. A Mac host's
+VideoToolbox is not driven so. Without the properties the sender sends none of its frames, and the
+client's window stays black (**measured** between two arm64 macOS 27.3.1 guests, 2026-12-31;
+[known-issues.md](../known-issues.md)).
 
 ## The caps
 

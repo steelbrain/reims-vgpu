@@ -72,6 +72,7 @@ fn params(profile: Profile, width: u32, height: u32) -> EncodeParams {
         buffer_milliseconds: 1000,
         gop_length: Some(30),
         coding_order: false,
+        one_reference: false,
         level: None,
         cabac: None,
         full_range: false,
