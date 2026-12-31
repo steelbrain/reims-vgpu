@@ -54,8 +54,16 @@ fn nothing_is_submitted_after_a_reset() {
         display.release(move |_| end.submit());
         (picture, first)
     };
+    // wait_call can answer before the call thread goes idle. Then release
+    // queues the destroy. Ask behind it before counting on either path.
+    let counts = || {
+        let due = display.runtime().deadline_in(Duration::from_secs(5));
+        display
+            .ask_by(due, |_| driver.counts())
+            .expect("a question")
+    };
     assert!(matches!(work(), (Ok(()), Ok(()))));
-    assert_eq!(driver.counts(), (3, 0), "before the reset");
+    assert_eq!(counts(), (3, 0), "before the reset");
     assert!(!display.is_cut_off());
 
     // The reset meets a call that waits, with a destroy ordered behind it.
@@ -72,11 +80,7 @@ fn nothing_is_submitted_after_a_reset() {
     assert!(waited.is_ok(), "{waited:?}");
     assert!(matches!(work(), (Err(Error::Lost), Err(Error::Lost))));
     assert!(display.is_cut_off());
-    let due = display
-        .runtime()
-        .deadline_in(std::time::Duration::from_secs(5));
-    assert!(matches!(display.ask_by(due, |_| 7), Ok(7)), "a question");
-    assert_eq!(driver.counts(), (3, 0), "after the reset");
+    assert_eq!(counts(), (3, 0), "after the reset");
 }
 
 /// `driver`'s display, whose kernel says it was reset once the driver was.
