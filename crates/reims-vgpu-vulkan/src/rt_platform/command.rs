@@ -1063,6 +1063,8 @@ struct Held {
     committed: bool,
     /// What the complete buffer can reach, where the decoder proved it.
     access: Option<SplitAccess>,
+    /// The preceding queued part's private progress point, if any.
+    progress: Option<(rt::Event, u64)>,
     /// The event signals rt took for it, each with its value, for where rt never runs it
     /// ([`signal_unrun`]).
     signals: Vec<(rt::Event, u64)>,
@@ -1629,6 +1631,63 @@ fn rt_event<'a>(
 }
 
 impl RtObj<RtCommandBuffer> {
+    /// A peer needs this buffer committed, so the decoder cannot wait
+    /// between parts. Keep the queued parts from joining one large GPU
+    /// submission. In rt an event signal ends the group at a progress
+    /// value on the device's existing timeline. No semaphore or GPU wait
+    /// is added. When the previous point has passed, let rt group again.
+    fn mark_progress(&self, next: &RtCommandBuffer) {
+        let previous = self.held.lock().progress.take();
+        let (event, value) = match previous {
+            Some((event, n)) => {
+                if event.signaled_value() >= n {
+                    return;
+                }
+                (event, n + 1)
+            }
+            None => match self.queue.device().new_event() {
+                Ok(event) => (event, 1),
+                Err(error) => {
+                    rt_refused("newEvent", &error);
+                    return;
+                }
+            },
+        };
+        if let Err(error) = self.rt.encode_signal_event(&event, value) {
+            rt_refused("encodeSignalEvent:value:", &error);
+            return;
+        }
+        // No command ever waits for this private event. A withdrawn
+        // signal can only make the next part take another point.
+        next.held.lock().progress = Some((event, value));
+        crate::answer::count_measure("dispatch-progress-points");
+    }
+
+    /// Cut after a closed encoder. A queued part may also need a
+    /// separate progress value, once a peer stopped the walk's pacing.
+    fn cut_after(
+        &self,
+        peer: bool,
+    ) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+        recorded!(
+            ("m2v.split", self),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+                if self.uncuttable(0).is_some() {
+                    return Ok(None);
+                }
+                let Some(next) = self.next_part() else {
+                    return Ok(None);
+                };
+                if peer && !crate::recorder::on() {
+                    self.mark_progress(&next);
+                }
+                self.cut.store(true, Ordering::Relaxed);
+                self.commit()?;
+                Ok(Some(next))
+            }
+        )
+    }
+
     /// Hands rt the held handlers (the module's docs), then commits, declaring its process's
     /// escaped copies to rt first when its commands may reach unbound memory, refining writes
     /// against `rt.wrote_block`, copying in the copies of host pages it used and any synced
@@ -2279,20 +2338,11 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// module's docs); `None` otherwise, or where rt refuses the next part, counted, when it is
     /// kept whole.
     fn split(&self) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
-        recorded!(
-            ("m2v.split", self),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
-                if self.uncuttable(0).is_some() {
-                    return Ok(None);
-                }
-                let Some(next) = self.next_part() else {
-                    return Ok(None);
-                };
-                self.cut.store(true, Ordering::Relaxed);
-                self.commit()?;
-                Ok(Some(next))
-            }
-        )
+        self.cut_after(false)
+    }
+
+    fn split_for_peer(&self) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+        self.cut_after(true)
     }
 
     /// Whole under the recorder, whose player knows no cut of a pass; else as the command buffer
@@ -4023,6 +4073,7 @@ mod tests {
         );
         assert_eq!(read.encode(BlitCmd::EndEncoding), recorded);
         let mut writer = work.command_buffer().unwrap();
+        let mut first = None;
         for part in 1..=5 {
             let blit = writer.blit_encoder().unwrap();
             if part < 5 {
@@ -4049,7 +4100,16 @@ mod tests {
             );
             assert_eq!(blit.encode(BlitCmd::EndEncoding), recorded);
             if part < 5 {
-                writer = writer.split().expect("cut").expect("another part");
+                let next = if only_buffers {
+                    writer.split_for_peer()
+                } else {
+                    writer.split()
+                };
+                writer = next.expect("cut").expect("another part");
+                if part == 1 {
+                    first = writer.held.lock().progress.clone();
+                    assert_eq!(first.is_some(), only_buffers);
+                }
             }
         }
         if only_buffers {
@@ -4062,6 +4122,9 @@ mod tests {
         reader.wait_until_completed();
         writer.wait_until_completed();
         assert_eq!(writer.parts.read(), (5, true));
+        if let Some((event, value)) = first {
+            assert!(event.signaled_value() >= value);
+        }
         for buffer in [&writer, &reader] {
             assert_eq!(buffer.status(), CommandBufferStatus::COMPLETED);
         }

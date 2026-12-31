@@ -408,6 +408,12 @@ pub trait CommandBuffer<P: Platform>: Handle {
     fn split(&self) -> RaiseResult<Option<P::CommandBuffer>> {
         Ok(None)
     }
+    /// As [`Self::split`], for a burst that must finish committing to
+    /// let another queue through. Where possible keep the part's GPU
+    /// progress separate from the next one's.
+    fn split_for_peer(&self) -> RaiseResult<Option<P::CommandBuffer>> {
+        self.split()
+    }
     /// The platform's own, no Metal call: why [`Self::split_pass`] would keep the pass of
     /// `encoder`, open in this command buffer, whole now; `None` where it would cut it. By
     /// default, a platform that cuts none.

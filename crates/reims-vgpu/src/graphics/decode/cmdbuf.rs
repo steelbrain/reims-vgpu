@@ -949,9 +949,9 @@ pub(super) struct Splitting {
     /// its last part, nor once a buffer of its context waited for its last commit, a wait was
     /// cut short or a part failed.
     paced: bool,
-    /// A peer needs the host commit. Keep bounded parts for the device
-    /// queue, without waiting for their completions on this thread.
-    queue_waiter: bool,
+    /// Direct threads left when a peer needs the host commit. Distribute
+    /// them across the queue's available slots without a wait here.
+    queued_threads: Option<u64>,
 }
 
 /// A chunk of a command buffer dealt to two threads, walked ([`GraphicsDecoder::walk_dealt`]).
@@ -2940,7 +2940,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 rate: Arc::clone(&rate),
                 marks: Arc::clone(&marks),
                 paced: true,
-                queue_waiter: false,
+                queued_threads: None,
             });
         // Dealt to two threads at once, where it may be cut and its queue holds room for a command
         // buffer of each chunk but its first ([`super::split`], "Two threads at once"); in two
@@ -3148,7 +3148,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         if inspect {
             use reims_vgpu_vulkan::core::platform::command::SplitAccess;
 
-            if split_dispatch && self.only_buffers(ops) {
+            if split_dispatch && self.buffer_threads(ops).is_some() {
                 cb.split_access(SplitAccess::Buffers);
             } else if whole_render && cb.check_images() && self.only_images(ops) {
                 cb.split_access(SplitAccess::Images);
@@ -3546,12 +3546,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
     }
 
-    /// The complete stream, not just its first part, must be confined to
+    /// Count the direct threads only if the entire stream is confined to
     /// buffer slots of known pipelines. No event, fence, indirect dispatch,
     /// table, surface, upload or unknown op may be hidden in a later part.
     /// Use the same table view and op reader as the walk. Looking up a
     /// pipeline cannot force a late buffer's import.
-    fn only_buffers(&self, mut ops: &[u8]) -> bool {
+    fn buffer_threads(&self, mut ops: &[u8]) -> Option<u64> {
         use reims_vgpu_graphics::ops::compute::{
             RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS, RGFX_OP_COMPUTE_DISPATCH_THREADS,
             RGFX_OP_COMPUTE_MEMORY_BARRIER_SCOPE, RGFX_OP_COMPUTE_SET_BUFFER_OFFSET,
@@ -3563,12 +3563,10 @@ impl<P: Platform> GraphicsDecoder<P> {
 
         let mut in_pass = false;
         let mut bound = false;
-        let mut dispatched = false;
+        let mut work = Work::default();
         let mut last = None;
         while !ops.is_empty() {
-            let Some((tag, body, len)) = next_op(ops) else {
-                return false;
-            };
+            let (tag, body, len) = next_op(ops)?;
             match tag {
                 RGFX_OP_ENCODER_BEGIN_COMPUTE if !in_pass => {
                     in_pass = true;
@@ -3576,17 +3574,15 @@ impl<P: Platform> GraphicsDecoder<P> {
                 }
                 RGFX_OP_ENCODER_END if in_pass => in_pass = false,
                 RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE if in_pass => {
-                    let Some(state) = state_named(body) else {
-                        return false;
-                    };
+                    let state = state_named(body)?;
                     if last != Some(state) {
                         let Some(ObjHandle::ComputePipeline(pipeline)) =
                             self.entry_unforced(state).map(|e| &e.handle)
                         else {
-                            return false;
+                            return None;
                         };
                         if !pipeline.bound_buffers_only() {
-                            return false;
+                            return None;
                         }
                         last = Some(state);
                     }
@@ -3595,7 +3591,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 RGFX_OP_COMPUTE_DISPATCH_THREADGROUPS | RGFX_OP_COMPUTE_DISPATCH_THREADS
                     if in_pass && bound =>
                 {
-                    dispatched = true
+                    work.dispatch(tag, body);
                 }
                 RGFX_OP_COMPUTE_SET_BUFFERS
                 | RGFX_OP_COMPUTE_SET_BUFFERS_ATTRIBUTE_STRIDES
@@ -3610,11 +3606,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                 | RGFX_OP_SCHEDULED_WANTED
                 | RGFX_OP_GUEST_TIMES
                     if !in_pass => {}
-                _ => return false,
+                _ => return None,
             }
             ops = &ops[len..];
         }
-        dispatched && !in_pass
+        if in_pass {
+            return None;
+        }
+        work.part(Duration::ZERO).threads
     }
 
     /// All attachments, including resolves, must have their own storage.
@@ -4050,8 +4049,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         } else {
             walk >= self.split_after()
         };
+        let queued = s.queued_threads.zip(s.work.part(walk).threads);
         let early = !cuts
-            && (s.paced || s.queue_waiter)
+            && (s.paced || queued.is_some())
             && self.paces_here()
             && super::split::early_grid(s.work.part(walk), s.parts.as_deref());
         if !(cuts || early)
@@ -4061,13 +4061,31 @@ impl<P: Platform> GraphicsDecoder<P> {
         {
             return Ok(());
         }
-        let cut = self.cut_part(cb, s, walk, |cb| cb.split())?;
+        if let Some((left, n)) = queued {
+            let room = TAKE_IN_FLIGHT_MAX.saturating_sub(s.in_flight.load(Ordering::Acquire));
+            if !super::split::fits_share(left, n, room) {
+                return Ok(());
+            }
+        }
+        let cut = self.cut_part(cb, s, walk, |cb| {
+            if queued.is_some() {
+                cb.split_for_peer()
+            } else {
+                cb.split()
+            }
+        })?;
         if let Some(parts) = cut {
             if early {
                 reims_vgpu_vulkan::answer::count_measure(super::split::DISPATCH_CUTS);
             }
             if s.paced && self.paces_here() {
-                (s.paced, s.queue_waiter) = self.pace(&parts, s.context, &s.marks);
+                let (paced, peer) = self.pace(&parts, s.context, &s.marks);
+                s.paced = paced;
+                if peer {
+                    s.queued_threads = self.buffer_threads(rest);
+                }
+            } else if let Some((left, n)) = queued {
+                s.queued_threads = left.checked_sub(n).filter(|&n| n != 0);
             }
             s.since = clock.now_mono();
         }
@@ -5004,7 +5022,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let event = matches!(tag, RGFX_OP_SIGNAL_EVENT | RGFX_OP_WAIT_EVENT);
                     if event && let Some(s) = split.as_mut() {
                         s.paced = false;
-                        s.queue_waiter = false;
+                        s.queued_threads = None;
                     }
                     // Counted as a stand-in reads the buffer's event ops ([`event_ops`]), for
                     // where a video op's hand-off lies among them ([`video::HandOff`]).
@@ -6525,7 +6543,7 @@ pub(super) mod tests {
         ] {
             assert!(!dec.only_images(&[images.clone(), op(tag, &[])].concat()));
         }
-        assert!(!dec.only_buffers(&images));
+        assert_eq!(dec.buffer_threads(&images), None);
     }
 
     /// The reference render ops, as the op stream carries them.

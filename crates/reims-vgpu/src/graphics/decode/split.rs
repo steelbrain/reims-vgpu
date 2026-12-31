@@ -495,6 +495,14 @@ const MAX_THREADS: u64 = FIRST_THREADS * 16;
 /// work in front of another producer. One encoder may run longer.
 const DISPATCH_SLICE: Duration = Duration::from_micros(750);
 
+/// A peer waits for the last host commit, so the walk cannot wait for
+/// a slot. Spend a slot only on at least its share of the work left.
+/// The command buffer in hand holds the final part, even with no room.
+pub(crate) fn fits_share(left: u64, threads: u64, room: usize) -> bool {
+    let slots = u64::try_from(room).unwrap_or(u64::MAX).saturating_add(1);
+    room != 0 && threads >= left.div_ceil(slots)
+}
+
 /// The extra boundaries actually accepted by the platform.
 pub(crate) const DISPATCH_CUTS: &str = "dispatch-thread-cuts";
 
@@ -1328,6 +1336,30 @@ mod tests {
 
     /// When the tests' parts are committed, and when they wait, unless they say otherwise.
     const AT: MonoTime = MonoTime::from_nanos(1_000_000_000);
+
+    /// Later cuts do not run the queue out of slots and leave one long tail.
+    #[test]
+    fn a_peer_leaves_room_for_the_last_part() {
+        assert!(!fits_share(100, 100, 0));
+        assert!(!fits_share(101, 50, 1));
+        assert!(fits_share(101, 51, 1));
+        assert!(fits_share(u64::MAX, 1 << 63, 1));
+        let mut slots = 7;
+        let mut left = 101;
+        let mut size = 0;
+        let mut parts = Vec::new();
+        for _ in 0..101 {
+            size += 1;
+            if fits_share(left, size, slots) {
+                left -= size;
+                slots -= 1;
+                parts.push(size);
+                size = 0;
+            }
+        }
+        parts.push(size);
+        assert_eq!(parts, [13, 13, 13, 13, 13, 12, 12, 12]);
+    }
 
     /// Very small or unknown grids do not bound a walk. The budget belongs
     /// to one command buffer and is bounded in both directions.
