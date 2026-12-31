@@ -345,11 +345,33 @@ fn last(url: &str) -> &str {
     url.rsplit('/').next().unwrap_or(url)
 }
 
-/// The version of the first nightly release that `releases.atom`, `feed`, lists: the newest.
+/// The version of the newest nightly release that `releases.atom`, `feed`, lists, by each
+/// entry's `<updated>` timestamp (GitHub's feed order is not guaranteed to match publication time
+/// when two nightlies share a day). Falls back to the first nightly tag if no `<entry>` has
+/// `<updated>`.
 fn newest_nightly(feed: &str) -> Option<&str> {
-    feed.split("/releases/tag/").skip(1).find_map(|rest| {
-        let tag = rest.split(['"', '<', '&']).next()?;
-        Kind::Nightly.version(tag)
+    let mut best: Option<(&str, &str)> = None;
+    for entry in feed.split("<entry>").skip(1) {
+        let Some(version) = entry.split("/releases/tag/").skip(1).find_map(|rest| {
+            let tag = rest.split(['"', '<', '&']).next()?;
+            Kind::Nightly.version(tag)
+        }) else {
+            continue;
+        };
+        let updated = entry
+            .split_once("<updated>")
+            .and_then(|(_, rest)| rest.split_once("</updated>"))
+            .map(|(ts, _)| ts.trim())
+            .unwrap_or("");
+        if best.is_none_or(|(best_ts, _)| updated > best_ts) {
+            best = Some((updated, version));
+        }
+    }
+    best.map(|(_, version)| version).or_else(|| {
+        feed.split("/releases/tag/").skip(1).find_map(|rest| {
+            let tag = rest.split(['"', '<', '&']).next()?;
+            Kind::Nightly.version(tag)
+        })
     })
 }
 

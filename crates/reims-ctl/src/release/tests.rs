@@ -805,3 +805,31 @@ fn a_package_that_waits_for_a_library_is_named() {
         assert_eq!(waiting(other), None, "{other}");
     }
 }
+
+#[test]
+fn newest_nightly_picks_latest_updated_entry() {
+    let feed = r#"
+<feed>
+  <updated>2026-12-30T05:05:21Z</updated>
+  <entry>
+    <updated>2026-12-30T08:59:03Z</updated>
+    <link href="https://github.com/steelbrain/reims-vgpu/releases/tag/nightly-2026-12-30.383581f"/>
+  </entry>
+  <entry>
+    <updated>2026-12-31T09:06:51Z</updated>
+    <link href="https://github.com/steelbrain/reims-vgpu/releases/tag/nightly-2026-12-30.2924cec"/>
+  </entry>
+  <entry>
+    <updated>2026-12-29T08:52:39Z</updated>
+    <link href="https://github.com/steelbrain/reims-vgpu/releases/tag/nightly-2026-12-29.18e7a27"/>
+  </entry>
+</feed>
+"#;
+    assert_eq!(newest_nightly(feed), Some("2026-12-30.2924cec"));
+}
+
+#[test]
+fn newest_nightly_falls_back_without_entry_tags() {
+    let feed = r#"<link href="https://github.com/steelbrain/reims-vgpu/releases/tag/nightly-2026-12-30.2924cec"/>"#;
+    assert_eq!(newest_nightly(feed), Some("2026-12-30.2924cec"));
+}
