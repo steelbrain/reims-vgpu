@@ -14,6 +14,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_env = "msvc"))]
 use std::process::Command;
 
 /// The crate's directory, which cargo and nextest give a test process: read at run time, so the
@@ -208,8 +209,29 @@ fn every_export_runs_its_body_inside_ffi_export() {
 #[path = "support/cdylib.rs"]
 mod cdylib;
 
+#[cfg(target_env = "msvc")]
+#[path = "support/msvc.rs"]
+mod msvc;
+
+/// The dylib exports every function the header declares, and no other `rvg_` function: its
+/// export table, read with the MSVC target's native tools
+#[cfg(target_env = "msvc")]
+#[test]
+fn the_dylib_exports_every_header_function() {
+    let dylib = cdylib::dir().join(cdylib::file_name());
+    assert!(dylib.exists(), "{} is missing", dylib.display());
+    let exported: BTreeSet<String> = msvc::dll_exports(&dylib)
+        .into_iter()
+        .filter(|name| name.starts_with("rvg_"))
+        .collect();
+    let header =
+        std::fs::read_to_string(crate_dir().join("include/reims_vgpu.h")).expect("the header");
+    assert_eq!(exported, header_functions(&header));
+}
+
 /// The dylib exports every function the header declares, and no other `rvg_` function: its
 /// defined external symbols, which carry a leading `_` on macOS and none on Linux
+#[cfg(not(target_env = "msvc"))]
 #[test]
 fn the_dylib_exports_every_header_function() {
     let dylib = cdylib::dir().join(cdylib::file_name());
