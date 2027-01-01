@@ -35,7 +35,7 @@ use std::ptr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use crate::codec::encode::{Codec as EncodeCodec, InputFormat, Profile, RateControl};
+use crate::codec::encode::{Codec as EncodeCodec, InputFormat, Profile, RateControl, level_holds};
 use crate::core::runtime::{Bell, Runtime};
 use crate::core::sync::Mutex;
 use crate::paravirt::encoder::{
@@ -179,16 +179,20 @@ impl Value {
     }
 }
 
-/// The properties a stream of `config` is made with: the profile and level, no frame reordered
-/// or held back (module doc), the entropy coder, colour and pixel aspect ratio the guest set, then
+/// The properties a stream of `config` is made with: the profile, at the guest's level where that
+/// holds the stream, no frame reordered or held back (module doc), the entropy coder, colour and pixel aspect ratio the guest set, then
 /// its rate
 /// ([`rate_properties`]) and timing ([`timing_properties`]).
 pub(crate) fn properties_of(config: &EncoderConfig) -> Vec<(Key, Value)> {
     let s = &config.settings;
+    // VideoToolbox takes a level too low for the stream, and then refuses the session
+    // (`VTCompressionSessionPrepareToEncodeFrames`, -12902).
+    let size = [s.width, s.height];
+    let holds = |&level: &u8| level_holds(level, s.profile, size, s.frame_rate, s.rate_control, 1);
     let mut properties = vec![
         (
             Key::ProfileLevel,
-            Value::Text(profile_level_name(s.profile, s.level)),
+            Value::Text(profile_level_name(s.profile, s.level.filter(holds))),
         ),
         (Key::AllowFrameReordering, Value::Flag(false)),
         (Key::MaxFrameDelayCount, Value::Integer(0)),

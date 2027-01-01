@@ -669,27 +669,57 @@ fn a_hardware_session_takes_a_pixel_aspect_ratio() {
     }
 }
 
-/// A hardware session takes each level a guest may name of each HEVC profile the host's encoder
-/// lists, at a size the lowest of them doesn't hold too: it lists none of those names, and one it
-/// refused would end the guest's session, which was told its `ProfileLevel` is taken.
+/// A session is made at the level the guest named where that holds its stream, and at `AutoLevel`
+/// where it is too low for the size, which VideoToolbox would refuse the session for.
+#[test]
+fn a_level_too_low_for_the_stream_is_left_to_the_encoder() {
+    for (profile, level, width, height, named) in [
+        (Profile::HevcMain444, 150, 3840, 2160, "HEVC_Main444_5_0"),
+        (
+            Profile::HevcMain444,
+            93,
+            1920,
+            1080,
+            "HEVC_Main444_AutoLevel",
+        ),
+        (Profile::H264High, 31, 1920, 1080, "H264_High_AutoLevel"),
+    ] {
+        let mut config = config(profile, width, height);
+        config.settings.level = Some(level);
+        let wanted = (Key::ProfileLevel, Value::Text(named.into()));
+        assert_eq!(properties_of(&config)[0], wanted);
+    }
+}
+
+/// A hardware session of every profile the host's encoders list is made at each level a guest may
+/// name, those its size is too large for too: the guest was told its `ProfileLevel` is taken, so a
+/// session refused for it would end there.
 #[test]
 #[ignore = "needs VideoToolbox's hardware encoder: run on a Mac host"]
-fn a_hardware_session_takes_each_hevc_level_a_guest_may_name() {
-    let listed = hardware_profile_levels(Codec::Hevc).expect("a hardware HEVC encoder");
-    let mut refused = Vec::new();
-    for profile in listed.iter().filter_map(|name| auto_level_profile(name)) {
-        let named = (0..=u8::MAX).map(|level| (level, profile_level_name(profile, Some(level))));
-        let named: Vec<_> = (named.filter(|(_, name)| !name.ends_with("_AutoLevel"))).collect();
-        eprintln!("{profile:?}: {} levels", named.len());
-        for (level, name) in named {
-            let mut config = config(profile, 1920, 1080);
-            config.settings.level = Some(level);
-            if let Err(error) = Encoder::new(&config, StdRuntime::shared()) {
-                refused.push(format!("{name}: {error}"));
+fn a_hardware_session_is_made_at_each_level_a_guest_may_name() {
+    let runtime = StdRuntime::shared();
+    let (mut made, mut refused) = (0, Vec::new());
+    for codec in [Codec::H264, Codec::Hevc] {
+        let listed = hardware_profile_levels(codec).expect("a hardware encoder");
+        for profile in listed.iter().filter_map(|name| auto_level_profile(name)) {
+            for level in 0..=u8::MAX {
+                let name = profile_level_name(profile, Some(level));
+                if name.ends_with("_AutoLevel") {
+                    continue;
+                }
+                for (width, height) in [(640, 360), (1920, 1080), (3840, 2160)] {
+                    let mut config = config(profile, width, height);
+                    config.settings.level = Some(level);
+                    match Encoder::new(&config, Arc::clone(&runtime)) {
+                        Ok(_) => made += 1,
+                        Err(error) => refused.push(format!("{name} {width}x{height}: {error}")),
+                    }
+                }
             }
         }
     }
-    assert!(refused.is_empty(), "{refused:#?}");
+    eprintln!("{made} sessions made; refused: {refused:#?}");
+    assert!(made > 0 && refused.is_empty(), "{} refused", refused.len());
 }
 
 /// What the host's hardware encoders answer, printed for the arm's docs (E3 and E4 of the Mac
