@@ -18,7 +18,8 @@
 //! - **A level too low for the stream is left to the encoder.** VideoToolbox takes a level whose
 //!   limits the stream's size or rate is past, and then refuses the session as it is prepared
 //!   (`kVTParameterErr`, an M3 Max, macOS 27.0.1, **measured**), which would end the guest's, told
-//!   that its `ProfileLevel` is taken. Such a session goes on at `AutoLevel`.
+//!   that its `ProfileLevel` is taken. Another is then made at `AutoLevel`: the refused one, set to
+//!   it, says that it is prepared and fails each frame (-12902, **measured** there).
 //! - **Up to three frames are under way** ([`UNDER_WAY`]): [`Encoder::encode`] gives VideoToolbox
 //!   a frame while two are out, and returns what came out meanwhile; the rest is taken as it comes
 //!   ([`Encoder::come_out`], [`Encoder::rings`]) or at the flush, always in VideoToolbox's order.
@@ -410,6 +411,18 @@ impl Encoder {
     /// A session of `config` on the hardware encoder, its waits on `runtime`'s clock; refused
     /// where the host has no hardware encoder of the stream, or takes none of its properties.
     pub fn new(config: &EncoderConfig, runtime: Arc<dyn Runtime>) -> Result<Self, VtError> {
+        match Self::made(config, Arc::clone(&runtime)) {
+            Err(error) if error.status == PARAMETER && config.settings.level.is_some() => {
+                let mut config = config.clone();
+                config.settings.level = None;
+                Self::made(&config, runtime)
+            }
+            made => made,
+        }
+    }
+
+    /// [`Self::new`], at the level `config` names.
+    fn made(config: &EncoderConfig, runtime: Arc<dyn Runtime>) -> Result<Self, VtError> {
         let s = &config.settings;
         let codec = codec_of(s.profile);
         let signed = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
@@ -469,23 +482,11 @@ impl Encoder {
             Err(e) if e.status == PROPERTY_NOT_SUPPORTED => {}
             other => other?,
         }
-        match encoder.prepare() {
-            Err(e) if e.status == PARAMETER && s.level.is_some() => {
-                let level = Value::Text(profile_level_name(s.profile, None));
-                encoder.set_all(&[(Key::ProfileLevel, level)])?;
-                encoder.prepare()?;
-            }
-            other => other?,
-        }
-        Ok(encoder)
-    }
-
-    /// Has the session take its properties for its first frame.
-    fn prepare(&self) -> Result<(), VtError> {
         // SAFETY: a live session.
         let status =
-            unsafe { ffi::VTCompressionSessionPrepareToEncodeFrames(self.session.as_ptr()) };
-        checked("VTCompressionSessionPrepareToEncodeFrames", status)
+            unsafe { ffi::VTCompressionSessionPrepareToEncodeFrames(encoder.session.as_ptr()) };
+        checked("VTCompressionSessionPrepareToEncodeFrames", status)?;
+        Ok(encoder)
     }
 
     /// Whether the session lists `key` among the properties it takes

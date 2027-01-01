@@ -669,46 +669,41 @@ fn a_hardware_session_takes_a_pixel_aspect_ratio() {
     }
 }
 
-/// A hardware session of every profile the host's encoders list is made at each level a guest may
-/// name, those its size is too large for too: the guest was told its `ProfileLevel` is taken, so a
-/// session refused for it would end there.
+/// A hardware session of every profile the host's encoders list codes a frame at each level a guest
+/// may name, where its size is past the level too: the guest was told its `ProfileLevel` is taken.
 #[test]
 #[ignore = "needs VideoToolbox's hardware encoder: run on a Mac host"]
-fn a_hardware_session_is_made_at_each_level_a_guest_may_name() {
-    let runtime = StdRuntime::shared();
-    let (mut made, mut refused) = (0, Vec::new());
+fn a_hardware_session_codes_a_frame_at_each_level_a_guest_may_name() {
+    let (mut coded, mut refused) = (0, Vec::new());
     for codec in [Codec::H264, Codec::Hevc] {
         let listed = hardware_profile_levels(codec).expect("a hardware encoder");
         for profile in listed.iter().filter_map(|name| auto_level_profile(name)) {
-            for level in 0..=u8::MAX {
-                let name = profile_level_name(profile, Some(level));
-                if name.ends_with("_AutoLevel") {
-                    continue;
-                }
-                for (width, height) in [(640, 360), (1920, 1080), (3840, 2160)] {
+            for (width, height) in [(640, 360), (1920, 1080), (3840, 2160)] {
+                let of = |side| usize::try_from(side).expect("a side");
+                let frame = Frame::new(profile.input_format(), of(width), of(height), 0);
+                for level in 0..=u8::MAX {
+                    let name = profile_level_name(profile, Some(level));
+                    if name.ends_with("_AutoLevel") {
+                        continue;
+                    }
                     let mut config = config(profile, width, height);
                     config.settings.level = Some(level);
-                    match Encoder::new(&config, Arc::clone(&runtime)) {
-                        Ok(_) => made += 1,
-                        Err(error) => refused.push(format!("{name} {width}x{height}: {error}")),
+                    let made = Encoder::new(&config, StdRuntime::shared()).map(drop);
+                    let output = made.and_then(|()| {
+                        let mut outputs = encode_all(&config, std::slice::from_ref(&frame));
+                        assert_eq!(outputs.len(), 1, "{name}");
+                        outputs.remove(0).result
+                    });
+                    match output {
+                        Ok(Some(_)) => coded += 1,
+                        other => refused.push(format!("{name} {width}x{height}: {other:?}")),
                     }
                 }
             }
         }
     }
-    eprintln!("{made} sessions made; refused: {refused:#?}");
-    assert!(made > 0 && refused.is_empty(), "{} refused", refused.len());
-    // A frame of a session whose level its size is past.
-    for (profile, level) in [(Profile::H264High, 31), (Profile::HevcMain, 93)] {
-        let mut config = config(profile, 1920, 1080);
-        config.settings.level = Some(level);
-        let frame = Frame::new(profile.input_format(), 1920, 1080, 0);
-        let outputs = encode_all(&config, &[frame]);
-        let said: Vec<_> = (outputs.iter())
-            .map(|o| (o.result.as_ref()).map(|sample| sample.as_ref().map(|s| s.data.len())))
-            .collect();
-        assert!(matches!(said[..], [Ok(Some(_))]), "{profile:?}: {said:?}");
-    }
+    eprintln!("{coded} sessions coded a frame; refused: {refused:#?}");
+    assert!(coded > 0 && refused.is_empty(), "{} refused", refused.len());
 }
 
 /// What the host's hardware encoders answer, printed for the arm's docs (E3 and E4 of the Mac
