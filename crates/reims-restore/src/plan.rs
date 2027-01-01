@@ -148,6 +148,10 @@ pub struct Inputs<'a> {
 /// directory in the main container's Preboot **\[measured\]**.
 pub const EACS_COOKIE: &str = "var/db/.com.apple.eacs";
 
+/// Where the cookie's bytes are for macOS 27 and later, at the root of Preboot: [`EACS_COOKIE`] is
+/// a link to them there, for the reason `Inputs::cookie_is_linked` gives.
+pub const EACS_COOKIE_AT_ROOT: &str = ".com.apple.eacs";
+
 /// The cookie that has the guest's first boot erase and make the Data volume (EACS, erase all
 /// content and settings) of `group`, on the main container's partition `store`. At a boot that
 /// finds it, BaseSystem's `migrationModeSwitcher` reads `MigrationMode` (2 starts EACS) and
@@ -295,6 +299,21 @@ const BOOT_OBJECTS: &[(&str, &str)] = &[
 const CRYPTEXES: &[(&str, &str)] = &[("System", "os"), ("App", "app"), ("Rosetta", "rosetta")];
 
 impl Inputs<'_> {
+    /// Whether [`EACS_COOKIE`] is a link to the cookie at Preboot's root: for macOS 27 and later.
+    ///
+    /// `mobile_obliterator` clears the volume group's directory in Preboot item by item and stops
+    /// at the first it can't delete, then clears the root's other items all the same. The first
+    /// item is `PreLoginData`, which that boot has made and `logd` writes its `uuidtext` into: at
+    /// some first boots its deletion fails ("Operation not permitted"), and a cookie under the
+    /// group's `var` is left, for which the VM needs its first boot again. A cookie at the root goes
+    /// in either case, and a link left without it is no cookie to the guest **\[measured, 27.3.1\]**.
+    /// An older macOS gets the cookie's file itself: whether it follows the link is not known.
+    fn cookie_is_linked(&self) -> Result<bool> {
+        let version = self.manifest.product_version()?;
+        let major = version.split('.').next().and_then(|m| m.parse().ok());
+        Ok(major.is_some_and(|m: u32| m >= 27))
+    }
+
     fn path(&self, id: &Identity<'_>, component: &str) -> Result<String> {
         Ok(id.path(component)?.to_owned())
     }
@@ -536,13 +555,23 @@ pub fn plan(i: &Inputs<'_>) -> Result<Plan> {
     }
     let staging = format!("staging/{boot}");
     pb.dirs(&staging, 0o755);
-    let (path, cookie) = match i.eacs_store {
-        Some(store) => (EACS_COOKIE, eacs_cookie(i.group, store)),
-        None => (MIGRATION_COOKIE, migration_cookie()),
-    };
-    pb.at(&g)
-        .dirs("var/db", 0o755)
-        .file(path, Data::Bytes(cookie), 0o644);
+    pb.at(&g).dirs("var/db", 0o755);
+    match i.eacs_store {
+        Some(store) if i.cookie_is_linked()? => {
+            let cookie = eacs_cookie(i.group, store);
+            pb.file(EACS_COOKIE_AT_ROOT, Data::Bytes(cookie), 0o644);
+            let link = Node::Symlink(format!("../../../{EACS_COOKIE_AT_ROOT}"));
+            pb.add(&format!("{g}/{EACS_COOKIE}"), link, 0o777, ROOT);
+        }
+        Some(store) => {
+            let cookie = eacs_cookie(i.group, store);
+            pb.at(&g).file(EACS_COOKIE, Data::Bytes(cookie), 0o644);
+        }
+        None => {
+            let cookie = migration_cookie();
+            pb.at(&g).file(MIGRATION_COOKIE, Data::Bytes(cookie), 0o644);
+        }
+    }
     for e in &i.records {
         pb.add(&e.path, e.node.clone(), e.mode, (e.uid, e.gid));
     }
@@ -826,7 +855,11 @@ mod tests {
         );
         assert_eq!(p.main[0].group, Some(i.group), "the system keeps its group");
         let pb = by_path(&p.main[1]);
-        let e = &pb[&cookie];
+        // At Preboot's root, which `mobile_obliterator` clears whatever it can't delete of the
+        // group's directory, and found through a link where the guest looks for it.
+        let target = Node::Symlink("../../../.com.apple.eacs".into());
+        assert_eq!(pb[&cookie].node, target);
+        let e = &pb[EACS_COOKIE_AT_ROOT];
         assert_eq!((e.mode, e.uid, e.gid), (0o644, 0, 0));
         let Node::File(Data::Bytes(b)) = &e.node else {
             panic!("{:?}", e.node)
@@ -853,6 +886,27 @@ mod tests {
         // Under the group's `var`, Preboot holds only the cookie and its directories.
         let var = format!("{}/var", i.group.to_string().to_uppercase());
         assert_eq!(pb.keys().filter(|k| k.starts_with(&var)).count(), 3);
+    }
+
+    /// An older macOS than 27 gets the cookie itself where it looks for it, and no link.
+    #[test]
+    fn an_older_macos_gets_the_eacs_cookie_and_no_link() {
+        let text = String::from_utf8(manifest()).unwrap();
+        for (version, linked) in [("14.6.1", false), ("26.7.2", false), ("27.0.1", true)] {
+            let text = text.replace(
+                "<string>99.1</string>",
+                &format!("<string>{version}</string>"),
+            );
+            let bm = BuildManifest::parse(text.as_bytes()).unwrap();
+            assert_eq!(bm.product_version().unwrap(), version);
+            let names = names();
+            let has = |_: &str| true;
+            let i = inputs(&bm, &names, &has);
+            let pb = by_path(&plan(&i).unwrap().main[1]);
+            let at = &pb[&format!("{}/{EACS_COOKIE}", i.group.to_string().to_uppercase())];
+            assert_eq!(matches!(at.node, Node::Symlink(_)), linked, "{version}");
+            assert_eq!(pb.contains_key(EACS_COOKIE_AT_ROOT), linked, "{version}");
+        }
     }
 
     #[test]

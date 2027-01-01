@@ -365,7 +365,9 @@ Data out and has the first boot make it, by EACS:
   `migrationModeSwitcher` commits boot mode `eacs`, and `mobile_obliterator` runs its phases,
   makes "Macintosh HD - Data", makes the keystore's D-key and M-key in the ean storage, and
   resets the VM: 84 s from the boot mode to "EACS Obliteration completed" on the M3 Max under
-  HVF **[measured]**. On 27.3 (26C62) the Data volume it makes is unencrypted, its fs flags
+  HVF **[measured]**. From macOS 27 on, the request itself is `/.com.apple.eacs`, at Preboot's
+  root, and the path under `/<G>/` a symbolic link to it, for the reason given below
+  (`Inputs::cookie_is_linked`). On 27.3 (26C62) the Data volume it makes is unencrypted, its fs flags
   `APFS_FS_UNENCRYPTED` and its meta-crypto state the other volumes', on two restores' disks
   after their finished boots **[measured, M3 Max under HVF]**.
 - EACS deletes `/<G>/LocalPolicy/*` in iSCPreboot and `boop-storage-nonces` and
@@ -410,6 +412,17 @@ Data out and has the first boot make it, by EACS:
   left, it puts the partition and the nonces back as usual but keeps the copies, counts the boot
   in `eacs-again` and asks for one more first boot, then finishes after it; after 3 boots that
   leave it, it asks for a new restore.
+- What fails looks like a race in the guest: `rc.prelogindata` makes `PreLoginData` early in that
+  boot, `logd` keeps its `uuidtext` there, and it was writing its first files into it in the half
+  second in which `mobile_obliterator` deleted the directory, which is the first of `/<G>/` in the
+  volume's order. Nothing the boot left there has a flag that forbids its deletion. After `/<G>/`
+  `mobile_obliterator` goes on with the other items of Preboot's root **[measured, 27.3.1 on
+  Rootstock]**. So from macOS 27 on the request lies at the root, and goes whatever becomes of
+  `/<G>/`. A first boot that failed to delete `PreLoginData` removed the request, left the link to
+  it, and the VM came to Setup Assistant at its next start, with no second first boot; so did one
+  whose link had been made undeletable on the disk beforehand. One that could delete all of
+  it left neither **[measured, 27.3.1 on Rootstock]**. The link that is left names nothing, and `finish_eacs` takes it for no request, as
+  the guest does.
 - Its template migration (`templateMigrator`, in the BaseSystem) depends on how the restore left
   the Update volume. With every volume recording 26A434's OS version and no
   `Update/Hardware/Battery`, 9 of 16 fresh 14.6.1 restores failed it ("MobileObliteration

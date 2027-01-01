@@ -1262,13 +1262,24 @@ pub mod testkit {
     /// Forms a container of `vols` in the `len` bytes of `disk` from `base`, and writes each file's
     /// bytes where the container places them.
     pub fn write_container_at(disk: &Path, base: u64, len: u64, vols: Vec<Vol>) {
+        write_container_with_link(disk, base, len, vols, None);
+    }
+
+    /// [`write_container_at`], with the symbolic link `link` in Preboot, its path and its target.
+    fn write_container_with_link(
+        disk: &Path,
+        base: u64,
+        len: u64,
+        vols: Vec<Vol>,
+        link: Option<(String, &str)>,
+    ) {
         use reims_apfs::write::{self as w, fsbuild};
         let mut files = Vec::new();
         let defs: Vec<_> = vols
             .iter()
             .enumerate()
             .map(|(i, v)| {
-                let items: Vec<fsbuild::Item> = v
+                let mut items: Vec<fsbuild::Item> = v
                     .items
                     .iter()
                     .map(|(path, bytes)| fsbuild::Item {
@@ -1284,6 +1295,15 @@ pub mod testkit {
                         gid: 0,
                     })
                     .collect();
+                if let Some((path, target)) = link.as_ref().filter(|_| v.name == "Preboot") {
+                    items.push(fsbuild::Item {
+                        path: path.clone(),
+                        kind: fsbuild::Kind::Symlink(target.as_bytes().to_vec()),
+                        mode: 0o777,
+                        uid: 0,
+                        gid: 0,
+                    });
+                }
                 let built = fsbuild::build(&items, w::FORMAT_TIME).unwrap();
                 files.push(
                     built
@@ -1363,6 +1383,19 @@ pub mod testkit {
     /// volume group `group`, a Preboot volume holding the group's `var/db`, with EACS's request in
     /// it where `request`, and the group's Data volume where `data`.
     pub fn write_main(disk: &Path, t: &Table, group: Uuid, request: bool, data: bool) {
+        write_main_with(disk, t, group, request, data, false);
+    }
+
+    /// [`write_main`], the request, where `linked`, at Preboot's root and the group's `var/db`
+    /// holding a link to it, there with the request or without, as a restore of macOS 27 lays it.
+    pub fn write_main_with(
+        disk: &Path,
+        t: &Table,
+        group: Uuid,
+        request: bool,
+        data: bool,
+        linked: bool,
+    ) {
         use reims_apfs::ondisk::apfs::{ROLE_DATA, ROLE_PREBOOT, ROLE_SYSTEM};
         let g = group.to_string().to_uppercase();
         let mut preboot = vec![
@@ -1370,11 +1403,15 @@ pub mod testkit {
             (format!("{g}/var"), None),
             (format!("{g}/var/db"), None),
         ];
+        let at = format!("{g}/{}", plan::EACS_COOKIE);
         if request {
-            preboot.push((
-                format!("{g}/{}", plan::EACS_COOKIE),
-                Some(plan::eacs_cookie(group, t.main().guid).to_vec()),
-            ));
+            let cookie = plan::eacs_cookie(group, t.main().guid).to_vec();
+            let path = if linked {
+                plan::EACS_COOKIE_AT_ROOT.to_owned()
+            } else {
+                at.clone()
+            };
+            preboot.push((path, Some(cookie)));
         }
         let mut vols = vec![
             Vol {
@@ -1401,7 +1438,9 @@ pub mod testkit {
                 items: Vec::new(),
             });
         }
-        write_container(disk, t.main(), vols);
+        let link = linked.then_some((at, "../../../.com.apple.eacs"));
+        let part = t.main();
+        write_container_with_link(disk, part.offset(), part.len(), vols, link);
     }
 
     /// The CRC-32 of `len` bytes of `p` at `at`.
@@ -1832,6 +1871,25 @@ mod tests {
         for f in [EACS_ISC, EACS_AUX, EACS_DISK, EACS_AGAIN] {
             assert!(!d.join(f).exists(), "{f} is left");
         }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The request at Preboot's root, found through the link in the group's `var/db`: the first
+    /// boot is still to run while it is there, and a boot that couldn't clear the group's
+    /// directory, and so left the link, has removed it, so the VM is ready after that one boot.
+    #[test]
+    fn finishing_eacs_after_a_boot_that_left_only_the_link_is_done() {
+        let (d, t, n, _) = restored_for_eacs();
+        write_main_with(&d.join(DISK), &t, n.group, true, false, true);
+        let main = Main::read(&d.join(DISK)).unwrap();
+        assert!(main.request.is_some() && !main.data);
+        assert_eq!(finish_eacs(&d, false).unwrap(), Finish::FirstBootLeft);
+        boot_by_eacs(&d, &t, &n);
+        write_main_with(&d.join(DISK), &t, n.group, false, true, true);
+        let main = Main::read(&d.join(DISK)).unwrap();
+        assert!(main.request.is_none() && main.data);
+        assert_eq!(finish_eacs(&d, false).unwrap(), Finish::Ready);
+        assert!(!d.join(EACS_AGAIN).exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 
