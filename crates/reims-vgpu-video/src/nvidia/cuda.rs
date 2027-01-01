@@ -462,12 +462,6 @@ impl Gpu {
         Ok((free as u64, whole as u64))
     }
 
-    /// [`Self::memory`]'s free bytes, for a test of the hardware.
-    #[cfg(test)]
-    pub(crate) fn free_memory(&self) -> Result<u64, Error> {
-        self.memory().map(|(free, _)| free)
-    }
-
     /// [`Self::memory`], for the log.
     pub(crate) fn memory_said(&self) -> String {
         self.memory().map_or_else(
