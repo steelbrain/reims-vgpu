@@ -143,7 +143,8 @@ pub(crate) fn made_in_room<T, W: Display>(
             }
             Ok(made) => {
                 log::log!(
-                    level, "room for it after {} ms, at try {tries}",
+                    level,
+                    "room for it after {} ms, at try {tries}",
                     runtime.elapsed_since(start).as_millis()
                 );
                 return Ok(made);
