@@ -592,7 +592,6 @@ impl VolumeKeys {
 }
 
 /// What becomes of a key's message while the volume keys' hook is there ([`VolumeKeys::message`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Message {
     /// SDL handles it: another key's, or an up the guest has no down of from the hook's keys.
     Sdls,
@@ -1346,7 +1345,7 @@ mod tests {
                 let mut event: SDL_Event = std::mem::zeroed();
                 let (first, last) = (SDL_EVENT_KEY_DOWN.0, SDL_EVENT_KEY_UP.0);
                 while SDL_PeepEvents(&mut event, 1, SDL_GETEVENT, first, last) == 1 {
-                    assert_eq!(event.key.scancode, SDL_SCANCODE_VOLUMEUP);
+                    assert_eq!(event.key.scancode.0, SDL_SCANCODE_VOLUMEUP.0);
                     sent.push((event.key.down, event.key.repeat));
                 }
             }
