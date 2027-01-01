@@ -97,7 +97,8 @@ class Carried(unittest.TestCase):
 
     def test_a_test_begins_once_the_card_is_at_its_lowest_clock(self):
         clock, log = self.root / "clock", self.root / "log"
-        for levels, waits, noted in ("0: 800Mhz *\n1: 2600Mhz \n", False, "rest"), ("0: 800Mhz \n1: 2600Mhz *\n", True, "up"):
+        for levels, waits, noted in (("0: 800Mhz *\n1: 2600Mhz \n", False, "rest"), ("0: 800Mhz \n1: 2600Mhz *\n", True, "up"),
+                                     ("S: 0Mhz *\n1: 500Mhz \n2: 2371Mhz \n", False, "rest")):
             clock.write_text(levels)
             log.unlink(missing_ok=True)
             env = {**self.env, "AT_REST_CLOCK": str(clock), "AT_REST_LOG": str(log)}

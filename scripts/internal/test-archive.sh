@@ -206,7 +206,7 @@ if [ "${1:-}" = --job ]; then
       fi
       if [ -n "$alone" ]; then
         export AT_REST_CLOCK=/sys/bus/pci/devices/$pci/pp_dpm_sclk AT_REST_LOG=$PWD/target/at-rest.log
-        grep -q '^0: ' "$AT_REST_CLOCK" || die "no clock of $id's to read at $AT_REST_CLOCK"
+        grep -qE '^[0S]: ' "$AT_REST_CLOCK" || die "no clock of $id's to read at $AT_REST_CLOCK"
         : > "$AT_REST_LOG"
         # Those that the ci profile leaves out, as in GitHub's job on lavapipe.
         devices=$(python3 -Ic 'import tomllib

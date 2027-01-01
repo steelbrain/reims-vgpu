@@ -11,8 +11,8 @@ set -u
 case " $* " in *" --list "*) exec "$@" ;; esac # nextest asks what tests there are
 was=up
 for _ in {1..25}; do
-  # "0: 800Mhz *", the level in use marked.
-  read -r level < "$AT_REST_CLOCK" && case $level in 0:*'*') was=rest; break ;; esac
+  # "0: 800Mhz *", the level in use marked; a card whose graphics engine is off puts "S: 0Mhz *" before them.
+  read -r level < "$AT_REST_CLOCK" && case $level in [0S]:*'*') was=rest; break ;; esac
   sleep 0.02
 done
 echo "$was" >> "$AT_REST_LOG"
