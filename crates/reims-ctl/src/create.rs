@@ -2421,6 +2421,7 @@ fn base_config(spec: &Spec, profile: Profile, disk: PathBuf, disk_format: ImageF
         stop_timeout_secs: 90,
         extra_args: vec![],
         wireless: spec.wireless,
+        clipboard: true,
         webcam: Default::default(),
         graphics: Some(spec.graphics.unwrap_or_default()),
         display: spec.display.clone(),

@@ -2427,6 +2427,22 @@ impl Saved {
             // As after a save.
             let _ = set_channels(q, 0);
         }
+        // The saved command predates any changes made while the VM ran. Keep that
+        // command intact for process identification, and set host policy before cont.
+        // Older commands can have an unnamed device with no /peripheral/gfx.
+        let gfx = self.record.args.iter().any(|a| {
+            a.starts_with("reims-graphics-pci,") && a.split(',').any(|part| part == "id=gfx")
+        });
+        if gfx {
+            let path = json!({ "path": crate::qmp::DISPLAY_PATH });
+            let properties = q.execute("qom-list", Some(path))?;
+            let list = properties
+                .as_array()
+                .context("expected display properties")?;
+            if list.iter().any(|p| p["name"] == "clipboard") {
+                q.set_display("clipboard", json!(vm.config.clipboard))?;
+            }
+        }
         run_from(&self.dir, vm, q)
     }
 

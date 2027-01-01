@@ -819,13 +819,14 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
         }
     }
     push(&["-vga", "none"]);
+    let clipboard = if c.clipboard { "" } else { ",clipboard=off" };
     let gfx = match graphics {
         // Every display the device takes, with the VM's count plugged in at the start, which
         // `reims-ctl displays` changes while it runs; and the windows' first sizes only where they
         // are not the device's own, 1920x1080.
         Graphics::ReimsVgpu => format!(
             "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile={},displays={DISPLAYS_MAX},\
-             connected={}{}",
+             connected={}{clipboard}{}",
             optp(&ctx.graphics_rom),
             c.display.qemu_connected(),
             c.display
@@ -1013,7 +1014,8 @@ fn vmapple(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
     push(&[
         "-device",
         &format!(
-            "reims-graphics-pci,id=gfx{}{}",
+            "reims-graphics-pci,id=gfx{}{}{}",
+            if c.clipboard { "" } else { ",clipboard=off" },
             c.display
                 .qemu_displays()
                 .map_or(String::new(), |n| format!(",displays={n}")),
@@ -1925,6 +1927,7 @@ pub(crate) mod tests {
                 stop_timeout_secs: 90,
                 extra_args: vec![],
                 wireless: false,
+                clipboard: true,
                 webcam: Default::default(),
                 graphics: None,
                 display: Display::default(),
@@ -5380,6 +5383,23 @@ pub(crate) mod tests {
         vm.config.graphics = Some(Graphics::VmwareSvga);
         let a = invocation(&vm, &ctx(linux())).unwrap().args;
         assert!(!a.iter().any(|x| x.contains("max-ram-below-4g")), "{a:?}");
+    }
+
+    #[test]
+    fn clipboard_off_reaches_only_reims_graphics_on_both_architectures() {
+        for (mut vm, context) in [(q35_vm(), ctx(linux())), (arm64_vm(), arm64_ctx(mac()))] {
+            assert!(vm.config.clipboard);
+            vm.config.clipboard = false;
+            let args = invocation(&vm, &context).unwrap().args;
+            assert!(args.iter().any(|a| {
+                a.starts_with("reims-graphics-pci,") && a.contains(",clipboard=off")
+            }));
+        }
+        let mut vm = q35_vm();
+        vm.config.graphics = Some(Graphics::VmwareSvga);
+        vm.config.clipboard = false;
+        let args = invocation(&vm, &ctx(linux())).unwrap().args;
+        assert!(!args.iter().any(|a| a.contains("clipboard")));
     }
 
     /// A resolution of one size per display reaches the device as its `resolution`, the sizes in

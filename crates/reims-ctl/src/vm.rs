@@ -81,6 +81,9 @@ pub struct VmConfig {
     /// only when on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wireless: bool,
+    /// Share the host clipboard while a reims-vgpu window has keyboard focus.
+    #[serde(default = "default_clipboard")]
+    pub clipboard: bool,
     /// The host's camera the guest is given while the VM runs ([`crate::webcam`]); saved only when
     /// it is not off.
     #[serde(default, skip_serializing_if = "Webcam::is_off")]
@@ -114,6 +117,10 @@ pub struct VmConfig {
     /// Linux hosts: `[[host_disk]]` tables.
     #[serde(default, rename = "host_disk", skip_serializing_if = "Vec::is_empty")]
     pub host_disks: Vec<HostDiskChoice>,
+}
+
+fn default_clipboard() -> bool {
+    true
 }
 
 fn default_stop_timeout() -> u64 {
@@ -3283,6 +3290,7 @@ pub(crate) mod tests {
             stop_timeout_secs: 90,
             extra_args: vec!["-boot".into(), "menu=on".into()],
             wireless: false,
+            clipboard: true,
             webcam: Webcam::Off,
             graphics: None,
             display: Display::default(),

@@ -23,6 +23,7 @@ const MAIN: &[&str] = &[
     "audio_input",
     "audio_output",
     "webcam",
+    "clipboard",
 ];
 
 /// The others, by what they are about. One of the form's that no list names shows under Other, so
@@ -90,7 +91,7 @@ pub fn page<'a>(
     wrong: Option<&'a str>,
 ) -> E<'a> {
     let running = (board.vms.iter()).any(|v| v.running && Some(&v.name) == board.selected.as_ref());
-    let note = running.then(|| small("What you change applies when it next starts."));
+    let note = running.then(|| small("Most settings apply when the VM next starts."));
     let name = match &f.purpose {
         reims_ctl::desktop::Purpose::Edit(vm) => vm.as_str(),
         _ => "",
