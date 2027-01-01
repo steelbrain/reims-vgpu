@@ -2727,7 +2727,7 @@ bool ReimsGraphics::start(IOService *provider)
 		if (requestExt & RGFX_FEATURE_EXT_CLIPBOARD) {
 			clipboardLock = IOLockAlloc();
 			if (!clipboardLock)
-				requestExt &= ~RGFX_FEATURE_EXT_CLIPBOARD;
+				requestExt &= ~static_cast<UInt32>(RGFX_FEATURE_EXT_CLIPBOARD);
 		}
 		writeRegister(RGFX_REG_DRIVER_FEATURES_EXT, requestExt);
 		const UInt32 tookExt = readRegister(RGFX_REG_DRIVER_FEATURES_EXT);
