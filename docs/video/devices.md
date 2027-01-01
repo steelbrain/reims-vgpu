@@ -388,6 +388,11 @@ predict from and its QP. The encoder session codes such a stream on an encoder o
 strip (`paravirt/encoder/strips.rs`), and places their pictures in the one stream, whose slice
 headers it writes again (`codec::hevc::place`).
 
+The sender picks each QP by the sizes, QPs and SATDs of the pictures before, and a Mac's encoder
+says the SATD of each with its sample. So do we, one figure for every picture, which is enough
+(`Strips::satd`). Where none is said, the QP goes down with each picture and then jumps up, and a
+moving scene all but stops at the client there, again and again.
+
 The properties that the sender sets for that are listed only where the arm's HEVC encoder takes a
 plan (`Encoder::takes_plans`): it codes at a constant QP that may change with each picture, and
 predicts each picture from the last alone, with no temporal motion vectors. VA-API's does on a Linux

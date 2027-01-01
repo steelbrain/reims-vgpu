@@ -19,6 +19,8 @@
 //! - **The DPB** goes back with each sample ([`Strips::dpb`]): the guest picks the later frames'
 //!   references from the numbers its pictures have there, and fails a frame whose sample does not
 //!   say. A frame that fails is in none, and its encoder starts its strip again.
+//! - **The SATD** goes back with each sample too ([`Strips::satd`]): the guest picks the later
+//!   frames' QPs by it.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -39,6 +41,9 @@ use super::{BackendEncoder, EncoderBackend, EncoderConfig, SourceFrame};
 /// The most encoders a stream has: ours, the pictures an HEVC stream's DPB holds at most (A.4.2),
 /// past which no strip's last picture is there to predict from.
 const MOST_STRIPS: usize = 16;
+
+/// The SATD said of each 8x8 block of a picture ([`Strips::satd`]).
+const BLOCK_SATD: i64 = 400;
 
 /// The thread a frame is coded on.
 const THREAD_NAME: &str = "reims-vgpu-video.vt-strip";
@@ -349,6 +354,25 @@ impl Strips {
             ),
         ]);
         ("DecodedPictureBuffer".to_owned(), dpb)
+    }
+
+    /// The attachment that says a frame's SATD
+    /// (`kVTSampleAttachmentQualityMetricsKey_FrameInterSumSATD`), the same for each.
+    ///
+    /// The guest picks the QP at which the next picture should have the size it wants. It takes a
+    /// picture's bits times its quantizer step to go with the root of its SATD, by a factor from
+    /// its last ten. Where none is said, it expects each picture to be empty at any QP: the QP
+    /// goes down with each until they are far too large, then jumps up, and a moving scene all but
+    /// stops there, again and again (**measured**, macOS 27.3.1).
+    ///
+    /// VA-API says none, and NVENC's own (`frameSatd`) is not needed: one figure is enough, as the
+    /// factor takes up what the pictures differ in. A Mac's encoder says 150 to 1150 for a block
+    /// that it codes, in pictures of 106 bytes to 470,000 (**measured**, an M2 Max, 2027-01-01).
+    pub(super) fn satd(&self) -> (String, SerializedValue) {
+        let settings = &self.config.settings;
+        let blocks = i64::from(settings.width.div_ceil(8)) * i64::from(settings.height.div_ceil(8));
+        let satd = SerializedValue::PropertyList(Value::Integer(BLOCK_SATD * blocks));
+        ("FrameInterSumSATD".to_owned(), satd)
     }
 }
 

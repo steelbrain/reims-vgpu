@@ -1044,7 +1044,7 @@ impl Worker {
             attachments.push(("IsDependedOnByOthers".to_owned(), flag(false)));
         }
         if let Some(Running::Strips(strips)) = &self.running {
-            attachments.push(strips.dpb());
+            attachments.extend([strips.dpb(), strips.satd()]);
         }
         let data = [&sample.data, self.properties.trailing_bytes()].concat();
         Ok(SampleBuffer {

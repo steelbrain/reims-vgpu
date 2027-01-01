@@ -1041,6 +1041,10 @@ impl Sender {
         let Some(SerializedValue::Array(pictures)) = within(&dpb, "DPBReferenceFrames") else {
             panic!("no pictures in {dpb:?}");
         };
+        // Of a strip of 480 by 68 blocks
+        let satd = within(&attachments[0], "FrameInterSumSATD");
+        let said = SerializedValue::PropertyList(Value::Integer(400 * 480 * 68));
+        assert_eq!(satd, Some(said));
         let number = |picture| match within(picture, "FrameNumber") {
             Some(SerializedValue::PropertyList(Value::Integer(number))) => number,
             number => panic!("a picture of number {number:?}"),
