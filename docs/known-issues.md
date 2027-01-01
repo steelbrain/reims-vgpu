@@ -604,7 +604,8 @@ If the VM's disk file is on a slow drive or a network drive, a window can also s
 seconds while an app is copied or starts, because macOS waits for its own writes to reach the disk.
 The rest of the desktop usually goes on. Put the VM's disk on an SSD in the computer. A window can
 stand still for other reasons too: if the disk is the cause, the VM's log (`logs/qemu.log` in its
-folder and in a bug report) has a line "disk 'disk' was slow" for that time.
+folder and in a bug report) has a line "disk 'disk' was slow" for that time ("disk 'root' was slow"
+in an arm64 VM).
 
 If the computer's drive doesn't answer at all, macOS restarts with a kernel panic after 43 seconds
 ("nvme: ... Command timeout."). On a Linux or Windows host, the VM waits instead. After 25 seconds it stands
