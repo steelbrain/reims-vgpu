@@ -32,18 +32,20 @@
 //!   `VK_VOLUME_MUTE`, `VK_VOLUME_DOWN` and `VK_VOLUME_UP` while that window is still the
 //!   foreground window, and pushes their SDL key events onto SDL's queue (`SDL_PushEvent`) rather
 //!   than calling the window's input directly, because the hook can run while this thread has the
-//!   windows borrowed. A key held as the hook comes is Windows' until it comes up. Where this
-//!   thread answers nothing for 300 ms, Windows gives up on the hook for that key, may never call
-//!   it for the key, and posts the key's message to the window and tells the shell of it.
-//!   **Measured** 2027-01-01 on Windows 11 with keys sent by `SendInput` in stalls of 400 ms to
-//!   2 s: SDL dropped the message of an up whose down the hook had taken, as it never heard of the
-//!   down, and the guest held the key until it was next pressed. So a volume key's message goes
-//!   through what the hook keeps of the keys ([`late_volume_key`]), never through SDL's state of
-//!   them: what the hook has seen is dropped, and what it has not is sent as the hook sends it.
-//!   Windows may take away a hook that answers late, and tells nobody (Microsoft's documentation
-//!   of `LowLevelKeyboardProc`): the keys then reach the guest by their messages, and Windows too,
-//!   as without the hook. Play, next, previous and brightness are passed on: the guest has no use
-//!   for them, so Windows keeps them. The hook goes once the release chord lets the grab go, or the
+//!   windows borrowed. It keeps each down from Windows and passes each up on, which changes no
+//!   volume: Windows may have had the down, and would count the key as held for good without its
+//!   up. A key held as the hook comes is Windows' until it comes up. Where this thread answers
+//!   nothing for 300 ms, Windows gives up on the hook for that key, may never call it for the key,
+//!   and posts the key's message to the window and tells the shell of it. **Measured** 2027-01-01
+//!   on Windows 11 with keys sent by `SendInput` in stalls of 400 ms to 2 s: SDL dropped the
+//!   message of an up whose down the hook had taken, as it never heard of the down, and the guest
+//!   held the key until it was next pressed. So a volume key's message goes through what the hook
+//!   keeps of the keys ([`late_volume_key`]), never through SDL's state of them: what the hook has
+//!   seen is dropped, and what it has not is sent as the hook sends it. Windows may take away a
+//!   hook that answers late, and tells nobody (Microsoft's documentation of
+//!   `LowLevelKeyboardProc`): the keys then reach the guest by their messages, and Windows too, as
+//!   without the hook. Play, next, previous and brightness are passed on: the guest has no use for
+//!   them, so Windows keeps them. The hook goes once the release chord lets the grab go, or the
 //!   window loses the keyboard or closes, and while files are dragged out of the guest.
 //! - **Which window gets a key.** A letter, a digit or any other key but the hooks' own reaches the
 //!   guest as the key message Windows posts to one window, the one in front: SDL reads no raw
@@ -536,8 +538,9 @@ struct VolumeKeys {
     before: [bool; 3],
     /// Gone down for the guest, by the hook or by its message, and not up yet.
     taken: [bool; 3],
-    /// When the last down the hook saw was, taken or not, in the time of the window's messages.
-    seen: [Option<u32>; 3],
+    /// When the last up and the last down the hook saw were, taken or not, in the time of the
+    /// window's messages.
+    seen: [[Option<u32>; 2]; 3],
 }
 
 impl VolumeKeys {
@@ -556,9 +559,7 @@ impl VolumeKeys {
     /// for the repeats of a key held since before the hook came; an up is where its down was.
     fn key(&mut self, vk: u32, down: bool, time: u32) -> Option<(SDL_Scancode, bool)> {
         let at = volume_key(vk as usize)?;
-        if down {
-            self.seen[at] = Some(time);
-        }
+        self.seen[at][usize::from(down)] = Some(time);
         if self.before[at] {
             self.before[at] = down;
             return None;
@@ -573,14 +574,18 @@ impl VolumeKeys {
         let Some(at) = volume_key(vk) else {
             return Message::Sdls;
         };
+        // The hook runs before a message waiting is there to take, so it may have seen later keys
+        // too. The times wrap.
+        let seen = self.seen[at][usize::from(down)]
+            .is_some_and(|last| last.wrapping_sub(time) <= u32::MAX / 2);
         if down {
-            // The hook runs before a message waiting is there to take, so a later down may have
-            // been its. The times wrap.
-            let seen = self.seen[at].is_some_and(|last| last.wrapping_sub(time) <= u32::MAX / 2);
             if seen || self.before[at] || std::mem::replace(&mut self.taken[at], true) {
                 return Message::Dropped;
             }
             return Message::Missed(VOLUME_KEYS[at].1);
+        }
+        if seen {
+            return Message::Sdls;
         }
         self.before[at] = false;
         if std::mem::take(&mut self.taken[at]) {
@@ -686,8 +691,8 @@ pub(super) fn take_volume_keys(window: *mut SDL_Window, takes: bool) {
 /// The UI thread's low-level keyboard hook for the volume keys (the module doc, "The volume
 /// keys"): takes mute, volume down and volume up while the watched window is still the foreground
 /// window, pushes their SDL key events onto SDL's queue (the hook can run while this thread has
-/// the windows borrowed) and returns 1. Everything else, and any event SDL refuses, goes to
-/// `CallNextHookEx`.
+/// the windows borrowed) and returns 1 for a down. Everything else, an up and any event SDL refuses
+/// among them, goes to `CallNextHookEx`.
 unsafe extern "system" fn volume_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: for `HC_ACTION`, Windows passes a pointer to a `KBDLLHOOKSTRUCT` in `lparam`.
     if u32::try_from(code) == Ok(HC_ACTION)
@@ -707,6 +712,7 @@ unsafe extern "system" fn volume_hook(code: i32, wparam: WPARAM, lparam: LPARAM)
         });
         if let Some((window, scancode, repeat)) = taken
             && push_volume_key(window, scancode, down, repeat)
+            && down
         {
             return 1;
         }
@@ -1351,41 +1357,51 @@ mod tests {
             }
             sent
         };
-        // The hook's own part, which Windows calls: what it takes, and whether that is a repeat.
+        // SAFETY: reads which window is in front, none among them; the hook asks for it too.
+        let hwnd = unsafe { GetForegroundWindow() };
+        // The hook as Windows calls it: whether it keeps the key from Windows.
         let hook = |down, time| {
-            VOLUME_HOOK.with_borrow_mut(|hook| {
-                let keys = &mut hook.as_mut()?.keys;
-                let (_, repeat) = keys.key(VK_VOLUME_UP.0.into(), down, time)?;
-                Some(repeat)
-            })
+            // SAFETY: KBDLLHOOKSTRUCT is plain data, for which all zeroes is a valid value.
+            let mut info: KBDLLHOOKSTRUCT = unsafe { std::mem::zeroed() };
+            (info.vkCode, info.time) = (VK_VOLUME_UP.0.into(), time);
+            let message = if down { WM_KEYDOWN } else { WM_KEYUP };
+            // SAFETY: a hook's arguments, of a key.
+            let answer = unsafe {
+                volume_hook(
+                    HC_ACTION as i32,
+                    message as WPARAM,
+                    (&raw const info) as LPARAM,
+                )
+            };
+            answer == 1
         };
-        let hwnd = 8 as HWND;
         let down = |time| sdl_handles(hwnd, WM_KEYDOWN, VK_VOLUME_UP, time);
         let up = |time| sdl_handles(hwnd, WM_KEYUP, VK_VOLUME_UP, time);
         hooked(hwnd, VolumeKeys::default());
 
+        // Windows hears of no down the hook takes, and of each up: it would count a key whose down
+        // it had as held for good, and the next hook would leave it the key.
+        assert!(hook(true, 1) && hook(true, 2) && !hook(false, 3));
+        assert_eq!(sent(), [(true, false), (true, true), (false, false)]);
+        // The up's message comes after the next press: that one stays down.
+        assert!(hook(true, 4) && up(3));
+        assert!(!hook(false, 5) && up(5));
+        assert_eq!(sent(), [(true, false), (false, false)]);
+
         // The up missed.
-        assert_eq!(hook(true, 10), Some(false));
-        assert!(!up(400));
-        assert_eq!(sent(), [(false, false)], "the up of a key the hook took");
+        assert!(hook(true, 10) && !up(400));
+        assert_eq!(sent(), [(true, false), (false, false)], "the hook's key");
         // Both missed, with a repeat between them.
         assert!(!down(1000) && !down(1030) && !up(1060));
-        assert_eq!(
-            sent(),
-            [(true, false), (false, false)],
-            "none of it the hook's"
-        );
-        // The down missed: the hook has the repeats and the up, whose message never comes.
-        assert!(!down(2000));
-        assert_eq!(hook(true, 2030), Some(true));
-        assert_eq!(hook(false, 2060), Some(false));
-        assert_eq!(sent(), [(true, false)], "the down alone");
+        assert_eq!(sent(), [(true, false), (false, false)], "none the hook's");
+        // The down missed: the hook has the repeats and the up.
+        assert!(!down(2000) && hook(true, 2030) && !hook(false, 2060) && up(2060));
+        assert_eq!(sent(), [(true, false), (true, true), (false, false)]);
         // The down missed, and a repeat the hook has before the message is read.
-        assert_eq!(hook(true, 3030), Some(false));
-        assert!(!down(3000));
-        assert_eq!(hook(false, 3060), Some(false));
-        assert_eq!(sent(), [], "the hook sent its own");
-        // Held since before the hook, it stays Windows', and the next press is the hook's.
+        assert!(hook(true, 3030) && !down(3000) && !hook(false, 3060) && up(3060));
+        assert_eq!(sent(), [(true, false), (false, false)], "the hook's own");
+        // Held since before the hook, it stays Windows', and the next press is the hook's, where
+        // Windows gave up on the hook for its up too.
         hooked(
             hwnd,
             VolumeKeys {
@@ -1393,10 +1409,9 @@ mod tests {
                 ..VolumeKeys::default()
             },
         );
-        assert!(!down(4000));
-        assert!(up(4400));
+        assert!(!hook(true, 4000) && !down(4000) && !down(4300) && up(4400));
         assert_eq!(sent(), []);
-        assert_eq!(hook(true, 5000), Some(false));
+        assert!(hook(true, 5000));
         VOLUME_HOOK.set(None);
     }
 

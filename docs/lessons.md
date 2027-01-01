@@ -366,7 +366,7 @@ The other 10 were upkeep of the build and the releases.
   RAM took 0.4 s, all there was to save, and the choice took longer beside it,
   2.9 s against 2.3; that both wait for the kernel's lock on the process's
   memory map is a guess. A host whose RAM takes seconds was not measured.
-- A key that a low-level keyboard hook on Windows takes can come back as a message, and half of it alone. Where the hook's thread answers nothing for 300 ms, Windows gives up on the hook for that key and posts the key to the window: a volume key whose down the hook had taken, and whose up fell in a stall, stayed down in the guest, as SDL drops the up of a key it never heard go down. The tests asked what the hook does with each key, and none asked for an up without the hook. Have one state say what the guest holds, feed it from the hook and from the messages, and try each half of a press in a stall of the hook's thread.
+- A key that a low-level keyboard hook on Windows takes can come back as a message, and half of it alone. Where the hook's thread answers nothing for 300 ms, Windows gives up on the hook for that key and posts the key to the window: a volume key whose down the hook had taken, and whose up fell in a stall, stayed down in the guest, as SDL drops the up of a key it never heard go down. The tests asked what the hook does with each key, and none asked for an up without the hook. Have one state say what the guest holds, feed it from the hook and from the messages, and try each half of a press in a stall of the hook's thread. Keep only the downs from Windows and pass every up on: a key whose down Windows had and whose up the hook kept counts as held there, and the next hook took the next press for that hold's.
 
 ## Tools and worktrees
 
