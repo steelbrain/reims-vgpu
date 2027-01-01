@@ -1849,7 +1849,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             &mut recorded,
         );
         if !recorded.recorded() {
-            self.table_refused(made_for);
+            self.table_refused(made_for, &drawn);
             return None;
         }
         encoded?;
@@ -1865,9 +1865,19 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     /// table's place, where no table for something else took it meanwhile, logged and counted
     /// ([`TABLE_REFUSED_CODE`]): the draws for it take the colour's pass from now on (the module
     /// doc, "The colour as a table").
-    fn table_refused(&self, made_for: (u64, u64, u64)) {
+    fn table_refused(&self, made_for: (u64, u64, u64), attempt: &Arc<AtomicBool>) {
         let mut kept = self.color_table.lock();
-        if !kept.as_ref().is_some_and(|t| t.made_for == made_for) {
+        // The public colour/format key can be reused after a device recovery, or after
+        // the display changes away and back while an earlier encoder is still recording.
+        // Only the concrete table that this attempt retained can publish its refusal. The
+        // retained Arc prevents token address reuse; no new atomic operation or allocation.
+        let same_attempt = kept.as_ref().is_some_and(|t| {
+            t.made_for == made_for
+                && t.made
+                    .as_ref()
+                    .is_some_and(|(_, current)| Arc::ptr_eq(current, attempt))
+        });
+        if !same_attempt {
             return;
         }
         *kept = Some(ColorTable {
@@ -3693,6 +3703,44 @@ mod tests {
         assert_eq!(textures.first(), Some(&(ramp, 0)));
         assert_eq!(textures.last(), Some(&(read, 0)));
         assert_eq!(textures.len(), 3, "the frame through the table");
+    }
+
+    /// Two recording attempts straddle cache replacement with identical logical colour
+    /// and formats. A refusal from the old table cannot poison the new table or its marker.
+    #[test]
+    fn a_late_color_table_refusal_cannot_poison_a_replacement_with_the_same_key() {
+        let (_platform, draw, _presented, texture) = rig();
+        let key = (17, 80, 80);
+        let old = Arc::new(AtomicBool::new(false));
+        let new = Arc::new(AtomicBool::new(false));
+        let install = |which: &Arc<AtomicBool>| {
+            *draw.color_table.lock() = Some(ColorTable {
+                made_for: key,
+                made: Some((texture.clone_ref(), Arc::clone(which))),
+            });
+        };
+        install(&old);
+        // The old encoder kept its Arc when the table lock was released; a new
+        // table (same logical key) is now present under exactly the same lock.
+        install(&new);
+        draw.table_refused(key, &old);
+        draw.table_refused((18, 80, 80), &new);
+        assert!(
+            draw.color_table
+                .lock()
+                .as_ref()
+                .is_some_and(|t| t.made.as_ref().is_some_and(|(_, v)| Arc::ptr_eq(v, &new)))
+        );
+        draw.table_refused(key, &new);
+        assert!(
+            draw.color_table
+                .lock()
+                .as_ref()
+                .is_some_and(|t| t.made.is_none())
+        );
+        // An old success is allowed to publish to its own token only.
+        old.store(true, Ordering::Release);
+        assert!(!new.load(Ordering::Acquire));
     }
 
     /// Where the platform refuses the draw of the colour's table at encode (the fake's nil for
