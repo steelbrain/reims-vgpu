@@ -1082,8 +1082,8 @@ The guest's RAM is the host's memory map (`memory::MemoryMap`, from the config's
 with the files behind its ranges. The library reaches it only through the host's mapping, by copies
 and through the platform's imports of it (on Linux, views of the guest's pages mapped from their
 files, and dma-bufs of them, `reims-vgpu-vulkan/src/os/linux`), never through a Rust reference
-(D18). The device's own memory is its region, BAR 2, which the library maps and the guest maps
-write-back.
+(D18). The device's own memory is its region, BAR 2, which the library maps, or the host gives
+(`RvgGraphicsDeviceConfig`'s `region_memory`), and the guest maps write-back.
 
 The guest's Shared pool (`pool.rs`, api.md "The guest's Shared pool") is a range of guest physical
 addresses with no RAM under it. The host names the addresses it can give in the config, and the

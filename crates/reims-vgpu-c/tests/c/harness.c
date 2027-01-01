@@ -133,7 +133,8 @@ static void check_graphics(void) {
                                NULL,
                                NULL};
     RvgGraphicsDeviceConfig c = {
-        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
+        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0,
+        NULL};
     RvgGraphicsDevice *d = NULL;
     graphics_raised = 0;
     graphics_moved = 0;
@@ -148,6 +149,7 @@ static void check_graphics(void) {
     uint8_t *region = rvg_graphics_device_region(d, &size);
     CHECK(region != NULL && ((uintptr_t)region & 0xfff) == 0);
     CHECK(size >= RVG_GRAPHICS_ALLOCATIONS_OFFSET && (size & (size - 1)) == 0);
+    CHECK(size == RVG_GRAPHICS_REGION_SIZE);
     CHECK(rvg_graphics_device_mmio_read(d, 0x000) == 0x58464752); /* MAGIC, "RGFX" */
     CHECK(rvg_graphics_device_mmio_read(d, 0x014) == (uint32_t)size);
     CHECK(rvg_graphics_device_mmio_read(d, 0x018) == (uint32_t)(size >> 32));
@@ -266,7 +268,8 @@ static void check_displays(void) {
     memset(&cb, 0, sizeof cb);
     cb.struct_size = sizeof cb;
     RvgGraphicsDeviceConfig c = {
-        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 2, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
+        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 2, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0,
+        NULL};
     RvgGraphicsDevice *d = NULL;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
     CHECK(d != NULL);
@@ -328,7 +331,7 @@ static void check_displays(void) {
     if (d) {
         CHECK((rvg_graphics_device_mmio_read(d, 0x058) >> 4) & 1);
         CHECK(rvg_graphics_device_scanouts(d, &scanouts_size) != NULL);
-        CHECK(scanouts_size == 256u << 20);
+        CHECK(scanouts_size == RVG_GRAPHICS_SCANOUTS_SIZE);
         CHECK(rvg_graphics_device_scanouts_open(d) == 0);
         /* No plug before the guest's take: it would not see the display. */
         CHECK_STATUS(rvg_graphics_device_set_display_connected(d, 1, 1), RVG_ERR_INVALID_ARGUMENT);
@@ -398,7 +401,8 @@ static void check_snapshot(void) {
     memset(&cb, 0, sizeof cb);
     cb.struct_size = sizeof cb;
     RvgGraphicsDeviceConfig c = {
-        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
+        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0,
+        NULL};
     RvgGraphicsDevice *d = NULL;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
     CHECK(d != NULL);
@@ -547,7 +551,8 @@ static void check_memory_files(void) {
     memset(&cb, 0, sizeof cb);
     cb.struct_size = sizeof cb;
     RvgGraphicsDeviceConfig c = {
-        sizeof c, &cb, NULL, &map, &file, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
+        sizeof c, &cb, NULL, &map, &file, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0,
+        NULL};
     RvgGraphicsDevice *d = NULL;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
     /* The library holds its own duplicate: the host may close its descriptor. */
@@ -713,7 +718,8 @@ static int refused_create(void) {
     memset(&cb, 0, sizeof cb);
     cb.struct_size = sizeof cb;
     RvgGraphicsDeviceConfig c = {
-        sizeof c, &cb, NULL, &map, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
+        sizeof c, &cb, NULL, &map, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0,
+        NULL};
     RvgGraphicsDevice *d = NULL;
     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
     CHECK(d == NULL);
@@ -742,7 +748,8 @@ static int many_opens(void) {
         memset(&cb, 0, sizeof cb);
         cb.struct_size = sizeof cb;
         RvgGraphicsDeviceConfig c = {
-            sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
+            sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0,
+            NULL};
         RvgGraphicsDevice *d = NULL;
         CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
         CHECK(d != NULL);

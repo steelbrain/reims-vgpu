@@ -40,6 +40,7 @@ fn config(callbacks: &RvgGraphicsCallbacks) -> RvgGraphicsDeviceConfig {
         connected_displays: 0,
         loads_snapshot: 0,
         guest_cpu_emulated: 0,
+        region_memory: std::ptr::null_mut(),
     }
 }
 
@@ -105,6 +106,55 @@ fn a_headless_graphics_device_lives_and_ends() {
     }
     // SAFETY: the device, not used again.
     unsafe { rvg_graphics_device_release(device) };
+}
+
+/// A device lays its region in the memory the host gives (`region_memory`), zeroed by the create,
+/// and answers it as its region; memory that is not page-aligned is refused.
+#[test]
+fn a_device_lays_its_region_in_the_memory_the_host_gives() {
+    let cb = callbacks();
+    let size = RVG_GRAPHICS_REGION_SIZE as usize;
+    let layout = std::alloc::Layout::from_size_align(size + 4096, 4096).unwrap();
+    // SAFETY: a layout of non-zero size. Never freed: the memory is mapped until the process
+    // exits, as the field asks.
+    let memory = unsafe { std::alloc::alloc(layout) };
+    assert!(!memory.is_null());
+    // SAFETY: a page of the region's allocations, which the device itself writes nothing to.
+    let middle = unsafe { memory.add(size / 2) };
+    // SAFETY: as above.
+    unsafe { middle.write_bytes(0xff, 4096) };
+    let mut c = config(&cb);
+    let mut device = std::ptr::null_mut();
+    // SAFETY: memory one byte past a page boundary; a live config and out-pointer.
+    c.region_memory = unsafe { memory.add(1) }.cast();
+    assert_eq!(
+        unsafe { rvg_graphics_device_create(&c, &mut device) },
+        RVG_ERR_INVALID_ARGUMENT
+    );
+    c.region_memory = memory.cast();
+    // SAFETY: a live config and out-pointer; the memory holds the region's bytes.
+    assert_eq!(
+        unsafe { rvg_graphics_device_create(&c, &mut device) },
+        RVG_OK
+    );
+    let mut region_size = 0;
+    // SAFETY: a live device; the size is writable.
+    let base = unsafe { rvg_graphics_device_region(device, &mut region_size) };
+    assert_eq!(base.cast::<u8>(), memory);
+    assert_eq!(region_size, RVG_GRAPHICS_REGION_SIZE);
+    // SAFETY: the page above, which the create zeroed.
+    unsafe {
+        assert!(
+            std::slice::from_raw_parts(middle, 4096)
+                .iter()
+                .all(|&b| b == 0)
+        );
+        assert_eq!(
+            rvg_graphics_device_mmio_read(device, 0),
+            reims_vgpu_graphics::wire::RGFX_MAGIC
+        );
+        rvg_graphics_device_release(device);
+    }
 }
 
 /// A NULL device is RVG_ERR_INVALID_ARGUMENT from every function that answers a status, as the
