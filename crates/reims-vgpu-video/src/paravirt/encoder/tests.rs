@@ -1173,6 +1173,7 @@ fn a_strip_that_fails_starts_again_and_the_other_goes_on() {
         sender.send(6, set, &[15]);
         let refused = status_of(&sender.guest.next_of(b"efrm").1);
         assert_eq!(refused, Some(status::PARAMETER));
+        assert_eq!(sender.guest.next_release(), [7]);
     }
 }
 
