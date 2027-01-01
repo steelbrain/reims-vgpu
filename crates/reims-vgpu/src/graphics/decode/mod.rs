@@ -2879,23 +2879,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) {
         let settle = self.begin_surface_pages_for(block, group);
         let begun = settle.begun;
-        let views = Arc::clone(&self.shared.view_worker);
-        let carried = move || {
-            let on = Arc::clone(&views);
-            views.behind(block, move |on_views| {
-                let Some(view) = worker::waitless(block, || job(settle)) else {
-                    return;
-                };
-                if on_views {
-                    worker::waitless(block, view);
-                } else {
-                    on.submit_waitless(block, view);
-                }
-            });
-        };
-        self.shared
-            .surface_worker
-            .submit_waitless(block, Box::new(carried));
+        let carried = self.pages_job(block, settle, job);
+        self.shared.surface_worker.submit_waitless(block, carried);
         log::debug!(
             target: "reims_vgpu::graphics::surface_pages",
             "SURFACE_PAGES of the block at {block:#x} handed to the worker in {} us",
@@ -2914,6 +2899,48 @@ impl<P: Platform> GraphicsDecoder<P> {
         job: impl FnOnce(worker::Settle) -> Option<worker::Job> + Send + 'static,
     ) {
         self.hand_off_surface_pages_for(block, None, job);
+    }
+
+    /// The control-thread offer uses the same job and key order as a lane. Refusal
+    /// happens before publication. In particular it never falls back to running the
+    /// job on this thread if a worker cannot be started.
+    pub(crate) fn try_hand_off_surface_pages(
+        &self,
+        block: u64,
+        group: Option<u64>,
+        job: impl FnOnce(worker::Settle) -> Option<worker::Job> + Send + 'static,
+    ) -> bool {
+        self.shared.surface_worker.try_submit_waitless(block, || {
+            let resets = self.shared.views_resets.load(Ordering::Acquire);
+            let begun = self.platform.clock().now_mono();
+            let settle = self
+                .shared
+                .unsettled
+                .try_begin(block, resets, begun, group)?;
+            Some(self.pages_job(block, settle, job))
+        })
+    }
+
+    fn pages_job(
+        &self,
+        block: u64,
+        settle: worker::Settle,
+        job: impl FnOnce(worker::Settle) -> Option<worker::Job> + Send + 'static,
+    ) -> worker::Job {
+        let views = Arc::clone(&self.shared.view_worker);
+        Box::new(move || {
+            let on = Arc::clone(&views);
+            views.behind(block, move |on_views| {
+                let Some(view) = worker::waitless(block, || job(settle)) else {
+                    return;
+                };
+                if on_views {
+                    worker::waitless(block, view);
+                } else {
+                    on.submit_waitless(block, view);
+                }
+            });
+        })
     }
 
     /// The pages the `SURFACE_PAGES` `pages`, of `runs` and with `flags`, would have the platform

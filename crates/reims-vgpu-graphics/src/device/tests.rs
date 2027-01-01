@@ -6262,6 +6262,7 @@ struct OrderSeen {
     at_doorbell: Arc<AtomicBool>,
     /// While set, a download the control thread offers waits there, the thread awake.
     hold_here: Arc<AtomicBool>,
+    offered: Arc<Mutex<Option<Vec<CompleteAnswer>>>>,
 }
 
 impl OrderSeen {
@@ -6290,6 +6291,7 @@ impl OrderSeen {
             here: Arc::clone(&self.here),
             downloaded_on: Arc::clone(&self.downloaded_on),
             at_doorbell: Arc::clone(&self.at_doorbell),
+            offered: Arc::clone(&self.offered),
             hold_here: Arc::clone(&self.hold_here),
         };
         let rig = Rig::with_displays(Box::new(host), Lanes::default(), count);
@@ -6376,6 +6378,7 @@ struct OrderHost {
     downloaded_on: Arc<Mutex<Vec<Option<String>>>>,
     at_doorbell: Arc<AtomicBool>,
     hold_here: Arc<AtomicBool>,
+    offered: Arc<Mutex<Option<Vec<CompleteAnswer>>>>,
 }
 
 /// What an [`OrderHost`] records as a held `BUFFER_CREATE` ends.
@@ -6392,7 +6395,38 @@ impl OrderHost {
     }
 }
 
+impl OrderSeen {
+    fn accept_private_pages(&self) {
+        *self.offered.lock() = Some(Vec::new());
+    }
+
+    fn offered_answer(&self) -> CompleteAnswer {
+        assert!(eventually(|| self
+            .offered
+            .lock()
+            .as_ref()
+            .is_some_and(|v| !v.is_empty())));
+        self.offered.lock().as_mut().unwrap().remove(0)
+    }
+}
+
 impl Host for OrderHost {
+    fn try_hand_off_pages(
+        &self,
+        pages: &RgfxSurfacePages,
+        runs: Vec<RgfxPageRun>,
+        answer: CompleteAnswer,
+    ) -> bool {
+        let mut offered = self.offered.lock();
+        let Some(answers) = offered.as_mut() else {
+            return false;
+        };
+        assert_eq!(pages.run_count as usize, runs.len());
+        assert_eq!(pages.length, runs.iter().map(|run| run.length).sum::<u64>());
+        answers.push(answer);
+        true
+    }
+
     fn raise_interrupt(&self, _vector: u32) {}
     fn context_closed(&self, _context: u32, answer: CompleteAnswer) {
         self.record(RGFX_CMD_CONTEXT_CLOSE);
@@ -7485,6 +7519,166 @@ fn pages_over(rig: &Rig, context: u32, block: u64, runs: &[RgfxPageRun], flags: 
     pages.length = runs.iter().map(|run| run.length).sum();
     bytes[..size_of::<RgfxSurfacePages>()].copy_from_slice(pages.as_bytes());
     bytes
+}
+
+fn private_pages_offer(rig: &Rig, context: u32, block: u64, physical: u64) -> Vec<u8> {
+    pages_over(
+        rig,
+        context,
+        block,
+        &[RgfxPageRun {
+            address: physical,
+            length: 0x1000,
+        }],
+        RGFX_SURFACE_PAGES_PRIVATE,
+    )
+}
+
+/// A command taken before the lanes ended may still arrive at hand(). It must
+/// not bypass next()'s end check by going directly to the surface worker.
+#[test]
+fn small_pages_offer_skips_a_late_hand_after_the_lanes_end() {
+    const BASE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x20_0000;
+    let seen = OrderSeen::new();
+    let rig = seen.rig();
+    seen.accept_private_pages();
+    let bytes = private_pages_offer(&rig, 6, BASE, 0x8000);
+    let header = RgfxMsgHeader::read_from_prefix(&bytes).unwrap().0;
+    let shared = &rig.device.shared;
+    let epoch = shared.epoch.load(Ordering::Acquire);
+    shared.lanes.end();
+    shared.hand(Key::Block(BASE), Message { header, bytes }, 1, epoch);
+    assert!(seen.offered.lock().as_ref().unwrap().is_empty());
+    assert!(shared.lanes.idle());
+}
+
+/// The lanes lock was dropped for the offer. A reset or the device's end in
+/// that gap must not call the host, even with valid runs and a willing worker.
+#[test]
+fn small_pages_offer_checks_the_epoch_and_device_end_after_unlock() {
+    const BASE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x20_0000;
+    let seen = OrderSeen::new();
+    let rig = seen.rig();
+    seen.accept_private_pages();
+    let bytes = private_pages_offer(&rig, 6, BASE, 0x8000);
+    let pages = RgfxSurfacePages::read_from_prefix(&bytes).unwrap().0;
+    let shared = &rig.device.shared;
+    let epoch = shared.epoch.load(Ordering::Acquire);
+    assert!(!shared.offer_pages(pages, epoch.wrapping_sub(1)));
+    shared.end();
+    assert!(!shared.offer_pages(pages, epoch));
+    assert!(seen.offered.lock().as_ref().unwrap().is_empty());
+}
+
+#[test]
+fn small_pages_offer_keeps_the_context_and_block_dependencies() {
+    const A: u32 = 6;
+    const BASE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x20_0000;
+    let seen = OrderSeen::new();
+    let mut rig = seen.rig();
+    seen.accept_private_pages();
+    seen.hold(&mut rig, A);
+    let object = (u64::from(A) << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    rig.send(over_block(RGFX_CMD_BUFFER_OVER_PAGES, object, BASE));
+    let blocked = rig.send(private_pages_offer(&rig, A, BASE, 0x8000));
+    let independent = rig.send(private_pages_offer(&rig, A, BASE + 0x4000, 0x9000));
+    // If the blocked offer incorrectly ran first, its seqno would be returned.
+    let answer = seen.offered_answer();
+    assert!(rig.event_now().is_none());
+    answer.answer(RGFX_STATUS_REFUSED);
+    let first = rig.complete();
+    seen.release();
+    assert_eq!(first, (independent, RGFX_STATUS_REFUSED));
+    assert_eq!(rig.complete(), (blocked, RGFX_STATUS_OK));
+    assert_eq!(seen.count(RGFX_CMD_SURFACE_PAGES), 1);
+    let held = seen.hold_pages(&mut rig, A, BASE);
+    let behind = rig.send(private_pages_offer(&rig, A, BASE, 0x8000));
+    let free = rig.send(private_pages_offer(&rig, A, BASE + 0x8000, 0xa000));
+    seen.offered_answer().answer(RGFX_STATUS_OK);
+    let next = rig.complete();
+    seen.release_pages();
+    assert_eq!(next, (free, RGFX_STATUS_OK));
+    assert_eq!(rig.complete(), (held, RGFX_STATUS_OK));
+    assert_eq!(rig.complete(), (behind, RGFX_STATUS_OK));
+}
+
+#[test]
+fn small_pages_offer_cannot_bypass_release_of_overlapping_cached_pages() {
+    const BASE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x20_0000;
+    let seen = OrderSeen::new();
+    let mut rig = seen.rig();
+    seen.accept_private_pages();
+    let old = rig.send(pages_over(
+        &rig,
+        6,
+        BASE,
+        &[RgfxPageRun {
+            address: 0x9000,
+            length: 0x2000,
+        }],
+        RGFX_SURFACE_PAGES_CACHED,
+    ));
+    assert_eq!(rig.complete(), (old, RGFX_STATUS_OK));
+    seen.hold(&mut rig, 6);
+    let release = rig.send(block_message(RGFX_CMD_BLOCK_RELEASE, 6, BASE, 0x2000));
+    let blocked = rig.send(private_pages_offer(&rig, 5, BASE + 0x4000, 0xa000));
+    let free = rig.send(private_pages_offer(&rig, 5, BASE + 0x8000, 0xb000));
+    seen.offered_answer().answer(RGFX_STATUS_OK);
+    let first = rig.complete();
+    seen.release();
+    assert_eq!(first, (free, RGFX_STATUS_OK));
+    let mut rest = [rig.complete(), rig.complete()];
+    rest.sort_unstable();
+    assert_eq!(rest, [(release, RGFX_STATUS_OK), (blocked, RGFX_STATUS_OK)]);
+    let seen = seen.types();
+    assert_eq!(
+        seen.iter()
+            .filter(|&&t| t == RGFX_CMD_SURFACE_PAGES)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn small_pages_offer_falls_back_once_and_drops_an_answer_after_reset() {
+    const BASE: u64 = RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x20_0000;
+    let seen = OrderSeen::new();
+    let mut rig = seen.rig();
+    let fallback = rig.send(private_pages_offer(&rig, 6, BASE, 0x8000));
+    assert_eq!(rig.complete(), (fallback, RGFX_STATUS_OK));
+    rig.lanes_done();
+    seen.accept_private_pages();
+    let mut malformed = private_pages_offer(&rig, 6, BASE, 0x8000);
+    let mut head = RgfxSurfacePages::read_from_prefix(&malformed).unwrap().0;
+    head.runs_offset = BASE + 0x1ff8;
+    malformed[..size_of::<RgfxSurfacePages>()].copy_from_slice(head.as_bytes());
+    let bad = rig.send(malformed);
+    assert_eq!(rig.complete(), (bad, RGFX_STATUS_INVALID_ARGUMENT));
+    let long = rig.send(pages_over(
+        &rig,
+        6,
+        BASE,
+        &[RgfxPageRun {
+            address: 0x9000,
+            length: 0x11000,
+        }],
+        RGFX_SURFACE_PAGES_PRIVATE,
+    ));
+    assert_eq!(rig.complete(), (long, RGFX_STATUS_OK));
+    rig.lanes_done();
+    assert_eq!(seen.count(RGFX_CMD_SURFACE_PAGES), 2);
+    rig.send(private_pages_offer(&rig, 6, BASE, 0x8000));
+    let stale = seen.offered_answer();
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    seen.wait_for(RESET_TOLD, 1);
+    (rig.produced, rig.consumed, rig.seqno) = (0, 0, 0);
+    rig.start();
+    stale.answer(RGFX_STATUS_OK);
+    let current = rig.send(private_pages_offer(&rig, 6, BASE, 0x8000));
+    seen.offered_answer().answer(RGFX_STATUS_REFUSED);
+    assert_eq!(rig.complete(), (current, RGFX_STATUS_REFUSED));
+    assert!(rig.event_now().is_none());
 }
 
 /// A block's `SURFACE_PAGES` waits for a cached block's `BLOCK_RELEASE` published before it over

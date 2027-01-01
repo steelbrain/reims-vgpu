@@ -16190,6 +16190,112 @@ fn a_close_cannot_pass_ungranted_private_pages() {
     }
 }
 
+/// The try path marks the block before returning. A buffer and its destroy
+/// still follow the view, and its release still answers last.
+#[test]
+fn small_pages_offer_publishes_before_use_destroy_and_release() {
+    let (device, _, _ram, page) = surface_device(8);
+    let mut guest = Guest::new(&device);
+    let decoder = device.control.decoder();
+    let worker = decoder.surface_worker();
+    let msg = surface_pages(&device, page, &[(1, 1)]);
+    let pages = RgfxSurfacePages::read_from_bytes(&msg).unwrap();
+    let offer = || {
+        device.control.start_surface_pages(
+            pages,
+            vec![RgfxPageRun {
+                address: SURFACE_RAM + page,
+                length: page,
+            }],
+            RGFX_SURFACE_PAGES_PRIVATE,
+            None,
+            CompleteAnswer::of_none(),
+            true,
+        )
+    };
+    // Empty worker: no spawn on the control thread.
+    assert!(!offer());
+    assert!(!decoder.surface_unsettled(SURFACE_BLOCK));
+    worker.submit(7, Box::new(|| {}));
+    worker.flush();
+    let pending =
+        device
+            .control
+            .pages_buffers
+            .begin(SURFACE_BLOCK, 0, decoder.surface_pages_begun());
+    assert!(!offer());
+    assert!(!decoder.surface_unsettled(SURFACE_BLOCK));
+    drop(pending);
+    worker.hold();
+    let accepted = offer();
+    if !accepted {
+        worker.release();
+    }
+    assert!(accepted);
+    let registered = decoder.surface_unsettled(SURFACE_BLOCK);
+    guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    guest.send(&device, buffer_over_pages(obj(1, 11), page));
+    guest.send(&device, object_destroy(obj(1, 11)));
+    guest.send(&device, block_release(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    let release_seqno = guest.seqno;
+    guest.send(&device, event_create(obj(2, 15)));
+    let other = objects_become(&device, 1);
+    let early = guest.event_now();
+    worker.release();
+    assert!(registered);
+    assert!(other, "a different context did not progress");
+    assert!(early.is_none(), "release preceded the view");
+    let answer = complete_of(&guest.event().expect("release"));
+    assert_eq!(answer, (release_seqno, RGFX_STATUS_OK));
+    decoder.flush_surfaces();
+    assert_eq!(device.decoder_object_count(), 1);
+    assert!(!decoder.surface_unsettled(SURFACE_BLOCK));
+    assert!(guest.event_now().is_none());
+}
+
+/// A warm worker held inside an import that can change guest memory delays
+/// its true address, while a different control request completes.
+#[test]
+fn small_pages_offer_never_answers_a_write_capable_import_early() {
+    let (imports, importing) = HeldImports::held();
+    crate::platform::fake_imports_write_pages();
+    let features = RGFX_FEATURE_IMPORT_ADDRESSES | pages_16k_here();
+    let (device, _, _ram, page) = surface_device_importing(8, features, Some(importing));
+    let mut guest = Guest::new(&device);
+    let decoder = device.control.decoder();
+    let worker = decoder.surface_worker();
+    worker.submit(7, Box::new(|| {}));
+    worker.flush();
+    guest.send(&device, block_grant(1, SURFACE_BLOCK, SURFACE_BLOCK_SIZE));
+    let mut msg = surface_pages(&device, page, &[(1, 1)]);
+    msg.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_PRIVATE,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
+    guest.send(&device, msg);
+    let seqno = guest.seqno;
+    let began = eventually(|| imports.begun() == 1);
+    guest.send(&device, event_create(obj(2, 10)));
+    let other = objects_become(&device, 1);
+    let early = guest.event_now();
+    imports.open();
+    assert!(began);
+    assert!(other, "ring 0 waited for the import");
+    assert!(early.is_none());
+    let msg = guest.event().expect("pages");
+    let answer = RgfxPagesAnswer::read_from_bytes(&msg).unwrap();
+    assert_eq!(
+        (answer.header.seqno, answer.status, answer.gpu_address),
+        (seqno, RGFX_STATUS_OK, 0x6_0000_0000)
+    );
+    decoder.flush_surfaces();
+    assert!(!decoder.surface_unsettled(SURFACE_BLOCK));
+    assert!(guest.event_now().is_none());
+}
+
 /// A pages block's view, which its first `BUFFER_OVER_PAGES` makes, is made off ring 0's threads:
 /// while it is being made, ring 0 goes on with another context's messages, before and after the
 /// buffer's context's next messages, an object's create and the buffer's destroy, and the block's
