@@ -16,6 +16,11 @@
 //! earlier messages, all carried out, and no thread is woken for it. One the host leaves goes to
 //! the block's lane.
 //!
+//! A small private block without unfinished predecessors may go straight to a waiting
+//! surface worker from the control thread. The same edges and cached-block bookkeeping run
+//! first. Until the handoff returns, ring 0 has not advanced its count and cannot hand out
+//! another job. The host publishes its normal unsettled key before accepting the handoff.
+//!
 //! A block's lane keeps the messages that make and copy what the host holds of the block's pages
 //! (its view and device cache) in ring order, whichever process posted them and for whichever
 //! context, and holds them up behind no context's lane: a `SURFACE_PAGES` the kext posts for a
@@ -783,8 +788,8 @@ impl Lanes {
 
     /// Hands `message`, ring 0's count through it `through`, taken at reset count `epoch`, to the
     /// lane `key`, or the one [`State::lane_for`] answers, with the edges it waits for;
-    /// `surface_textures` answers the objects the host names an IOSurface by, for a present's, and
-    /// a `SURFACE_PAGES`'s runs are read out of `region`. Where the lane has no thread, it is given
+    /// the host supplies the textures named by a present and the region a block's runs lie in.
+    /// Where the lane has no thread, it is given
     /// the thread that went idle last, or the caller starts one for it.
     pub(super) fn hand(
         &self,
@@ -792,12 +797,11 @@ impl Lanes {
         message: Message,
         through: u64,
         epoch: u64,
-        region: &Region,
-        surface_textures: impl FnOnce(u32) -> Vec<u64>,
+        shared: &super::Shared,
     ) -> Hand {
         let mut state = self.state.lock();
-        if state.epoch != epoch {
-            // Taken before a reset the lanes were told of: moot.
+        if state.ended || state.epoch != epoch {
+            // The device ended or reset after the take. As in next(), start no job.
             return Hand::Served;
         }
         let mut job = Job {
@@ -808,7 +812,29 @@ impl Lanes {
         };
         let note = Note::of(&job);
         let key = state.lane_for(key, &note);
-        job.after = state.edges(key, &job.message, &note, region, surface_textures);
+        job.after = state.edges(key, &job.message, &note, &shared.region, |surface| {
+            shared.host.surface_textures(surface)
+        });
+        // Check only after block_edges accounts for overlapping releases and all
+        // preceding users. An offer may only enqueue work. The caller still holds
+        // ring 0's single-consumer turn while the lanes' lock is dropped.
+        if note.r#type == RGFX_CMD_SURFACE_PAGES
+            && matches!(key, Key::Block(_))
+            && note.context.is_some()
+            && job.after.is_empty()
+            && state.busy_through(key).is_none()
+            && let Some(pages) = super::small_private_pages(&job.message)
+        {
+            drop(state);
+            if shared.offer_pages(pages, epoch) {
+                return Hand::Served;
+            }
+            // Keep the edges and the cache update, both already made exactly once.
+            state = self.state.lock();
+            if state.epoch != epoch || state.ended {
+                return Hand::Served;
+            }
+        }
         // Its context's command buffers and later messages wait for its `SURFACE_PAGES` there, and
         // for no release.
         if let (Key::Block(block), Some(context), RGFX_CMD_SURFACE_PAGES) =

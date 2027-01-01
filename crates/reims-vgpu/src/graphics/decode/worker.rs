@@ -451,6 +451,34 @@ impl Worker {
         self.submit(key, Box::new(move || waitless(key, job)));
     }
 
+    /// Offer to an existing idle thread only. No blocking lock, room wait, spawn,
+    /// refusal fallback or execution on the calling thread. Prepare runs only after
+    /// checking there is room, with the queue locked, and must only try its locks.
+    pub(crate) fn try_submit_waitless(
+        &self,
+        key: u64,
+        prepare: impl FnOnce() -> Option<Job>,
+    ) -> bool {
+        let shared = &self.shared;
+        let Some(state) = shared.state.try_lock() else {
+            return false;
+        };
+        if shared.most_waiting.is_some()
+            || state.closed
+            || state.idle.is_empty()
+            || state.keys.contains_key(&key)
+        {
+            return false;
+        }
+        let Some(job) = prepare() else {
+            return false;
+        };
+        // The same lock protects the idler until hand_over_in wakes it. The worker
+        // is unbounded and this is the first job of the key.
+        self.hand_over_in(state, key, Box::new(move || waitless(key, job)), true);
+        true
+    }
+
     /// Lets `value` go on a thread, under `key`, in a refusal scope, as object `id`'s release
     /// ([`super::drop_refused`]).
     pub(crate) fn drop_later<T: Send + 'static>(&self, key: u64, id: u64, value: T) {
@@ -670,8 +698,8 @@ impl Unsettled {
         self.begin_grouped(key, resets, begun, None)
     }
 
-    /// Count this job under its block and, optionally, its owner's close key.
-    /// Register and release both under the same lock.
+    /// The optional group counts jobs across keys. The block and its group
+    /// become visible under the same lock and leave together at settlement.
     pub(crate) fn begin_grouped(
         self: &Arc<Self>,
         key: u64,
@@ -679,7 +707,34 @@ impl Unsettled {
         begun: MonoTime,
         group: Option<u64>,
     ) -> Settle {
-        let mut keys = self.keys.lock();
+        self.begun(&mut self.keys.lock(), key, resets, begun, group)
+    }
+
+    /// Starts the first job of a key without waiting. A refused offer leaves
+    /// neither a marker nor a settle for the control thread to drop.
+    pub(crate) fn try_begin(
+        self: &Arc<Self>,
+        key: u64,
+        resets: u64,
+        begun: MonoTime,
+        group: Option<u64>,
+    ) -> Option<Settle> {
+        let mut keys = self.keys.try_lock()?;
+        if keys.contains_key(&key) {
+            return None;
+        }
+        // Other blocks of the same group may be in flight.
+        Some(self.begun(&mut keys, key, resets, begun, group))
+    }
+
+    fn begun(
+        self: &Arc<Self>,
+        keys: &mut HashMap<u64, u32>,
+        key: u64,
+        resets: u64,
+        begun: MonoTime,
+        group: Option<u64>,
+    ) -> Settle {
         *keys.entry(key).or_insert(0) += 1;
         if let Some(group) = group {
             *keys.entry(group).or_insert(0) += 1;
@@ -836,7 +891,9 @@ mod tests {
         let (a, b) = (101, 102);
         let held = |key| jobs.any(std::iter::once(key));
         let first = jobs.begin_grouped(1, 0, now, Some(a));
-        let second = jobs.begin_grouped(2, 0, now, Some(a));
+        assert!(jobs.try_begin(1, 0, now, Some(b)).is_none());
+        assert!(!held(b));
+        let second = jobs.try_begin(2, 0, now, Some(a)).unwrap();
         let same = jobs.begin_grouped(1, 0, now, Some(a));
         let other = jobs.begin_grouped(3, 0, now, Some(b));
         assert!(held(a) && held(b) && held(1) && held(2) && held(3));
@@ -1251,6 +1308,81 @@ mod tests {
         clock.advance(Duration::from_secs(2));
         one(99, 1);
         assert_eq!(worker.counts(), (1, 3, 2), "(waiting, made, ended)");
+    }
+
+    /// No thread creation or synchronous fallback, even if the OS refuses threads.
+    #[test]
+    fn small_pages_offer_requires_an_idle_worker_and_free_locks() {
+        let clock = TestClock::new();
+        let worker = worker_on(&clock);
+        let unsettled = Arc::new(Unsettled::default());
+        let t = MonoTime::from_nanos(10);
+        worker.refuse_threads(true);
+        assert!(!worker.try_submit_waitless(3, || panic!("no idle worker")));
+        assert_eq!(worker.counts(), (0, 0, 0));
+        worker.refuse_threads(false);
+        worker.submit(1, Box::new(|| {}));
+        worker.flush();
+        until("warm worker", || worker.counts().0 == 1);
+        worker.refuse_threads(true);
+        {
+            let _held = worker.shared.state.lock();
+            assert!(!worker.try_submit_waitless(3, || panic!("state locked")));
+        }
+        {
+            let _held = unsettled.keys.lock();
+            assert!(!worker.try_submit_waitless(3, || {
+                let _key = unsettled.try_begin(3, 0, t, None)?;
+                panic!("keys locked")
+            }));
+        }
+        let previous = unsettled.begin(3, 0, t);
+        assert!(!worker.try_submit_waitless(3, || {
+            let _key = unsettled.try_begin(3, 0, t, None)?;
+            panic!("unsettled")
+        }));
+        drop(previous);
+        assert_eq!(unsettled.try_any([3].into_iter()), Some(false));
+        assert_eq!(worker.counts(), (1, 1, 0));
+    }
+
+    /// A successful offer is visible to a wait for the block as soon as the offer
+    /// returns. It stays ordered behind the answer and runs only on a worker.
+    #[test]
+    fn small_pages_offer_keeps_its_settle_through_the_job_and_ordered_drop() {
+        let clock = TestClock::new();
+        let worker = worker_on(&clock);
+        worker.submit(1, Box::new(|| {}));
+        worker.flush();
+        until("warm worker", || worker.counts().0 == 1);
+        worker.hold();
+        let unsettled = Arc::new(Unsettled::default());
+        let (sent, received) = mpsc::channel();
+        let again = sent.clone();
+        assert!(worker.try_submit_waitless(3, || {
+            let held = unsettled.try_begin(3, 7, MonoTime::from_nanos(1), None)?;
+            Some(Box::new(move || {
+                sent.send((held.resets, TURN.get())).unwrap();
+                drop(held);
+            }))
+        }));
+        assert_eq!(unsettled.try_any([3].into_iter()), Some(true));
+        assert!(received.try_recv().is_err());
+        let seen = Arc::clone(&unsettled);
+        worker.submit(
+            3,
+            Box::new(move || {
+                assert_eq!(seen.try_any([3].into_iter()), Some(false));
+                again.send((8, TURN.get())).unwrap();
+            }),
+        );
+        worker.release();
+        worker.flush();
+        assert_eq!(
+            received.try_iter().collect::<Vec<_>>(),
+            [(7, Some((3, false))), (8, Some((3, true)))]
+        );
+        assert_eq!(worker.counts().1, 1);
     }
 
     /// A job runs in its key's turn, which a waitless job's says it may not wait in

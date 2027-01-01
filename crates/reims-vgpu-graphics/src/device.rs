@@ -724,6 +724,22 @@ pub trait Host: Send + Sync + 'static {
         answer.answer(RGFX_STATUS_REFUSED);
     }
 
+    /// Takes a small private pages block from ring 0 only by placing its usual job on an
+    /// idle worker. The block has no earlier lane job or unresolved edge. No driver call,
+    /// wait, thread creation or completion is permitted on this thread. On success the
+    /// block is already unsettled and the worker owns its answer. On refusal leave no
+    /// work behind and drop the unused answer. The block's lane handles it in that case.
+    /// Only `RGFX_SURFACE_PAGES_PRIVATE` is set, without a layout.
+    fn try_hand_off_pages(
+        &self,
+        pages: &RgfxSurfacePages,
+        runs: Vec<RgfxPageRun>,
+        answer: CompleteAnswer,
+    ) -> bool {
+        let _ = (pages, runs, answer);
+        false
+    }
+
     /// `SURFACE_DOWNLOAD`: the device cache of the IOSurface whose block lies at `block_offset`
     /// written into its pages ([`RGFX_FEATURE_SURFACE_CACHE`]); the host gives `answer`
     /// ([`RGFX_STATUS_OK`]) from any thread once the pages hold it. Called on the block's lane, in
@@ -1047,6 +1063,7 @@ pub trait Host: Send + Sync + 'static {
     /// - `r0take type seqno obj_id`: the control thread took a message (`obj_id` the 8 bytes after
     ///   its header, 0 for a message shorter);
     /// - `r0job type seqno`, `r0jobdone seqno`: a lane's job began and was carried out;
+    /// - `r0pages`: a private pages job handed straight to a waiting worker.
     /// - `r0post type seqno raise`: an answer or event went on the control completion ring,
     ///   `raise` 1 where its interrupt is raised next.
     ///
@@ -6347,16 +6364,35 @@ impl Shared {
         }
     }
 
+    /// The validated shape limits the control-thread copy to sixteen run descriptors.
+    /// Full run validation, all waits, registration and the answer stay on the worker.
+    fn offer_pages(&self, pages: RgfxSurfacePages, epoch: u64) -> bool {
+        if self.ending() || self.epoch.load(Ordering::Acquire) != epoch {
+            return false;
+        }
+        let Some(runs) = page_runs(&self.region, &pages) else {
+            return false;
+        };
+        // Neither the lanes nor the submission ring is locked during the copy.
+        // An end or reset observed here leaves the offer unpublished. A later reset
+        // still invalidates the worker's settle and its answer in the usual way.
+        if self.ending() || self.epoch.load(Ordering::Acquire) != epoch {
+            return false;
+        }
+        let answer = self.pages_answer(pages.header.seqno, epoch, RGFX_SURFACE_PAGES_PRIVATE);
+        if !self.host.try_hand_off_pages(&pages, runs, answer) {
+            return false;
+        }
+        self.host.trace("r0pages", &[]);
+        true
+    }
+
     /// Hands `message`, taken at reset count `epoch`, ring 0's count through it `through`, to the
     /// lane `key` ([`lanes`]), starting one of ring 0's threads for the lane where it has none and
     /// none waits for a lane. Where no thread can be started, the lane's jobs are carried out
     /// here.
     fn hand(&self, key: Key, message: Message, through: u64, epoch: u64) {
-        let hand = self
-            .lanes
-            .hand(key, message, through, epoch, &self.region, |surface| {
-                self.host.surface_textures(surface)
-            });
+        let hand = self.lanes.hand(key, message, through, epoch, self);
         let Hand::Start(index, key) = hand else {
             return;
         };
@@ -6713,13 +6749,19 @@ impl Shared {
             );
             return Some(RGFX_STATUS_INVALID_ARGUMENT);
         };
+        let answer = self.pages_answer(seqno, epoch, flags);
+        (self.host).surface_pages(pages, runs, flags, layout, answer);
+        None
+    }
+
+    /// Both routes retain the negotiated reply format, including refusals.
+    fn pages_answer(&self, seqno: u64, epoch: u64, flags: u32) -> CompleteAnswer {
         let mut answer = self.complete_answer(seqno, epoch, RGFX_CMD_SURFACE_PAGES);
         answer.pages = flags & RGFX_SURFACE_PAGES_PRIVATE != 0
             && self.driver_took(RGFX_FEATURE_IMPORT_ADDRESSES);
         answer.later =
             answer.pages && self.driver_took(u64::from(RGFX_FEATURE_IMPORT_ADDRESSES_LATER));
-        (self.host).surface_pages(pages, runs, flags, layout, answer);
-        None
+        answer
     }
 
     /// Whether a live queue's submission or completion ring lies in the `size` bytes at `offset`
@@ -8732,6 +8774,17 @@ impl RefreshGrid {
         self.last = tick;
         (tick, ticks)
     }
+}
+
+/// Limit control-thread work to small, writable private blocks with no other mode bits.
+/// The normal path handles every other case, including short and malformed messages.
+fn small_private_pages(message: &Message) -> Option<RgfxSurfacePages> {
+    let (pages, rest) = RgfxSurfacePages::read_from_prefix(&message.bytes).ok()?;
+    let (cache, _) = RgfxSurfacePagesCache::read_from_prefix(rest).ok()?;
+    (cache.flags == RGFX_SURFACE_PAGES_PRIVATE
+        && (1..=16).contains(&pages.run_count)
+        && (1..=65536).contains(&pages.length))
+    .then_some(pages)
 }
 
 /// The runs a `SURFACE_PAGES` lists, read out of its block in `region`, where the block lies in

@@ -5466,11 +5466,22 @@ impl<P: ApiPlatform> GraphicsControl<P> {
         flags: u32,
         layout: Option<RgfxSurfacePagesLayout>,
         answer: CompleteAnswer,
-    ) {
+        offer: bool,
+    ) -> bool {
         let begun = self.decoder().surface_pages_begun();
         // After the no-copy buffers being made over the block it describes again, which see it as
         // before, and whose make on the surface worker would else wait for it, behind them there.
-        self.pages_buffers.wait(pages.block_offset);
+        if offer {
+            if self
+                .pages_buffers
+                .try_any(std::iter::once(pages.block_offset))
+                != Some(false)
+            {
+                return false;
+            }
+        } else {
+            self.pages_buffers.wait(pages.block_offset);
+        }
         let me = Arc::clone(self);
         let block = pages.block_offset;
         let job = move |mut settle: Settle| -> Option<Job> {
@@ -5543,13 +5554,18 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             drop(settle);
             None
         };
-        // Even a private block never granted to the client is unwired once
-        // the close is answered. Count it through the creation of a late view.
+        // A close returns the guest's pages even for an abandoned request
+        // that never reached BLOCK_GRANT. Track private registrations in
+        // the decoder's block tracker until their last (possibly late) view.
         let group = (flags & reims_vgpu_graphics::wire::RGFX_SURFACE_PAGES_PRIVATE != 0)
             .then(|| pages_context(pages.context));
+        if offer {
+            return self.decoder().try_hand_off_surface_pages(block, group, job);
+        }
         entry::run(|| {
             self.decoder().hand_off_surface_pages_for(block, group, job);
         });
+        true
     }
 
     /// Waits, on the surface worker, for every command buffer begun for a context whose GPU work
@@ -8032,8 +8048,26 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
     ) {
         stepped(|| {
             self.control
-                .start_surface_pages(*pages, runs, flags, layout, answer);
+                .start_surface_pages(*pages, runs, flags, layout, answer, false);
         });
+    }
+
+    fn try_hand_off_pages(
+        &self,
+        pages: &RgfxSurfacePages,
+        runs: Vec<RgfxPageRun>,
+        answer: CompleteAnswer,
+    ) -> bool {
+        // Only the worker makes the GPU calls, inside its usual library entry.
+        // No exit-gate wait, import or emergency synchronous path on ring 0.
+        self.control.start_surface_pages(
+            *pages,
+            runs,
+            reims_vgpu_graphics::wire::RGFX_SURFACE_PAGES_PRIVATE,
+            None,
+            answer,
+            true,
+        )
     }
 
     fn surface_download(&self, block_offset: u64, answer: CompleteAnswer) {
