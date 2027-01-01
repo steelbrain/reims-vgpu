@@ -912,3 +912,79 @@ fn a_burst_of_leased_decoders_takes_spares_with_identical_pixels() {
         destroy_kept();
     }
 }
+
+/// At presets from the fastest to the best, pictures of NVENC sessions that live at once, each
+/// predicting from its last alone, decode in one stream as in their own
+/// ([`crate::codec::hevc::place::tests::placed_pictures_decode_as_in_their_own`]).
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn pictures_placed_in_one_stream_decode_as_in_their_own() {
+    use crate::codec::encode::nal::{START_CODE, length_prefixed_units};
+    use crate::codec::encode::record::Record;
+    use crate::codec::encode::{Codec, EncoderSettings, InputFrame, RateControl};
+    use crate::codec::hevc::hvcc::DecoderConfiguration;
+    use crate::codec::hevc::place::tests::placed_pictures_decode_as_in_their_own;
+
+    let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
+    let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
+    for (profile, preset, (width, height)) in [
+        (Profile::HevcMain, 1, (640, 360)),
+        (Profile::HevcMain, 4, (640, 360)),
+        (Profile::HevcMain, 7, (640, 360)),
+        (Profile::HevcMain10, 4, (640, 360)),
+        // Where the GPU has two NVENCs, each codes a slice of such a picture.
+        (Profile::HevcMain, 1, (3840, 2160)),
+    ] {
+        let params = EncodeParams {
+            width,
+            height,
+            rate_control: RateControl::at_qp(26),
+            gop_length: None,
+            one_reference: true,
+            preset,
+            ..params(profile)
+        };
+        let mut encoders = [(); 3].map(|()| {
+            let encoder = NvencEncoder::new(Arc::clone(&gpu), &params).expect("an NVENC session");
+            let record = Record::of_annex_b(Codec::Hevc, encoder.sequence_parameters());
+            (encoder, record.expect("a record"), 0)
+        });
+        let coded = |turn: usize, frame: &InputFrame<'_>, qp| {
+            let (encoder, record, index) = &mut encoders[turn];
+            let rate = RateControl::at_qp(qp);
+            (encoder.reconfigure(rate, params.frame_rate)).expect("a QP");
+            let [luma, chroma] = [&frame.planes[0], &frame.planes[1]];
+            let packet = encoder.encode(&RawFrame {
+                luma: (luma.data, luma.bytes_per_row),
+                chroma: (chroma.data, chroma.bytes_per_row),
+                index: *index,
+                force_idr: *index == 0,
+            });
+            let packet = packet.expect("a frame NVENC takes").expect("a packet");
+            let data = record.sample_data(&packet.data, *index == 0);
+            *index += 1;
+            (data.expect("a sample"), record.take_due())
+        };
+        let decoded = |record: &[u8], samples: &[Vec<u8>]| {
+            let annex_b = |units: &[&[u8]]| -> Vec<u8> {
+                (units.iter())
+                    .flat_map(|unit| [&START_CODE, *unit].concat())
+                    .collect()
+            };
+            let mut decoder = AnnexBDecoder::new(&gpu, AnnexBCodec::Hevc, &runtime);
+            let sets = DecoderConfiguration::parse(record).expect("a record");
+            (decoder.parameter_sets(&annex_b(&sets.nal_units))).expect("the parameter sets");
+            let picture = |sample: &Vec<u8>| {
+                let unit = annex_b(&length_prefixed_units(sample).expect("NAL units"));
+                let picture = decoder.decode(&unit).expect("a decode").expect("a picture");
+                let read = picture.read_back((width, height)).expect("a read back");
+                let planes = read.planes();
+                (planes.iter().flat_map(|plane| plane.bytes.iter().copied())).collect()
+            };
+            samples.iter().map(picture).collect()
+        };
+        let mut settings = EncoderSettings::new(profile, width, height);
+        settings.frame_rate = params.frame_rate;
+        placed_pictures_decode_as_in_their_own(&settings, coded, decoded);
+    }
+}

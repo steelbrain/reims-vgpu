@@ -673,7 +673,7 @@ pub(crate) fn level_fits(level_idc: u8, needs: &LevelNeeds) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The tools radeonsi reports on an RX 7900 XTX, with the optional
@@ -694,7 +694,7 @@ mod tests {
         constrained_intra_pred: false,
     };
 
-    fn sps() -> Sps {
+    pub(crate) fn sps() -> Sps {
         Sps {
             profile: Profile::HevcMain10,
             level_idc: 123,

@@ -35,6 +35,13 @@
 //!   encode goes at once, and so does a waiting frame's surface where a frame of its number
 //!   comes. The reply carries the encode's status and info flags 0. With no encoder it answers
 //!   `kVTInvalidSessionErr`.
+//! - **A stream the guest plans itself**, as the sender of High Performance Screen Sharing does,
+//!   is coded as each frame's properties say, on an encoder for each of its strips ([`strips`]),
+//!   from its first frame on. The properties it needs for that are listed where the arm's
+//!   encoder codes such a stream alone ([`Encoder::takes_plans`]). Its `efrm` is answered before
+//!   the frame is coded, and one that then fails is emitted so: the guest readies its next frame
+//!   meanwhile, and sends 45 a second for 26 where it waits (**measured**, a 3840x2160 display
+//!   coded whole on a CIX P1).
 //! - **An encoder may give a frame back after its `efrm` was answered**: from a later message's
 //!   call, or by itself, where it rings the session ([`Ready`]), whose thread then takes what came
 //!   out ([`BackendEncoder::come_out`]) between two messages. So the guest has each frame as it
@@ -75,6 +82,7 @@
 //! gives the frame back in it.
 
 mod properties;
+mod strips;
 #[cfg(target_os = "macos")]
 pub(crate) use properties::{auto_level_profile, colour_names, entropy_name, profile_level_name};
 
@@ -106,6 +114,7 @@ use crate::paravirt::{ENCODER_PROPERTY_REFUSED, WireError, names};
 use self::properties::{
     ASPECT_EXTENSION, HORIZONTAL_SPACING, PARAVIRTUALIZED, Properties, VERTICAL_SPACING,
 };
+use self::strips::{Planned, Strips};
 
 /// How long an `Epba` waits for the guest's answer.
 pub const ATTRIBUTES_REPLY_WAIT: Duration = Duration::from_millis(1100);
@@ -154,6 +163,9 @@ pub struct Encoder {
     pub max_width: u32,
     /// The tallest source frame it takes.
     pub max_height: u32,
+    /// Whether it codes an HEVC stream the guest plans itself ([`strips`]): at a constant QP,
+    /// which may change at each picture, and with each predicted from the last alone.
+    pub takes_plans: bool,
 }
 
 /// What an encoder is opened and reconfigured with.
@@ -213,6 +225,9 @@ pub trait BackendEncoder: Send {
     }
     /// Encodes every frame it holds and returns their samples.
     fn flush(&mut self) -> Result<Vec<Coded<OsStatus>>, OsStatus>;
+    /// Codes the frames from the next one on at `qp`: asked of an encoder that takes the guest's
+    /// plans alone ([`Encoder::takes_plans`]).
+    fn set_qp(&mut self, qp: u8) -> Result<(), OsStatus>;
     /// Takes `config` from the next frame on, or the status a property set that asked for it is
     /// refused with.
     fn reconfigure(&mut self, config: &EncoderConfig) -> Result<(), OsStatus>;
@@ -267,7 +282,11 @@ pub(crate) fn start(
                 shared,
                 runtime: thread_runtime,
                 backend,
-                properties: Properties::new(encoder.codec, encoder.profiles.clone()),
+                properties: Properties::new(
+                    encoder.codec,
+                    encoder.profiles.clone(),
+                    encoder.takes_plans,
+                ),
                 encoder,
                 guest_version,
                 running: None,
@@ -294,6 +313,25 @@ struct Pending {
     emitted: bool,
 }
 
+/// What encodes a session's frames.
+enum Running {
+    /// The encoder that `esta` opened.
+    Encoder(Box<dyn BackendEncoder>),
+    /// The encoders of a stream the guest plans, in that one's place from the first frame on.
+    Strips(Box<Strips>),
+}
+
+impl Running {
+    /// The encoder that `esta` opened. A stream the guest plans has no use for a change of the
+    /// settings, and gives its frames otherwise ([`Worker::emit_strips`]).
+    fn encoder(&mut self) -> Option<&mut Box<dyn BackendEncoder>> {
+        match self {
+            Self::Encoder(encoder) => Some(encoder),
+            Self::Strips(_) => None,
+        }
+    }
+}
+
 /// The format description the samples carry, and the configuration record it was made of.
 struct StreamFormat {
     record: Arc<[u8]>,
@@ -310,7 +348,7 @@ struct Worker {
     encoder: Encoder,
     guest_version: u32,
     properties: Properties,
-    running: Option<Box<dyn BackendEncoder>>,
+    running: Option<Running>,
     /// `esta`'s size: the source frames'.
     dimensions: Option<(u32, u32)>,
     /// The format the guest's source buffers were last asked in (`Epba`), while the open encoder
@@ -442,8 +480,21 @@ impl Worker {
         if self.shared.closed() {
             return;
         }
-        let came = (self.running.as_mut()).map_or_else(Vec::new, |encoder| encoder.come_out());
+        let came = (self.running.as_mut().and_then(Running::encoder))
+            .map_or_else(Vec::new, |encoder| encoder.come_out());
         for coded in came {
+            self.emit(coded);
+        }
+        self.emit_strips(Strips::came_out);
+    }
+
+    /// Emits the strips' frames under way in turn, while `now` says so of them, waiting for each.
+    fn emit_strips(&mut self, now: impl Fn(&Strips) -> bool) {
+        while let Some(Running::Strips(strips)) = &mut self.running
+            && now(strips)
+            && let Some((coded, took)) = strips.next_out()
+        {
+            self.counts.encodes.note(took);
             self.emit(coded);
         }
     }
@@ -539,8 +590,8 @@ impl Worker {
         if status != status::NO_ERROR {
             return status;
         }
-        let (Some(encoder), Some((width, height))) = (self.running.as_mut(), self.dimensions)
-        else {
+        let running = self.running.as_mut().and_then(Running::encoder);
+        let (Some(encoder), Some((width, height))) = (running, self.dimensions) else {
             return status::NO_ERROR;
         };
         let (source_width, source_height) = (width, height);
@@ -612,7 +663,7 @@ impl Worker {
         match self.backend.open(config) {
             Ok(mut encoder) => {
                 encoder.rings(self.shared.ready());
-                self.running = Some(encoder);
+                self.running = Some(Running::Encoder(encoder));
                 self.dimensions = Some((width, height));
                 self.format = None;
                 let format = config.settings.input_format();
@@ -736,14 +787,34 @@ impl Worker {
         };
         // From its first frame on, the stream keeps its format (the module doc).
         self.asked = None;
-        let encoded = match self.running.as_mut() {
-            Some(encoder) => {
+        let planned = self.plan(frame_properties.as_ref());
+        // Answered before it is coded, a frame the guest plans has it ready the next one meanwhile.
+        let answered = planned.is_some();
+        if answered {
+            self.shared.reply_frame(message.header(), status::NO_ERROR);
+        }
+        if let Some(planned) = &planned {
+            self.emit_strips(|strips| strips.waits(planned));
+        }
+        let encoded = match (self.running.as_mut(), planned) {
+            (Some(Running::Encoder(encoder)), _) => {
                 let began = self.runtime.now();
                 let encoded = encoder.encode(&*surface, &source);
                 self.counts.encodes.note(self.runtime.elapsed_since(began));
                 encoded
             }
-            None => Err(status::INVALID_SESSION),
+            (Some(Running::Strips(strips)), Some(planned)) => {
+                let taken = strips.encode(Arc::clone(&surface), &source, pts, planned);
+                let refused = taken.err().map(|error| {
+                    Err(FailedSample {
+                        id: source.id,
+                        error: Some(error),
+                    })
+                });
+                Ok(refused.into_iter().collect())
+            }
+            (Some(Running::Strips(_)), None) => Err(status::PARAMETER),
+            (None, _) => Err(status::INVALID_SESSION),
         };
         let replaced = self.pending.insert(
             frame,
@@ -774,9 +845,30 @@ impl Worker {
                 status
             }
         };
-        self.shared.reply_frame(message.header(), status);
+        if !answered {
+            self.shared.reply_frame(message.header(), status);
+        }
         self.frame_submitted(frame, status != status::NO_ERROR);
         Ok(())
+    }
+
+    /// The plan `frame`, a frame's properties, gives it, where the guest plans the stream: the
+    /// encoders of its strips then take the place of the one that `esta` opened.
+    fn plan(&mut self, frame: Option<&Value>) -> Option<Planned> {
+        let planned = self.properties.planned(frame?)?;
+        if let Some(Running::Encoder(_)) = &self.running {
+            let (width, height) = self.dimensions?;
+            let (width, height) = encoded_size(width, height);
+            let config = self.properties.config(width, height)?;
+            let strips = Strips::new(
+                Arc::clone(&self.backend),
+                config,
+                Arc::clone(&self.runtime),
+                self.shared.ready(),
+            );
+            self.running = Some(Running::Strips(Box::new(strips)));
+        }
+        Some(planned)
     }
 
     /// The encode of `frame` returned: the frame goes where it was emitted too, or at once
@@ -819,7 +911,9 @@ impl Worker {
     /// Emits every frame the encoder holds, then each one it took and gave nothing back for
     /// (the module doc); the flush's status.
     fn complete_held_frames(&mut self) -> OsStatus {
-        let flushed = self.running.as_mut().map(|encoder| encoder.flush());
+        self.emit_strips(|_| true);
+        let running = self.running.as_mut().and_then(Running::encoder);
+        let flushed = running.map(|encoder| encoder.flush());
         let status = match flushed {
             None => status::NO_ERROR,
             Some(Ok(coded)) => {
@@ -941,7 +1035,7 @@ impl Worker {
             .find(|(ticks, _)| *ticks == sample.dts)
             .map_or_else(|| from_ticks(sample.dts, pts.timescale), |(_, time)| *time);
         let flag = |value| SerializedValue::PropertyList(Value::Boolean(value));
-        let mut attachments = Vec::with_capacity(3);
+        let mut attachments = Vec::with_capacity(4);
         if !sample.is_sync {
             attachments.push(("NotSync".to_owned(), flag(true)));
         }
@@ -949,6 +1043,10 @@ impl Worker {
         if !sample.is_depended_on {
             attachments.push(("IsDependedOnByOthers".to_owned(), flag(false)));
         }
+        if let Some(Running::Strips(strips)) = &self.running {
+            attachments.extend([strips.dpb(), strips.satd()]);
+        }
+        let data = [&sample.data, self.properties.trailing_bytes()].concat();
         Ok(SampleBuffer {
             sample_count: 1,
             timings: vec![SampleTiming {
@@ -956,8 +1054,8 @@ impl Worker {
                 presentation: pts,
                 decode,
             }],
-            sizes: vec![u32::try_from(sample.data.len()).unwrap_or(u32::MAX)],
-            data: Some(sample.data.clone()),
+            sizes: vec![u32::try_from(data.len()).unwrap_or(u32::MAX)],
+            data: Some(data),
             output_presentation_time: Some(pts),
             format_description: description,
             propagated_attachments: None,

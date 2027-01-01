@@ -135,6 +135,9 @@ pub struct EncodeParams {
     /// one is a B picture where the profile and NVENC have them, else a P
     /// picture nothing predicts from.
     pub coding_order: bool,
+    /// Whether an HEVC P picture predicts from the last picture alone, where a preset above the
+    /// fastest may have it predict from several.
+    pub one_reference: bool,
     /// The level as the bitstream numbers it; none, or one that does not hold
     /// the stream, for NVENC's choice.
     pub level: Option<u32>,
@@ -909,6 +912,7 @@ pub fn codes_in_place(
         buffer_milliseconds: 1000,
         gop_length: None,
         coding_order: false,
+        one_reference: false,
         level: None,
         cabac: None,
         full_range: false,
@@ -1108,6 +1112,9 @@ fn configure(config: &mut ffi::NV_ENC_CONFIG, params: &EncodeParams, bidirection
         hevc.flags = ffi::bits::hevc::repeatSPSPPS.put(hevc.flags, 1);
         hevc.flags = ffi::bits::hevc::chromaFormatIDC.put(hevc.flags, 1);
         hevc.useBFramesAsRef = ffi::NV_ENC_BFRAME_REF_MODE_DISABLED;
+        if params.one_reference {
+            hevc.numRefL0 = 1; // NV_ENC_NUM_REF_FRAMES_1
+        }
         hevc.outputBitDepth = depth;
         hevc.inputBitDepth = depth;
         vui(&mut hevc.hevcVUIParameters);
@@ -1169,6 +1176,7 @@ pub(crate) mod tests {
             buffer_milliseconds: 1000,
             gop_length: Some(30),
             coding_order: false,
+            one_reference: false,
             level: None,
             cabac: None,
             full_range: true,

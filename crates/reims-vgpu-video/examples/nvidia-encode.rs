@@ -117,6 +117,7 @@ mod linux {
                 buffer_milliseconds: 1000,
                 gop_length: None,
                 coding_order: false,
+                one_reference: false,
                 level: None,
                 cabac: None,
                 full_range: false,

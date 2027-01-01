@@ -378,6 +378,31 @@ grain itself, and the guest gets that driver's:
 
 (Measured 2026-11-27: jobs 77429, 77421 and 77438.)
 
+### High Performance Screen Sharing on arm64 guests
+
+macOS's High Performance Screen Sharing sends the display as HEVC through an encoder of its own
+above VideoToolbox's, `VCPRealtimeEncoder`, which plans the stream itself. It cuts the display into
+as many strips as the client asks for, four for Apple's, each a picture of the one stream, and the
+properties of each frame give its order count, its reference picture set, the pictures it may
+predict from and its QP. The encoder session codes such a stream on an encoder of the arm's for each
+strip (`paravirt/encoder/strips.rs`), and places their pictures in the one stream, whose slice
+headers it writes again (`codec::hevc::place`).
+
+The sender picks each QP by the sizes, QPs and SATDs of the pictures before, and a Mac's encoder
+says the SATD of each with its sample. So do we, one figure for every picture, which is enough
+(`Strips::satd`). Where none is said, the QP goes down with each picture and then jumps up, and a
+moving scene all but stops at the client there, again and again.
+
+The properties that the sender sets for that are listed only where the arm's HEVC encoder takes a
+plan (`Encoder::takes_plans`): it codes at a constant QP that may change with each picture, and
+predicts each picture from the last alone, with no temporal motion vectors. VA-API's does on a Linux
+host, where the driver codes each HEVC profile it lists at a constant QP (`guest_encoders` in
+`graphics/vaapi/encode.rs`). NVENC does once it is asked to predict from one picture alone
+(`EncoderSettings::one_reference`), where a preset above the fastest may take several. A Mac host's
+VideoToolbox is not driven so. Without the properties the sender sends none of its frames, and the
+client's window stays black (**measured** between two arm64 macOS 27.3.1 guests, 2026-12-31;
+[known-issues.md](../known-issues.md)).
+
 ## The caps
 
 At the device's init, the host writes an `RgfxVideoCaps` at `RGFX_VIDEO_CAPS_OFFSET`, after

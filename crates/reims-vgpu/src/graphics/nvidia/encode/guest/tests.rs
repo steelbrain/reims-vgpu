@@ -51,12 +51,14 @@ fn the_guest_encoders_are_nvencs_codecs() {
                 profiles: vec![Profile::H264ConstrainedBaseline, Profile::H264High],
                 max_width: 4096,
                 max_height: 4096,
+                takes_plans: false,
             },
             Encoder {
                 codec: Codec::Hevc,
                 profiles: vec![Profile::HevcMain, Profile::HevcMain10],
                 max_width: 8192,
                 max_height: 8192,
+                takes_plans: true,
             },
         ]
     );
@@ -105,6 +107,7 @@ fn the_nvenc_settings_of_a_guests() {
             buffer_milliseconds: 500,
             gop_length: None,
             coding_order: false,
+            one_reference: false,
             level: Some(42),
             cabac: Some(true),
             full_range: true,

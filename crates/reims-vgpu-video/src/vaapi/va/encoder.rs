@@ -1345,6 +1345,66 @@ mod tests {
         }
     }
 
+    /// On the driver, for each HEVC profile it encodes from uploads, pictures of encoders that live
+    /// at once decode in one stream as in their own
+    /// ([`crate::codec::hevc::place::tests::placed_pictures_decode_as_in_their_own`]). Passes with
+    /// a note where the driver lists no encode entrypoint for such a profile.
+    #[test]
+    #[ignore = "needs a VA-API GPU: run on the VA-API host"]
+    fn pictures_placed_in_one_stream_decode_as_in_their_own() {
+        use super::super::{HevcDecoder, PlaneRows};
+        use crate::codec::hevc::place::tests::placed_pictures_decode_as_in_their_own;
+
+        let node = crate::vaapi::tested_node::render_node();
+        let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
+        let mut profiles = uploaded_profiles(&display);
+        profiles.retain(|p| p.codec() == Codec::Hevc);
+        if profiles.is_empty() {
+            eprintln!("{node}: not run: the driver encodes no HEVC from uploads");
+        }
+        for profile in profiles {
+            let mut settings = EncoderSettings::new(profile, 640, 360);
+            settings.rate_control = RateControl::at_qp(26);
+            let mut encoders = [(); 3]
+                .map(|()| VideoEncoder::new(&display, settings.clone()).expect("an encoder"));
+            let coded = |turn: usize, frame: &InputFrame<'_>, qp| {
+                let encoder = &mut encoders[turn];
+                (encoder.set_rate_control(RateControl::at_qp(qp))).expect("a QP");
+                let coded = encoder.encode(frame).expect("a frame taken").pop();
+                let sample = coded.expect("a picture").expect("a sample");
+                (sample.data, sample.configuration)
+            };
+            let decoded = |record: &[u8], samples: &[Vec<u8>]| {
+                let mut decoder = HevcDecoder::new(&display, record).expect("a decoder");
+                let mut frames = Vec::new();
+                for (id, sample) in (0..).zip(samples) {
+                    frames.extend(decoder.decode(sample, id).expect("a decode"));
+                }
+                frames.extend(decoder.flush().expect("a flush"));
+                let row = 640 * profile.input_format().bytes_per_sample();
+                (frames.iter())
+                    .map(|frame| {
+                        let mut bytes = vec![0; row * 540];
+                        let (luma, chroma) = bytes.split_at_mut(row * 360);
+                        let [luma, chroma] =
+                            [(luma, 360), (chroma, 180)].map(|(bytes, rows)| PlaneRows {
+                                bytes,
+                                bytes_per_row: row,
+                                rows,
+                                row_bytes: row,
+                            });
+                        (frame.read_back())
+                            .and_then(|read| read.copy_into(luma, chroma))
+                            .expect("a picture's samples");
+                        bytes
+                    })
+                    .collect()
+            };
+            placed_pictures_decode_as_in_their_own(&settings, coded, decoded);
+            eprintln!("{node}: {profile:?}: the pictures decode alike");
+        }
+    }
+
     /// A surface of the driver's own in Intel's Y tiles or Tile4 is what an import is laid out as,
     /// by its modifier: iHD's NV12 of 336x208 and Y210 of 1920x1080. One in another layout is
     /// not: linear, in AMD's swizzle, in Tile4 compressed (Meteor Lake's), or its planes in two.

@@ -25,12 +25,13 @@
 //!   one of anything else NVENC is made with, or of the rate control's mode, makes a new encoder
 //!   before the first frame, and after it is answered as taken and left out, the running
 //!   sequence keeping its settings to its end, as the VA-API arm's. Past the first frame a
-//!   constant QP, a `Quality`'s, stays as it is.
+//!   constant QP, a `Quality`'s, stays as it is, but for a stream the guest plans itself, whose
+//!   every picture has its own.
 
 use reims_vgpu_video::codec::encode::gop::KeyFrames;
 use reims_vgpu_video::codec::encode::record::Record;
 use reims_vgpu_video::codec::encode::{
-    Codec as EncodeCodec, Coded, EncodedSample, Entropy, FailedSample, FrameType,
+    Codec as EncodeCodec, Coded, EncodedSample, Entropy, FailedSample, FrameType, RateControl,
 };
 use reims_vgpu_video::core::backend::BackendError as VideoError;
 use reims_vgpu_video::nvidia::{
@@ -56,7 +57,7 @@ const DEFAULT_QUALITY: u32 = 50;
 /// each codec of which it encodes a profile, with those profiles and the largest picture any of
 /// them takes.
 pub(in super::super) fn guest_encoders(supports: &[EncodeProfileSupport]) -> Vec<Encoder> {
-    encoders_of((supports.iter()).map(|s| (s.profile, s.max_width, s.max_height)))
+    encoders_of((supports.iter()).map(|s| (s.profile, s.max_width, s.max_height, true)))
 }
 
 /// The NVIDIA crate's settings of `config` (module doc).
@@ -73,6 +74,7 @@ fn params_of(config: &EncoderConfig) -> EncodeParams {
         buffer_milliseconds: s.buffer_milliseconds,
         gop_length: None,
         coding_order: false,
+        one_reference: s.one_reference,
         level: s.level.map(u32::from),
         cabac: (s.profile.codec() == EncodeCodec::H264).then(|| s.h264_entropy() == Entropy::Cabac),
         full_range: s.full_range,
@@ -269,6 +271,11 @@ impl<P: Platform> GuestEncoder<P> for NvGuestEncoder<P> {
     /// None: each frame's sample came out as it was encoded.
     fn flush(&mut self) -> Result<Vec<Coded<VideoError>>, VideoError> {
         Ok(Vec::new())
+    }
+
+    fn set_qp(&mut self, qp: u8) -> Result<(), VideoError> {
+        let frame_rate = self.config.settings.frame_rate;
+        (self.encoder.reconfigure(RateControl::at_qp(qp), frame_rate)).map_err(video_error)
     }
 
     /// The bitrate and the frame rate go to the encoder from the next frame, and the key-frame

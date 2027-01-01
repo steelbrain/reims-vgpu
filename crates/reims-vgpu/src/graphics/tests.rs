@@ -17926,6 +17926,7 @@ fn an_x86_64_guest_is_listed_the_host_s_av1_decoder_alone() {
         profiles: Vec::new(),
         max_width: 4096,
         max_height: 4096,
+        takes_plans: false,
     }];
     assert_eq!(
         vt_lists(GuestArch::Arm64, decoders.to_vec(), encoders.clone()),

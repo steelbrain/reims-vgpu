@@ -587,6 +587,14 @@ allows it only on Macs with Apple silicon or a T2 chip. The app opens because th
 of an iMac with a T2 chip, but the VM has no such chip. A user told us of this; we haven't tried to
 pair an iPhone with the app ourselves.
 
+## High Performance Screen Sharing works only on some hosts
+
+When you connect to an Apple silicon guest from another Mac, Apple's Screen Sharing app offers a
+High Performance type. It needs a Linux host whose GPU encodes HEVC through VA-API, as AMD's and
+Intel's do, or a Linux or Windows host with an NVIDIA GPU. So far we've tried it on two Linux hosts
+alone, a PC with a GeForce RTX 4090 D and an Arm board with a CIX P1. It doesn't work on a Mac, nor
+on Windows with another GPU, where it may connect and show a black window. Choose Standard there.
+
 ## An Intel Mac VM's disk can still pause for a moment while macOS writes a lot of new data
 
 While macOS writes several gigabytes, as it does when it installs or downloads something large, the

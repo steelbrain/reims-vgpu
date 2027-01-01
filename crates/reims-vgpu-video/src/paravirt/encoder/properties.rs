@@ -27,6 +27,13 @@
 //!   and NVENC's streams have; a Mac's hardware encoder takes it and writes none.
 //! - `RealTime`, `MaximizePowerEfficiency` and `PrioritizeEncodingSpeedOverQuality` are kept
 //!   and answered, and change nothing.
+//! - Where the encoder takes plans ([`super::Encoder::takes_plans`]), what a sender of the
+//!   guest's that plans its stream itself sets ([`super::strips`]): `EnableUserRefForFacetime`,
+//!   that it does; `UserRPSForFaceTime`, the reference picture sets its frames name by their
+//!   place there; and `InsertTrailingBytes`, data that ends each sample. High Performance Screen
+//!   Sharing needs each of them: with no `InsertTrailingBytes` it sends none of the samples, and
+//!   its frames name a set by its place whether or not `esup` lists the sets (**measured**, macOS
+//!   27.3.1). It does without `DPBRequirements`, which is not listed.
 //! - `UsingHardwareAcceleratedVideoEncoder` reads true and is read-only; `Paravirtualized` reads
 //!   true and is the guest's own, which `eset` and `emul` never set.
 //!
@@ -41,6 +48,7 @@ use crate::paravirt::host::Codec;
 use crate::paravirt::plist::Value;
 use crate::paravirt::status::{self, OsStatus};
 
+use super::strips::Planned;
 use super::{EncoderConfig, TICKS_PER_SECOND};
 
 /// `kVTCompressionPropertyKey_Paravirtualized`: the guest's own.
@@ -64,6 +72,9 @@ const TRANSFER_FUNCTION: &str = "TransferFunction";
 const YCBCR_MATRIX: &str = "YCbCrMatrix";
 const MAXIMIZE_POWER_EFFICIENCY: &str = "MaximizePowerEfficiency";
 const PRIORITIZE_SPEED: &str = "PrioritizeEncodingSpeedOverQuality";
+const PLANS_REFERENCES: &str = "EnableUserRefForFacetime";
+const REFERENCE_SETS: &str = "UserRPSForFaceTime";
+const TRAILING_BYTES: &str = "InsertTrailingBytes";
 
 /// A pixel aspect ratio's two entries, in the property and in a format description.
 pub(super) const HORIZONTAL_SPACING: &str = "HorizontalSpacing";
@@ -84,6 +95,8 @@ enum Kind {
     NumberArray,
     /// A dictionary of two spacings: `PixelAspectRatio`, which `esup` gives no type.
     Spacings,
+    /// Data or an array of dictionaries, which `esup` gives no type, read where it is used.
+    Other,
 }
 
 /// Every property, in the order `esup` lists them, and whether it is read-only.
@@ -93,8 +106,10 @@ const PROPERTIES: &[(&str, Kind, bool)] = &[
     (AVERAGE_BIT_RATE, Kind::Number, false),
     (COLOR_PRIMARIES, Kind::Enumeration, false),
     (DATA_RATE_LIMITS, Kind::NumberArray, false),
+    (PLANS_REFERENCES, Kind::Boolean, false),
     (EXPECTED_FRAME_RATE, Kind::Number, false),
     (ENTROPY_MODE, Kind::Enumeration, false),
+    (TRAILING_BYTES, Kind::Other, false),
     (MAX_FRAME_DELAY_COUNT, Kind::Number, false),
     (MAX_KEY_FRAME_INTERVAL, Kind::Number, false),
     (MAX_KEY_FRAME_INTERVAL_DURATION, Kind::Number, false),
@@ -106,6 +121,7 @@ const PROPERTIES: &[(&str, Kind, bool)] = &[
     (QUALITY, Kind::Number, false),
     (REAL_TIME, Kind::Boolean, false),
     (TRANSFER_FUNCTION, Kind::Enumeration, false),
+    (REFERENCE_SETS, Kind::Other, false),
     (USING_HARDWARE, Kind::Boolean, true),
     (YCBCR_MATRIX, Kind::Enumeration, false),
 ];
@@ -249,23 +265,29 @@ pub(crate) fn entropy_name(entropy: Entropy) -> &'static str {
 pub(super) struct Properties {
     codec: Codec,
     profiles: Vec<Profile>,
+    takes_plans: bool,
     values: Vec<(&'static str, Value)>,
 }
 
 impl Properties {
-    /// The properties of an encoder of `codec` that writes `profiles`, none set.
-    pub(super) fn new(codec: Codec, profiles: Vec<Profile>) -> Self {
+    /// The properties of an encoder of `codec` that writes `profiles` and, as `takes_plans` says,
+    /// takes the guest's plans, none set.
+    pub(super) fn new(codec: Codec, profiles: Vec<Profile>, takes_plans: bool) -> Self {
         Self {
             codec,
             profiles,
+            takes_plans,
             values: Vec::new(),
         }
     }
 
     fn find(&self, key: &str) -> Option<(&'static str, Kind, bool)> {
-        (PROPERTIES.iter().copied()).find(|&(known, _, _)| {
-            known == key && (known != ENTROPY_MODE || self.codec == Codec::H264)
-        })
+        let listed = match key {
+            ENTROPY_MODE => self.codec == Codec::H264,
+            PLANS_REFERENCES | REFERENCE_SETS | TRAILING_BYTES => self.takes_plans,
+            _ => true,
+        };
+        (PROPERTIES.iter().copied()).find(|&(known, _, _)| listed && known == key)
     }
 
     fn value(&self, key: &str) -> Option<&Value> {
@@ -313,7 +335,7 @@ impl Properties {
                 Kind::Boolean => Some("Boolean"),
                 Kind::Number => Some("Number"),
                 Kind::Enumeration => Some("Enumeration"),
-                Kind::NumberArray | Kind::Spacings => None,
+                Kind::NumberArray | Kind::Spacings | Kind::Other => None,
             };
             if let Some(kind) = kind {
                 description.push(("PropertyType".to_owned(), Value::string(kind)));
@@ -357,7 +379,7 @@ impl Properties {
                 Some(profile) => Value::String(format!("{}_AutoLevel", profile_name(profile))),
                 None => return (status::PROPERTY_NOT_SUPPORTED, None),
             },
-            Kind::Enumeration | Kind::Spacings => return (status::NO_ERROR, None),
+            Kind::Enumeration | Kind::Spacings | Kind::Other => return (status::NO_ERROR, None),
         };
         (status::NO_ERROR, Some(value))
     }
@@ -380,6 +402,7 @@ impl Properties {
             Kind::NumberArray => matches!(&value, Value::Array(values)
                 if values.iter().all(|v| number(v).is_some())),
             Kind::Spacings => spacings(&value).is_some(),
+            Kind::Other => matches!(&value, Value::Data(_) | Value::Array(_)),
             Kind::Enumeration => (value.as_str())
                 .is_some_and(|name| self.enumeration(key).iter().any(|known| known == name)),
         };
@@ -399,6 +422,20 @@ impl Properties {
     /// Puts back what [`Self::snapshot`] took.
     pub(super) fn restore(&mut self, values: Vec<(&'static str, Value)>) {
         self.values = values;
+    }
+
+    /// The plan `frame`, a frame's properties, gives it, where the guest plans the stream.
+    pub(super) fn planned(&self, frame: &Value) -> Option<Planned> {
+        self.boolean(PLANS_REFERENCES).filter(|&plans| plans)?;
+        Planned::read(frame, self.value(REFERENCE_SETS))
+    }
+
+    /// The bytes each sample ends in.
+    pub(super) fn trailing_bytes(&self) -> &[u8] {
+        match self.value(TRAILING_BYTES) {
+            Some(Value::Data(bytes)) => bytes,
+            _ => &[],
+        }
     }
 
     fn boolean(&self, key: &str) -> Option<bool> {
@@ -699,6 +736,7 @@ mod tests {
                 Profile::H264Main,
                 Profile::H264High,
             ],
+            false,
         )
     }
 
@@ -743,8 +781,29 @@ mod tests {
         assert_eq!(levels.len(), 3 * 10);
         assert!(levels.contains(&Value::string("H264_Baseline_3_0")));
         assert!(levels.contains(&Value::string("H264_High_AutoLevel")));
-        let hevc = Properties::new(Codec::Hevc, vec![Profile::HevcMain]).supported();
+        let hevc = Properties::new(Codec::Hevc, vec![Profile::HevcMain], false).supported();
         assert_eq!(hevc.get(ENTROPY_MODE), None, "H.264's alone");
+    }
+
+    /// What a sender that plans its stream itself sets is listed and taken where the encoder
+    /// takes plans alone: another would code the stream to a plan of its own.
+    #[test]
+    fn what_a_planned_stream_takes_is_listed_where_the_encoder_takes_plans_alone() {
+        for (takes_plans, status) in [
+            (true, status::NO_ERROR),
+            (false, status::PROPERTY_NOT_SUPPORTED),
+        ] {
+            let mut hevc = Properties::new(Codec::Hevc, vec![Profile::HevcMain], takes_plans);
+            let supported = hevc.supported();
+            for (key, value) in [
+                (PLANS_REFERENCES, Value::Boolean(true)),
+                (REFERENCE_SETS, Value::Array(Vec::new())),
+                (TRAILING_BYTES, Value::Data(vec![0x80])),
+            ] {
+                assert_eq!(supported.get(key).is_some(), takes_plans, "{key}");
+                assert_eq!(hevc.set(key, Some(value)), status, "{key}");
+            }
+        }
     }
 
     /// What the guest sets becomes the encoder's settings.

@@ -384,6 +384,11 @@ pub trait GuestEncoder<P: Platform>: Send {
     }
     /// Encodes the frames it holds back, and returns each with its own result.
     fn flush(&mut self) -> Result<Vec<Coded<VideoError>>, VideoError>;
+    /// Codes the frames from the next one on at `qp`: asked of an encoder that takes the guest's
+    /// plans alone (`Encoder::takes_plans`).
+    fn set_qp(&mut self, _qp: u8) -> Result<(), VideoError> {
+        Err(VideoError::Unsupported("a QP for each picture".to_owned()))
+    }
     /// Takes `config` from the next frame on: after the first frame, of a change that makes a new
     /// sequence only what a running one takes (`running_takes`), as Apple's hardware encoders do. A
     /// change of the rate control's mode makes a new sequence.

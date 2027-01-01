@@ -1732,7 +1732,8 @@ fn hevc_main_422_10_is_listed_where_the_gpu_repacks_its_frames() {
 /// The guest's encoder list has one encoder for each codec the driver encodes a profile of, with
 /// its profiles in the driver's order and the largest picture any of them takes; `Quality` maps
 /// onto the profile's levels as `quality` does, and a constant QP the driver does not take is
-/// the codec's default rate.
+/// the codec's default rate. HEVC's takes the guest's plans where the driver codes each of its
+/// profiles at a constant QP.
 #[test]
 fn the_guest_encoders_are_the_drivers_codecs() {
     let supports = [
@@ -1748,15 +1749,27 @@ fn the_guest_encoders_are_the_drivers_codecs() {
                 profiles: vec![Profile::H264Main, Profile::H264High],
                 max_width: 4096,
                 max_height: 4096,
+                takes_plans: false,
             },
             Encoder {
                 codec: Codec::Hevc,
                 profiles: vec![Profile::HevcMain],
                 max_width: 8192,
                 max_height: 4352,
+                takes_plans: false,
             },
         ]
     );
+    for (constant_qp, takes_plans) in [([true; 3], true), ([true, true, false], false)] {
+        let profiles = [Profile::H264High, Profile::HevcMain, Profile::HevcMain10];
+        let mut supports = profiles.map(|profile| support(profile, 4096, 4096));
+        for (support, constant_qp) in supports.iter_mut().zip(constant_qp) {
+            support.capabilities.rate_control = constant_qp.then_some(VA_RC_CQP);
+        }
+        let encoders = guest_encoders(&supports);
+        assert!(!encoders[0].takes_plans, "H.264");
+        assert_eq!(encoders[1].takes_plans, takes_plans, "HEVC");
+    }
     let ranges = vec![GuestProfile {
         profile: Profile::H264High,
         quality_range: Some(7),
