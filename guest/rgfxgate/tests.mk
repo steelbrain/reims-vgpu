@@ -24,5 +24,6 @@ test: sigproof
 			-framework CoreFoundation -o $(BUILD)/obj/$$t && $(BUILD)/obj/$$t || exit 1; \
 	done
 	bash tests/payload_test.sh $(BUILD)/payload-test
+	python3 -I -B tests/agent_test.py
 
 .PHONY: test sigproof

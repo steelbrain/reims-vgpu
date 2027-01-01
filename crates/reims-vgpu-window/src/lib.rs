@@ -52,6 +52,7 @@
 
 pub mod awake;
 pub mod beyond;
+pub mod clipboard;
 mod close;
 pub mod config;
 #[cfg(target_os = "linux")]

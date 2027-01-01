@@ -276,6 +276,7 @@ impl RvgWindowConfig {
 pub(crate) fn window_callbacks(c: &RvgWindowCallbacks) -> WindowCallbacks {
     let t = Ctx::new(c.ctx);
     WindowCallbacks {
+        clipboard: None,
         pointer: c.pointer.map(|f| {
             let c: PointerFn = Arc::new(move |x, y, width, height, buttons| {
                 // SAFETY: the host's function over its ctx.

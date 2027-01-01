@@ -1008,6 +1008,8 @@ pub(crate) fn close(id: u64, mtm: MainThreadMarker) {
         ..
     } = shell;
     view.window_closing();
+    crate::clipboard::focus(id, None, false);
+    super::post_main(|_| crate::clipboard::settle());
     alert::end(&window);
     msg::get("setDelegate:", || window.setDelegate(None));
     msg::get("close", || window.close());

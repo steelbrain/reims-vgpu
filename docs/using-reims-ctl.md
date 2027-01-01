@@ -250,6 +250,29 @@ documents. A VM that is being suspended, and an arm64 VM in its first boot, are 
 once. While such a stop waits, QEMU answers no other program, so other `reims-ctl` commands may say
 that the VM doesn't answer.
 
+### Shared clipboard
+
+VMs using reims-vgpu share the clipboard by default. Turn **Shared Clipboard**
+off or on in the VM's settings, or run `reims-ctl clipboard <vm> off` or
+`reims-ctl clipboard <vm> on`. The setting persists and applies to a running
+VM immediately. Turning sharing off leaves both clipboards intact.
+If the settings form reports that it saved the preference but could not
+update the running VM, sharing may still be on. Save again to retry, or
+run the clipboard command directly.
+
+With the guest integration agent running in the logged-in session, copy
+and paste as usual. The VM with keyboard focus receives host copies and
+sends guest copies. This includes changes made by background applications
+on the host. Only share with guests you trust. On Wayland the compositor
+must offer ext or wlroots data-control. Wayland reports the same empty
+selection when the owner exits without a clipboard manager and when the
+owner explicitly clears it. Both clear the guest clipboard.
+
+Text, URLs, HTML, RTF and PNG travel together in that priority order.
+Formats that would take the copy over 64 MiB are skipped. Clearing the
+clipboard clears its peer. Unsupported items and copies marked concealed
+or transient leave the other clipboard alone.
+
 ### Suspend a VM
 
 `reims-ctl suspend` writes a running VM's memory to its directory, readable by you alone, and ends

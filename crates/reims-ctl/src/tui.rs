@@ -593,6 +593,8 @@ struct App {
     spawned: u64,
     /// The settings that each edit form, by its id, shows, or saved itself.
     opened: BTreeMap<u64, crate::vm::VmConfig>,
+    /// Saved preferences that QEMU has not acknowledged. Keep across form reopens.
+    pending_clipboard: BTreeSet<String>,
     /// The forms closed while the work they started runs, by its id: one whose work fails
     /// opens again.
     closed_forms: BTreeMap<u64, (FormKind, Form)>,
@@ -664,6 +666,7 @@ impl App {
             ipsws_asked: false,
             spawned: 0,
             opened: BTreeMap::new(),
+            pending_clipboard: BTreeSet::new(),
             closed_forms: BTreeMap::new(),
             failed_forms: Vec::new(),
             failed_errors: Vec::new(),
@@ -3212,6 +3215,13 @@ impl App {
                 "Windows without borders that fill their screens, one for each display.",
             )
             .show_if("graphics", LIBRARY),
+            Field::toggle(
+                "clipboard",
+                "Shared Clipboard",
+                c.clipboard,
+                "Share copied text, links and images while the VM has focus. Applies immediately.",
+            )
+            .show_if("graphics", LIBRARY),
             Field::text(
                 "refresh_rate",
                 "Refresh rate",
@@ -3483,7 +3493,7 @@ impl App {
             .placeholder("none"),
         ]);
         let note = if runtime::running(&vm) {
-            " (applies at its next start)"
+            " (most changes apply at its next start)"
         } else {
             ""
         };
@@ -3563,6 +3573,7 @@ impl App {
             }
             FormKind::Edit(name) => {
                 let was = Registry::load()?.open(name)?;
+                let held = crate::hold::to_save(name, &was.dir)?;
                 let opened = self.opened.get(&f.id);
                 let saved = Vm::change(&was.dir, |vm| {
                     // Each field is saved: one that a command changed meanwhile would go back.
@@ -3638,10 +3649,16 @@ impl App {
                     }
                 };
                 self.opened.insert(f.id, vm.config.clone());
+                let clipboard = self.apply_sharing(
+                    name,
+                    vm.config.clipboard != was.config.clipboard && was.config.graphics().library(),
+                    || runtime::apply_clipboard(&vm, Duration::from_secs(2)),
+                );
+                drop(held);
                 if wireless {
                     self.wireless_on = Some(name.clone());
                 }
-                // The webcam changes now, and says so itself; the rest at the next start.
+                // The webcam and clipboard change now, the rest at the next start.
                 let webcam = if vm.config.webcam != was.config.webcam {
                     crate::webcam::follow(&vm, self.host)
                         .unwrap_or_else(|e| vec![format!("{e:#}")])
@@ -3651,12 +3668,13 @@ impl App {
                 } else {
                     String::new()
                 };
-                let only_webcam = !webcam.is_empty() && {
+                let only_live = {
                     let mut before = was.config.clone();
+                    before.clipboard = vm.config.clipboard;
                     before.webcam = vm.config.webcam.clone();
                     before == vm.config
                 };
-                let note = if runtime::running(&vm) && !only_webcam {
+                let note = if runtime::running(&vm) && !only_live {
                     " (at its next start)"
                 } else {
                     ""
@@ -3680,10 +3698,12 @@ impl App {
                     .flatten()
                     .map(|n| format!("; {n}"))
                     .collect::<String>();
-                self.say(
-                    &format!("{name}: saved{note}{webcam}{driver}{firewall}{bridge}"),
-                    Level::Ok,
-                );
+                if clipboard.is_ok() {
+                    self.say(
+                        &format!("{name}: saved{note}{webcam}{driver}{firewall}{bridge}"),
+                        Level::Ok,
+                    );
+                }
                 self.reload()?;
                 // After the rest is saved: a DMG takes seconds to convert, and a new OpenCore image
                 // about as long. The image first: the form, submitted again after a failure, finds
@@ -3705,9 +3725,25 @@ impl App {
                         Ok(done.join("; "))
                     })?;
                 }
-                Ok(())
+                clipboard
             }
         }
+    }
+
+    fn apply_sharing(
+        &mut self,
+        name: &str,
+        changed: bool,
+        apply: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        if changed {
+            self.pending_clipboard.insert(name.to_owned());
+        }
+        if self.pending_clipboard.contains(name) {
+            apply()?;
+            self.pending_clipboard.remove(name);
+        }
+        Ok(())
     }
 
     fn spec_from(&self, profile: Profile, f: &Form) -> Result<Spec> {
@@ -4853,6 +4889,9 @@ fn apply_edit(vm: &mut Vm, f: &Form, gpus: Option<&[GpuInfo]>) -> Result<()> {
     if f.is_shown("resolution") {
         c.display.resolution = f.text("resolution");
         c.display.check()?;
+    }
+    if f.is_shown("clipboard") {
+        c.clipboard = f.toggle("clipboard");
     }
     if f.is_shown("borderless") {
         c.display.borderless = f.toggle("borderless");
@@ -8343,6 +8382,34 @@ mod tests {
         assert!(e.contains("a refresh rate is 1 to 1000 Hz, not 0"), "{e}");
     }
 
+    #[test]
+    fn clipboard_retry_applies_even_when_the_saved_value_is_unchanged() {
+        let mut app = test_app(vec![vm_row("t")]);
+        assert!(app.apply_sharing("t", true, || bail!("QMP busy")).is_err());
+        let mut retried = false;
+        app.apply_sharing("t", false, || {
+            retried = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(retried);
+        app.apply_sharing("t", false, || bail!("already applied"))
+            .unwrap();
+    }
+
+    #[test]
+    fn clipboard_can_be_disabled_in_the_shared_settings_form() {
+        let mut app = test_app(vec![vm_row("t")]);
+        app.open_edit();
+        let mut vm = app.rows[0].vm.as_ref().unwrap().clone();
+        let Some(Overlay::Form(_, f)) = &mut app.overlay else {
+            unreachable!()
+        };
+        f.choose("clipboard", "no");
+        apply_edit(&mut vm, f, None).unwrap();
+        assert!(!vm.config.clipboard);
+    }
+
     /// A VM's edit form shows the resolution and borderless on reims-vgpu, and hides them on
     /// VMware SVGA, whose settings keep them as they were.
     #[test]
@@ -8354,6 +8421,8 @@ mod tests {
         let mut app = test_app(vec![row]);
         app.open_edit();
         assert_eq!(form(&app).choice("graphics"), "reims-vgpu");
+        assert!(form(&app).is_shown("clipboard"));
+        assert!(form(&app).toggle("clipboard"));
         assert!(form(&app).is_shown("borderless") && form(&app).is_shown("resolution"));
         assert!(form(&app).is_shown("refresh_rate"));
         assert_eq!(form(&app).text("refresh_rate"), "auto");
@@ -8369,6 +8438,7 @@ mod tests {
         }
         press(&mut app, [KeyCode::Right]);
         assert_eq!(form(&app).choice("graphics"), "vmware-svga");
+        assert!(!form(&app).is_shown("clipboard"));
         assert!(!form(&app).is_shown("borderless") && !form(&app).is_shown("resolution"));
         vm.config.display.resolution = "1280x720".into();
         apply_edit(&mut vm, form(&app), None).unwrap();
@@ -8470,6 +8540,7 @@ mod tests {
                 "displays",
                 "resolution",
                 "borderless",
+                "clipboard",
                 "refresh_rate",
                 "gpu",
                 "audio",

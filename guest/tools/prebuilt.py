@@ -128,6 +128,8 @@ INPUTS = (
     "guest/Makefile",
     "guest/tools/prebuilt.py",
     "guest/kext/Makefile", "guest/kext/src",
+    "guest/integration/Makefile", "guest/integration/src",
+    "guest/integration/org.reims.ReimsIntegrationAgent.plist",
     "guest/bundle/Makefile", "guest/bundle/Info.plist", "guest/bundle/src",
     "guest/rgfxgate/Makefile", "guest/rgfxgate/Info.plist", "guest/rgfxgate/src",
     "guest/rgfxgate/tools",

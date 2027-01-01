@@ -675,6 +675,8 @@ mod tests {
         let makers = [
             format!("Env::new({quote}"),
             format!("SocketDir::new({quote}"),
+            format!("FakeQemu::new({quote}"),
+            format!("FakeQemu::refusing({quote}"),
         ];
         let named = format!("{quote}reims-ctl-");
         let mut tags = Vec::new();
@@ -905,6 +907,7 @@ mod tests {
         // The scan finds what it is for: an Env's tag, and a directory a test names itself.
         assert_eq!(seen.get("report-pacing").map(Vec::len), Some(1));
         assert_eq!(seen.get("restart").map(Vec::len), Some(1));
+        assert_eq!(seen.get("clipboard-live").map(Vec::len), Some(1));
         let shared: Vec<_> = seen.iter().filter(|(_, at)| at.len() > 1).collect();
         assert!(
             shared.is_empty(),

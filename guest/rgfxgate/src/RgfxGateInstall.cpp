@@ -44,6 +44,7 @@
 
 #include "RgfxGate.hpp"
 #include "RgfxGatePayload.h"
+#include "RgfxAgentPayload.h"
 #include "reims_graphics_wire.h"
 #include "RgfxGatePrefs.hpp"
 #include "RgfxGateStop.hpp"
@@ -984,8 +985,79 @@ static void publishPass(bool done) {
 	IOService::publishResource(kInstallDoneKey, done ? kOSBooleanTrue : kOSBooleanFalse);
 }
 
+// The agent runs as the logged-in user. Its signature is verified at build
+// time and by macOS as for any executable. It gets no Metal bundle tags.
+static bool agentPath(const char *path, bool directory, int mode, vfs_context_t ctx) {
+	vnode_t vp = nullptr;
+	if (vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, ctx) != 0)
+		return false;
+	struct vnode_attr attr;
+	VATTR_INIT(&attr);
+	VATTR_WANTED(&attr, va_mode);
+	VATTR_WANTED(&attr, va_uid);
+	const bool ok = (directory ? vnode_isdir(vp) : vnode_isreg(vp)) &&
+	                vnode_getattr(vp, &attr, ctx) == 0 &&
+	                VATTR_IS_SUPPORTED(&attr, va_uid) && attr.va_uid == 0 &&
+	                VATTR_IS_SUPPORTED(&attr, va_mode) &&
+	                (directory ? !(attr.va_mode & 0022) : (attr.va_mode & 07777) == mode);
+	vnode_put(vp);
+	return ok;
+}
+
+static bool keepAgentFile(const char *path, const uint8_t *bytes, size_t count, int mode,
+                          vfs_context_t ctx) {
+	if (agentPath(path, false, mode, ctx)) {
+		size_t size = 0;
+		uint8_t *file = readFile(path, size, count);
+		const bool current = file && size == count && memcmp(file, bytes, count) == 0;
+		if (file)
+			IOFree(file, size);
+		if (current)
+			return true;
+	}
+	char tmp[128];
+	if (!rgfx_sibling_path(path, ".rgfxtmp", tmp, sizeof(tmp)))
+		return false;
+	// Discard any interrupted staging file. Never truncate an existing inode.
+	removeFile(tmp, ctx);
+	vnode_t stale = nullptr;
+	const int found = vnode_lookup(tmp, VNODE_LOOKUP_NOFOLLOW, &stale, ctx);
+	if (found == 0)
+		vnode_put(stale);
+	if (found != ENOENT)
+		return false;
+	if (writeFile(tmp, bytes, count, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode))
+		return false;
+	if (agentPath(tmp, false, mode, ctx) && rgfxRenameNode(tmp, path, false, ctx))
+		return true;
+	removeFile(tmp, ctx);
+	return false;
+}
+
+static void keepAgent() {
+	vfs_context_t ctx = vfs_context_create(nullptr);
+	if (!ctx)
+		return;
+	vnode_t installer = nullptr;
+	const int found = vnode_lookup("/System/Installation", 0, &installer, ctx);
+	if (found == 0)
+		vnode_put(installer);
+	if (found == ENOENT) {
+		const char *dir = "/Library/Application Support/Reims";
+		// A new job is visible only after its whole executable is in place.
+		if (!ensureDir(dir, ctx) || !agentPath(dir, true, 0, ctx) ||
+		    !agentPath("/Library/LaunchAgents", true, 0, ctx) ||
+		    !keepAgentFile("/Library/Application Support/Reims/ReimsIntegrationAgent",
+		                   kAgent, sizeof(kAgent), 0755, ctx) ||
+		    !keepAgentFile("/Library/LaunchAgents/org.reims.ReimsIntegrationAgent.plist",
+		                   kAgentJob, sizeof(kAgentJob), 0644, ctx))
+			graft_client_log(kClientID, "integration agent install failed");
+	}
+	vfs_context_rele(ctx);
+}
+
 // The files the pass keeps on a full system's Data volume beside the bundle, each
-// left alone in a base system: AppleGVA's preference, the stop request's job and
+// left alone in a base system: the agent, AppleGVA's preference, the stop request's job and
 // the keyboard's type, last as it can wait for the keyboard.
 // arm64 writes them as the install writes the bundle, through the vnode op
 // vector, so only where the live kernel's has been confirmed.
@@ -999,6 +1071,7 @@ static void keepDataFiles() {
 	if (!ready)
 		return;
 #endif
+	keepAgent();
 	keepVideoPreference();
 	keepStopDaemon();
 	keepKeyboardType();

@@ -1463,6 +1463,25 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		// (RgfxTrackpad.hpp).
 		pointerTouches(payload, size);
 		return;
+	case RGFX_EVT_CLIPBOARD:
+		if (clipboardTaken && size == sizeof(RgfxClipboard) - sizeof(RgfxMsgHeader)) {
+			RgfxClipboard event = {};
+			auto *to = reinterpret_cast<UInt8 *>(&event) + sizeof(RgfxMsgHeader);
+			for (UInt32 i = 0; i < size; ++i)
+				to[i] = payload[i];
+			IOLockLock(stateLock);
+			// Clock corrections also send RESUMED. Only a restored device
+			// needs a new client and a fresh READY.
+			if (event.version == RGFX_CLIPBOARD_VERSION &&
+			    event.operation == RGFX_CLIPBOARD_RECONNECT) {
+				clipboardOwner = nullptr;
+				clipboardMailbox.clear();
+				IOLockWakeup(stateLock, &clipboardMailbox, false);
+			} else if (clipboardOwner && clipboardMailbox.receive(event))
+				IOLockWakeup(stateLock, &clipboardMailbox, false);
+			IOLockUnlock(stateLock);
+		}
+		return;
 	case RGFX_EVT_VT_MESSAGE:
 		// The host's side's message, for the guest's VideoToolbox (RgfxVtService.hpp).
 		vtMessage(payload, size);
@@ -2704,12 +2723,19 @@ bool ReimsGraphics::start(IOService *provider)
 		}
 #endif
 		const UInt32 offeredExt = readRegister(RGFX_REG_FEATURES_EXT);
-		writeRegister(RGFX_REG_DRIVER_FEATURES_EXT, rgfxDriverFeaturesExt(offeredExt, scanoutsBar));
+		UInt32 requestExt = rgfxDriverFeaturesExt(offeredExt, scanoutsBar);
+		if (requestExt & RGFX_FEATURE_EXT_CLIPBOARD) {
+			clipboardLock = IOLockAlloc();
+			if (!clipboardLock)
+				requestExt &= ~static_cast<UInt32>(RGFX_FEATURE_EXT_CLIPBOARD);
+		}
+		writeRegister(RGFX_REG_DRIVER_FEATURES_EXT, requestExt);
 		const UInt32 tookExt = readRegister(RGFX_REG_DRIVER_FEATURES_EXT);
 		displayRateTaken = (tookExt & RGFX_FEATURE_EXT_DISPLAY_RATE) != 0;
 		displayConnectTaken = (tookExt & RGFX_FEATURE_EXT_DISPLAY_CONNECT) != 0;
 		if (!displayConnectTaken)
 			OSSafeReleaseNULL(scanouts);
+		clipboardTaken = (tookExt & RGFX_FEATURE_EXT_CLIPBOARD) != 0;
 		stopRequestTaken = (tookExt & RGFX_FEATURE_EXT_STOP_REQUEST) != 0;
 		IOLog("ReimsGraphics: features 64 to 95 offered 0x%x, taken 0x%x\n", offeredExt, tookExt);
 		setProperty("RgfxFeaturesExtOffered", offeredExt, 32);
@@ -2842,6 +2868,9 @@ void ReimsGraphics::endAnswers()
 	if (stateLock) {
 		IOLockLock(stateLock);
 		__atomic_store_n(&ready, false, __ATOMIC_RELEASE);
+		clipboardOwner = nullptr;
+		clipboardMailbox.clear();
+		IOLockWakeup(stateLock, &clipboardMailbox, false);
 		for (ControlWaiter &w : controlWaiters)
 			IOLockWakeup(stateLock, &w.done, false);
 		for (LifecycleWaiter &w : lifecycleWaiters)
@@ -3354,6 +3383,9 @@ void ReimsGraphics::free()
 	if (queueFilterLock)
 		IOSimpleLockFree(queueFilterLock);
 	queueFilterLock = nullptr;
+	if (clipboardLock)
+		IOLockFree(clipboardLock);
+	clipboardLock = nullptr;
 	if (stateLock)
 		IOLockFree(stateLock);
 	if (presentsLock)

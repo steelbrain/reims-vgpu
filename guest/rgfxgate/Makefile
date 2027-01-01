@@ -37,6 +37,9 @@ PLIST   = $(KEXT)/Contents/Info.plist
 PAYLOAD = $(GEN)/RgfxGatePayload.h
 BUNDLE_DIR ?=
 BUNDLE_STAMP = $(GEN)/bundle-dir
+AGENT_ARCH = $(if $(filter arm64e,$(ARCH_NAME)),arm64,x86_64)
+AGENT_PLIST = ../integration/org.reims.ReimsIntegrationAgent.plist
+AGENT_HEADER = $(GEN)/RgfxAgentPayload.h
 
 # The guest's architecture: x86_64 (macOS 11 and later) or arm64e (macOS 14 and later, built for
 # a deployment target of 13.0). The red zone is x86's alone.
@@ -87,6 +90,22 @@ $(PAYLOAD):
 
 # The compiler writes what each object includes (-MMD), the payload among it, which must be there
 # before the first compile.
+ifndef AGENT
+AGENT = $(abspath $(BUILD))/integration/ReimsIntegrationAgent
+$(AGENT): FORCE
+	$(MAKE) -C ../integration BUILD=$(abspath $(BUILD))/integration ARCH=$(AGENT_ARCH)
+endif
+
+# Keep the launch agent separate from the Metal bundle's signature admission.
+# Compare bytes on each build, including rebuilds within the same second.
+$(AGENT_HEADER): FORCE $(AGENT) $(AGENT_PLIST) tools/pack-agent.py
+	@mkdir -p $(GEN)
+	codesign --verify --strict "$(AGENT)"
+	lipo "$(AGENT)" -verify_arch $(AGENT_ARCH)
+	python3 -I tools/pack-agent.py "$(AGENT)" $(AGENT_PLIST) $@
+
+$(BUILD)/obj/RgfxGateInstall.o: $(AGENT_HEADER)
+
 $(filter-out %/GraftStart.o,$(OBJS)): $(BUILD)/obj/%.o: src/%.cpp | $(PAYLOAD)
 	@mkdir -p $(BUILD)/obj
 	xcrun --sdk macosx clang++ $(CXXFLAGS) -c $< -o $@

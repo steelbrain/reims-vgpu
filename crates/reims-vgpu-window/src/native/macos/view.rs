@@ -630,6 +630,9 @@ impl DisplayView {
 
     /// The window became key.
     pub(crate) fn focus_gained(&self) {
+        let window = &self.ivars().window;
+        crate::clipboard::focus(window.id(), window.callbacks(), true);
+        super::post_main(|_| crate::clipboard::settle());
         if let Ok(mut input) = self.ivars().input.try_borrow_mut() {
             input.focus_gained();
         }
@@ -637,6 +640,8 @@ impl DisplayView {
 
     /// The window stopped being key.
     pub(crate) fn focus_lost(&self) {
+        crate::clipboard::focus(self.ivars().window.id(), None, false);
+        super::post_main(|_| crate::clipboard::settle());
         if let Ok(mut input) = self.ivars().input.try_borrow_mut() {
             input.focus_lost();
         }

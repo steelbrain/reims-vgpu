@@ -47,6 +47,7 @@ mod wake;
 pub mod wire;
 
 pub use answer_times::LATE_ANSWER_NS;
+pub use device::clipboard;
 pub use device::{
     CompleteAnswer, CompletionPoster, ConnectRefusal, DOORBELL_BUFFERS, Device, DoorbellAt,
     GuestBundle, HoldWaker, Host, PointerLink, PoolAnswer, PresentAnswer, PrivateAnswer,

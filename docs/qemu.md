@@ -368,6 +368,11 @@ is its transport:
   `POINTER_OVER` (docs/graphics-kext/design.md, "The pointer across
   displays"). With `displays=1` QEMU makes the same console, window,
   reads and callbacks as before.
+- **Shared clipboard** is permitted by default. Give the device
+  `clipboard=off` to disable sharing before its windows open. QMP's
+  `qom-set` can change the boolean `clipboard` property while the guest
+  runs. The device keeps the host's current choice through a reset or a
+  snapshot load.
 - **Displays plugged in:** the `connected` property is a mask of the displays
   plugged in, display i where bit i is set. Without it the count is fixed and
   every display is plugged in. With it, displays 1 to 3 can be plugged in and

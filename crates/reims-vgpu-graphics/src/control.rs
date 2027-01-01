@@ -259,6 +259,7 @@ fn lifecycle(shared: &Shared, message: &Message, epoch: u64) -> Option<Vec<u8>> 
                 }
             })
         }
+        RGFX_CMD_CLIPBOARD => Some(complete(seqno, shared.clipboard_command(message, epoch))),
         RGFX_CMD_VT_MESSAGE => {
             // A guest that took no VT_MESSAGES sends none; one it sends anyway is answered as
             // one the device could not read, as is one whose runs or length do not hold. The

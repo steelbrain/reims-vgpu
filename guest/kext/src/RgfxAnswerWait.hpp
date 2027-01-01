@@ -29,7 +29,7 @@
 //  - a surface's pages and its cache's copy into them, any process's, WindowServer's for its own
 //    surfaces and at its CPU locks among them, 16;
 //  - the device's own asks of the host, a queue's create, a context's close, a pool's take and
-//    an arm64 guest's video asks, 16.
+//    an arm64 guest's video asks and the clipboard, 16.
 // A thread finding its kind's waiters taken waits for one in the ask's mode. The display's
 // commands (ReimsGraphics::command) have 8 waiters of their own.
 //
@@ -135,6 +135,7 @@ constexpr RgfxWaiterKind rgfxWaiterKind(uint32_t type)
 	case RGFX_CMD_POOL_TAKE:
 	case RGFX_CMD_PRIVATE_TAKE:
 	case RGFX_CMD_VT_MESSAGE:
+	case RGFX_CMD_CLIPBOARD:
 		return kRgfxWaitersDevice;
 	default:
 		return kRgfxWaitersCreate;

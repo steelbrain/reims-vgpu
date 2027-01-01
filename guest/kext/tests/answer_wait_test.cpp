@@ -133,8 +133,9 @@ int main()
 	          rgfxWaiterKind(RGFX_CMD_CONTEXT_CLOSE) == kRgfxWaitersDevice &&
 	          rgfxWaiterKind(RGFX_CMD_POOL_TAKE) == kRgfxWaitersDevice &&
 	          rgfxWaiterKind(RGFX_CMD_PRIVATE_TAKE) == kRgfxWaitersDevice &&
+	          rgfxWaiterKind(RGFX_CMD_CLIPBOARD) == kRgfxWaitersDevice &&
 	          rgfxWaiterKind(RGFX_CMD_VT_MESSAGE) == kRgfxWaitersDevice,
-	      "a queue's create, a close, a pool's take and the video take the device's");
+	      "a queue's create, a close, a pool's take, the clipboard and video take the device's");
 	check(rgfxWaiterKind(RGFX_CMD_RENDER_PIPELINE_CREATE) == kRgfxWaitersPipeline &&
 	          rgfxWaiterKind(RGFX_CMD_MESH_RENDER_PIPELINE_CREATE) == kRgfxWaitersPipeline &&
 	          rgfxWaiterKind(RGFX_CMD_COMPUTE_PIPELINE_CREATE) == kRgfxWaitersPipeline &&

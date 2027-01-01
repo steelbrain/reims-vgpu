@@ -281,6 +281,7 @@ pub(crate) fn keep(window: &Arc<Window>, borderless: bool, opened: Opened) {
 /// Window `id`'s display ended: its input lets go ([`ended`]) and it hides; SDL's window goes
 /// once its OS lets it go ([`os::close`]).
 pub(crate) fn close(id: u64) {
+    crate::clipboard::focus(id, None, false);
     let gone = with_shell(id, |shell| {
         ended(shell);
         shell.closed = true;
@@ -289,6 +290,7 @@ pub(crate) fn close(id: u64) {
     if gone == Some(true) {
         destroy(id);
     }
+    crate::clipboard::settle();
     follow_video();
 }
 
@@ -373,6 +375,7 @@ pub(crate) fn screens_changed() {
 /// present into a surface the compositor does not show, which under FIFO blocks the present
 /// until it shows again.
 pub(crate) fn batch_over() {
+    crate::clipboard::settle();
     let mut told = false;
     OPEN.with(|open| {
         for shell in open.borrow_mut().iter_mut() {
@@ -520,6 +523,7 @@ impl Shell {
         }
         if let Some(gained) = focus {
             self.log_focus(gained);
+            crate::clipboard::focus(self.window.id(), self.window.callbacks(), gained);
         }
     }
 

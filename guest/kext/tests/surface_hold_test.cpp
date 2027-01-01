@@ -73,13 +73,16 @@ int main()
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES) ==
 	          RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES,
 	      "the pieces taken where offered, by both kexts");
+	check(RGFX_FEATURE_EXT_CLIPBOARD == (1u << 17) &&
+	          rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_CLIPBOARD) == RGFX_FEATURE_EXT_CLIPBOARD,
+	      "the clipboard taken where offered, by both kexts");
 	check(rgfxDriverFeaturesExt(~0u) ==
 	          (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
 	           RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT |
 	           RGFX_FEATURE_EXT_TEXTURE_CREATOR |
 	           RGFX_FEATURE_EXT_RESUMED |
 	           RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY |
-	           RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES),
+	           RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES | RGFX_FEATURE_EXT_CLIPBOARD),
 	      "no unknown bit taken");
 	// Displays connected or not (bit 4): the x86-64 kext takes it only where BAR 5 maps the
 	// scanouts' whole span, where the displays after display 0 then scan out; the arm64e kext

@@ -1348,6 +1348,43 @@ fn a_qemu_that_ends_in_the_save_leaves_the_vm_off() {
     assert!(!saved(&vm) && !vm.dir.join(PART).exists());
 }
 
+#[test]
+fn clipboard_on_resume_follows_current_settings_before_cont() {
+    for (device, supported, enabled) in [
+        ("reims-graphics-pci,id=gfx", true, false),
+        ("reims-graphics-pci,id=gfx,clipboard=off", true, true),
+        ("reims-graphics-pci,id=gfx", false, false),
+        ("reims-graphics-pci,displays=4", false, false),
+    ] {
+        let env = Env::new("clipboard-resume");
+        let (mut vm, _, answer) = suspended(&env, "clip-save", json!({ "status": "completed" }));
+        answer.unwrap();
+        let mut s = open(&vm).unwrap();
+        s.record.args.push(device.into());
+        assert!(s.args().iter().any(|arg| arg == device));
+        vm.config.clipboard = enabled;
+        let fake = Fake::new("clip-load", move |command, args| match command {
+            "query-migrate" => Some(Ok(json!({ "status": "completed" }))),
+            "qom-list" if supported => Some(Ok(json!([{ "name": "clipboard" }]))),
+            "qom-list" => {
+                assert!(device.contains("id=gfx"));
+                Some(Ok(json!([])))
+            }
+            "qom-set" => {
+                assert_eq!(args["path"], crate::qmp::DISPLAY_PATH);
+                assert_eq!(args["property"], "clipboard");
+                assert_eq!(args["value"], enabled);
+                None
+            }
+            _ => None,
+        });
+        s.load_on(&mut fake.connect(), &vm, &[&GO]).unwrap();
+        let said = fake.said();
+        assert_eq!(said.iter().any(|c| c == "qom-set"), supported);
+        assert_eq!(said.last().unwrap(), "cont");
+    }
+}
+
 /// A load puts the state out of reach of a second one before the guest runs, and a load that
 /// fails, or whose guest does not run, keeps it
 #[test]

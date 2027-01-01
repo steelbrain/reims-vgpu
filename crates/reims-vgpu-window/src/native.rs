@@ -11,7 +11,7 @@
 //!   compositor composites on; `native/windows.rs`).
 
 #[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -51,3 +51,10 @@ pub(crate) use sdl_thread::{
     Surface, close, cursor_changed, follow_video, guest_mode_changed, host_screens, now, open,
     pointer_dropped, sdl as sdl_os, standing_changed,
 };
+
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) use sdl_thread::ui::post as post_clipboard;
+#[cfg(target_os = "macos")]
+pub(crate) fn post_clipboard(job: impl FnOnce() + Send + 'static) {
+    macos::post_main(move |_| job());
+}

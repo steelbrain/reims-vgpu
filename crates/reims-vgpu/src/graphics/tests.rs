@@ -56,6 +56,40 @@ fn headless(raised: &Arc<AtomicU32>) -> GraphicsDevice<FakePlatform> {
     GraphicsDevice::with_platform(Arc::new(FakePlatform::new()), config).unwrap()
 }
 
+/// READY and its COMPLETE can cross the worker's ACTIVE. A headless guest
+/// never gets permission to copy, even with sharing enabled.
+#[test]
+fn clipboard_policy_stays_separate_from_focus_and_negotiation() {
+    let device = headless(&Arc::new(AtomicU32::new(0)));
+    device.set_clipboard_enabled(false);
+    device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_EXT.into(),
+        RGFX_FEATURE_EXT_CLIPBOARD,
+    );
+    device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
+    let mut guest = Guest::new(&device);
+    let mut ready = RgfxClipboard {
+        operation: RGFX_CLIPBOARD_READY,
+        version: RGFX_CLIPBOARD_VERSION,
+        ..Default::default()
+    };
+    ready.header.r#type = RGFX_CMD_CLIPBOARD;
+    guest.send(&device, ready.as_bytes().to_vec());
+    let mut records = [guest.event().unwrap(), guest.event().unwrap()];
+    records.sort_by_key(Vec::len);
+    let reply = RgfxComplete::read_from_bytes(&records[0]).unwrap();
+    assert_eq!(reply.status, RGFX_STATUS_OK);
+    let inactive = RgfxClipboard::read_from_bytes(&records[1]).unwrap();
+    assert_eq!(inactive.operation, RGFX_CLIPBOARD_ACTIVE);
+    assert_eq!(inactive.active, 0);
+    device.set_clipboard_enabled(true);
+    let bytes = next_event(&mut guest, RGFX_EVT_CLIPBOARD);
+    let next = RgfxClipboard::read_from_bytes(&bytes).unwrap();
+    assert_ne!(next.session, inactive.session);
+    assert_eq!(next.active, 0);
+    assert!(device.clipboard_enabled());
+}
+
 /// A headless device's region is the device's, its registers read as the wire says, and the
 /// guest's armed completion reaches the host's interrupt callback; its display offers 1920 ×
 /// 1080 at 60 Hz

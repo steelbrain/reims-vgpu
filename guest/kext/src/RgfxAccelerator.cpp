@@ -8,6 +8,7 @@
 #include "ReimsGraphics.hpp"
 #include "RgfxAcceleratorUserClient.hpp"
 #include "RgfxDisplayPipeUserClient.hpp"
+#include "RgfxClipboardUserClient.hpp"
 #include "RgfxGLUserClients.hpp"
 
 #include <IOKit/IOLib.h>
@@ -854,6 +855,12 @@ IOReturn RgfxAccelerator::newUserClient(task_t owningTask, void *securityID, UIn
 			      "registered\n",
 			      type, caller.name, caller.pid);
 		return kIOReturnNotReady;
+	}
+	if (type == kRgfxClipboardClient) {
+		if (!(featureExtTaken() & RGFX_FEATURE_EXT_CLIPBOARD))
+			return kIOReturnUnsupported;
+		return openClient(OSTypeAlloc(RgfxClipboardUserClient), owningTask, securityID, type,
+		                  properties, kIOReturnNotPrivileged, handler);
 	}
 	if (type == kRgfxDisplayPipeUserClientType)
 		return newDisplayPipe(owningTask, securityID, type, properties, handler);

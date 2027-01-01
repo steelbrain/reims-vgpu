@@ -35,7 +35,7 @@ pub(crate) use render::Surface;
 pub(crate) use render::a_target;
 
 use crate::handle::Window;
-use main_thread::post_main;
+pub(super) use main_thread::post_main;
 
 /// Starts `window`'s render thread and, once per process, the application, and posts the
 /// window's opening to the main thread.

@@ -35,8 +35,9 @@
 
 // Whether submitMethod accepts a message of `type`: an object create or destroy, strictly between
 // QUEUE_CREATE and CONTEXT_CLOSE, but a shared event's or a shared texture's name, import and
-// unname, which are the kext's alone: a name is a token's (RgfxSharedTextureNames.hpp), and a
-// process that posted one could open another process's object without holding its token. (The caller also checks the obj_id lies in the sender's context.)
+// unname and the console client's clipboard, which are the kext's alone: a name is a token's
+// (RgfxSharedTextureNames.hpp), and a process that posted one could open another process's object
+// without holding its token. The caller also checks the obj_id lies in the sender's context.
 inline bool rgfxSubmitAdmitted(uint32_t type)
 {
 	switch (type) {
@@ -46,6 +47,7 @@ inline bool rgfxSubmitAdmitted(uint32_t type)
 	case RGFX_CMD_SHARED_TEXTURE_NAME:
 	case RGFX_CMD_SHARED_TEXTURE_IMPORT:
 	case RGFX_CMD_SHARED_TEXTURE_UNNAME:
+	case RGFX_CMD_CLIPBOARD:
 		return false;
 	default:
 		return type > RGFX_CMD_QUEUE_CREATE && type < RGFX_CMD_CONTEXT_CLOSE;

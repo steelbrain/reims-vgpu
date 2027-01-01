@@ -61,6 +61,17 @@ impl Drop for Server {
     }
 }
 
+/// Run another X11 test on a private server, with SDL in its own process.
+pub(in crate::native::linux) fn on_xvfb(test: &str, child: &str) {
+    if let Some(server) = Server::start() {
+        sdl_child(
+            test,
+            child,
+            &[("SDL_VIDEO_DRIVER", "x11"), ("DISPLAY", &server.display)],
+        );
+    }
+}
+
 /// A new empty directory, removed as the test ends.
 struct Dir(std::path::PathBuf);
 

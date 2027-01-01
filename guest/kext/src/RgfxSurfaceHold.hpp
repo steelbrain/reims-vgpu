@@ -61,7 +61,8 @@ constexpr uint32_t kRgfxHoldWaitMs = 1;
 // which the host may make two copies of one later, as the bundle answers the ID of a view of it
 // where MANAGED_PLACE was taken (-[RgfxTexture rgfxShaderIndex]); and COMMAND_BUFFER_PIECES
 // (bit 13), both kexts, with which the bundle sends a long command buffer's first ops before its
-// commit (rgfxPiecesKextWord). Bit 1, the hold with its word in
+// commit (rgfxPiecesKextWord). Both also take CLIPBOARD (bit 17) for the console agent.
+// Bit 1, the hold with its word in
 // the block's header, which hosts built before the word moved offer, is never taken, so such a host
 // gives this kext no hold. A host that offers no DISPLAY_RATE lists its screen's rate alone, and is
 // told none; one that offers no QUEUE_COUNT is sent no count, and makes each queue as it did before
@@ -74,7 +75,7 @@ inline uint32_t rgfxDriverFeaturesExt(uint32_t offered, uint64_t scanoutsBar = 0
 	                   RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT |
 	                   RGFX_FEATURE_EXT_TEXTURE_CREATOR | kRgfxResumedTaken |
 	                   RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY |
-	                   RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES;
+	                   RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES | RGFX_FEATURE_EXT_CLIPBOARD;
 	if (!RGFX_GUEST_ARM64 && scanoutsBar >= RGFX_SCANOUTS_SPAN)
 		carried |= RGFX_FEATURE_EXT_DISPLAY_CONNECT;
 	return offered & carried;

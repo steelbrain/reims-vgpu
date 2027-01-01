@@ -74,6 +74,7 @@ typedef graft_iomfb_word RgfxIOMFBWord;
 #include "RgfxKeptPosts.hpp"
 #include "RgfxKickGate.hpp"
 #include "RgfxModeTiming.hpp"
+#include "RgfxClipboard.hpp"
 #include "RgfxPipeClients.hpp"
 #include "RgfxPointerOver.hpp"
 #include "RgfxPassWanted.hpp"
@@ -94,6 +95,7 @@ inline IOReturn rgfxWaitReturn(RgfxWaitEnd end)
 }
 
 class RgfxAccelerator;
+class RgfxClipboardUserClient;
 class RgfxPointerDevice;
 class RgfxTrackpadDevice;
 class AppleVideoToolboxParavirtualizationDriver;
@@ -752,6 +754,15 @@ private:
 	// Under stateLock: answers, the lifecycle's waiters, the display and its modes, the mode
 	// set, and the scanout's owner (its task referenced, its connection retained).
 	IOLock *stateLock;
+	// Only the connection on display 0 exchanges clipboard data. Its event mailbox and
+	// owner are under stateLock. The separate lock serialises opens, closes and sends,
+	// including reuse of the guest staging area. The work loop never takes that lock.
+	friend class RgfxClipboardUserClient;
+	IOLock *clipboardLock = nullptr;
+	bool clipboardNeedsClose = false;
+	RgfxClipboardUserClient *clipboardOwner = nullptr;
+	RgfxClipboardMailbox clipboardMailbox;
+	bool clipboardTaken = false;
 	RgfxScanoutOwner scanoutOwner;
 	ControlWaiter controlWaiters[kControlWaiters];
 	// Under stateLock too: the commands that waited long for their answer (RgfxSlowAnswers.hpp).

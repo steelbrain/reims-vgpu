@@ -203,6 +203,7 @@ use crate::window::WindowLink;
 
 mod av1;
 mod cb_times;
+mod clipboard;
 mod color;
 mod compile;
 mod completion;
@@ -489,6 +490,9 @@ pub struct GraphicsConfig {
     /// (display 0 is always plugged in), with a bit at or past the count, on a device of fewer
     /// than two displays, or for an arm64 guest, whose processes count their displays once.
     pub connected_displays: Option<u32>,
+    /// Start with clipboard sharing off. A host preference, independent of guest resets and
+    /// snapshots, which the host may change with [`GraphicsDevice::set_clipboard_enabled`].
+    pub clipboard_disabled: bool,
     /// Whether the device is made to load a snapshot ([`GraphicsDevice::snapshot_load`]) before
     /// its guest runs. The load takes the guest's blocks again at the GPU addresses it holds, and
     /// a driver may have given one of them to anything the device took before. Such a device
@@ -754,6 +758,8 @@ pub struct GraphicsDevice<P: ApiPlatform = DefaultPlatform> {
     /// for one unplugged ([`GraphicsConfig::connected_displays`]). Each closes when its link
     /// drops: at its display's unplug, else before the device.
     windows: Mutex<Vec<Option<WindowLink>>>,
+    /// The sharing policy for all windows of this device.
+    clipboard: Arc<clipboard::Sync>,
     /// What a plug or an unplug of a display opens or closes its window with.
     plugs: Plugs<P>,
     /// The device.
@@ -1532,7 +1538,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let cursors: Vec<Arc<HostCursor>> = (0..count)
                 .map(|display| Arc::new(HostCursor::new(&platform, &config.callbacks, display)))
                 .collect();
-            let features_ext = RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
+            let clipboard = clipboard::Sync::new(!config.clipboard_disabled);
+            let features_ext = reims_vgpu_graphics::wire::RGFX_FEATURE_EXT_CLIPBOARD
+                | RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES
                 | RGFX_FEATURE_EXT_DISPLAY_RATE
                 | RGFX_FEATURE_EXT_STOP_REQUEST
                 | RGFX_FEATURE_EXT_QUEUE_COUNT
@@ -1550,6 +1558,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     0
                 };
             let host = Box::new(CallbackHost {
+                clipboard: clipboard.clone(),
                 callbacks: config.callbacks,
                 features: features | vt_features(&vt),
                 features_ext,
@@ -1621,6 +1630,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 });
                 let window_config = window_config.map(|mut window_config| {
                     crate::window::give_motion(&mut window_config, &pointer);
+                    window_config.callbacks.clipboard = Some(clipboard.clone());
                     crate::window::tell_tablet(&mut window_config, id, &pointer);
                     if displays > 1 {
                         crate::window::tell_pointer(&mut window_config, id, &pointer);
@@ -1714,6 +1724,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             LIVE.fetch_add(1, Ordering::SeqCst);
             Ok(GraphicsDevice {
                 windows: Mutex::new(windows),
+                clipboard,
                 plugs: Plugs {
                     platform: Arc::clone(&platform),
                     region: plug_region,
@@ -1976,6 +1987,16 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// ([`GraphicsConfig::display_count`]).
     pub fn display_count(&self) -> u32 {
         u32::try_from(self.reads.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Whether the host permits clipboard sharing, regardless of keyboard focus.
+    pub fn clipboard_enabled(&self) -> bool {
+        self.clipboard.enabled()
+    }
+
+    /// Change the host's clipboard sharing preference without clearing either clipboard.
+    pub fn set_clipboard_enabled(&self, enabled: bool) {
+        self.clipboard.enable(enabled);
     }
 
     /// Plugs display `display` in (`connected`) or out, on a device made with a connected state
@@ -3161,6 +3182,7 @@ impl<P: ApiPlatform> Drop for GraphicsDevice<P> {
         // the source once no thread of the device's holds it and the platform freed every import
         // of its bytes (`pool`'s keeps), and the source frees them; past the release's 5 s, one
         // still held stays out, and the source is kept to the exit.
+        self.clipboard.enable(false);
         drop(self.pool.take());
         entry::run(|| {
             drop(std::mem::take(&mut *self.windows.lock()));
@@ -7810,6 +7832,7 @@ fn present_without_texture(display: usize, iosurface_id: u32) {
 
 /// The host's callbacks and its Metal decoder as the device's [`Host`].
 struct CallbackHost<P: ApiPlatform> {
+    clipboard: Arc<clipboard::Sync>,
     /// The host's callbacks: the device raises its interrupt through them.
     callbacks: GraphicsCallbacks,
     /// The `RGFX_FEATURE_*` the decoder carries out, fixed at the device's make: the guest reads
@@ -7837,6 +7860,10 @@ struct CallbackHost<P: ApiPlatform> {
 }
 
 impl<P: ApiPlatform> Host for CallbackHost<P> {
+    fn clipboard(&self, incoming: reims_vgpu_graphics::clipboard::Incoming<'_>) -> bool {
+        self.clipboard.guest(incoming)
+    }
+
     fn raise_interrupt(&self, vector: u32) {
         if let Some(f) = &self.callbacks.raise_interrupt {
             f(vector);
@@ -8005,6 +8032,7 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
     /// VideoToolbox's paravirtual sessions end first, as at `-all`: the guest's kext let go of
     /// every lend at its stop, and the rebooted guest may use the pages a lent surface named.
     fn device_reset(&self) {
+        self.clipboard.reset();
         self.vt.end_sessions();
         stepped(|| self.control.reset());
     }

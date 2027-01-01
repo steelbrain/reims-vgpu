@@ -505,6 +505,29 @@ fn resume_by(vm: &Vm, start: &dyn Fn(bool) -> Result<()>) -> Result<String> {
     ))
 }
 
+/// Serialize the live change with the save so two commands cannot arrive in reverse order.
+pub(crate) fn set_clipboard(vm: &Vm, enabled: bool) -> Result<()> {
+    let _held = crate::hold::to_save(vm.name(), &vm.dir)?;
+    let (vm, ()) = Vm::change(&vm.dir, |vm| {
+        if !vm.config.graphics().library() {
+            bail!("{}: shared clipboard requires reims-vgpu", vm.name());
+        }
+        vm.config.clipboard = enabled;
+        Ok(())
+    })?;
+    apply_clipboard(&vm, qmp::ANSWER)
+}
+
+/// The preference has been saved. An older QEMU may lack the property.
+pub(crate) fn apply_clipboard(vm: &Vm, timeout: Duration) -> Result<()> {
+    if running(vm) {
+        qmp::Qmp::connect(&vm.qmp_socket(), timeout)
+            .and_then(|mut q| q.set_display("clipboard", json!(vm.config.clipboard)))
+            .context("shared clipboard saved, but could not update the running VM")?;
+    }
+    Ok(())
+}
+
 /// Which of a running VM's displays are plugged in, after plugging in those of `connect` and
 /// unplugging those of `disconnect` (reims-graphics-pci's `connected`, over QMP), one line a
 /// display. Only an x86-64 VM on reims-vgpu started by a reims-ctl that gives its device a
@@ -8799,6 +8822,15 @@ mod tests {
     type TestQemuOf = std::process::Child;
     #[cfg(windows)]
     type TestQemuOf = TestQemu;
+
+    #[test]
+    fn clipboard_changes_reach_the_running_vm() {
+        let f = FakeQemu::new("clipboard-live", "running", false);
+        f.vm.save().unwrap();
+        set_clipboard(&f.vm, false).unwrap();
+        assert!(!Vm::load(&f.vm.dir).unwrap().config.clipboard);
+        assert!(f.commands().iter().any(|c| c == "qom-set"));
+    }
 
     impl FakeQemu {
         fn new(tag: &str, status: &'static str, full: bool) -> FakeQemu {

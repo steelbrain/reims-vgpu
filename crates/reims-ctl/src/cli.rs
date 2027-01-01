@@ -199,6 +199,12 @@ pub enum Cmd {
     /// Resume a paused VM: one QEMU paused because this host's disk is full, once there is room
     /// on it again, or one whose suspend was cut off. Its guest carries on from where it stopped
     Resume { name: String },
+    /// Turn shared clipboard on or off now and at future starts (reims-vgpu)
+    Clipboard {
+        name: String,
+        #[arg(value_enum)]
+        sharing: OnOff,
+    },
     /// Show which of a running x86-64 VM's displays are plugged in, and plug one in or out
     ///
     /// Show which of a running x86-64 VM's four displays are plugged in, and plug one in or
@@ -1927,6 +1933,12 @@ pub fn main(cli: Cli) -> Result<i32> {
             return Ok(stop_status(off, force));
         }
         Cmd::Resume { name } => println!("{}", runtime::resume(&Registry::load()?.open(&name)?)?),
+        Cmd::Clipboard { name, sharing } => {
+            let vm = Registry::load()?.open(&name)?;
+            runtime::set_clipboard(&vm, sharing == OnOff::On)?;
+            let state = if sharing == OnOff::On { "on" } else { "off" };
+            println!("{name}: shared clipboard {state}");
+        }
         Cmd::Displays {
             name,
             connect,
@@ -3342,6 +3354,10 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
     // reims-vgpu's displays follow their windows: of the settings, only their count, the
     // windows' first sizes, borderless and the refresh rate reach them.
     if graphics == vm::Graphics::ReimsVgpu {
+        add(
+            "shared clipboard",
+            if c.clipboard { "on" } else { "off" }.into(),
+        );
         let n = c.display.count;
         let at = window_sizes_named(&c.display);
         match (n, c.display.borderless) {
@@ -7173,6 +7189,24 @@ mod tests {
         );
         let file = std::fs::read_to_string(dir.join(vm::CONFIG_FILE)).unwrap();
         assert!(!file.contains("forwards"), "{file}");
+    }
+
+    #[test]
+    fn clipboard_defaults_on_and_survives_a_restart() {
+        let env = Env::new("clipboard");
+        let dir = env.root.join("vms/t");
+        register("t", &dir, &config(""));
+        let open = || Vm::load(&dir).unwrap();
+        assert!(open().config.clipboard);
+        for (arg, expected) in [("off", false), ("on", true)] {
+            let cli = Cli::try_parse_from(["reims-ctl", "clipboard", "t", arg]).unwrap();
+            let Some(Cmd::Clipboard { name, sharing }) = cli.command else {
+                unreachable!()
+            };
+            assert_eq!(name, "t");
+            runtime::set_clipboard(&open(), sharing == OnOff::On).unwrap();
+            assert_eq!(open().config.clipboard, expected);
+        }
     }
 
     /// `set --wireless` is refused on a host that can't have it, saving nothing, and may always be

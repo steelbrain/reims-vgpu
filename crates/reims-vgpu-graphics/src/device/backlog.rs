@@ -88,7 +88,7 @@ pub(super) fn whose(r#type: u32, field: Option<u64>) -> Whose {
         };
     }
     match (r#type, field) {
-        (RGFX_CMD_SURFACE_DOWNLOAD | RGFX_CMD_VT_MESSAGE, _) => Whose::NoOne,
+        (RGFX_CMD_SURFACE_DOWNLOAD | RGFX_CMD_VT_MESSAGE | RGFX_CMD_CLIPBOARD, _) => Whose::NoOne,
         (RGFX_CMD_QUEUE_CREATE..RGFX_CMD_CONTEXT_CLOSE, Some(obj_id)) => {
             Whose::Context((obj_id >> RGFX_CONTEXT_OBJ_ID_SHIFT) as u32)
         }
@@ -263,9 +263,11 @@ mod tests {
         ] {
             assert_eq!(whose(r#type, field), Whose::Context(9));
         }
-        for r#type in (RGFX_CMD_GET_DISPLAYS..=RGFX_CMD_SET_DISPLAY_RATE)
-            .chain([RGFX_CMD_SURFACE_DOWNLOAD, RGFX_CMD_VT_MESSAGE])
-        {
+        for r#type in (RGFX_CMD_GET_DISPLAYS..=RGFX_CMD_SET_DISPLAY_RATE).chain([
+            RGFX_CMD_SURFACE_DOWNLOAD,
+            RGFX_CMD_VT_MESSAGE,
+            RGFX_CMD_CLIPBOARD,
+        ]) {
             assert_eq!(whose(r#type, field), Whose::NoOne);
         }
         assert_eq!(whose(RGFX_CMD_BUFFER_CREATE, None), Whose::Every);
