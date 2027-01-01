@@ -507,6 +507,8 @@ private:
 		UInt32 length;
 		bool done;
 		UInt8 reply[kLifecycleReplyMax];
+		// Under stateLock, across successive downloads that use this slot.
+		UInt8 downloadMisses = 0;
 	};
 	static constexpr UInt32 kLifecycleWaiters = kRgfxLifecycleWaiters;
 
@@ -584,7 +586,7 @@ private:
 	UInt32 drivenIndex(UInt32 id) const { return displayCount > 1 ? id : 0; }
 	void takeCompletions();
 	static IOReturn takeAction(OSObject *owner, void *waiter, void *, void *, void *);
-	void lookForAnswer(const LifecycleWaiter *w);
+	void lookForAnswer(const LifecycleWaiter *w, UInt64 lookNs);
 	// Takes the completion ring's records up to the producer `end`, and stores the consumer where
 	// it moved.
 	void drainEvents(UInt64 end);

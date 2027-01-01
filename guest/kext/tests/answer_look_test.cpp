@@ -92,6 +92,39 @@ int main()
 		check(!w.look(20), "a gate held to the deadline ends the look unanswered");
 		check(w.takes == 0 && w.pendingRecord, "leaving the record for the work loop");
 	}
+	// A slot trims only downloads, only after two misses and for seven
+	// attempts at a time. Quick replies during either interval restore it.
+	{
+		uint8_t misses = 0;
+		for (unsigned i = 0; i < 26; ++i) {
+			const bool full = i == 0 || i % 8 == 1;
+			check(rgfxAnswerLookNs(true, misses) ==
+			          (full ? kRgfxAnswerLookNs : kRgfxDownloadShortNs),
+			      "two full looks, then one full probe per eight downloads");
+			check(rgfxAnswerLookNs(false, misses) == kRgfxAnswerLookNs,
+			      "pages and other commands retain the full look");
+			check(rgfxDownloadMisses(misses, true) == 0, "a quick reply restores the look");
+			misses = rgfxDownloadMisses(misses, false);
+		}
+		check(kRgfxDownloadShortNs == 10000, "a short look is 10 us");
+		World w;
+		w.landsAfter = 4;
+		check(w.look(rgfxAnswerLookNs(true, misses)), "a short look takes an early record");
+		check(rgfxAnswerLookNs(true, rgfxDownloadMisses(misses, w.answered)) ==
+		          kRgfxAnswerLookNs,
+		      "the next download takes a full look");
+	}
+	// The short look gives up no record. A waiter that cannot enter the gate
+	// still leaves a pending answer for the work loop.
+	{
+		World w;
+		w.landsAfter = 1;
+		w.gateHeldFor = 20000;
+		check(!w.look(rgfxAnswerLookNs(true, 2)), "a held gate ends a short look");
+		check(w.pendingRecord && w.takes == 0, "the waiting answer is still there");
+		w.gateHeldFor = 0;
+		check(w.look(w.clock + 1) && w.takes == 1, "the next take answers exactly once");
+	}
 	// The bound a pipeline create's thread spends looking is the constant's.
 	check(kRgfxAnswerLookNs == 150 * 1000, "a waiter looks 150 us at most");
 	std::printf("answer_look_test: OK (%d checks)\n", checks);

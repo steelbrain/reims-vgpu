@@ -27,6 +27,28 @@
 // thread's CPU than that.
 constexpr uint64_t kRgfxAnswerLookNs = 150 * 1000;
 
+// A download may wait for a GPU copy. If twice in a row its reply was still
+// absent when the thread came back to the lock, check briefly for an answer
+// already on the way. Try the full interval again after seven short looks.
+// Each waiter remembers only its own downloads. Other commands, including
+// SURFACE_PAGES which shares the slots, always get the full look.
+constexpr uint64_t kRgfxDownloadShortNs = 10 * 1000;
+constexpr uint8_t kRgfxDownloadProbe = 8;
+
+constexpr uint64_t rgfxAnswerLookNs(bool download, uint8_t misses)
+{
+	return download && misses >= 2 ? kRgfxDownloadShortNs : kRgfxAnswerLookNs;
+}
+
+// Call only after a successful wait. A quick answer restores the full look
+// immediately. A missed probe starts another short run.
+constexpr uint8_t rgfxDownloadMisses(uint8_t misses, bool quick)
+{
+	if (quick)
+		return 0;
+	return misses == kRgfxDownloadProbe ? 1 : static_cast<uint8_t>(misses + 1);
+}
+
 // A pause in a look: the CPU's spin-wait hint.
 inline void rgfxAnswerLookPause()
 {
