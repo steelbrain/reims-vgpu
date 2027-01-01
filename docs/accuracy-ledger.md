@@ -43,6 +43,7 @@ code.
 | A texel of an ASTC texture of 8 bits a channel that the device has no format for (NVIDIA's and AMD's cards), or whose blocks are 4 x 2 or 8 x 4 texels, which Vulkan has no format for: rt keeps the blocks, and beside them an `RGBA8` image that the GPU unpacks them into behind each copy into the texture, `rt-texture-unpacks` counting those dispatches | an sRGB texel holds Metal's code. A linear one holds Metal's 12 bits rounded to 8, so it is up to 1/510 off, and a filtered one likewise, beside the device's own filter. A view in the sibling format (the sRGB one of a linear texture, or the reverse) reads the codes of the texture's own format, up to 1/255 off. What a copy, `getBytes` or a suspend moves are the blocks, exactly. The texture takes the memory of its blocks and 4 bytes a texel more: 5 times Metal's for blocks of 4 x 4 texels, 17 times for 8 x 8 and 37 times for 12 x 12, and the guest's `allocatedSize` answers the blocks' alone (the bounds are metal2vulkan's, in its runtime's README, "Textures" and "Known gaps of textures") |
 | The device's fixed-function conversion of a normalized vertex attribute's codes (`UCharNormalized` through `Short4Normalized`, `UChar4Normalized_BGRA`, `Int1010102Normalized`, `UInt1010102Normalized`) | 1 f32 ulp at some codes on a driver whose conversion multiplies by the reciprocal; Metal's and Vulkan's rule is the correctly rounded quotient. An attribute that the function fetches itself, as of an offset or stride the device does not align, a control point's or a kernel's stage input, is that quotient, but for an unsigned 16-bit code: 1 f32 ulp low at 512 of the 65,536 |
 | A `float` or `half` vertex attribute of a 32-bit integer format (`Int` to `Int4`, `UInt` to `UInt4`) | each component's integer value, rounded by the device where a float does not hold it. Apple's documentation allows the cast and does not say what it reads; Metal on an Apple M3 Max (macOS 27.0.1) makes no pipeline state of it, so there is no answer of Metal's to compare with (metal2vulkan's `docs/API.md`, section 10) |
+| A vertex buffer bound at an offset that is no multiple of its attributes' component size | an M3 Max rounds the offset down for each attribute, to its own component (metal2vulkan's measurement). rt rounds it once for the buffer, to the largest component of its attributes, and since metal2vulkan ad77001edc also where the vertex function fetches them itself, as with a state made for indirect command buffers, where it read the bytes at the offset before. A buffer the function also takes as an argument, one that an indirect command binds and a patch's are not rounded there (read from its README) |
 | Device maths library, division, fma | Vulkan's precision table (e.g. Atan 4096 ulp) against Metal's 4-6 |
 | Device NaN bits; device min/max/clamp | NaN bits, ±0 and denormal picks; on ANV and RADV a `half` read from its bits widens by the device's conversion, every value but a NaN exact, a NaN's bits the device's (ANV quiets a signalling one) |
 | Device `dot`, `mix`, `fast::sqrt` | dot (3n−1)·2^-24·Σ, mix 2^-21, sqrt 4.5 ulp |
@@ -324,14 +325,14 @@ the pass wrote it, read that draw's `half`, which the device's attachment, holdi
 codes raw, does not keep. A write with blending off is made. Since metal2vulkan 01eca0e4ce, one
 with a `BGR10_XR_sRGB` attachment is made with its fetch and its blend, as for `BGR10_XR` below, and
 since metal2vulkan 1c5575f35c so is one with a `BGRA10_XR_sRGB` attachment, whose alpha is linear:
-the fetch decodes the attachment's signed sRGB codes, and the function blends in linear light, a
-blend whose colour term needs a second source refused (`Translation-Format`; one by the blend
-colour too, before metal2vulkan ad56a54459); since metal2vulkan f3f9a26e03 that
-blend first clamps its source and the attachment's colour to `[-0.7529, 1.2510]`, as Metal does,
-and rounds at each draw's store, where Metal keeps `half` through the pass. A pass that resolves
-into a texture of either averages the linear values, by a draw of rt's behind the pass, within 3
-codes of Metal's (metal2vulkan's measurement against an M3 Max); on a device whose tables have no
-room for the draw's texture it is refused (`RenderPassKind::Resolve`) and skipped whole (above).
+the fetch decodes the attachment's signed sRGB codes, and the function blends in linear light (one
+by the blend colour since metal2vulkan ad56a54459, and one by a second output of the function's own
+since metal2vulkan ad77001edc, refused before); since metal2vulkan f3f9a26e03 that blend first
+clamps its source and the attachment's colour to `[-0.7529, 1.2510]`, as Metal does, and rounds at
+each draw's store, where Metal keeps `half` through the pass. A pass that resolves into a texture of
+either averages the linear values, by a draw of rt's behind the pass, within 3 codes of Metal's
+(metal2vulkan's measurement against an M3 Max); on a device whose tables have no room for the draw's
+texture it is refused (`RenderPassKind::Resolve`) and skipped whole (above).
 Its mipmaps are rt's draws too, of the linear values. Of
 `BGR10_XR`, `BGRA10_XR` and `RGB10A8_2P_XR10`, whose attachments hold the UNORM codes of their
 bits, the fetch and the blend are made, each with a precision note (metal2vulkan 37c2dccc50, read
@@ -364,8 +365,28 @@ writes, is computed by the function too. So is the colour of a blend of `RGB10A8
 destination's alpha, the saturated source alpha, the source's colour as the destination's factor,
 the destination's colour outside a multiply, the blend colour or a reverse subtraction. The
 function reads two planes for the destination's alpha, and overlapping fragments of one draw have no
-order through the feedback loop, so such a blend can mix an older colour with a newer alpha. A
-factor of the function's own second output stays refused (`Translation-Format`).
+order through the feedback loop, so such a blend can mix an older colour with a newer alpha. Since
+metal2vulkan ad77001edc, a blend by a second output of the function's own, refused before, is the
+function's on `BGR10_XR`, `BGRA10_XR` and their `_sRGB` twins, which takes that output as a value of
+the blend; on `RGB10A8_2P_XR10` it stays refused (`Translation-Format`).
+
+Since metal2vulkan ad77001edc, blends and reads of five more formats are made, where their pipeline
+states were refused (`Translation-Format`) and their draws lost (its measurements against an M3 Max,
+and read from code). Into `ARGB8Unorm`, `RGBX8Unorm` and `RGBX16Float`, whose images don't hold the
+alpha where Vulkan's blend looks for it, the function computes a blend by the source's alpha at an
+attachment other than 0 or beside another one it writes, and a blend no Vulkan state gives there: by
+the destination's alpha, the saturated source alpha, the blend colour's channels, or with another
+operation of the alpha than of the colour. It computes in the device's `float`, so a channel can be
+a code from Metal's: of 32,768 bytes of random texels blended by the destination's alpha into
+`ARGB8Unorm`, 1,376 were on a Radeon and 945 on an RTX 2080. Into `R10Unorm_X6` and `RG10Unorm_X12`,
+whose images hold raw words, every blend is the function's: Metal rounds each step to `half`, so 4
+to 12 of 100 words of random texels are a code off, and under a second output some are two. A
+channel the write mask leaves out keeps its word's low six bits, which no read returns, where Metal
+clears them. A fragment function's `[[color(n)]]` of an `ARGB8Unorm` attachment is Metal's value.
+The function reads the attachment for all of these, so overlapping fragments of one draw have no
+order through the feedback loop, and a device with neither the loop nor ordered attachment reads
+refuses them (`Translation-FramebufferFetch`). Our test of them is
+`a_function_blends_over_what_no_vulkan_blend_reads_on_vulkan`.
 
 A fragment function's `[[stencil]]` output is the fragment's own stencil reference where the
 driver lists `VK_EXT_shader_stencil_export`, as in Metal. NVIDIA's drivers don't list it, and the
@@ -395,10 +416,14 @@ runtime (`on_vulkan_a_blended_draw_lies_over_the_opaque_draw_before_it`). Since 
 0cc00d61a1, every fragment function is shaded pixel by pixel on every RADV device, and the draw
 stays; its fragment functions' SPIR-V is new there, so the driver compiled every pipeline with one
 once more after that update. RADV clears a small colour target of one sample by a draw of its own of
-that kind, which nothing outside the driver can change. A pass that begins with a clear waits there
-for the blended draws before it, and still its clear can be lost at a few texels: in 2 of 32,000
-steps of metal2vulkan's program, where nearly every step lost it without the wait. Metal keeps the
-order of all of them.
+that kind, which nothing outside the driver can change, and it could be lost in the same way where a
+pass that begins with a clear follows blended draws. Since metal2vulkan ad77001edc, the runtime
+draws the clear of a target of one sample and at most 512 x 512 texels there itself, pixel by pixel,
+and none was lost in 32,000 steps of metal2vulkan's program. Any other pass that begins with a clear
+waits for the blended draws before it, and its clear can still be lost at a few texels where the
+driver makes it by such a draw: in 2 of 32,000 steps, where nearly every step lost it without the
+wait. Those are a pass of several layers, a larger target that the driver keeps no compression for,
+and one past the 64 such clears a device keeps pipelines for. Metal keeps the order of all of them.
 
 Since metal2vulkan 3369f2f19a, the runtime takes a device without Vulkan's `dualSrcBlend`.
 There the function computes a `BGR10_XR` blend whose colour's destination factor is the source's
@@ -406,7 +431,8 @@ colour or one minus it, over a read of the attachment, which the attachment feed
 between draws alone; a device with neither the loop nor ordered attachment reads refuses that blend.
 Every other render pipeline state that needs a second output is refused on such a device
 (`Feature::DualSourceBlending`), where Metal makes it: one whose function writes `index(1)`, one
-with a `Source1` factor, and a source-over blend onto `ARGB8Unorm` or `BGRA10_XR` (read from code).
+with a `Source1` factor that Vulkan's blend would read, and a source-over blend onto `ARGB8Unorm` or
+`BGRA10_XR` (read from code).
 rt makes textures of five of the six formats, each the UNORM codes of its bits, which a
 function maps to Metal's values: `BGR10_XR` and, since metal2vulkan 7fcd1dd00c, `BGR10_XR_sRGB` as
 `A2B10G10R10_UNORM` with red and blue exchanged in
