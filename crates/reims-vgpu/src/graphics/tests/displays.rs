@@ -1204,8 +1204,9 @@ fn a_display_plugged_in_at_the_start_opens_its_window_at_the_guest_s_take() {
 /// A window opens only for a display plugged in. A plug opens the display's window, which takes
 /// what the guest last told the display while it was unplugged (its scanout's mode, its cursor
 /// image and place), and the guest is told with `DISPLAY_CHANGED`; an unplug closes the window,
-/// and the display goes on with its mode, read back as before. Display 0 is never unplugged, a
-/// display past the count is refused, and an unplug of a display unplugged does nothing
+/// and the display goes on with its mode at the window's rate alone, read back as before.
+/// Display 0 is never unplugged, a display past the count is refused, and an unplug of a display
+/// unplugged does nothing
 #[test]
 fn a_plug_opens_the_display_s_window_and_an_unplug_closes_it() {
     let device = plugged_of(2, 0b01);
@@ -1259,7 +1260,22 @@ fn a_plug_opens_the_display_s_window_and_an_unplug_closes_it() {
     assert_eq!((drawn.mode, drawn.at), ((64, 32), (11, 20)));
     assert_eq!((drawn.glyph.width, drawn.glyph.height), (1, 1));
 
+    // On a screen above 120 Hz, whose rate alone a titled window's display offers.
+    window.is_on(Some(reims_vgpu_window::HostScreen {
+        id: 1,
+        pixels: (3840, 2160),
+        scale: 1.0,
+        refresh_hz: 144.0,
+        rates_hz: vec![144.0, 120.0, 60.0],
+    }));
+    let offered = || {
+        let screen = device.plugs.slots[1].slot.screen();
+        (screen.mode().refresh_mhz, screen.rates())
+    };
+    next_event(&mut guest, RGFX_EVT_DISPLAY_CHANGED);
+    assert_eq!(offered(), (144_000, Vec::new()));
     assert_eq!(device.set_display_connected(1, false), Ok(()));
+    assert_eq!(offered(), (144_000, Vec::new()), "as the window offered");
     assert!(window.is_closed());
     assert!(device.window_of(1).is_none());
     let changed = RgfxDisplayChanged::read_from_bytes(&guest.event().unwrap()).unwrap();

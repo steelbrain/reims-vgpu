@@ -1651,6 +1651,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         Arc::new(HeadlessScreen {
                             shown: Arc::clone(&shown),
                             mode: headless_mode(window_config.mode),
+                            rates: Vec::new(),
                         })
                     }
                     None => {
@@ -1659,6 +1660,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         Arc::new(HeadlessScreen {
                             shown: Arc::clone(&shown),
                             mode: headless[display],
+                            rates: Vec::new(),
                         })
                     }
                 };
@@ -2084,6 +2086,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             let headless = HeadlessScreen {
                 shown: Arc::clone(&slot.shown),
                 mode,
+                rates: headless_rates(mode.refresh_mhz),
             };
             drop(slot.slot.swap(Arc::new(headless), &slot.shown));
         }
@@ -2138,6 +2141,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
         let headless = HeadlessScreen {
             shown: Arc::clone(&display.shown),
             mode: display.slot.screen().mode(),
+            rates: Vec::new(),
         };
         drop(display.slot.swap(Arc::new(headless), &display.shown));
         *plugs.presented[at].window.lock() = None;
@@ -8813,6 +8817,9 @@ struct HeadlessScreen {
     shown: Arc<Shown>,
     /// The mode it offers ([`headless_mode`]).
     mode: Mode,
+    /// The rates it offers beside the mode's ([`headless_rates`]): of a rate the host set alone,
+    /// and none behind a window that is closed or not yet open, whose own rate the mode may have.
+    rates: Vec<u32>,
 }
 
 /// The mode a display without a window offers for the config's `headless_mode`
@@ -8865,7 +8872,7 @@ impl Screen for HeadlessScreen {
     }
 
     fn rates(&self) -> Vec<u32> {
-        headless_rates(self.mode.refresh_mhz)
+        self.rates.clone()
     }
 
     fn host_rate(&self) -> Option<u32> {
