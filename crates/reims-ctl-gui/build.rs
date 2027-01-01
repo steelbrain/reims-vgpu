@@ -24,6 +24,14 @@ fn main() {
     if std::env::var_os("CARGO_CFG_WINDOWS").is_none() {
         return;
     }
+    // Helper invocations enter reims_ctl::main on this executable's main
+    // thread. Give the shared CLI parser the same reserve as reims-ctl.exe.
+    let stack = if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        "/STACK:8388608"
+    } else {
+        "-Wl,--stack,8388608"
+    };
+    println!("cargo::rustc-link-arg-bin=reims-ctl-gui={stack}");
     match icon_resource::object(Path::new(icon), &out) {
         Ok(object) => println!("cargo::rustc-link-arg-bins={}", object.display()),
         Err(e) => println!("cargo::warning=reims-ctl-gui.exe has no icon of its own: {e}"),

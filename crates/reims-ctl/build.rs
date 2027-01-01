@@ -31,6 +31,16 @@ mod build_version;
 mod wlan_builds;
 
 fn main() {
+    // The debug build's clap subcommand table alone needs over 1 MiB on
+    // x86_64-pc-windows-gnullvm, the default reserve of the main thread.
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        let stack = if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            "/STACK:8388608"
+        } else {
+            "-Wl,--stack,8388608"
+        };
+        println!("cargo::rustc-link-arg-bin=reims-ctl={stack}");
+    }
     stamp();
     let crate_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
