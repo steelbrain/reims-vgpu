@@ -4195,8 +4195,8 @@ where nobody has tried that macOS). Where it can, the VM runs on
 `-accel rootstock,store=FILE`, FILE being `translated-code` in the VM's directory,
 and otherwise on TCG, and the start says why (`crates/reims-ctl/src/engine.rs`).
 On Windows Rootstock runs the guest's CPUs on the Windows Hypervisor Platform, and can't
-save a VM. So far it does so on Intel's CPUs alone: nobody has run macOS on it
-on another CPU under Windows yet, so there reims-ctl takes TCG without asking.
+save a VM. Windows gives a VM on AMD's CPUs no TSC deadline timer, so there
+Rootstock uses the APIC's other timer (macOS 27.3.1 ran so on a Ryzen 5 7600).
 Windows commits the guest's RAM as QEMU starts, and Rootstock's own memory as it
 is used, in pieces of 2 MiB and up to 4 GiB: a VM of 6 GiB with macOS 27.3
 committed 12.4 GiB at most, 8.7 of it in RAM (measured with an earlier QEMU,
