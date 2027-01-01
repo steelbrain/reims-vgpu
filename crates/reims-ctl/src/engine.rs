@@ -1288,6 +1288,45 @@ mod tests {
         }
     }
 
+    /// On a Windows PC Rootstock itself says whether it runs, whoever made the processor: where it can,
+    /// its VMs are on it, and where Windows gives it no timer, a start, doctor and the create screen
+    /// say so and the VMs are on TCG.
+    #[test]
+    fn rootstock_decides_on_a_windows_pc_whatever_its_processor() {
+        let env = Env::new("engine-maker");
+        let why = "Rootstock can't run here: Windows gives a virtual machine no TSC deadline timer on \
+                   this PC, and no rate of its other timer";
+        let no_timer = format!("echo \"{why}\"; exit 1");
+        for (at, brand) in [
+            ("intel", "Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz"),
+            ("amd", "AMD Ryzen 5 7600 6-Core Processor"),
+        ] {
+            crate::host::tests::with_cpu_brand(Some(brand), || {
+                env.set("REIMS_CTL_QEMU", stand_in(&env, at, "rootstock\\n", CAN));
+                let found = installed(ARM, WINDOWS);
+                assert_eq!(found.name.as_deref(), Some("rootstock"), "{at}");
+                assert_eq!(asked(&env, at).len(), 2, "{at}");
+                assert_eq!(refused_note(&found, "arm64 VMs run"), None);
+                assert_eq!(why_slow(ARM, WINDOWS), None, "{at}");
+
+                let at = format!("{at}-no-timer");
+                env.set(
+                    "REIMS_CTL_QEMU",
+                    stand_in(&env, &at, "rootstock\\n", &no_timer),
+                );
+                let found = installed(ARM, WINDOWS);
+                assert_eq!(found.name, None, "{at}");
+                let note = format!(
+                    "arm64 VMs run on TCG, QEMU's emulation, several times slower, and not on \
+                     Rootstock: {why}"
+                );
+                assert_eq!(refused_note(&found, "arm64 VMs run"), Some(note));
+                assert_eq!(why_slow(ARM, WINDOWS), Some(format!("{why}.")), "{at}");
+                assert!(!wants_hypervisor_platform(WINDOWS), "{at}");
+            });
+        }
+    }
+
     /// The accelerator a running QEMU has, by its command line on each system.
     #[test]
     fn a_running_vms_accelerator_is_its_own() {
