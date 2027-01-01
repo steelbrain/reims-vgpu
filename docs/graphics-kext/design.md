@@ -5175,7 +5175,9 @@ would else take what the command was to write for written; the commands after it
 run. A command Metal itself refuses, one that names what is not there (a buffer
 offset set on an empty slot, a copy past a texture's levels, slices or bounds,
 an indirect dispatch whose arguments run past their buffer) and a refused draw
-are counted alone, and fail nothing. Where there is no stand-in (a message too
+are counted alone, and fail nothing. A copy between two textures that starts
+inside the destination and ends past its edge is no such command: it lands the
+texels inside, as a Mac's GPU does. Where there is no stand-in (a message too
 short to name its queue, a queue the process does not hold), the error status is
 posted at once. Nothing in this lane ends the offending context or its process
 on malformed input. The host runs each op in a refusal scope
