@@ -822,8 +822,8 @@ pub trait Host: Send + Sync + 'static {
     /// A `QUEUE_CREATE` made the command queue `completion` posts for: its rings and its service
     /// thread are the device's. Called on the context's lane with no lock held, before the create
     /// is answered, so before the guest's processes know the queue, whose buffers a buffer of
-    /// another queue may name from the answer on. The queue's service thread may hand the host the
-    /// queue's create, and the buffers published before it, before or after this
+    /// another queue may name from the answer on. A newly spawned worker waits for this
+    /// announcement before handing the host the create and any already published buffers
     /// ([`Host::metal_message`]). [`CompletionPoster::published_seqno`] reads what the queue's
     /// submission ring has published, until the queue ends. Not called for a create the device
     /// refuses. The default does nothing.
@@ -7366,9 +7366,19 @@ impl Shared {
             self.gate.every();
         }
         let service = Arc::clone(&queue);
+        // The service can otherwise take a pre-published first buffer and
+        // ask the host for its queue generation before `queue_made` has
+        // installed it. In particular, the host may then cache sinks with
+        // no QueueTaken for the entire ring lifetime. The caller does not
+        // wait for the worker; only this new worker waits for the already
+        // required host announcement, with no device or ring lock held.
+        let announcement = Arc::new(Mutex::new(()));
+        let announced = announcement.lock();
+        let service_announcement = Arc::clone(&announcement);
         let started = crate::threads::spawn(
             format!("reims-vgpu.graphics-queue-{:#x}", q.obj_id),
             move || {
+                drop(service_announcement.lock());
                 me.queue_service(&service);
             },
         );
@@ -7385,6 +7395,7 @@ impl Shared {
         // Before the answer: a buffer of another queue may name this one's from then on. Its
         // doorbell's route is its service thread's to take ([`Self::queue_service`]).
         self.host.queue_made(&self.queue_poster(&queue));
+        drop(announced);
         RGFX_STATUS_OK
     }
 

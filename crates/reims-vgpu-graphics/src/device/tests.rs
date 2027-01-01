@@ -2907,6 +2907,59 @@ fn a_queue_s_rings_lie_in_its_process_s_blocks() {
     assert_eq!(*seen.handed.lock().first().unwrap(), RGFX_CMD_QUEUE_CREATE);
 }
 
+/// A newly spawned service must not create its handle or take the first
+/// pre-published buffer before the host has its actual queue generation.
+/// The ring0 caller still does not wait for the service thread.
+#[test]
+fn stable_queue_service_starts_only_after_host_queue_announcement() {
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    struct AnnouncementHost {
+        entered: Sender<()>,
+        release: Mutex<Option<Receiver<()>>>,
+        created: Sender<()>,
+        order: Arc<Mutex<Vec<&'static str>>>,
+    }
+    impl Host for AnnouncementHost {
+        fn raise_interrupt(&self, _: u32) {}
+        fn queue_made(&self, _: &CompletionPoster) {
+            let release = { self.release.lock().take() }.expect("one queue announcement");
+            let _ = self.entered.send(());
+            let _ = release.recv_timeout(Duration::from_secs(3));
+            self.order.lock().push("announcement returned");
+        }
+        fn metal_message(&self, _: &CompletionPoster, message: &[u8]) {
+            let (header, _) = RgfxMsgHeader::read_from_prefix(message).unwrap();
+            if header.r#type == RGFX_CMD_QUEUE_CREATE {
+                self.order.lock().push("service create");
+                let _ = self.created.send(());
+            }
+        }
+    }
+    let (entered_tx, entered) = channel();
+    let (release, release_rx) = channel();
+    let (created_tx, created) = channel();
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let mut rig = Rig::with_host(Box::new(AnnouncementHost {
+        entered: entered_tx,
+        release: Mutex::new(Some(release_rx)),
+        created: created_tx,
+        order: Arc::clone(&order),
+    }));
+    rig.start();
+    const QUEUE: u64 = (7 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
+    let seq = send_queue_create(&mut rig, QUEUE);
+    let announced = entered.recv_timeout(Duration::from_secs(2)).is_ok();
+    // The host announcement deliberately has not returned. Do not sleep on
+    // the worker or ring; wait only for a possible erroneous actual callback.
+    let overtook = created.recv_timeout(Duration::from_millis(50)).is_ok();
+    let _ = release.send(()); // release before any assertion, even a failure
+    assert!(announced, "the actual host announcement was never entered");
+    assert_eq!(rig.complete(), (seq, RGFX_STATUS_OK));
+    assert!(!overtook, "service create happened before host publication");
+    assert!(created.recv_timeout(Duration::from_secs(2)).is_ok());
+    assert_eq!(*order.lock(), ["announcement returned", "service create"]);
+}
+
 /// A `QUEUE_CREATE` on ring 0 with valid ring parameters makes a command queue's own submission and
 /// completion rings and a service thread before it is answered, and the host is handed the
 /// queue's `QUEUE_CREATE` first; a `COMMAND_BUFFER` published on the queue's submission ring
