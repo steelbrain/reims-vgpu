@@ -86,7 +86,7 @@ pub struct EncoderReport {
 
 /// Opens an NVENC session on `gpu` and asks it everything.
 pub fn encoder_report(gpu: Arc<Gpu>) -> Result<EncoderReport, Error> {
-    let session = Session::open(gpu)?;
+    let session = Session::to_ask(&gpu.into())?;
     let mut codecs = Vec::new();
     for codec in session.codec_guids()? {
         let profiles = session.profile_guids(codec)?;

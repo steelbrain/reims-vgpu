@@ -497,7 +497,6 @@ fn made(
     settings: &RgfxVideoEncodeSettings,
 ) -> Result<NvencEncoder, BackendError> {
     let params = params_of(codec, settings)?;
-    let gpu = gpu.gpu()?;
     let mut encoder = if settings.flags & RGFX_VIDEO_ENCODE_INTERACTIVE != 0 {
         NvencEncoder::new_interactive(gpu, &params)?
     } else if in_place {

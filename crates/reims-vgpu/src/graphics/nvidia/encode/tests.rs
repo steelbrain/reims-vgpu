@@ -10,7 +10,9 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_video::codec::encode::{FrameRate, RateControl};
 use reims_vgpu_video::core::runtime::{Runtime, StdRuntime};
-use reims_vgpu_video::nvidia::{AnnexBCodec, AnnexBDecoder, GpuSelector, Packet, encode_profiles};
+use reims_vgpu_video::nvidia::{
+    AnnexBCodec, AnnexBDecoder, GpuSelector, OnDemand, Packet, encode_profiles, refused,
+};
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
@@ -1578,6 +1580,236 @@ fn an_encoder_not_made_is_made_again_at_the_next_frame() {
     }
 }
 
+/// What came of a frame of [`coded_on_a_full_gpu`]: its status, how long it took, and its access
+/// unit.
+struct Came {
+    status: u32,
+    took: std::time::Duration,
+    unit: Vec<u8>,
+}
+
+/// Eight frames of 640x360 of `codec` through a session of the arm's, the QP another from frame 4
+/// on, the NVENC `call` answered out of memory `times` times from frame `from` on, and no more from
+/// `until` on: what came of each.
+#[allow(clippy::disallowed_methods)] // how long a frame waits: the wall clock's time
+fn coded_on_a_full_gpu(
+    gpu: &Arc<Gpu>,
+    (codec, profile): (u32, u32),
+    (call, times): (&'static str, u32),
+    (from, until): (u64, u64),
+) -> Vec<Came> {
+    let runtime: Arc<dyn Runtime> = StdRuntime::shared();
+    // One of its own: a wait that ran out is not repeated for a while on the same GPU.
+    let on_demand = OnDemand::new(Arc::clone(gpu), &runtime, |_| {});
+    let supports = encode_profiles(gpu).expect("NVENC's profiles");
+    let entries = encode_caps_of(&supports);
+    let entry = (entries.iter())
+        .find(|e| e.codec == codec)
+        .expect("an encode entry");
+    let caps = encode_caps(entry, &supports);
+    let p = FakePlatform::new();
+    let (width, height) = (640u32, 360u32);
+    let s = settings(codec, profile, width, height);
+    let encoder = NvencHostEncoder::<FakePlatform>::new(
+        on_demand.lease(),
+        codec,
+        &supports,
+        entry,
+        &caps,
+        Err("the fake's buffers export nothing".to_owned()),
+    );
+    let (device, clock) = (p.device(), StdRuntime::shared());
+    let session = HostEncodeSession::new(&device, clock, codec, "NVENC", Box::new(encoder))
+        .expect("a session");
+    let event = match session.event() {
+        EventRef::Shared(event) => event,
+        EventRef::Event(_) => panic!("a plain event"),
+    };
+    let pitch = (width as usize).next_multiple_of(256);
+    let planes = [(0, pitch), (pitch * height as usize, pitch)];
+    let len = (planes[1].0 + pitch * height as usize / 2) as u64;
+    let buffer = |len| {
+        p.device()
+            .new_buffer_of_length(len, SHARED)
+            .expect("a buffer")
+    };
+    let source = buffer(len);
+    let (bitstream, result) = (buffer(1 << 20), buffer(64));
+    let plane = |(offset, pitch): (usize, usize), rows| VideoPlane {
+        buffer: &source,
+        offset: offset as u64,
+        bytes_per_row: pitch as u64,
+        row_bytes: u64::from(width),
+        width: u64::from(width),
+        height: rows,
+        cached: false,
+        pages: None,
+        cache: None,
+        image: None,
+        surface: None,
+        #[cfg(windows)]
+        drawn: None,
+    };
+    let mut came = Vec::new();
+    for n in 0..8u64 {
+        if n == from {
+            *refused::ENCODER.lock() = Some((call, times));
+        }
+        if n == until {
+            *refused::ENCODER.lock() = None;
+        }
+        write_planes::<FakePlatform>(&source, &s, planes, n as usize);
+        let frame_settings = match n {
+            0 => Some(s),
+            4 => Some(RgfxVideoEncodeSettings { qp_p: 23, ..s }),
+            _ => None,
+        };
+        if let Some(settings) = &frame_settings {
+            (session.encode_settings(settings)).expect("settings the session takes");
+        }
+        let encode = VideoEncode {
+            luma: plane(planes[0], u64::from(height)),
+            chroma: plane(planes[1], u64::from(height / 2)),
+            bitstream: &bitstream,
+            bitstream_offset: 0,
+            bitstream_capacity: 1 << 20,
+            result: &result,
+            result_offset: 0,
+            frame_index: n,
+            force_keyframe: false,
+            in_place: false,
+        };
+        let start = std::time::Instant::now();
+        let value = session
+            .encode(&encode)
+            .expect("an encode the session takes");
+        assert!(
+            event.wait_until_signaled_value(value, 10_000),
+            "{call}: frame {n}"
+        );
+        let took = start.elapsed();
+        // SAFETY: the Shared buffers hold their bytes, which the session wrote before its signal
+        // and writes no more until the next encode.
+        let (result_bytes, unit) = unsafe {
+            (
+                std::slice::from_raw_parts(result.contents().as_ptr::<u8>(), 32),
+                std::slice::from_raw_parts(bitstream.contents().as_ptr::<u8>(), 1 << 20),
+            )
+        };
+        let r = RgfxVideoEncodeResult::read_from_bytes(result_bytes).expect("a result");
+        if r.status == RGFX_VIDEO_ENCODE_OK {
+            assert_eq!(r.frame_index, n, "{call}: {r:?}");
+        } else {
+            assert_eq!(r.bitstream_size, 0, "{call}: frame {n}: {r:?}");
+        }
+        came.push(Came {
+            status: r.status,
+            took,
+            unit: unit[..r.bitstream_size as usize].to_vec(),
+        });
+    }
+    came
+}
+
+/// Whether the frames that came of `codec`, in order, decode back on NVDEC each to its own picture.
+fn each_decodes_to_its_own(gpu: &Arc<Gpu>, codec: u32, came: &[Came], what: &str) {
+    let runtime: Arc<dyn Runtime> = StdRuntime::shared();
+    let of = if codec == RGFX_VIDEO_CODEC_H264 {
+        AnnexBCodec::H264
+    } else {
+        AnnexBCodec::Hevc
+    };
+    let mut decoder = AnnexBDecoder::new(gpu, of, &runtime);
+    let sets = parameter_set_types(codec);
+    for (n, frame) in came.iter().enumerate().filter(|(_, f)| !f.unit.is_empty()) {
+        let mut parameter_sets = Vec::new();
+        for (_, unit) in nal_units(codec, &frame.unit)
+            .iter()
+            .filter(|(t, _)| sets.contains(t))
+        {
+            parameter_sets.extend_from_slice(&START_CODE);
+            parameter_sets.extend_from_slice(unit);
+        }
+        if !parameter_sets.is_empty() {
+            (decoder.parameter_sets(&parameter_sets)).expect("the parameter sets");
+        }
+        let picture = (decoder.decode(&frame.unit))
+            .expect("a decode")
+            .expect("a picture");
+        let read = picture.read_back((640, 360)).expect("a read back");
+        for (plane, read) in read.planes().iter().enumerate() {
+            let rows = read.rows as usize;
+            let db = psnr(read.bytes, read.bytes_per_row, plane, n, 640, rows, false);
+            assert!(
+                db >= LEAST_PSNR,
+                "{what}: frame {n}, plane {plane} at {db:.1} dB"
+            );
+        }
+    }
+}
+
+/// A GPU with no memory for what NVENC takes of it loses an export no frame where it has some
+/// again within the wait, whichever call found none: each frame is coded, the first alone a key
+/// frame, and decodes to its own picture. Where it has none for good, the frame fails once the wait
+/// is over and the next at once, with no access unit, and the session codes again, each frame its
+/// own picture, once the GPU has memory. The memory is refused by the test (`refused::ENCODER`), and
+/// is free.
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn an_encode_on_a_full_gpu_waits_for_memory_and_fails_honestly_without() {
+    use std::time::Duration;
+
+    use reims_vgpu_graphics::ops::video::RGFX_VIDEO_ENCODE_FAILED;
+
+    let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
+    for of in [
+        (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH),
+        (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN),
+    ] {
+        let sets = parameter_set_types(of.0);
+        for (call, from) in [
+            ("nvEncOpenEncodeSessionEx", 0),
+            ("nvEncInitializeEncoder", 0),
+            ("nvEncCreateInputBuffer", 0),
+            ("nvEncCreateBitstreamBuffer", 0),
+            ("nvEncLockInputBuffer", 2),
+            ("nvEncEncodePicture", 2),
+            ("nvEncReconfigureEncoder", 4),
+        ] {
+            let what = format!("codec {}, {call}", of.0);
+            let came = coded_on_a_full_gpu(&gpu, of, (call, 3), (from, 8));
+            assert_eq!(*refused::ENCODER.lock(), Some((call, 0)), "{what}: asked");
+            *refused::ENCODER.lock() = None;
+            for (n, frame) in came.iter().enumerate() {
+                assert_eq!(frame.status, RGFX_VIDEO_ENCODE_OK, "{what}: frame {n}");
+                let units = nal_units(of.0, &frame.unit);
+                let key = units.iter().any(|(t, _)| sets.contains(t));
+                assert_eq!(key, n == 0, "{what}: frame {n}");
+            }
+            each_decodes_to_its_own(&gpu, of.0, &came, &what);
+
+            let until = from + 2;
+            let came = coded_on_a_full_gpu(&gpu, of, (call, u32::MAX), (from, until));
+            // Refused new settings have the next frame make a session of them.
+            let failed = match call {
+                "nvEncReconfigureEncoder" => from..from + 1,
+                _ => from..until,
+            };
+            for (n, frame) in (0u64..).zip(&came) {
+                let took = frame.took;
+                if !failed.contains(&n) {
+                    assert_eq!(frame.status, RGFX_VIDEO_ENCODE_OK, "{what}: frame {n}");
+                    continue;
+                }
+                assert_eq!(frame.status, RGFX_VIDEO_ENCODE_FAILED, "{what}: frame {n}");
+                let waited = took >= Duration::from_secs(2);
+                assert_eq!(waited, n == from, "{what}: frame {n} took {took:?}");
+            }
+            each_decodes_to_its_own(&gpu, of.0, &came, &what);
+        }
+    }
+}
+
 /// [`a_frame_the_gpu_does_not_hand_nvenc_is_uploaded`] on the rt platform, whose exported
 /// buffers CUDA imports (`fill`'s module doc). The rt device must be of a GPU the arm runs on
 /// (`video_choice::tested_gpu::check_rt`).
@@ -1599,9 +1831,23 @@ fn a_frame_whose_copy_or_registration_is_refused_is_uploaded_on_rt() {
         // NVENC's own refusal of the copy's memory as its input, of whatever kind it is: the
         // frame it came with is uploaded too, and so are the session's later ones.
         reims_vgpu_video::nvidia::REFUSE_REGISTRATIONS.store(true, Ordering::SeqCst);
-        let refused = Err("NVENC's read of the GPU's copy");
-        a_frame_the_gpu_does_not_hand_nvenc_is_uploaded(&device, &video, refused);
+        let uploaded = Err("NVENC's read of the GPU's copy");
+        a_frame_the_gpu_does_not_hand_nvenc_is_uploaded(&device, &video, uploaded);
         reims_vgpu_video::nvidia::REFUSE_REGISTRATIONS.store(false, Ordering::SeqCst);
+        // A GPU with no memory for what NVENC keeps of it: waited for, and the frames still go the
+        // GPU's way; refused for good, they are uploaded. In this order, as a wait that ran out is
+        // not repeated on the GPU for a while.
+        let calls = ["nvEncRegisterResource", "nvEncMapInputResource"];
+        for call in calls {
+            *refused::ENCODER.lock() = Some((call, 3));
+            a_frame_the_gpu_does_not_hand_nvenc_is_uploaded(&device, &video, Ok(3));
+            assert_eq!(*refused::ENCODER.lock(), Some((call, 0)), "{call}");
+        }
+        for call in calls {
+            *refused::ENCODER.lock() = Some((call, u32::MAX));
+            a_frame_the_gpu_does_not_hand_nvenc_is_uploaded(&device, &video, uploaded);
+        }
+        *refused::ENCODER.lock() = None;
     });
 }
 

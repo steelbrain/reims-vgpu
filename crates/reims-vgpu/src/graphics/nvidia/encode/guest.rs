@@ -192,9 +192,7 @@ impl<P: Platform> NvGuestEncoder<P> {
 
     /// NVENC's encoder of `config` on `gpu`, and the record of the parameter sets it gives.
     fn made(gpu: &GpuSource, config: &EncoderConfig) -> Result<(NvencEncoder, Record), VideoError> {
-        let encoder = (gpu.gpu())
-            .and_then(|gpu| NvencEncoder::new(gpu, &params_of(config)))
-            .map_err(video_error)?;
+        let encoder = NvencEncoder::new(gpu, &params_of(config)).map_err(video_error)?;
         let codec = config.settings.profile.codec();
         let record = Record::of_annex_b(codec, encoder.sequence_parameters()).ok_or_else(|| {
             VideoError::Malfunction("NVENC's parameter sets make no configuration record".into())

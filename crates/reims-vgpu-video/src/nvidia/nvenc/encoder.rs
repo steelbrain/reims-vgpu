@@ -59,6 +59,7 @@
 use std::sync::Arc;
 
 use super::ffi::{self, GUID, Zeroed};
+use super::in_room::{Asked, in_room};
 use super::{Buffer, PicturePlan, Session, Submission};
 use crate::codec::encode::gop::CodingOrder;
 use crate::codec::encode::{
@@ -67,6 +68,7 @@ use crate::codec::encode::{
 use crate::nvidia::cuda::Gpu;
 use crate::nvidia::error::Error;
 use crate::nvidia::external::ImportedBuffer;
+use crate::nvidia::on_demand::GpuSource;
 
 /// NVENC's GUID of `codec`.
 fn codec_guid(codec: Codec) -> GUID {
@@ -373,20 +375,25 @@ impl Interactive {
 }
 
 impl NvencEncoder {
-    /// Opens a session on `gpu` and configures it for `params`.
-    pub fn new(gpu: Arc<Gpu>, params: &EncodeParams) -> Result<Self, Error> {
-        Self::open(gpu, params, false, false)
+    /// Opens a session on `gpu` and configures it for `params`. Where the GPU has no memory for it,
+    /// it is asked again for a while, each try a session of its own, before the error
+    /// ([`in_room`]).
+    pub fn new(gpu: impl Into<GpuSource>, params: &EncodeParams) -> Result<Self, Error> {
+        Self::open(&gpu.into(), params, false, false)
     }
 
     /// H.264 in display order with explicit reference decisions. An enhancement
     /// picture uses the last reference and does not enter the reference chain.
-    pub fn new_interactive(gpu: Arc<Gpu>, params: &EncodeParams) -> Result<Self, Error> {
+    pub fn new_interactive(
+        gpu: impl Into<GpuSource>,
+        params: &EncodeParams,
+    ) -> Result<Self, Error> {
         if params.profile.codec() == Codec::Hevc || params.coding_order {
             return Err(Error::Unsupported(
                 "interactive H.264 requires display order".into(),
             ));
         }
-        Self::open(gpu, params, false, true)
+        Self::open(&gpu.into(), params, false, true)
     }
 
     /// Select whether subsequent P pictures can be omitted by the decoder.
@@ -398,17 +405,34 @@ impl NvencEncoder {
 
     /// [`Self::new`] of a session that codes frames in place (module doc),
     /// with a state buffer. `Err` where NVENC refuses the state buffer.
-    pub fn new_in_place(gpu: Arc<Gpu>, params: &EncodeParams) -> Result<Self, Error> {
-        Self::open(gpu, params, true, false)
+    pub fn new_in_place(gpu: impl Into<GpuSource>, params: &EncodeParams) -> Result<Self, Error> {
+        Self::open(&gpu.into(), params, true, false)
     }
 
     fn open(
-        gpu: Arc<Gpu>,
+        source: &GpuSource,
         params: &EncodeParams,
         holds: bool,
         interactive: bool,
     ) -> Result<Self, Error> {
-        let mut session = Session::open(gpu)?;
+        let gpu = source.gpu()?;
+        let what = format!(
+            "{:?} session at {}x{}",
+            params.profile, params.width, params.height
+        );
+        in_room(source, &gpu, &what, |asked| {
+            Self::try_open((source, &gpu, asked), params, holds, interactive)
+        })
+    }
+
+    /// One try of [`Self::open`].
+    fn try_open(
+        (source, gpu, asked): (&GpuSource, &Arc<Gpu>, &Asked),
+        params: &EncodeParams,
+        holds: bool,
+        interactive: bool,
+    ) -> Result<Self, Error> {
+        let mut session = Session::open(source, gpu, asked)?;
         let codec = codec_guid(params.profile.codec());
         let profile = check_params(&session, params, codec)?;
         let preset = preset_guid(params.preset)?;
@@ -443,10 +467,10 @@ impl NvencEncoder {
         init.maxEncodeHeight = params.height;
         init.tuningInfo = tuning;
         init.numStateBuffers = u32::from(holds);
-        session.initialize(init, config)?;
+        session.initialize(init, config, asked)?;
         let format = buffer_format(params.profile);
-        let input = session.create_input(params.width, params.height, format)?;
-        let output = session.create_bitstream()?;
+        let input = session.create_input(params.width, params.height, format, asked)?;
+        let output = session.create_bitstream(asked)?;
         let sequence_parameters = session.sequence_parameters(SEQUENCE_PARAMETERS_BYTES)?;
         Ok(Self {
             params: params.clone(),
@@ -472,7 +496,8 @@ impl NvencEncoder {
     /// deadline (`crate::nvidia::wait`) and NVENC still has it. Once NVENC
     /// is done with it, another session is made in its place, of the same
     /// parameters as changed since, whose first frame is an IDR picture; one
-    /// not made is made at the next call.
+    /// not made is made at the next call. The late one is let go of first, so
+    /// that a full GPU has its memory for the new one.
     pub fn renew(&mut self) -> Result<(), Error> {
         let Err(stalled) = self.session.check_not_stalled() else {
             return Ok(());
@@ -480,8 +505,14 @@ impl NvencEncoder {
         if !self.session.late_work_done() {
             return Err(stalled);
         }
-        let gpu = Arc::clone(&self.session.gpu);
-        let mut made = Self::open(gpu, &self.params, self.holds, self.interactive.is_some())?;
+        self.session.let_go();
+        let source = self.session.source.clone();
+        let mut made = Self::open(
+            &source,
+            &self.params,
+            self.holds,
+            self.interactive.is_some(),
+        )?;
         made.set_disposable(self.interactive.as_ref().is_some_and(|i| i.disposable));
         *self = made;
         Ok(())
@@ -882,7 +913,7 @@ fn lacking(
 /// The profiles NVENC on `gpu` encodes, as its session lists them: each
 /// codec's profile GUIDs, with 10 bits and 4:4:4 only where the codec's caps
 /// say so.
-pub fn encode_profiles(gpu: Arc<Gpu>) -> Result<Vec<EncodeProfileSupport>, Error> {
+pub fn encode_profiles(gpu: impl Into<GpuSource>) -> Result<Vec<EncodeProfileSupport>, Error> {
     const ALL: [Profile; 7] = [
         Profile::H264ConstrainedBaseline,
         Profile::H264Main,
@@ -892,7 +923,7 @@ pub fn encode_profiles(gpu: Arc<Gpu>) -> Result<Vec<EncodeProfileSupport>, Error
         Profile::HevcMain444,
         Profile::HevcMain44410,
     ];
-    let session = Session::open(gpu)?;
+    let session = Session::to_ask(&gpu.into())?;
     let codecs = session.codec_guids()?;
     let mut supported = Vec::new();
     for profile in ALL {
@@ -933,7 +964,7 @@ pub fn encode_profiles(gpu: Arc<Gpu>) -> Result<Vec<EncodeProfileSupport>, Error
 /// place at another QP, and a frame after it. `Err`, with why, where it does
 /// not.
 pub fn codes_in_place(
-    gpu: Arc<Gpu>,
+    gpu: impl Into<GpuSource>,
     profile: Profile,
     width: u32,
     height: u32,

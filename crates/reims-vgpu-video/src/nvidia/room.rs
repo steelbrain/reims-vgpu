@@ -15,6 +15,8 @@
 //!   picture, and each would hold up the guest's other work.
 //! - The caller then has a last way to ask for less (`nvdec::decoder`: fewer decode surfaces).
 //!
+//! NVENC's sessions wait the same way (`nvenc::in_room`).
+//!
 //! Each wait is logged at warn with what was asked for, what the GPU had free and how it ended, as
 //! a report's log is the only place a user's full GPU shows; a try without one, at debug.
 
@@ -161,8 +163,10 @@ pub(crate) fn made_in_room<T, W: Display>(
 pub mod refused {
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use crate::core::sync::Mutex;
     use crate::nvidia::cuda::ffi::CUDA_ERROR_OUT_OF_MEMORY;
     use crate::nvidia::error::Error;
+    use crate::nvidia::nvenc::ffi::NV_ENC_ERR_OUT_OF_MEMORY;
 
     /// How many makes of a decoder are refused from now on, each taken off as it is.
     pub static DECODERS: AtomicU32 = AtomicU32::new(0);
@@ -172,6 +176,22 @@ pub mod refused {
 
     /// How many opens of a GPU's context are refused from now on, each taken off as it is.
     pub static CONTEXTS: AtomicU32 = AtomicU32::new(0);
+
+    /// The NVENC call that is refused from now on, and how often, each taken off as it is.
+    pub static ENCODER: Mutex<Option<(&'static str, u32)>> = Mutex::new(None);
+
+    /// `NV_ENC_ERR_OUT_OF_MEMORY` of NVENC's `call`, where [`ENCODER`] has one left of it.
+    pub(crate) fn encoder_at(call: &'static str) -> Result<(), Error> {
+        match &mut *ENCODER.lock() {
+            Some((refused, left)) if *refused == call && *left > 0 => *left -= 1,
+            _ => return Ok(()),
+        }
+        Err(Error::Nvenc {
+            call,
+            status: NV_ENC_ERR_OUT_OF_MEMORY,
+            message: "refused for a test".to_owned(),
+        })
+    }
 
     /// `CUDA_ERROR_OUT_OF_MEMORY` of `call`, where one of `of` is left.
     pub(crate) fn one_of(of: &AtomicU32, call: &'static str) -> Result<(), Error> {

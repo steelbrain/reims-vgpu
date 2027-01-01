@@ -472,8 +472,29 @@ is made, and none as its pictures decode, are mapped and land. One of a 4K
 card's free memory stayed the same through the two streams of 8 pictures it
 then decoded (**measured**, with `cuMemGetInfo` on a card nothing else used).
 
-Each is logged at `warn`, with the decoder's size, its surfaces' memory, the
-GPU's free memory (`cuMemGetInfo`) and what the runtime holds. The tests refuse
+NVENC's calls that take memory wait the same way (`nvenc/in_room.rs`): a
+session's open, its configuration, its input and bitstream buffers, a
+registration or a mapping of the memory the GPU copies frames into, an input
+buffer's lock, a picture and new settings. Each try of a session is a whole new
+one, and a late session is destroyed before the one made in its place, so that
+its memory is there for it. NVENC gives the same answer,
+`NV_ENC_ERR_OUT_OF_MEMORY`, where the host has as many encode sessions as the
+driver allows, so a session waits for another's end too. Once the wait ran out:
+
+- A session not made fails its frame, and the next frame asks again.
+- New settings refused fail their frame, and the next frame makes a session of
+  them.
+- A registration or a mapping refused has the session's frames uploaded by the
+  CPU from there on, none lost.
+- A picture or a lock refused fails that frame.
+
+A frame that fails has no access unit, and the guest is told so. The memory the
+GPU copies frames into is the Vulkan device's own: where it, or CUDA's import of
+it, is refused, the frames are uploaded by the CPU, with no wait.
+
+Each wait is logged at `warn`, with the decoder's size, its surfaces' memory, or
+the session's, the GPU's free memory (`cuMemGetInfo`) and what the runtime
+holds. The tests refuse
 the memory themselves (`nvidia::refused`), as no test fills a GPU.
 
 ### Concealment
