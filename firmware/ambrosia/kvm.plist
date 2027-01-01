@@ -21,6 +21,29 @@ icc_sre_el1`, overwrites it. The four instructions are in
 com.apple.kernel's __TEXT_EXEC once in each VirtualMac2,1 kernelcache of macOS 13.6, 14.0,
 14.6.1, 15.0, 15.6.1, 26.0, 26.6.2, 27.0.1 and 27.2.1 (measured, 2026-11-23), so Expect is 1: a
 kernel they are no longer in stops at Ambrosia with a named error instead of booting unpatched.
+
+The second patch adds an `isb` the kernel leaves out. Before bcopy_phys copies to a page, it has
+mmu_kvtop_wpreflight ask the CPU whether it can write there: `at s1e1w`, whose answer is then read
+from PAR_EL1. Arm requires an `isb` between the two (DDI0487, IJTYVP), and mmu_kvtop and mmu_uvtop,
+the functions before it, have one (read from the public xnu source, xnu-12377.121.6's
+osfmk/arm64/machine_routines_asm.s). Without it a Cortex-A720 gives the answer to the question
+before (measured, 2026-12-27, in a guest of our own that asks for an unmapped page and then for a
+writable one: more than 99.9 % of the second answers, and none with the `isb`; a Cortex-A520
+answers right either way). On a wrong no bcopy_phys copies with preemption off, so a page of its
+source that is not in memory can't be brought in, and the kernel panics with "Kernel data abort",
+as when Finder copies an app from a disk image. The function has no room for one more instruction,
+so its two ends become one:
+
+  Find    at s1e1w, x0; mrs x1, par_el1; msr daif, x2; tbnz w1, #0, 1f; bfxil x1, x0, #0, #12;
+          and x0, x1, #0xffffffffffff; ret; 1: mov x0, #0; ret
+  Replace at s1e1w, x0; isb; mrs x1, par_el1; msr daif, x2; tst x1, #1; bfxil x1, x0, #0, #12;
+          and x0, x1, #0xffffffffffff; csel x0, x0, xzr, eq; ret
+
+The nine instructions are in com.apple.kernel's __TEXT_EXEC once in each of 51 VirtualMac2,1
+kernelcaches: macOS 13.0, 13.3.1, 13.6, all 46 releases from 14.0 to 27.3.1, and two betas of 27.4
+(measured, 2026-12-30). The entry has a Count and no Expect: a kernel with an `isb` of its own is
+to boot as it is, and Ambrosia logs "patch for com.apple.kernel: 0 replaced", which check-boot.sh
+fails on.
 -->
 <plist version="1.0">
 <dict>
@@ -36,6 +59,16 @@ kernel they are no longer in stops at Ambrosia with a named error instead of boo
 				<key>Replace</key>
 				<data>CcCvEgmBALkJAKFSCQEBuQ==</data>
 				<key>Expect</key>
+				<integer>1</integer>
+			</dict>
+			<dict>
+				<key>Identifier</key>
+				<string>com.apple.kernel</string>
+				<key>Find</key>
+				<data>IHgI1QF0ONUiQhvVgQAANwEsQLMgvECSwANf1gAAgNLAA1/W</data>
+				<key>Replace</key>
+				<data>IHgI1d8/A9UBdDjVIkIb1T8AQPIBLECzILxAkgAAn5rAA1/W</data>
+				<key>Count</key>
 				<integer>1</integer>
 			</dict>
 		</array>
