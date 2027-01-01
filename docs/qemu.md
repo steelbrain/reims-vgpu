@@ -1765,8 +1765,8 @@ call the GPU ran it: 48 submissions after pauses of 100 ms to a second, and
 
 ### Windows hosts: drawing during a long compute command buffer
 
-**Measured** on an RTX 3070 (621.01), WHPX, x86-64 macOS 26.7.3, 24 GiB,
-display on. Two boots each of `2924cecdc` and `78b2de8e9` with the
+**Measured by the change's author**, and not repeated here, on an RTX 3070
+(621.01), WHPX, x86-64 macOS 26.7.3, 24 GiB, display on. Two boots each of `2924cecdc` and `78b2de8e9` with the
 same guest driver. The columns give the old and new results in that order.
 The second pair ran the jobs in reverse order.
 Time from a render's due time to its completion in the guest, including
@@ -1790,7 +1790,8 @@ compute buffer took 231 ms to complete, up from 112 ms. On that boot
 the same-process p95 rose from 47.92 to 53.73 ms. The 257-dispatch
 buffers together took 13% longer in the first pair and 11% less in
 the second. These are offscreen renders. A window's input and scanout
-have their own waits.
+have their own waits. What the parts' length does on a Radeon 780M is in
+`decode/split.rs`'s `DISPATCH_SLICE`.
 
 ### Windows hosts: the guest's disk
 

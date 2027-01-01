@@ -4217,8 +4217,10 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// once where a reset of the device begins, the buffer's queue ends (`marks`), a buffer of
     /// its context waits for its last commit ([`Self::held_back`]), or [`PACE_WAIT_MOST`] passes
     /// with none of its parts seen complete.
-    /// Whether the walk goes on paced and whether it stopped waiting
-    /// specifically for a peer. The latter may still cut between encoders.
+    ///
+    /// Answers whether the walk goes on paced, which it does not where the wait was cut short or a
+    /// part failed, and whether a buffer of its context cut it short: the walk then still cuts
+    /// direct dispatches by their threads ([`super::split`], "Direct dispatches by their threads").
     fn pace(&self, parts: &Parts, context: u32, marks: &Marks) -> (bool, bool) {
         let clock = self.shared.platform.clock();
         let began = clock.now_mono();

@@ -112,6 +112,22 @@
 //! from 271 and 303 ms to 128 and 117, in 102 parts for 40; behind the second it stays that of the
 //! encoder no cut divides (calculated).
 //!
+//! **Direct dispatches by their threads.** A burst of compute is often walked before any of it
+//! answers a GPU time, so its first parts alone could keep the GPU for many refreshes. A part that
+//! holds direct dispatches, and blits at the most, is therefore cut at an encoder's end once their
+//! threads reach a limit too, whatever its queue has out (`early_grid`): [`FIRST_THREADS`] until a
+//! part of the buffer is seen complete, and then the threads that ran for [`DISPATCH_SLICE`] at the
+//! rate of the last one seen complete, within [`MIN_THREADS`] and [`MAX_THREADS`] and at most
+//! double the limit before. A paced walk waits while two or more such parts are out with more
+//! threads than one limit. A part without GPU times leaves the rest to the rules above. Such cuts
+//! are counted ([`DISPATCH_CUTS`]).
+//!
+//! Once a buffer of its context waits for the walk's last commit, the walk waits for nothing more,
+//! but goes on cutting where the buffer's remaining ops are direct dispatches over bound buffers
+//! alone: a part then takes at least its share of the threads left over the places its queue has
+//! for command buffers ([`fits_share`]), and each goes to the GPU as a submission of its own
+//! (`CommandBuffer::split_for_peer`).
+//!
 //! **Inside a render pass.** A frame drawn in one long pass has no encoder's end to cut at, so the
 //! GPU waited for the walk of the whole pass: of a WebGL page's 30,000 draws a frame, 6.0 ms of a
 //! 36 ms frame on a Radeon 780M and 9.1 of 51 ms on an Iris Xe (measured, from the walk's start to
@@ -484,15 +500,24 @@ pub(crate) const LONG_PART_GPU: Duration = Duration::from_millis(8);
 /// The count of the long buffers ("Long buffers"), each once.
 pub(crate) const LONG_BUFFERS: &str = "long-buffers";
 
-/// Start with a bounded amount of direct dispatch work even on an idle
-/// queue. Small grids retain the walk's usual policy. No cut divides an
-/// encoder or makes a command eligible to split.
+/// The threads of direct dispatches a buffer's first part is cut at ("Direct dispatches by their
+/// threads"), before one of its parts is seen complete, whatever its queue has out. Chosen, not
+/// measured.
 const FIRST_THREADS: u64 = 1 << 24;
+/// The fewest threads a part is cut at by that rule, so that a slow kernel's parts do not each
+/// hold next to nothing. Chosen, not measured.
 const MIN_THREADS: u64 = FIRST_THREADS / 8;
+/// The most, so that a run of cheap dispatches does not hide a slow one. Chosen, not measured.
 const MAX_THREADS: u64 = FIRST_THREADS * 16;
 
-/// Allow two parts on the device without queuing a refresh's worth of
-/// work in front of another producer. One encoder may run longer.
+/// The GPU time a part of direct dispatches is sized for, by the last one seen complete ("Direct
+/// dispatches by their threads"). On a Radeon 780M (RADV), `dispatch_cost`'s heavy shape beside
+/// another queue that filled 1 MiB each 8.33 ms, in four rounds of two runs, with other jobs on
+/// the host: 95 % of the fills were done within 25 to 30 ms of their begin with parts cut by
+/// [`PART_GPU`] alone, 15 to 17 at 8 ms, 8 to 9 at 4 ms, 4.2 to 4.3 at 2 ms and 1.7 to 2.2 at
+/// 750 µs. Without the other queue the shape's own latency was 215 to 241 ms by [`PART_GPU`]
+/// alone and 223 to 255 at 750 µs, each round's median: no loss above the rounds' own spread, and
+/// one of a few per cent would not show (measured).
 const DISPATCH_SLICE: Duration = Duration::from_micros(750);
 
 /// A peer waits for the last host commit, so the walk cannot wait for
