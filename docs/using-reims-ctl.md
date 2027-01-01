@@ -342,7 +342,9 @@ key (the Windows key on Windows) is the guest's ⌘. There's nothing to click fi
 moves in and out of the window freely, unless a game holds it (below). The window resizes as any
 other does, and a click on another window or the taskbar takes you out. **Ctrl+Alt+Super** together
 (**Ctrl+Alt+Win** on Windows) gives the host its shortcuts back until you next switch to the
-window; the title names those keys while the window holds the keyboard.
+window; the title names those keys while the window holds the keyboard. On Windows, the volume keys
+change the VM's volume alone while its window has the keyboard, and the release chord gives them
+back.
 
 On Linux and Windows, **Ctrl+Alt+Enter** takes the window into full screen, without a title bar,
 and out of it again, and the guest's resolution follows. It works on a window that opened

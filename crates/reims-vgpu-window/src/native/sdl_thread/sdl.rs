@@ -1325,6 +1325,10 @@ fn pixels_of(driver: &str) -> Pixels {
 pub(crate) fn grab_keyboard(shell: &mut Shell, wanted: bool) {
     // SAFETY: the window is SDL's, on this thread.
     let asked = unsafe { SDL_SetWindowKeyboardGrab(shell.sdl, wanted) };
+    #[cfg(target_os = "windows")]
+    if !wanted {
+        super::super::windows::take_volume_keys(shell.sdl, false);
+    }
     let refused = (!asked).then(crate::sdl::sdl_error);
     // SAFETY: as above.
     let held = unsafe { SDL_GetWindowKeyboardGrab(shell.sdl) };
@@ -1354,15 +1358,18 @@ fn close_on_alt_f4(grabbed: bool) -> &'static CStr {
     if grabbed { c"0" } else { c"1" }
 }
 
-/// The keys SDL acts on itself follow the keyboard's grab of the window that has the keyboard: on
-/// Windows Alt+F4 ([`close_on_alt_f4`]). SDL reads the hint at each key, and the hint is the
-/// process's, so it is set for the window with the keyboard, as it gains it and at the release
-/// chord (`crate::sdl::shell::Shell::held_changed`).
+/// What follows the keyboard's grab on Windows: the volume keys' hook
+/// (`super::super::windows::take_volume_keys`), held while the window has the keyboard and holds
+/// the grab, and Alt+F4 ([`close_on_alt_f4`]). SDL reads the Alt+F4 hint at each key, and the
+/// hint is the process's, so it is set for the window with the keyboard, as it gains it and at
+/// the release chord (`crate::sdl::shell::Shell::held_changed`).
 #[cfg(target_os = "windows")]
 pub(crate) fn keys_follow(shell: &Shell) {
     // SAFETY: the window is SDL's, on this thread.
     let flags = unsafe { SDL_GetWindowFlags(shell.sdl) };
-    if (flags & SDL_WINDOW_INPUT_FOCUS).0 == 0 {
+    let has_focus = (flags & SDL_WINDOW_INPUT_FOCUS).0 != 0;
+    super::super::windows::take_volume_keys(shell.sdl, has_focus && shell.input.holds_keyboard());
+    if !has_focus {
         return;
     }
     let close = close_on_alt_f4(shell.input.holds_keyboard());

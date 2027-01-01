@@ -50,6 +50,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTO
 
 use crate::drag_out::{Continue, Exchange, LOOK_MS, Pass, Step, Taken, Watch, continue_drag};
 use crate::handle::Window;
+use crate::native::sdl_thread::sdl::keys_follow;
 use crate::sdl::shell::{each_open, with_shell};
 
 /// How long after Escape the guest's button goes up at the earliest, in ms.
@@ -184,6 +185,7 @@ fn drag_out(id: u64, files: &[PathBuf]) -> bool {
         SDL_SetWindowKeyboardGrab(sdl, false);
         (SDL_GetTicks(), grabbed)
     };
+    super::take_volume_keys(sdl, false);
     LIFT.set(Some((id, now + ESCAPE_MS)));
     log::info!(
         "window {:?}: a drag leaves the guest with {} files",
@@ -200,6 +202,7 @@ fn drag_out(id: u64, files: &[PathBuf]) -> bool {
     if grabbed {
         // SAFETY: as above; no work posted ran meanwhile.
         unsafe { SDL_SetWindowKeyboardGrab(sdl, true) };
+        with_shell(id, |shell| keys_follow(shell));
     }
     dropped
 }
