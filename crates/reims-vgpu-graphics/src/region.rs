@@ -3,6 +3,7 @@
 //!
 //! It is memory of the host's process, made at the graphics device's start: the platform's own
 //! where it gives the device some ([`Region::over`]), which its holder frees as the region drops,
+//! or the host's where its config gives some (`region_memory`), which the region never frees,
 //! else the region's own ([`Region::new`]), which its drop frees. On Linux the Vulkan platform
 //! gives a shared mapping of a memfd of the library's, sealed against growing and shrinking and
 //! registered in its backing table, so a GPU that takes no pointer to file pages (RADV) imports

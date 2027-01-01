@@ -498,7 +498,7 @@ pub struct GraphicsConfig {
     pub loads_snapshot: bool,
     /// The memory of the host's the region lies in, where the host cannot map the library's into
     /// the guest ([`RegionMemory`]). `None` is memory the library makes.
-    /// [`Error::InvalidArgument`] for memory that is not page-aligned.
+    /// [`Error::InvalidArgument`] for memory off a page boundary of the host's.
     pub region_memory: Option<RegionMemory>,
     /// For the tests: the refresh rate of each display where the device has no window, in
     /// thousandths of a hertz, in place of the headless modes' 60 Hz; `None` is 60 Hz. Each
@@ -512,7 +512,8 @@ pub struct GraphicsConfig {
 }
 
 /// The first byte of the host's memory a graphics device's region lies in
-/// ([`GraphicsConfig::region_memory`]), page-aligned: [`reims_vgpu_graphics::REGION_SIZE`] bytes
+/// ([`GraphicsConfig::region_memory`]), on a page boundary of the host's
+/// ([`reims_vgpu_vulkan::core::memory::PAGE_SIZE`]): [`reims_vgpu_graphics::REGION_SIZE`] bytes
 /// from it and, on a device with a connected state, the `RGFX_SCANOUTS_SPAN` bytes of the
 /// scanouts' tail after them, all mapped readable and writable until the process exits, and
 /// reached by nothing else of the process while the device lives. It is for a host whose
@@ -995,7 +996,8 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             };
             let region = match config.region_memory {
                 Some(RegionMemory(base)) => {
-                    if base.is_null() || base.addr() % 4096 != 0 {
+                    let page = reims_vgpu_vulkan::core::memory::PAGE_SIZE;
+                    if base.is_null() || base.addr().to_u64() % page != 0 {
                         return Err(Error::InvalidArgument);
                     }
                     // SAFETY: the host's contract (`RegionMemory`): `size + tail` bytes from the

@@ -109,12 +109,14 @@ fn a_headless_graphics_device_lives_and_ends() {
 }
 
 /// A device lays its region in the memory the host gives (`region_memory`), zeroed by the create,
-/// and answers it as its region; memory that is not page-aligned is refused.
+/// and answers it as its region; memory off a page boundary of the host's is refused, a part of a
+/// page past one among it.
 #[test]
 fn a_device_lays_its_region_in_the_memory_the_host_gives() {
     let cb = callbacks();
     let size = RVG_GRAPHICS_REGION_SIZE as usize;
-    let layout = std::alloc::Layout::from_size_align(size + 4096, 4096).unwrap();
+    let page = reims_vgpu_vulkan::core::memory::PAGE_SIZE as usize;
+    let layout = std::alloc::Layout::from_size_align(size + page, page).unwrap();
     // SAFETY: a layout of non-zero size. Never freed: the memory is mapped until the process
     // exits, as the field asks.
     let memory = unsafe { std::alloc::alloc(layout) };
@@ -125,12 +127,16 @@ fn a_device_lays_its_region_in_the_memory_the_host_gives() {
     unsafe { middle.write_bytes(0xff, 4096) };
     let mut c = config(&cb);
     let mut device = std::ptr::null_mut();
-    // SAFETY: memory one byte past a page boundary; a live config and out-pointer.
-    c.region_memory = unsafe { memory.add(1) }.cast();
-    assert_eq!(
-        unsafe { rvg_graphics_device_create(&c, &mut device) },
-        RVG_ERR_INVALID_ARGUMENT
-    );
+    for past in [1, page / 4, page / 2] {
+        // SAFETY: inside the memory, `past` bytes past a page boundary.
+        c.region_memory = unsafe { memory.add(past) }.cast();
+        assert_eq!(
+            // SAFETY: a live config and out-pointer; the create refuses the memory.
+            unsafe { rvg_graphics_device_create(&c, &mut device) },
+            RVG_ERR_INVALID_ARGUMENT,
+            "{past} bytes past a page boundary"
+        );
+    }
     c.region_memory = memory.cast();
     // SAFETY: a live config and out-pointer; the memory holds the region's bytes.
     assert_eq!(

@@ -555,13 +555,17 @@ pub struct RvgGraphicsDeviceConfig {
     /// 0 it is sent each move as it comes. Refused (RVG_ERR_INVALID_ARGUMENT): any other value.
     pub guest_cpu_emulated: u32,
     /// The memory the device's region lies in, for a host that cannot map the library's memory
-    /// into the guest and backs BAR 2 with memory of its own that both reach: its first byte,
-    /// page-aligned. RVG_GRAPHICS_REGION_SIZE bytes from it are the region
-    /// (rvg_graphics_device_region) and, with `connected_displays`, the RVG_GRAPHICS_SCANOUTS_SIZE
-    /// bytes after them the scanouts (rvg_graphics_device_scanouts). They stay mapped, readable
-    /// and writable, until the process exits, and nothing else of the host's touches them while
-    /// the device lives; the create zeroes them. NULL is memory the library makes. Refused
-    /// (RVG_ERR_INVALID_ARGUMENT): memory that is not page-aligned.
+    /// into the guest and backs BAR 2 with memory of its own that both reach: its first byte, on a
+    /// page boundary of the host's (16 KiB on an arm64 Mac, else 4 KiB). RVG_GRAPHICS_REGION_SIZE
+    /// bytes from it are the region (rvg_graphics_device_region) and, with `connected_displays`,
+    /// the RVG_GRAPHICS_SCANOUTS_SIZE bytes after them the scanouts
+    /// (rvg_graphics_device_scanouts). The library cannot tell where the host's memory ends, and
+    /// writes them all: the create zeroes them, before a load's host puts BAR 2's saved bytes there
+    /// (rvg_graphics_device_snapshot_load). They stay mapped, readable and writable, until the
+    /// process exits, and nothing else of the host's touches them while the device lives. Another
+    /// device may take them once the release of this one has let go of its threads and GPU work,
+    /// which the release of the process's last device waits for (rvg_graphics_device_release). NULL
+    /// is memory the library makes. Refused (RVG_ERR_INVALID_ARGUMENT): memory off such a boundary.
     pub region_memory: *mut c_void,
 }
 
