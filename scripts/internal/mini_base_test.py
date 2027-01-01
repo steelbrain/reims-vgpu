@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -65,11 +66,15 @@ class Seed(unittest.TestCase):
         return ran.returncode
 
     def unit(self, tree, name, *read, kind="lib"):
-        """One that cargo has the compiler make now, from the files READ, as it lists them on Windows."""
+        """One that cargo has the compiler make from the files READ, as it lists them on Windows: long before the
+        seed in the base, and after it in the job. Both are said outright, as a file system's clock stands still
+        for some milliseconds, in which the seed and a stand-in's whole build fit."""
         unit = tree / f"target/x86_64-pc-windows-gnullvm/debug/build/{name}/0123"
         for part in ("fingerprint", "out"):
             (unit / part).mkdir(parents=True, exist_ok=True)
         (unit / "fingerprint/invoked.timestamp").write_text("")
+        made = OLD if tree == self.base else time.time() + 60
+        os.utime(unit / "fingerprint/invoked.timestamp", (made, made))
         (unit / f"fingerprint/{kind}-{name}").write_text("")
         (unit / f"out/{name}.d").write_text(f"P:\\w\\{name}.d: {' '.join(read)}\n\n" + "".join(f"{f}:\n" for f in read))
 
