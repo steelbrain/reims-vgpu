@@ -1,9 +1,10 @@
-//! The encoder's surfaces: a fixed pool of NV12, P010 or Y210 surfaces of
-//! the coded size, lent one at a time, and the upload of a 4:2:0 frame from
+//! The encoder's surfaces: a fixed pool of surfaces of one format and the
+//! coded size, lent one at a time, and the upload of a 4:2:0 frame from
 //! host memory into one, with the coded size's margin filled by repeating
-//! the last column and row. A 4:2:2 frame is not uploaded: its Y210 input
-//! is one plane, and its samples reach it repacked by another device
-//! alone (`VideoEncoder::encode_target`), never by the CPU.
+//! the last column and row. A 4:2:2 or 4:4:4 frame is not uploaded: its
+//! input is one plane of packed pixels (Y210, XYUV or Y410), and its
+//! samples reach it repacked by another device alone
+//! (`VideoEncoder::encode_target`), never by the CPU.
 //!
 //! A change of how an NV12 frame is uploaded raises
 //! [`super::trial::HEVC_TRIAL`], as a trial's verdict is on its uploads too.
@@ -24,6 +25,8 @@ pub(crate) fn va_format(format: InputFormat) -> (u32, u32) {
         InputFormat::Nv12 => (ffi::VA_RT_FORMAT_YUV420, ffi::VA_FOURCC_NV12),
         InputFormat::P010 => (enc::VA_RT_FORMAT_YUV420_10, enc::VA_FOURCC_P010),
         InputFormat::P210 => (ffi::VA_RT_FORMAT_YUV422_10, ffi::VA_FOURCC_Y210),
+        InputFormat::Nv24 => (ffi::VA_RT_FORMAT_YUV444, ffi::VA_FOURCC_XYUV),
+        InputFormat::P410 => (ffi::VA_RT_FORMAT_YUV444_10, ffi::VA_FOURCC_Y410),
     }
 }
 
@@ -191,12 +194,12 @@ impl Uploader {
     /// alone, as `vaon12`'s `vaPutImage` writes the luma wrong (docs/video/devices.md, "HEVC on
     /// Windows").
     pub(crate) fn upload(&mut self, frame: &InputFrame<'_>, surface: &Lent) -> Result<(), Error> {
-        if self.format == InputFormat::P210 {
-            return Err(Error::Unsupported(
-                "a 4:2:2 frame from host memory: its Y210 input is written by another device \
-                 alone"
-                    .into(),
-            ));
+        if !self.format.is_420() {
+            return Err(Error::Unsupported(format!(
+                "a {:?} frame from host memory: its packed input is written by another device \
+                 alone",
+                self.format
+            )));
         }
         self.check_planes(frame)?;
         match self.method {

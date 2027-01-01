@@ -36,11 +36,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::codec::encode::{Codec as EncodeCodec, InputFormat, Profile, RateControl};
-use crate::core::fourcc::FourCc;
 use crate::core::runtime::{Bell, Runtime};
 use crate::core::sync::Mutex;
 use crate::paravirt::encoder::{
-    auto_level_profile, colour_names, entropy_name, profile_level_name,
+    auto_level_profile, colour_names, entropy_name, profile_level_name, source_format,
 };
 use crate::paravirt::{EncoderConfig, Ready};
 
@@ -276,16 +275,6 @@ pub(crate) fn timing_properties(config: &EncoderConfig) -> Vec<(Key, Value)> {
         .map_or(0.0, |ticks| ticks as f64 / f64::from(s.timescale));
     properties.push((Key::MaxKeyFrameIntervalDuration, Value::Real(seconds)));
     properties
-}
-
-/// The CoreVideo format of a stream's source frames: video range, as the guest's buffers are
-/// (`Epba`).
-pub(crate) fn source_format(format: InputFormat) -> FourCc {
-    FourCc(u32::from_be_bytes(match format {
-        InputFormat::Nv12 => *b"420v",
-        InputFormat::P010 => *b"x420",
-        InputFormat::P210 => *b"x422",
-    }))
 }
 
 /// The codec of a profile.

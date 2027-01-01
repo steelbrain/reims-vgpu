@@ -145,12 +145,14 @@ pub(crate) const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 pub(crate) const I915_FORMAT_MOD_Y_TILED: u64 = (0x01 << 56) | 2;
 /// `I915_FORMAT_MOD_4_TILED` (drm_fourcc.h): `fourcc_mod_code(INTEL, 9)`.
 pub(crate) const I915_FORMAT_MOD_4_TILED: u64 = (0x01 << 56) | 9;
-/// `DRM_FORMAT_NV12`, `DRM_FORMAT_P010`, `DRM_FORMAT_XYUV8888` and
-/// `DRM_FORMAT_Y210` (drm_fourcc.h): the same codes as VA's fourccs.
+/// `DRM_FORMAT_NV12`, `DRM_FORMAT_P010`, `DRM_FORMAT_XYUV8888`,
+/// `DRM_FORMAT_Y210` and `DRM_FORMAT_Y410` (drm_fourcc.h): the same codes as
+/// VA's fourccs.
 pub(crate) const DRM_FORMAT_NV12: u32 = VA_FOURCC_NV12;
 pub(crate) const DRM_FORMAT_P010: u32 = VA_FOURCC_P010;
 pub(crate) const DRM_FORMAT_XYUV8888: u32 = VA_FOURCC_XYUV;
 pub(crate) const DRM_FORMAT_Y210: u32 = VA_FOURCC_Y210;
+pub(crate) const DRM_FORMAT_Y410: u32 = VA_FOURCC_Y410;
 
 // VAGenericValueType.
 pub(crate) const VAGenericValueTypeInteger: VAGenericValueType = 1;
@@ -1192,7 +1194,8 @@ mod tests {
             DRM_FORMAT_NV12,
             DRM_FORMAT_P010,
             DRM_FORMAT_XYUV8888,
-            DRM_FORMAT_Y210
+            DRM_FORMAT_Y210,
+            DRM_FORMAT_Y410
         );
         constants!(
             out,

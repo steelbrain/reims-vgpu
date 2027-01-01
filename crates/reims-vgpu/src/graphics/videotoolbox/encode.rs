@@ -290,7 +290,8 @@ impl<P: Platform> GuestEncoder<P> for VtGuestEncoder<P> {
 /// The copies of a frame of `width` by `height` samples of `format` from the guest's surface,
 /// its planes `planes` inside `source_length` bytes, into a pool buffer's IOSurface whose planes
 /// lie as `surface` inside `surface_length` bytes: each plane's rows of the stream (chroma's half
-/// of them in 4:2:0), `width` samples' bytes each; `Err` says why not.
+/// of them in 4:2:0), `width` samples' bytes each (chroma's twice as many in 4:4:4); `Err` says
+/// why not.
 pub(crate) fn source_copies(
     planes: &[PlaneLayout; 2],
     surface: &[vt::SurfacePlane],
@@ -302,10 +303,14 @@ pub(crate) fn source_copies(
     if surface.len() != planes.len() {
         return Err(format!("a pool buffer of {} planes", surface.len()));
     }
-    let row_bytes = width.to_usize() * format.bytes_per_sample();
-    let rows = [height.to_usize(), format.chroma_rows(height).to_usize()];
-    (planes.iter().zip(surface).zip(rows))
-        .map(|((plane, target), rows)| {
+    let samples = [
+        (width, height),
+        (format.chroma_samples(width), format.chroma_rows(height)),
+    ];
+    (planes.iter().zip(surface).zip(samples))
+        .map(|((plane, target), (samples, rows))| {
+            let row_bytes = samples.to_usize() * format.bytes_per_sample();
+            let rows = rows.to_usize();
             let copy = PlaneCopy {
                 source: plane.offset,
                 source_pitch: plane.bytes_per_row,

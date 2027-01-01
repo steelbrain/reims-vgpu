@@ -1565,8 +1565,9 @@ vaon12 of Mesa 26.3.2 (a UHD 630 under Windows, job 118332), 2026-12-24.
 ## The encoders
 
 H.264 (Constrained Baseline, Main, High) and HEVC (Main, Main 10, and
-Main 4:2:2 10 where the driver lists it, as iHD does) on
-`VAEntrypointEncSlice`, with the parameter sets and slice headers ours,
+Main 4:2:2 10, Main 4:4:4 and Main 4:4:4 10 where the driver lists them,
+as iHD does) on `VAEntrypointEncSlice`, or on `VAEntrypointEncSliceLP`
+where it has that one alone, with the parameter sets and slice headers ours,
 handed to the driver as packed headers. The driver writes the slice data,
 and on radeonsi the parameter sets as well (below).
 
@@ -1614,6 +1615,10 @@ prints them.
 On the Iris Xe (iHD 26.3.5, potluck job 78571), HEVC Main 4:2:2 10
 (`VAProfileHEVCMain422_10`) encodes on `EncSlice` alone, YUV422_10 among its
 RT formats, and its surfaces are YUY2 and Y210, packed, of one plane each.
+Main 4:4:4 and Main 4:4:4 10 (`VAProfileHEVCMain444`, `VAProfileHEVCMain444_10`)
+encode on `EncSliceLP` alone, from packed surfaces too, XYUV and Y410 among
+them. A P picture there is a B slice, with its one reference in both lists
+([bugs.md](bugs.md), U48).
 
 ### Packed headers: radeonsi writes its own
 
@@ -1655,8 +1660,8 @@ picture: the first sample carries the record it belongs with, and
 ### Shape
 
 - **Frames go in display order**, NV12 or P010 in host memory, with any
-  stride. A Main 4:2:2 10 frame is never uploaded: its input is a Y210
-  import alone (below). Samples come out in decode order: length-prefixed NAL units with
+  stride. A 4:2:2 or 4:4:4 frame is never uploaded: its input is an import
+  of packed pixels alone (below). Samples come out in decode order: length-prefixed NAL units with
   4-byte lengths, no parameter sets and no AUD, with PTS, DTS, duration,
   picture type, sync and dependency flags. The first sample after the
   parameter sets change carries the new record.
@@ -1740,7 +1745,8 @@ picture: the first sample carries the record it belongs with, and
   pixel a 32-bit word of its luma sample and its pair's Cb or Cr, 16 bits
   each with the 10 at the top, since iHD lists no 4:2:2 input of two
   planes; the SPS says `chroma_format_idc` 2, and the conformance window
-  crops rows one by one.
+  crops rows one by one. Main 4:4:4's is one of XYUV and Main 4:4:4 10's
+  one of Y410, a word of each pixel's three samples.
   The input is laid out as `input_layout` says: as the driver lays out its
   own inputs where it lays them out in Intel's Y tiles or Tile4, and linear
   otherwise, at rows of the coded row's bytes rounded up to 256, the

@@ -260,6 +260,9 @@ struct NvidiaVideo<P: Platform> {
     /// The kernel that writes VideoToolbox's 4:4:4 pictures into their surfaces' two planes, for
     /// the device's decoders (module doc).
     gathers: Arc<Pipeline<P>>,
+    /// The kernel that writes a 4:4:4 frame into NVENC's input, for the device's encode sessions
+    /// (`encode`'s module doc).
+    splits: Arc<Pipeline<P>>,
 }
 
 impl<P: Platform> NvidiaVideo<P> {
@@ -379,6 +382,7 @@ impl<P: Platform> NvidiaVideo<P> {
             lands: OnceLock::new(),
             imports,
             gathers: gather_pipeline(device),
+            splits: encode::split_pipeline(device),
         })
     }
 }
@@ -427,7 +431,7 @@ impl<P: Platform> NvidiaVideo<P> {
     /// exportable buffers (`encode`'s module doc), or why it has none.
     fn filler(&self, gpu: &GpuSource) -> Result<encode::Filler<P>, String> {
         match self.imports() {
-            Some(_) => Ok(encode::Filler::new(&self.device, gpu, &self.runtime)),
+            Some(_) => Ok(encode::Filler::new(&self.splits, gpu, &self.runtime)),
             None => Err(NO_IMPORTS.to_owned()),
         }
     }

@@ -125,10 +125,11 @@
 //!   guest's encoder reads each source frame from the IOSurface its kext lent: written by the
 //!   runtime device's GPU from a buffer over its pages into an input of the encoder's, as an x86
 //!   guest's frames are (`encode`'s module doc), else through the host's view of its pages, which
-//!   the VA crate's encoder uploads. HEVC Main 4:2:2 10, an `x422` or `xf22` source, is listed
-//!   where the driver encodes it and the runtime device's GPU repacks a frame
-//!   (`repacked_profiles`): each frame is repacked into the encoder's input of one Y210 plane
-//!   (`fill`'s `videoEncodeFillY210`), and none is uploaded, so a frame the repack declines fails.
+//!   the VA crate's encoder uploads. HEVC Main 4:2:2 10, an `x422` or `xf22` source, and Main 4:4:4
+//!   and Main 4:4:4 10, a `444f` or `xf44` one, are listed where the driver encodes them and the
+//!   runtime device's GPU repacks a frame (`repacked_profiles`): each frame is repacked into the
+//!   encoder's input of one plane of packed pixels (`fill`'s `videoEncodeFillPacked`), and none is
+//!   uploaded, so a frame the repack declines fails.
 
 #[cfg(unix)]
 use std::os::fd::{AsFd as _, OwnedFd};
@@ -144,7 +145,6 @@ use reims_vgpu_graphics::wire::{
 #[cfg(unix)]
 use reims_vgpu_video::codec::PictureRole;
 use reims_vgpu_video::codec::PictureStart;
-use reims_vgpu_video::codec::encode::InputFormat;
 use reims_vgpu_video::core::backend::{
     BackendError as VideoError, Chroma, DeviceWrite, PixelFormat,
 };
@@ -2252,15 +2252,15 @@ impl<P: Platform> HostPicture<P> for VaPicture<P> {
     }
 }
 
-/// `encoders` with HEVC Main 4:2:2 10 kept where `copies` makes an encode session's filler, and
-/// left out, said once, where not: its frames reach the encoder repacked by the GPU into the
-/// encoder's Y210 input alone (`fill`), and never by the CPU.
+/// `encoders` with HEVC's 4:2:2 and 4:4:4 kept where `copies` makes an encode session's filler, and
+/// left out, said once, where not: their frames reach the encoder repacked by the GPU into its
+/// input of packed pixels alone (`fill`), and never by the CPU.
 fn repacked_profiles<P: Platform>(
     encoders: Arc<[EncoderSupport]>,
     copies: &dyn GpuCopies<P>,
     at: &DisplayAt<'_>,
 ) -> Arc<[EncoderSupport]> {
-    let repacked = |s: &EncoderSupport| s.profile.input_format() == InputFormat::P210;
+    let repacked = |s: &EncoderSupport| !s.profile.input_format().is_420();
     if !encoders.iter().any(repacked) {
         return encoders;
     }
@@ -2269,8 +2269,8 @@ fn repacked_profiles<P: Platform>(
         Err(why) => why,
     };
     log::info!(
-        "hardware video: {NAME} at {at}: HEVC Main 4:2:2 10 encode not answered: its frames reach \
-         the encoder repacked by the GPU alone, and {why}"
+        "hardware video: {NAME} at {at}: HEVC 4:2:2 and 4:4:4 encode not answered: their frames \
+         reach the encoder repacked by the GPU alone, and {why}"
     );
     encoders.iter().filter(|s| !repacked(s)).cloned().collect()
 }

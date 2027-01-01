@@ -1008,7 +1008,7 @@ fn frames_filled_by_the_gpu_encode_as_uploaded<P: Platform>(
             let mut streams = Vec::new();
             for filled in [false, true] {
                 let filler = if filled {
-                    Ok(Filler::new(device, video.lease(), &video.runtime))
+                    Ok(Filler::new(&video.splits, video.lease(), &video.runtime))
                 } else {
                     Err("uploaded by the test".to_owned())
                 };
@@ -1188,7 +1188,7 @@ fn a_frame_refused_in_place_leaves_the_gpu_fill_on<P: Platform>(
         &video.encoders,
         entry,
         &caps,
-        Ok(Filler::new(device, video.lease(), &video.runtime)),
+        Ok(Filler::new(&video.splits, video.lease(), &video.runtime)),
     );
     let encoder = Arc::new(Mutex::new(encoder));
     let clock = Arc::clone(&video.runtime);
@@ -1339,7 +1339,7 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
         &video.encoders,
         entry,
         &caps,
-        Ok(Filler::new(device, video.lease(), &video.runtime)),
+        Ok(Filler::new(&video.splits, video.lease(), &video.runtime)),
     );
     let encoder = Arc::new(Mutex::new(encoder));
     let clock = Arc::clone(&video.runtime);
@@ -1643,7 +1643,7 @@ fn a_frame_the_gpu_does_not_hand_nvenc_is_uploaded<P: Platform>(
         #[cfg(windows)]
         drawn: None,
     };
-    let mut filler = Filler::new(device, video.lease(), &video.runtime);
+    let mut filler = Filler::new(&video.splits, video.lease(), &video.runtime);
     filler.refuse_copies = 1;
     let encoder = NvencHostEncoder::<P>::new(
         video.lease(),
@@ -1762,7 +1762,7 @@ fn a_frame_whose_copy_fails_fails_and_the_rest_are_uploaded<P: Platform>(
         #[cfg(windows)]
         drawn: None,
     };
-    let filler = Filler::new(device, video.lease(), &video.runtime);
+    let filler = Filler::new(&video.splits, video.lease(), &video.runtime);
     let encoder = NvencHostEncoder::<P>::new(
         video.lease(),
         codec,

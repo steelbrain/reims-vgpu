@@ -88,7 +88,8 @@ in software.
 | HEVC 4:2:2 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | none listed | none listed | Main 4:2:2 10 offered (card test 80028); 8 and 12 bits not listed by the arm |
 | HEVC 4:4:4 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | not listed by the arm |
 | HEVC Main 4:2:2 10 | encode | none listed | offered (78959, 79699, 79800), one GPU repack a frame (below) | none listed | none listed | offered (no run on file) |
-| HEVC 4:4:4, 12 bits, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | none listed |
+| HEVC Main 4:4:4, Main 4:4:4 10 | encode | none listed | offered (card tests, 2027-01-02), one GPU repack a frame (below) | offered (an RTX 4090 D's card tests, 2027-01-02), one GPU split a frame (below) | none listed | offered (an M2 Max's round trip, 2027-01-02) |
+| HEVC 12 bits, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | none listed |
 | VP9 profile 0 (4:2:0, 8 bits) | decode | offered (XTX: 77354; 780M: 77433) | offered (77382) | offered (77355, 77373) | offered (no run on file) | offered (card test 116525) |
 | VP9 profile 2 at 10 bits | decode | offered (XTX: 77354) | offered (77382) | offered (77355, 77373) | offered (no run on file) | offered (card test 116525) |
 | VP9 profile 2 at 12 bits | decode | none listed | offered (77567, 77606) | offered (card test 78301) | none listed | none listed |
@@ -108,7 +109,7 @@ frame, which repacks it. iHD's
 78571). The guest's encoder hands over `x422` frames, a luma plane and a plane of
 interleaved Cb and Cr, 16 bits a sample, as the paravirtual encoder asks and as the M3 Max's own
 encoder asks for that profile (measured on the M3 Max). So the runtime device's GPU repacks each
-frame from its two planes into the encoder's Y210 input (`videoEncodeFillY210`, in
+frame from its two planes into the encoder's Y210 input (`videoEncodeFillPacked`, in
 `graphics/vaapi/fill.rs`): the one copy a 4:2:0 frame takes too, as a repack. No frame of the
 profile goes through the CPU, and the profile would be listed only where that copy is built, on
 Linux hosts. The host's tests on the Iris Xe, which encode it from a guest's frames repacked by
@@ -116,6 +117,15 @@ the GPU and decode it back above 40 dB, ran in potluck job 78959. An arm64 guest
 export of it on the Iris Xe, 10 frames at 640x360 from a VideoToolbox session that requires
 hardware, decoded back frame for frame at 65.1 to 68.3 dB luma and 59.0 to 60.7 dB chroma
 (potluck job 79800, 2026-12-02).
+
+HEVC Main 4:4:4 and Main 4:4:4 10 encode is offered to arm64 guests likewise, and through NVENC too.
+High Performance Screen Sharing sends the display in the first ([devices.md](devices.md)), and in
+the second in HDR (**read** in its sender's strings). The guest's frames, `444f` and `xf44`, have a
+plane of interleaved Cb and Cr, which no encoder here takes: iHD's takes a pixel's three samples in
+one word, XYUV's or Y410's, and the same kernel packs them; NVENC takes Cb and Cr in a plane each,
+and another splits them (`videoEncodeSplit444`, in `graphics/nvidia/encode/fill.rs`). The host's
+tests encode a guest's frames so and decode them back above 40 dB on an Iris Xe of an i7-1265U (iHD
+26.3.5) and an RTX 4090 D (2027-01-02).
 
 HEVC with alpha plays on both guests. macOS's VideoToolbox decodes such a video as two plain HEVC
 streams of one size, its colour and its alpha, and puts the two together itself, so the device
@@ -174,15 +184,16 @@ or Windows host.
 - **F9. AV1 superres on NVDEC.** The RTX 3090's decoder fails each frame of a superres stream that
   references earlier frames ([known-issues.md](../known-issues.md)). Other AV1 streams are
   offered.
-- **F10. HEVC range extensions and SCC encode.** VideoToolbox has a profile constant for only one
-  range extensions profile, `kVTProfileLevel_HEVC_Main42210_AutoLevel`, and none for 4:4:4, 12
-  bits or SCC (the SDK's `VTCompressionProperties.h`). No guest app can ask for those.
+- **F10. HEVC range extensions and SCC encode.** VideoToolbox names 4:2:2's profile,
+  `kVTProfileLevel_HEVC_Main42210_AutoLevel`, in the SDK's `VTCompressionProperties.h`, and 4:4:4's two
+  in its encoder's list alone: `HEVC_Main444_AutoLevel` and `HEVC_Main44410_AutoLevel` (**measured** on
+  an M2 Max, macOS 27.4, 2027-01-02). It has none for 12 bits or SCC, so no guest app can ask for those.
   - **On x86-64 guests**, no HEVC encoder takes 4:2:2 either. Of VideoToolbox's three HEVC
     encoders, Apple's AVE lists profiles 1 and 2, and the software encoder lists 1, 2 and 3.
     AppleGVA's encoder, the one our driver serves, names no 4:2:2 profile or pixel format in its
     strings. Evidence: the Intel Mac read in potluck job 78260, read only and not run.
   - **On arm64 guests**, VideoToolbox's paravirtualization-aware HEVC encoder lists profiles 1, 2
-    and 4. That reaches Main 4:2:2 10, which the Iris Xe encodes (above). Evidence: its `Info.plist` as macOS
+    and 4. That reaches 4:2:2 and 4:4:4 (above). Evidence: its `Info.plist` as macOS
     27.0.1 ships it, read on the M3 host on 2026-12-02, not in a guest.
 - **F1.** H.264's other formats need no finding here, since no lab card lists them. On an x86-64
   guest, AppleGVA's session create fails for 4:2:2, 4:4:4, monochrome, lossless and interlaced

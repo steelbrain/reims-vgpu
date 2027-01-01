@@ -24,10 +24,9 @@
 //!   each with no `Epba`. An odd side is taken: the stream is the frames' top left, each side
 //!   rounded down to even ([`encoded_size`]), and a side of 1 is `kVTParameterErr`. An open
 //!   encoder asks for its source buffers before the reply (`Epba`, which a guest of protocol 3
-//!   or later answers within [`ATTRIBUTES_REPLY_WAIT`]): the video-range format of the profile
-//!   it writes (`420v`, `x420` for 10 bits, or `x422` for 4:2:2 at 10 bits, as an M3 Max's
-//!   encoder asks for each, macOS 27.0.1, measured), the frames' size, IOSurface backing, and rows
-//!   and planes aligned to 64 bytes. A second
+//!   or later answers within [`ATTRIBUTES_REPLY_WAIT`]): the format of the profile it writes
+//!   ([`source_format`]), the frames' size, IOSurface backing, and rows and planes aligned to 64
+//!   bytes. A second
 //!   `esta` first completes the frames the encoder before it holds.
 //! - **`efrm`** encodes one frame: its one lent surface (with any other number there is no
 //!   reply), its times and its frame properties (`EncoderForceKeyframe`). The frame waits until
@@ -94,6 +93,7 @@ use std::time::Duration;
 use crate::codec::encode::{
     Coded, EncodedSample, EncoderSettings, FailedSample, InputFormat, Profile,
 };
+use crate::core::fourcc::FourCc;
 use crate::core::runtime::Runtime;
 use crate::paravirt::counts::{Statuses, Timing};
 use crate::paravirt::host::Codec;
@@ -239,6 +239,22 @@ pub trait BackendEncoder: Send {
 /// stream crops in pairs of luma samples.
 pub fn encoded_size(width: u32, height: u32) -> (u32, u32) {
     (width & !1, height & !1)
+}
+
+/// The CoreVideo format that an encoder taking `format` asks its source frames in, to which the
+/// guest's session converts any other: video range, as an M3 Max's encoder asks (macOS 27.0.1,
+/// measured), but for 4:4:4. High Performance Screen Sharing's frames are 4:4:4 in full range,
+/// which an M2 Max's encoder codes as they are, though it asks for `444v` and `x444` (macOS 27.4,
+/// measured): asked for in video range here, each would be converted on the guest's GPU first.
+/// The stream's VUI says the range asked for.
+pub(crate) fn source_format(format: InputFormat) -> FourCc {
+    FourCc(u32::from_be_bytes(match format {
+        InputFormat::Nv12 => *b"420v",
+        InputFormat::P010 => *b"x420",
+        InputFormat::P210 => *b"x422",
+        InputFormat::Nv24 => *b"444f",
+        InputFormat::P410 => *b"xf44",
+    }))
 }
 
 /// How long an encoder session's messages wait for their replies.
@@ -679,14 +695,7 @@ impl Worker {
 
     /// `Epba`: the attributes the guest's source buffers are to have.
     fn send_source_attributes(&self, format: InputFormat, width: u32, height: u32) -> OsStatus {
-        // Video range alone: the guest's session converts a full-range source to it, and the
-        // stream's VUI says video range.
-        let format = match format {
-            InputFormat::Nv12 => *b"420v",
-            InputFormat::P010 => *b"x420",
-            InputFormat::P210 => *b"x422",
-        };
-        let formats = vec![Value::Integer(i64::from(u32::from_be_bytes(format)))];
+        let formats = vec![Value::Integer(source_format(format).0.into())];
         let attributes = Value::dictionary([
             ("PixelFormatType", Value::Array(formats)),
             ("Width", Value::Integer(i64::from(width))),

@@ -129,7 +129,9 @@ pub(crate) const NVENCSTATUS_NAMES: [&str; 27] = [
 pub(crate) const NV_ENC_DEVICE_TYPE_CUDA: NvEncEnum = 1;
 
 pub(crate) const NV_ENC_BUFFER_FORMAT_NV12: NV_ENC_BUFFER_FORMAT = 0x1;
+pub(crate) const NV_ENC_BUFFER_FORMAT_YUV444: NV_ENC_BUFFER_FORMAT = 0x1000;
 pub(crate) const NV_ENC_BUFFER_FORMAT_YUV420_10BIT: NV_ENC_BUFFER_FORMAT = 0x1_0000;
+pub(crate) const NV_ENC_BUFFER_FORMAT_YUV444_10BIT: NV_ENC_BUFFER_FORMAT = 0x10_0000;
 
 pub(crate) const NV_ENC_MEMORY_HEAP_AUTOSELECT: NvEncEnum = 0;
 
@@ -178,6 +180,7 @@ pub(crate) mod caps {
     pub(crate) const SUPPORT_CABAC: NV_ENC_CAPS = 7;
     pub(crate) const WIDTH_MAX: NV_ENC_CAPS = 16;
     pub(crate) const HEIGHT_MAX: NV_ENC_CAPS = 17;
+    pub(crate) const SUPPORT_YUV444_ENCODE: NV_ENC_CAPS = 33;
     pub(crate) const SUPPORT_10BIT_ENCODE: NV_ENC_CAPS = 39;
     pub(crate) const WIDTH_MIN: NV_ENC_CAPS = 45;
     pub(crate) const HEIGHT_MIN: NV_ENC_CAPS = 46;

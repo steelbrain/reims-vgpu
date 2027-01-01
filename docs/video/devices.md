@@ -92,7 +92,8 @@ makes a hardware session of it (`reims_vgpu_video::videotoolbox::encoder_offers`
 Max that is H.264 Constrained Baseline, Main and High up to 4096x4096, and HEVC Main, Main 10
 and Main 4:2:2 10 up to 8192x8192: H.264 sessions at 7680x4320 and larger are refused (−12903),
 and HEVC's at 16384x16384, and each session made at a size encoded a frame there (**measured**,
-macOS 27.0.1, potluck job 85262). A session requires the hardware encoder and is made
+macOS 27.0.1, potluck job 85262). An M2 Max has HEVC Main 4:4:4 and Main 4:4:4 10 too
+(**measured**, macOS 27.4, 2027-01-02). A session requires the hardware encoder and is made
 with the properties the guest set, its frames neither reordered nor held back:
 `AllowFrameReordering` false, and `MaxFrameDelayCount` 0 where the session takes it, which the
 M3 Max's sessions list as supported and refuse at every value (−12900). With one frame at a time,
@@ -128,7 +129,8 @@ ring 0. The host lists a decoder for each H.264, HEVC or VP9 decode entry of the
 decodes AV1 ("AV1 on arm64 guests", below), and an encoder for each codec its arm encodes a
 profile of (`guest_encoders` in `graphics/vaapi.rs`, `graphics/nvidia.rs` and
 `graphics/videotoolbox.rs`). So on a Linux host an arm64 guest decodes H.264, HEVC and VP9 and
-encodes H.264 and HEVC Main and Main 10 in hardware, as it does through the NVIDIA arm on a
+encodes H.264 and HEVC Main and Main 10, and HEVC's 4:2:2 and 4:4:4 where the GPU does
+([formats.md](formats.md)), in hardware, as it does through the NVIDIA arm on a
 Windows host, where the VA-API arm decodes alone for it; on a Mac host it decodes H.264, HEVC, VP9 and,
 where the Mac's hardware does, AV1, and encodes H.264 and HEVC, as above. Its decoders
 land 4:2:0 pictures, and HEVC's range extensions, 4:2:0, 4:2:2 and 4:4:4 at 8, 10 and 12 bits,
@@ -393,7 +395,16 @@ says the SATD of each with its sample. So do we, one figure for every picture, w
 (`Strips::satd`). Where none is said, the QP goes down with each picture and then jumps up, and a
 moving scene all but stops at the client there, again and again.
 
-The properties that the sender sets for that are listed only where the arm's HEVC encoder takes a
+The sender asks for its stream in 4:4:4, `HEVC_Main444` at 8 bits and in HDR `HEVC_Main44410` at 10,
+and where the encoder session refuses the profile it goes on in `HEVC_Main`. So the display is sent
+in 4:4:4 where the arm's encoder lists those profiles ([formats.md](formats.md)), as from a Mac, and
+with its colours halved each way elsewhere. **Measured** on an arm64 macOS 27.3.1 guest, 2027-01-02:
+a chart of colours that change from pixel to pixel came over Iris Xe and RTX 4090 D hosts above
+44 dB in Cb and Cr at either depth, where the best 4:2:0 picture of it has 21 to 33, and an M2 Max's
+hardware decoder gave each such stream's pictures as ffmpeg does, byte for byte; a CIX P1's VA-API
+driver, which encodes no 4:4:4, sent 4:2:0.
+
+The properties that the sender sets for its plan are listed only where the arm's HEVC encoder takes a
 plan (`Encoder::takes_plans`): it codes at a constant QP that may change with each picture, and
 predicts each picture from the last alone, with no temporal motion vectors. VA-API's does on a Linux
 host, where the driver codes each HEVC profile it lists at a constant QP (`guest_encoders` in

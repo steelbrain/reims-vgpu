@@ -388,7 +388,7 @@ impl Accelerator for VaAccelerator {
         // Room for the raw picture and a megabyte: a picture larger than
         // its samples is an overflow the coded buffer reports.
         let samples = u64::from(width) * u64::from(height)
-            + u64::from(width) * u64::from(format.chroma_rows(height));
+            + u64::from(format.chroma_samples(width)) * u64::from(format.chroma_rows(height));
         let raw = usize::try_from(samples).unwrap_or(0) * format.bytes_per_sample();
         let coded_buffer_size = raw + CODED_BUFFER_SPARE;
         let coded_buffer = create_coded_buffer(&self.display, context.id, coded_buffer_size)?;

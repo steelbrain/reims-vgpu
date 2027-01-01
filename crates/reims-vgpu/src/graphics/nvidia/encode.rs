@@ -83,7 +83,7 @@ use super::super::video_host::{
 };
 use super::ENCODE_NAME;
 use fill::Filled;
-pub(super) use fill::Filler;
+pub(super) use fill::{Filler, split_pipeline};
 pub(super) use guest::{NvGuestEncoder, guest_encoders};
 
 mod fill;
@@ -319,12 +319,8 @@ impl<P: Platform> Fills<P> {
     ) -> Result<Option<Bitstream>, BackendError> {
         let declined = match &mut self.filler {
             Ok(filler) => {
-                let sample = if encoder.params().profile.bit_depth() > 8 {
-                    2
-                } else {
-                    1
-                };
-                match filler.fill(luma, chroma, size, sample) {
+                let format = encoder.params().profile.input_format();
+                match filler.fill(luma, chroma, size, format) {
                     Ok(Filled::Written { input, pitch }) => {
                         let frame = DeviceFrame {
                             input: &input,

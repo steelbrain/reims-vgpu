@@ -298,13 +298,15 @@ kernel void videoEncodeFill(device const uint *source [[buffer(0)]],
     input[video_fill_word_at(at.x, at.y, plane.pitch_words, plane.tiling)] = word;
 }
 
-// One 4:2:2 frame that videoEncodeFillY210 repacks into a video encoder's Y210 input (reims-vgpu's
-// graphics/vaapi/fill.rs, `RepackY210`, 40 bytes): the first byte of the frame's luma plane in its
-// source as bound and the bytes from one of its rows to the next, the same of its interleaved
-// Cb/Cr plane, as many rows; the frame's pixels a row (even) and its rows; the input's pixels a
-// row, a word each, and its rows; its words from one row to the next, and how it lays them out: 0
-// linear, 1 in Intel's Y tiles, 2 in its Tile4.
-struct VideoRepackY210 {
+// One 4:2:2 or 4:4:4 frame that videoEncodeFillPacked repacks into a video encoder's input of a
+// 32-bit word a pixel (reims-vgpu's graphics/vaapi/fill.rs, `RepackFrame`, 44 bytes): the first
+// byte of the frame's luma plane in its source as bound and the bytes from one of its rows to the
+// next, the same of its interleaved Cb/Cr plane, as many rows; the frame's pixels a row (even) and
+// its rows; the input's pixels a row and its rows; its words from one row to the next, and how it
+// lays them out: 0 linear, 1 in Intel's Y tiles, 2 in its Tile4; and what a word holds: 0 Y210, of
+// a 4:2:2 frame of 16-bit samples, 1 XYUV, of a 4:4:4 frame of bytes, or 2 Y410, of a 4:4:4 frame
+// of 16-bit samples.
+struct VideoRepack {
     uint luma_first;
     uint luma_pitch;
     uint chroma_first;
@@ -315,6 +317,7 @@ struct VideoRepackY210 {
     uint coded_rows;
     uint pitch_words;
     uint tiling;
+    uint format;
 };
 
 // The source's 16-bit sample at byte `at`, which is even, of the words the buffer holds from its
@@ -323,25 +326,40 @@ static uint video_fill_half(device const uint *source, uint at) {
     return (source[at >> 2] >> ((at & 2) * 8)) & 0xffffu;
 }
 
-// Pixel `at.x` of row `at.y` of a Y210 input, one 32-bit word: its luma sample's 16 bits, then the
-// 16 bits of its pair's Cb at an even pixel or Cr at an odd one, sample `x` of the chroma plane's
-// row either way. Past the frame's pixels a row repeats its last pixel's luma and its last pair,
-// each pixel its own Cb or Cr, and past its rows the last row, as the VA crate's upload fills
-// a 4:2:0 input's margin. 32-bit loads and stores alone.
-kernel void videoEncodeFillY210(device const uint *luma [[buffer(0)]],
-                                device const uint *chroma [[buffer(1)]],
-                                device uint *input [[buffer(2)]],
-                                constant VideoRepackY210 &frame [[buffer(3)]],
-                                uint2 at [[thread_position_in_grid]]) {
+// Pixel `at.x` of row `at.y` of a packed input, one 32-bit word. Of Y210, its luma sample's 16
+// bits, then the 16 bits of its pair's Cb at an even pixel or Cr at an odd one, sample `x` of the
+// chroma plane's row either way; of XYUV, its Cr, Cb and luma, a byte each from the lowest; of
+// Y410, the top 10 bits of its Cb, its luma and its Cr, from the lowest. Past the frame's pixels a
+// row repeats its last pixel, or Y210's its last pixel's luma and its last pair, each pixel its own
+// Cb or Cr, and past its rows the last row, as the VA crate's upload fills a 4:2:0 input's margin.
+// 32-bit loads and stores alone.
+kernel void videoEncodeFillPacked(device const uint *luma [[buffer(0)]],
+                                  device const uint *chroma [[buffer(1)]],
+                                  device uint *input [[buffer(2)]],
+                                  constant VideoRepack &frame [[buffer(3)]],
+                                  uint2 at [[thread_position_in_grid]]) {
     if (at.x >= frame.coded_width || at.y >= frame.coded_rows) {
         return;
     }
     uint y = min(at.y, frame.rows - 1);
     uint x = min(at.x, frame.width - 1);
-    uint c = at.x < frame.width ? at.x : frame.width - 2 + (at.x & 1);
-    uint sample = video_fill_half(luma, frame.luma_first + y * frame.luma_pitch + x * 2);
-    uint pair = video_fill_half(chroma, frame.chroma_first + y * frame.chroma_pitch + c * 2);
-    input[video_fill_word_at(at.x, at.y, frame.pitch_words, frame.tiling)] = sample | (pair << 16);
+    uint luma_row = frame.luma_first + y * frame.luma_pitch;
+    uint chroma_row = frame.chroma_first + y * frame.chroma_pitch;
+    uint word;
+    if (frame.format == 0) {
+        uint c = at.x < frame.width ? at.x : frame.width - 2 + (at.x & 1);
+        word = video_fill_half(luma, luma_row + x * 2) |
+               (video_fill_half(chroma, chroma_row + c * 2) << 16);
+    } else if (frame.format == 1) {
+        uint pair = video_fill_half(chroma, chroma_row + x * 2);
+        word = (pair >> 8) | ((pair & 0xffu) << 8) | (video_fill_byte(luma, luma_row + x) << 16);
+    } else {
+        uint pair = chroma_row + x * 4;
+        word = (video_fill_half(chroma, pair) >> 6) |
+               ((video_fill_half(luma, luma_row + x * 2) >> 6) << 10) |
+               ((video_fill_half(chroma, pair + 2) >> 6) << 20);
+    }
+    input[video_fill_word_at(at.x, at.y, frame.pitch_words, frame.tiling)] = word;
 }
 
 // Byte `x` of row `y` of a plane's image, read through its unsigned view: of texel `x / unit`,
@@ -374,14 +392,14 @@ kernel void videoEncodeFillTexture(texture2d<uint, access::read> image [[texture
     input[video_fill_word_at(at.x, at.y, plane.pitch_words, plane.tiling)] = word;
 }
 
-// Pixel `at.x` of row `at.y` of a Y210 input, as videoEncodeFillY210 writes it but read from the
+// Pixel `at.x` of row `at.y` of a Y210 input, as videoEncodeFillPacked writes it but read from the
 // frame's two plane images, an encode's source in its cache's surface, through their unsigned
 // views: its luma texel's 16 bits, then its pair's Cb or Cr, sample `x` of the chroma image's
 // row, the margin as there. Of `frame`, the planes' places in their buffers are not read.
 kernel void videoEncodeFillTextureY210(texture2d<uint, access::read> luma [[texture(0)]],
                                        texture2d<uint, access::read> chroma [[texture(1)]],
                                        device uint *input [[buffer(0)]],
-                                       constant VideoRepackY210 &frame [[buffer(1)]],
+                                       constant VideoRepack &frame [[buffer(1)]],
                                        uint2 at [[thread_position_in_grid]]) {
     if (at.x >= frame.coded_width || at.y >= frame.coded_rows) {
         return;
@@ -394,6 +412,48 @@ kernel void videoEncodeFillTextureY210(texture2d<uint, access::read> luma [[text
     uint half_sample = ((c & 1) == 0 ? pair.x : pair.y) & 0xffffu;
     input[video_fill_word_at(at.x, at.y, frame.pitch_words, frame.tiling)] =
         sample | (half_sample << 16);
+}
+
+// A 4:4:4 frame that videoEncodeSplit444 writes into the three planes of NVENC's input (reims-vgpu's
+// graphics/nvidia/encode/fill.rs, `SplitFrame`, 32 bytes): the first word of the frame's luma plane
+// in its source as bound and the words from one of its rows to the next, the same of its
+// interleaved Cb/Cr plane; the words of a row of each of the input's planes and its rows, and the
+// input's words from one row to the next; and the bytes of a sample, 1 or 2.
+struct VideoSplit {
+    uint luma_first;
+    uint luma_pitch;
+    uint chroma_first;
+    uint chroma_pitch;
+    uint row_words;
+    uint rows;
+    uint pitch_words;
+    uint sample;
+};
+
+// Word `at.x` of row `at.y` of each of the input's planes, luma, Cb and Cr, one after another: the
+// luma's word as it lies, and the Cb samples and the Cr samples of the two words of pairs beside
+// it, so that each word of the frame is read once, by a 32-bit load.
+kernel void videoEncodeSplit444(device const uint *luma [[buffer(0)]],
+                                device const uint *chroma [[buffer(1)]],
+                                device uint *input [[buffer(2)]],
+                                constant VideoSplit &frame [[buffer(3)]],
+                                uint2 at [[thread_position_in_grid]]) {
+    if (at.x >= frame.row_words || at.y >= frame.rows) {
+        return;
+    }
+    uint from = frame.chroma_first + at.y * frame.chroma_pitch + at.x * 2;
+    uint2 pairs = uint2(chroma[from], chroma[from + 1]);
+    uint2 cb = pairs & 0xffffu;
+    uint2 cr = pairs >> 16;
+    if (frame.sample == 1) {
+        cb = (pairs & 0xffu) | ((pairs >> 8) & 0xff00u);
+        cr = ((pairs >> 8) & 0xffu) | ((pairs >> 16) & 0xff00u);
+    }
+    uint to = at.y * frame.pitch_words + at.x;
+    uint plane = frame.rows * frame.pitch_words;
+    input[to] = luma[frame.luma_first + at.y * frame.luma_pitch + at.x];
+    input[to + plane] = cb.x | (cb.y << 16);
+    input[to + 2 * plane] = cr.x | (cr.y << 16);
 }
 
 // ---- A 4:4:4 picture into a surface's two planes ----

@@ -28,6 +28,11 @@
 //!   (the input's layout above, registered as `NV_ENC_BUFFER_FORMAT_NV12` or `YUV420_10BIT`,
 //!   linear at the pitch, by `NvencEncoder::encode_device`), so the image's rows are all it
 //!   takes.
+//! - **A 4:4:4 frame** (HEVC Main 4:4:4's and Main 4:4:4 10's, which only VideoToolbox's encoders
+//!   take) has its Cb and its Cr in a plane each of the input, below the luma's, as many rows, where
+//!   its source interleaves them: one dispatch of the platform library's `videoEncodeSplit444`
+//!   (`shaders.metal`) writes the three, in the copy's place, reading each word of the source once,
+//!   by 32-bit loads. The input's pitch is then the row's bytes rounded up to 256.
 //! - **Refusals** ([`Filled::Declined`]) come before anything is submitted, and the frame is
 //!   uploaded instead; an input the device or CUDA refuses to make is not tried again in the
 //!   session. A copy that failed once submitted is an error, and the session's later frames are
@@ -43,23 +48,38 @@
 
 use std::sync::Arc;
 
+use reims_vgpu_video::codec::encode::InputFormat;
 use reims_vgpu_video::core::runtime::Runtime;
 use reims_vgpu_video::nvidia::{GpuSource, ImportedBuffer};
+use reims_vgpu_vulkan::core::num::ToU64 as _;
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
+use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, SurfaceHandle, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize};
+use zerocopy::{Immutable, IntoBytes};
 
 use super::super::super::video_blit::{Unblitted, blits};
 use super::super::super::video_host::{
-    BackendError, ENCODE_FILLS_FROM_PLANE_CODE, OutputPlane, Timed, plane_texel_bytes, queue_in,
+    BackendError, ENCODE_FILLS_FROM_PLANE_CODE, OutputPlane, Timed, begin, ended,
+    plane_texel_bytes, queue_in,
 };
-use super::super::super::video_pass::exportable;
+use super::super::super::video_pass::{
+    Dispatch, GROUP_WIDTH, Pipeline, arguments_in, encode, exportable,
+};
 use super::super::ENCODE_NAME;
 
 /// The alignment of the input's rows where the source's pitch is not taken: 256 bytes.
 const PITCH_ALIGNMENT: u64 = 256;
+
+/// The platform library's kernel that writes a 4:4:4 frame into the input (`shaders.metal`).
+const SPLIT_KERNEL: &str = "videoEncodeSplit444";
+
+/// The split's pipeline on `device`, made at its first frame and kept for the device's sessions.
+pub(in super::super) fn split_pipeline<P: Platform>(device: &P::Device) -> Arc<Pipeline<P>> {
+    Arc::new(Pipeline::of(device, SPLIT_KERNEL))
+}
 
 /// The frames whose GPU copy into NVENC's input the platform refused, uploaded by the CPU
 /// instead ([`Filled::Refused`]): counted per frame, its line logged once a boot for each kind of
@@ -97,14 +117,16 @@ struct Input<P: Platform> {
     /// Its import on the session's GPU, which holds the buffer.
     import: Arc<ImportedBuffer>,
     pitch: u64,
-    /// The bytes of a row, and the luma rows, of the frames it was made for.
-    row_bytes: u64,
-    rows: u64,
+    /// The frames it was made for: their format and size.
+    of: (InputFormat, (u32, u32)),
 }
 
 /// An encode session's fills of its frames into memory NVENC reads (module doc).
 pub(in super::super) struct Filler<P: Platform> {
-    device: P::Device,
+    /// The split of 4:4:4 frames (module doc), and the device the filler is of.
+    split: Arc<Pipeline<P>>,
+    /// The split's arguments, which the CPU writes before each: the last one was waited for.
+    arguments: Option<P::Buffer>,
     /// Where its memory's importer is had from: the session's lease.
     gpu: GpuSource,
     queue: Option<P::CommandQueue>,
@@ -125,15 +147,16 @@ pub(in super::super) struct Filler<P: Platform> {
 }
 
 impl<P: Platform> Filler<P> {
-    /// A filler of `device`'s, whose memory `gpu`, the device's own GPU, imports, its copies timed
-    /// on `runtime`'s clock.
+    /// A filler on `split`'s device, whose memory `gpu`, the device's own GPU, imports, its copies
+    /// timed on `runtime`'s clock.
     pub(in super::super) fn new(
-        device: &P::Device,
+        split: &Arc<Pipeline<P>>,
         gpu: impl Into<GpuSource>,
         runtime: &Arc<dyn Runtime>,
     ) -> Self {
         Self {
-            device: device.clone_ref(),
+            split: Arc::clone(split),
+            arguments: None,
             gpu: gpu.into(),
             queue: None,
             input: None,
@@ -159,8 +182,8 @@ impl<P: Platform> Filler<P> {
         self.input.as_ref().map(|i| Arc::downgrade(&i.import))
     }
 
-    /// Writes the frame of `size`, of samples of `sample` bytes, in `luma` and `chroma` where
-    /// they lie, into the session's input (module doc), and returns once the GPU wrote it.
+    /// Writes the frame of `size` in `format`, in `luma` and `chroma` where they lie, into the
+    /// session's input (module doc), and returns once the GPU wrote it.
     /// [`Filled::Refused`] where the platform refused a command of the copy: nothing was
     /// submitted, and the frame is uploaded. `Err` where the copy failed once submitted: the
     /// caller fills no more frames of the session.
@@ -169,15 +192,22 @@ impl<P: Platform> Filler<P> {
         luma: &OutputPlane<P>,
         chroma: &OutputPlane<P>,
         size: (u32, u32),
-        sample: u32,
+        format: InputFormat,
     ) -> Result<Filled, BackendError> {
         let (width, height) = (u64::from(size.0), u64::from(size.1));
-        let row_bytes = width * u64::from(sample);
-        let chroma_rows = height.div_ceil(2);
+        let row_bytes = width * format.bytes_per_sample().to_u64();
+        let (chroma_bytes, chroma_rows) = if format.is_444() {
+            (2 * row_bytes, height)
+        } else {
+            (row_bytes, height.div_ceil(2))
+        };
         if row_bytes == 0 || height == 0 {
             return Ok(Filled::Declined("an empty frame".to_owned()));
         }
-        for (plane, rows, which) in [(luma, height, "luma"), (chroma, chroma_rows, "chroma")] {
+        for (plane, rows, row_bytes, which) in [
+            (luma, height, row_bytes, "luma"),
+            (chroma, chroma_rows, chroma_bytes, "chroma"),
+        ] {
             if plane.row_bytes < row_bytes || plane.height < rows {
                 return Ok(Filled::Declined(format!(
                     "a {which} plane of {} rows of {} bytes for a frame of {rows} of {row_bytes}",
@@ -185,7 +215,7 @@ impl<P: Platform> Filler<P> {
                 )));
             }
         }
-        let input = match self.input_for(luma, chroma, row_bytes, height) {
+        let input = match self.input_for(luma, chroma, row_bytes, (format, size)) {
             Ok(input) => input,
             Err(why) => return Ok(Filled::Declined(why)),
         };
@@ -201,7 +231,7 @@ impl<P: Platform> Filler<P> {
             self.refuse_copies -= 1;
             Err(Unblitted::Refused("a copy the test refuses".to_owned()))
         } else {
-            match self.copy(&destination, &copies, pitch, row_bytes) {
+            match self.copy(&destination, &copies, pitch, row_bytes, format) {
                 Ok(()) if self.fail_copies > 0 => {
                     self.fail_copies -= 1;
                     Err(Unblitted::Failed("a copy the test failed".to_owned()))
@@ -210,7 +240,7 @@ impl<P: Platform> Filler<P> {
             }
         };
         #[cfg(not(test))]
-        let copied = self.copy(&destination, &copies, pitch, row_bytes);
+        let copied = self.copy(&destination, &copies, pitch, row_bytes, format);
         match copied {
             Ok(()) => self.filled.done(start),
             Err(Unblitted::NoEncoder(why) | Unblitted::Declined(why)) => {
@@ -233,25 +263,22 @@ impl<P: Platform> Filler<P> {
         })
     }
 
-    /// The session's input for frames of `rows` rows of `row_bytes` from `luma` and `chroma`: the
-    /// one made, where it holds them, else a new one (module doc). `Err` says why none is made.
+    /// The session's input for frames of the format and size `of`, `row_bytes` a row, from `luma`
+    /// and `chroma`: the one made for them, else a new one (module doc). `Err` says why none is
+    /// made.
     fn input_for(
         &mut self,
         luma: &OutputPlane<P>,
         chroma: &OutputPlane<P>,
         row_bytes: u64,
-        rows: u64,
+        of: (InputFormat, (u32, u32)),
     ) -> Result<&Input<P>, String> {
         if let Some(why) = &self.refused {
             return Err(why.clone());
         }
-        let kept = self
-            .input
-            .take()
-            .filter(|i| i.row_bytes == row_bytes && i.rows == rows);
-        let input = match kept {
+        let input = match self.input.take().filter(|i| i.of == of) {
             Some(input) => input,
-            None => match self.make_input(luma, chroma, row_bytes, rows) {
+            None => match self.make_input(luma, chroma, row_bytes, of) {
                 Ok(input) => input,
                 Err(why) => return Err(self.refused.insert(why).clone()),
             },
@@ -259,25 +286,28 @@ impl<P: Platform> Filler<P> {
         Ok(self.input.insert(input))
     }
 
-    /// A new input for frames of `rows` rows of `row_bytes`, at `luma`'s and `chroma`'s pitch
-    /// where NVENC takes it.
+    /// A new input for frames of the format and size `of`, `row_bytes` a row, at `luma`'s and
+    /// `chroma`'s pitch where NVENC takes it.
     fn make_input(
         &self,
         luma: &OutputPlane<P>,
         chroma: &OutputPlane<P>,
         row_bytes: u64,
-        rows: u64,
+        of: (InputFormat, (u32, u32)),
     ) -> Result<Input<P>, String> {
         let source = luma.bytes_per_row;
-        let pitch = if source == chroma.bytes_per_row && source % 4 == 0 && source >= row_bytes {
+        let (split, rows) = (of.0.is_444(), u64::from(of.1.1));
+        let taken = source == chroma.bytes_per_row && source % 4 == 0 && source >= row_bytes;
+        let pitch = if taken && !split {
             source
         } else {
             row_bytes.next_multiple_of(PITCH_ALIGNMENT)
         };
-        let length = (rows + rows.div_ceil(2))
+        let chroma_rows = if split { 2 * rows } else { rows.div_ceil(2) };
+        let length = (rows + chroma_rows)
             .checked_mul(pitch)
             .ok_or_else(|| format!("an input of {rows} rows at {pitch}"))?;
-        let buffer = exportable::<P>(&self.device, length, None, SurfaceHandle::Opaque)?;
+        let buffer = exportable::<P>(&self.split.device, length, None, SurfaceHandle::Opaque)?;
         let exported = buffer.export_memory()?;
         let gpu = self.gpu.gpu().map_err(|error| error.to_string())?;
         let import = super::super::import_exported(exported, &gpu)?;
@@ -286,24 +316,119 @@ impl<P: Platform> Filler<P> {
             buffer,
             import,
             pitch,
-            row_bytes,
-            rows,
+            of,
         })
     }
 
-    /// [`copy_frame`] on the filler's queue, made on its first frame.
+    /// [`copy_frame`], or of a 4:4:4 frame [`split_frame`], on the filler's queue, made on its first
+    /// frame.
     fn copy(
         &mut self,
         destination: &P::Buffer,
         copies: &[(&OutputPlane<P>, u64, u64); 2],
         pitch: u64,
         row_bytes: u64,
+        format: InputFormat,
     ) -> Result<(), Unblitted> {
+        let device = &self.split.device;
         let label = "reims-vgpu.graphics-video-fill";
-        let queue = queue_in::<P>(&mut self.queue, &self.device, label);
-        let queue = queue.map_err(Unblitted::Declined)?;
-        copy_frame::<P>(queue, destination, copies, pitch, row_bytes)
+        let queue = queue_in::<P>(&mut self.queue, device, label).map_err(Unblitted::Declined)?;
+        if !format.is_444() {
+            return copy_frame::<P>(queue, destination, copies, pitch, row_bytes);
+        }
+        let [(luma, _, rows), (chroma, ..)] = *copies;
+        let planes = [luma, chroma];
+        let frame = SplitFrame::of(planes, (row_bytes, rows), pitch, format);
+        let frame = frame.map_err(Unblitted::Declined)?;
+        let pipeline = self.split.get().map_err(Unblitted::Declined)?;
+        let arguments = arguments_in::<P>(&mut self.arguments, device);
+        let arguments = arguments.map_err(Unblitted::Declined)?;
+        split_frame::<P>(queue, (&pipeline, arguments), destination, planes, &frame)
     }
+}
+
+/// What `videoEncodeSplit444` takes (`shaders.metal`'s `VideoSplit`, 32 bytes): the first word of
+/// the frame's luma plane in its buffer and the words from one of its rows to the next, the same of
+/// its chroma plane; the words of a row of each of the input's planes and its rows, and the input's
+/// words from one row to the next; and the bytes of a sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoBytes, Immutable)]
+#[repr(C)]
+struct SplitFrame {
+    luma_first: u32,
+    luma_pitch: u32,
+    chroma_first: u32,
+    chroma_pitch: u32,
+    row_words: u32,
+    rows: u32,
+    pitch_words: u32,
+    sample: u32,
+}
+
+impl SplitFrame {
+    /// The split of a 4:4:4 frame in `format` of `rows` rows of `row_bytes` of luma, in the planes
+    /// `luma` and `chroma`, into an input whose rows are `pitch` apart. `Err` says why there is
+    /// none: a plane whose rows do not lie on whole words of its buffer, or read from an image.
+    fn of<P: Platform>(
+        [luma, chroma]: [&OutputPlane<P>; 2],
+        (row_bytes, rows): (u64, u64),
+        pitch: u64,
+        format: InputFormat,
+    ) -> Result<Self, String> {
+        let narrow = |v: u64| u32::try_from(v).map_err(|_| format!("a split of {v} words"));
+        let words = row_bytes.div_ceil(4);
+        let plane = |plane: &OutputPlane<P>, words: u64, which: &str| {
+            let (first, apart) = (plane.offset, plane.bytes_per_row);
+            let end = first + (rows - 1) * apart + 4 * words;
+            if first % 4 != 0
+                || apart % 4 != 0
+                || end > plane.buffer.length()
+                || plane.image.is_some()
+            {
+                return Err(format!(
+                    "a {which} plane of {rows} rows {apart} apart from byte {first} of {}",
+                    plane.buffer.length()
+                ));
+            }
+            Ok((narrow(first / 4)?, narrow(apart / 4)?))
+        };
+        let (luma_first, luma_pitch) = plane(luma, words, "luma")?;
+        let (chroma_first, chroma_pitch) = plane(chroma, 2 * words, "chroma")?;
+        Ok(Self {
+            luma_first,
+            luma_pitch,
+            chroma_first,
+            chroma_pitch,
+            row_words: narrow(words)?,
+            rows: narrow(rows)?,
+            pitch_words: narrow(pitch / 4)?,
+            sample: narrow(format.bytes_per_sample().to_u64())?,
+        })
+    }
+}
+
+/// Writes the 4:4:4 frame in the planes `luma` and `chroma` into `destination` as `frame` says, by
+/// the split's `pipeline`, its arguments in `arguments`, on `queue`, and waits for it. Where the
+/// platform refuses a command of it ([`Unblitted::Refused`]), nothing is submitted and the input
+/// holds no frame.
+fn split_frame<P: Platform>(
+    queue: &P::CommandQueue,
+    (pipeline, arguments): (&P::ComputePipeline, &P::Buffer),
+    destination: &P::Buffer,
+    [luma, chroma]: [&OutputPlane<P>; 2],
+    frame: &SplitFrame,
+) -> Result<(), Unblitted> {
+    let cb = begin::<P>(queue).map_err(Unblitted::Declined)?;
+    let across = u64::from(frame.row_words).div_ceil(GROUP_WIDTH);
+    let dispatch = Dispatch {
+        what: "the split",
+        textures: &[],
+        buffers: &[(&luma.buffer, 0), (&chroma.buffer, 0), (destination, 0)],
+        bytes: frame.as_bytes(),
+        groups: MtlSize::new(across, frame.rows.into(), 1),
+    };
+    encode::<P>(&cb, pipeline, arguments, &[dispatch]).map_err(Unblitted::Refused)?;
+    (cb.commit()).map_err(|raise| Unblitted::Declined(format!("the split's commit: {raise}")))?;
+    ended::<P>(&cb, "the split").map_err(Unblitted::Failed)
 }
 
 /// Copies each of `copies`, a plane, the input's byte its first row goes to and its rows, into
@@ -549,6 +674,137 @@ mod tests {
             matches!(declined, Err(Unblitted::Declined(_))),
             "{declined:?}"
         );
+    }
+
+    /// On the host's GPU, the split writes a 4:4:4 frame's two planes into the input's three: each
+    /// luma row as it lies, each row's Cb samples and its Cr samples, one plane after another at the
+    /// input's pitch, and nothing in a row past its last word. Frames of bytes and of 16-bit samples,
+    /// of rows that end on a word and inside one.
+    #[test]
+    fn on_rt_the_split_writes_a_444_frames_planes_apart() {
+        use reims_vgpu_vulkan::RtPlatform;
+
+        const UNTOUCHED: u8 = 0xa5;
+        let platform = crate::rt_test_end::platform();
+        crate::entry::run(|| {
+            let device = platform.system_default_device().expect("an rt device");
+            let pipeline = split_pipeline::<RtPlatform>(&device);
+            let pipeline = pipeline.get().expect("the split's pipeline");
+            let queue = device.new_command_queue().expect("a queue");
+            let shared = |bytes: &[u8]| {
+                let length = bytes.len() as u64;
+                let buffer = device.new_buffer_of_length(length, 0).expect("a buffer");
+                // SAFETY: the buffer's host bytes, which no GPU work reaches yet.
+                unsafe {
+                    let to = buffer.contents().as_ptr::<u8>();
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
+                }
+                buffer
+            };
+            let mut arguments = None;
+            let arguments = arguments_in::<RtPlatform>(&mut arguments, &device).expect("arguments");
+            for (format, (width, height)) in [
+                (InputFormat::Nv24, (640usize, 36usize)),
+                (InputFormat::Nv24, (1366, 9)),
+                (InputFormat::P410, (640, 36)),
+                (InputFormat::P410, (1366, 9)),
+            ] {
+                let what = format!("{format:?} {width}x{height}");
+                let sample = format.bytes_per_sample();
+                let row = width * sample;
+                let (pitches, pitch) = ([row, 2 * row].map(|r| r.next_multiple_of(64)), 4096);
+                let chroma_at = 64 + pitches[0] * height;
+                let bytes: Vec<u8> = (0..chroma_at + pitches[1] * height)
+                    .map(|i| (i.wrapping_mul(131) ^ (i >> 8).wrapping_mul(29)) as u8)
+                    .collect();
+                let source = shared(&bytes);
+                let plane = |offset: usize, bytes_per_row: usize| OutputPlane::<RtPlatform> {
+                    buffer: source.clone_ref(),
+                    offset: offset as u64,
+                    bytes_per_row: bytes_per_row as u64,
+                    row_bytes: bytes_per_row as u64,
+                    width: width as u64,
+                    height: height as u64,
+                    rows_held: height as u64,
+                    cached: false,
+                    host: None,
+                    pages: None,
+                    cache: None,
+                    image: None,
+                    surface: None,
+                    #[cfg(windows)]
+                    drawn: None,
+                };
+                let (luma, chroma) = (plane(64, pitches[0]), plane(chroma_at, pitches[1]));
+                let size = (row as u64, height as u64);
+                let frame = SplitFrame::of([&luma, &chroma], size, pitch as u64, format);
+                let input = shared(&vec![UNTOUCHED; 3 * pitch * height]);
+                let split = split_frame::<RtPlatform>(
+                    &queue,
+                    (&pipeline, arguments),
+                    &input,
+                    [&luma, &chroma],
+                    &frame.expect(&what),
+                );
+                assert_eq!(split, Ok(()), "{what}");
+                // SAFETY: the input's host bytes, which the GPU wrote and the wait saw done.
+                let written = unsafe {
+                    std::slice::from_raw_parts(input.contents().as_ptr::<u8>(), 3 * pitch * height)
+                };
+                for (y, line) in written.chunks(pitch).enumerate() {
+                    let (plane, y) = (y / height, y % height);
+                    // The row's first sample of this plane, and the bytes from it to the next.
+                    let (from, step) = match plane {
+                        0 => (64 + y * pitches[0], sample),
+                        _ => (
+                            chroma_at + y * pitches[1] + (plane - 1) * sample,
+                            2 * sample,
+                        ),
+                    };
+                    for x in 0..width {
+                        let want = &bytes[from + x * step..][..sample];
+                        let got = &line[x * sample..][..sample];
+                        assert_eq!(got, want, "{what}: plane {plane}, row {y}, sample {x}");
+                    }
+                    let end = row.next_multiple_of(4);
+                    assert!(
+                        line[end..].iter().all(|&byte| byte == UNTOUCHED),
+                        "{what}: past row {y} of plane {plane}"
+                    );
+                }
+            }
+        });
+    }
+
+    /// A 4:4:4 frame whose planes the split's kernel does not read, by whole words of their
+    /// buffers, is declined, for it to be uploaded: one off a word, of rows off a word apart, past
+    /// its buffer, or read from its image.
+    #[test]
+    fn a_444_frame_off_the_kernels_words_is_declined() {
+        use reims_vgpu_vulkan::core::platform::values::TextureDesc;
+        let p = FakePlatform::new();
+        let good = || plane(&p, 64, 256);
+        let split = |planes: [&OutputPlane<FakePlatform>; 2]| {
+            SplitFrame::of(planes, (100, 4), 256, InputFormat::Nv24)
+        };
+        let frame = split([&good(), &good()]).expect("a split");
+        assert_eq!((frame.luma_first, frame.chroma_pitch), (16, 64));
+        assert_eq!(
+            (frame.row_words, frame.pitch_words, frame.sample),
+            (25, 64, 1)
+        );
+        let made = p.texture_descriptor(&TextureDesc::default());
+        let image = p.device().new_texture(&made);
+        let bad = [
+            plane(&p, 66, 256),
+            plane(&p, 64, 254),
+            plane(&p, (1 << 16) - 3 * 256 - 99, 256),
+            OutputPlane { image, ..good() },
+        ];
+        for (n, bad) in bad.iter().enumerate() {
+            assert!(split([bad, &good()]).is_err(), "luma plane {n}");
+            assert!(split([&good(), bad]).is_err(), "chroma plane {n}");
+        }
     }
 
     /// A plane at the input's pitch is one copy, from its first row to its last row's last byte;

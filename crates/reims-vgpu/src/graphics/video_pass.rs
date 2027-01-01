@@ -1,5 +1,6 @@
 //! A compute pass of the video arms' over buffers of the runtime device's, which the kernels of
-//! the platform's library run on Linux and Windows: the 4:4:4 gather's (`super::gather`), and
+//! the platform's library run on Linux and Windows: the 4:4:4 gather's (`super::gather`), the split
+//! of a 4:4:4 frame into NVENC's input (`super::nvidia`'s `encode::fill`), and
 //! VA-API's encode fills and the copies of its decodes' pictures (`super::vaapi`'s `fill` and
 //! `gpu_copy`). Here are what they share: a kernel's pipeline, made at its first use
 //! ([`Pipeline`]); the buffer of the kernel's arguments ([`arguments_in`]); the pass's encoding, a

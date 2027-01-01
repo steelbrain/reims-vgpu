@@ -139,10 +139,10 @@ fn a_pixel_aspect_ratio_is_given_as_its_spacings() {
     assert_eq!(given(&config), Some(Value::Spacings(4, 3)));
 }
 
-/// HEVC's sessions are given no entropy coder, which only H.264 has, and an HEVC level is left
-/// to the encoder (`AutoLevel`), as the guest's `ProfileLevel` names none.
+/// HEVC's sessions are given no entropy coder, which only H.264 has, and the level the guest's
+/// `ProfileLevel` names.
 #[test]
-fn hevc_is_given_no_entropy_coder_and_its_auto_level() {
+fn hevc_is_given_no_entropy_coder_and_its_level() {
     let mut config = config(Profile::HevcMain10, 1920, 1080);
     config.settings.entropy = Some(Entropy::Cabac);
     config.settings.level = Some(120);
@@ -153,10 +153,7 @@ fn hevc_is_given_no_entropy_coder_and_its_auto_level() {
     );
     assert_eq!(
         properties[0],
-        (
-            Key::ProfileLevel,
-            Value::Text("HEVC_Main10_AutoLevel".into())
-        )
+        (Key::ProfileLevel, Value::Text("HEVC_Main10_4_0".into()))
     );
 }
 
@@ -186,18 +183,23 @@ struct Frame {
 /// The side of the bright square each test frame carries.
 const SQUARE: usize = 64;
 
-impl Frame {
-    /// The rows of each plane.
-    fn rows(&self) -> [usize; 2] {
-        let chroma = self
-            .format
-            .chroma_rows(u32::try_from(self.height).unwrap_or(0));
-        [self.height, usize::try_from(chroma).unwrap_or(0)]
-    }
+/// The samples of a row of the chroma plane of a picture of `format` at `width` by `height`, and
+/// its rows.
+fn chroma_size(format: InputFormat, width: usize, height: usize) -> (usize, usize) {
+    let of = |luma: usize| u32::try_from(luma).expect("a side");
+    let size = (
+        format.chroma_samples(of(width)),
+        format.chroma_rows(of(height)),
+    );
+    (size.0 as usize, size.1 as usize)
+}
 
-    /// The bytes of each plane's row.
-    fn row_bytes(&self) -> usize {
-        self.width * self.format.bytes_per_sample()
+impl Frame {
+    /// The bytes of a row of each plane, and its rows.
+    fn rows(&self) -> [(usize, usize); 2] {
+        let (samples, rows) = chroma_size(self.format, self.width, self.height);
+        [(self.width, self.height), (samples, rows)]
+            .map(|(samples, rows)| (samples * self.format.bytes_per_sample(), rows))
     }
 
     /// Frame `n` of a stream of `format` at `width` by `height`: a smooth gradient in luma and in
@@ -230,12 +232,12 @@ impl Frame {
             }
         }
         let mut chroma = Vec::new();
-        let rows =
-            usize::try_from(format.chroma_rows(u32::try_from(height).unwrap_or(0))).unwrap_or(0);
+        let (samples, rows) = chroma_size(format, width, height);
+        let pairs = samples / 2;
         for y in 0..rows {
-            for x in 0..width / 2 {
+            for x in 0..pairs {
                 let (u, v) = (
-                    0.5 + 0.2 * (x as f64 / (w / 2.0) - 0.5),
+                    0.5 + 0.2 * (x as f64 / pairs as f64 - 0.5),
                     0.5 + 0.2 * (y as f64 / rows as f64 - 0.5),
                 );
                 push(&mut chroma, u);
@@ -257,8 +259,7 @@ impl Frame {
         let planes = surface.planes().expect("its planes");
         let _lock = surface.lock_write().expect("a write lock");
         let base = surface.base_address().expect("a base address").as_ptr();
-        let row = self.row_bytes();
-        for ((plane, data), rows) in planes.iter().zip(&self.planes).zip(self.rows()) {
+        for ((plane, data), (row, rows)) in planes.iter().zip(&self.planes).zip(self.rows()) {
             assert!(plane.width * plane.bytes_per_element >= row && plane.height >= rows);
             for y in 0..rows {
                 // SAFETY: the row lies inside the locked surface's plane (checked above).
@@ -281,9 +282,8 @@ fn picture_samples(picture: &PixelBuffer, like: &Frame) -> [Vec<f64>; 2] {
     let planes = surface.planes().expect("its planes");
     let _lock = surface.lock_read().expect("a read lock");
     let base = surface.base_address().expect("a base address").as_ptr();
-    let row = like.row_bytes();
     let mut out = [Vec::new(), Vec::new()];
-    for ((plane, rows), samples) in planes.iter().zip(like.rows()).zip(&mut out) {
+    for ((plane, (row, rows)), samples) in planes.iter().zip(like.rows()).zip(&mut out) {
         for y in 0..rows {
             // SAFETY: the row lies inside the locked surface's plane: the picture is the frame's
             // format and size.
@@ -495,12 +495,14 @@ fn frames_are_under_way_as_the_guest_lets_them_be_and_an_end_waits_for_them() {
 }
 
 /// The profiles the round trip runs, where the host's hardware encodes them.
-const ROUND_TRIP: [Profile; 5] = [
+const ROUND_TRIP: [Profile; 7] = [
     Profile::H264Main,
     Profile::H264High,
     Profile::HevcMain,
     Profile::HevcMain10,
     Profile::HevcMain42210,
+    Profile::HevcMain444,
+    Profile::HevcMain44410,
 ];
 
 /// Judges `outputs`, a session of `profile`'s of the encoded `frames`, on values, decoding them on
