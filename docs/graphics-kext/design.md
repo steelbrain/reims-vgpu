@@ -1926,6 +1926,17 @@ sit in BAR0 from 0x800.
 | 0x05c | `DRIVER_FEATURES_EXT` | RW | the bits 64-95 the guest's driver took of those `FEATURES_EXT` offers that are taken ("Negotiated features", below); a write while `STATUS` is 1 is ignored, a reset clears it, and a read answers the bits taken |
 | 0x060 | `GUEST_CLOCK` | WO | whether the kext set the guest's clock at the last `RESUMED`: 1 where it did, 2 where it found no way to; and 3, once a start, from an arm64 kext that sets it at each one ("The resume", below); reads 0, and a host that does not know it ignores the write |
 
+**BAR0 as memory.** A host whose hypervisor maps no device of its process's
+into the guest, as VMware's, has no BAR0 whose accesses it could take. There
+the guest's `IOPCIDevice` is published by the host's own kext, with the
+property `RgfxRegisterMailbox`, and its BAR0 is a page of the guest's RAM:
+the kext's two drivers make each register access a request in that page,
+which the host carries out and answers (`guest/kext/src/RgfxRegisterMailbox.hpp`
+has the page's layout and protocol). No such host is in this repository, and
+QEMU's device has no such property: the drivers ask for it once as they start,
+and then reach the registers themselves (`rgfxDeviceRead32`,
+`guest/kext/src/RgfxDeviceBars.hpp`).
+
 **The wire's version.** `VERSION` reads `RGFX_VERSION`
 (`crates/reims-vgpu-graphics/src/wire.rs`), the version of the wire the host
 speaks. The kext's framebuffer and accelerator, and the option ROM, each

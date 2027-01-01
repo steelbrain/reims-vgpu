@@ -193,51 +193,26 @@ static inline uint32_t rgfxMailboxSlotAccess(volatile uint8_t *page, uint32_t op
 
 #if defined(KERNEL)
 #if defined(__x86_64__)
-/* A backdoor command's registers. The compiler keeps %rbx for itself on macOS, so the port read
- * takes and leaves them in this struct, %rbx saved on the stack around it, as open-vm-tools'
- * Backdoor_InOut does (lib/backdoor/backdoorGcc64.c). 64 bits each, for movq; the protocol is in
- * the low 32. */
-typedef struct {
-	uint64_t rax, rbx, rcx, rdx, rsi;
-} RgfxBackdoorRegs;
-
-static inline void rgfxBackdoorInOut(RgfxBackdoorRegs *r)
-{
-	uint64_t dummy;
-	__asm__ __volatile__("pushq %%rbx"           "\n\t"
-	                     "pushq %%rax"           "\n\t"
-	                     "movq 32(%%rax), %%rsi" "\n\t"
-	                     "movq 24(%%rax), %%rdx" "\n\t"
-	                     "movq 16(%%rax), %%rcx" "\n\t"
-	                     "movq  8(%%rax), %%rbx" "\n\t"
-	                     "movq   (%%rax), %%rax" "\n\t"
-	                     "inl %%dx, %%eax"       "\n\t" /* NB: there is no inq */
-	                     "xchgq %%rax, (%%rsp)"  "\n\t"
-	                     "movq %%rsi, 32(%%rax)" "\n\t"
-	                     "movq %%rdx, 24(%%rax)" "\n\t"
-	                     "movq %%rcx, 16(%%rax)" "\n\t"
-	                     "movq %%rbx,  8(%%rax)" "\n\t"
-	                     "popq          (%%rax)" "\n\t"
-	                     "popq %%rbx"            "\n\t"
-	                     : "=a"(dummy)
-	                     : "0"(r)
-	                     : "rcx", "rdx", "rsi", "memory");
-}
-
-/* One backdoor command: its eax, and its ebx in `*status`, which is the prefix and a status code
- * where the handler ran. */
+/* One backdoor command (the protocol above): its eax, and its ebx in `*status`, which is the prefix
+ * and a status code where the handler ran. A compiler may keep %rbx for itself, so ebx's value waits
+ * in another register and is swapped in for the port read alone. The operands are 64 bits wide, which
+ * clears the registers' high halves; the protocol is in the low 32. */
 static inline uint32_t rgfxBackdoorCall(uint32_t cmd, uint32_t op, uint32_t offset, uint32_t value,
                                         uint32_t *status)
 {
-	RgfxBackdoorRegs r;
-	r.rax = RGFX_BDOOR_MAGIC;
-	r.rbx = offset;
-	r.rcx = (op << 16) | (cmd & 0xFFFFu);
-	r.rdx = RGFX_BDOOR_PORT;
-	r.rsi = value;
-	rgfxBackdoorInOut(&r);
-	*status = static_cast<uint32_t>(r.rbx);
-	return static_cast<uint32_t>(r.rax);
+	uint64_t a = RGFX_BDOOR_MAGIC;
+	uint64_t b = offset;
+	uint64_t c = (op << 16) | (cmd & 0xFFFFu);
+	uint64_t d = RGFX_BDOOR_PORT;
+	uint64_t s = value;
+	__asm__ volatile("xchgq %%rbx, %[b]\n\t"
+	                 "inl %%dx, %%eax\n\t"
+	                 "xchgq %%rbx, %[b]"
+	                 : "+a"(a), [b] "+&r"(b), "+c"(c), "+d"(d), "+S"(s)
+	                 :
+	                 : "memory", "cc");
+	*status = static_cast<uint32_t>(b);
+	return static_cast<uint32_t>(a);
 }
 
 /* A register access over the backdoor: a read's value in `*out`, 0 for a write's. False where no

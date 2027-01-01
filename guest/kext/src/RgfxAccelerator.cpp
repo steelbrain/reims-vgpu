@@ -27,7 +27,6 @@
 #include "RgfxKeptService.hpp"
 #include "RgfxPciClass.hpp"
 #include "RgfxRegionMapping.hpp"
-#include "RgfxRegisterMailbox.hpp"
 #include "RgfxSurfaceLimits.hpp"
 #include "RgfxSurfaceRows.hpp"
 #include "RgfxTrace.hpp"
@@ -611,18 +610,12 @@ void holdMetalName(const char *what)
 
 UInt32 RgfxAccelerator::readRegister(UInt32 offset) const
 {
-	if (mailbox)
-		return rgfxMailboxRead(registers, offset);
-	return rgfxRegisterRead32(registers + offset);
+	return rgfxDeviceRead32(registers, offset, mailbox);
 }
 
 void RgfxAccelerator::writeRegister(UInt32 offset, UInt32 value)
 {
-	rgfxRegisterWriteBarrier();
-	if (mailbox)
-		rgfxMailboxWrite(registers, offset, value);
-	else
-		rgfxRegisterWrite32(registers + offset, value);
+	rgfxDeviceWrite32(registers, offset, value, mailbox);
 }
 
 uint64_t RgfxAccelerator::featureWord() const

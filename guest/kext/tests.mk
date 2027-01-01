@@ -23,6 +23,10 @@ TESTS = $(NATIVE_TESTS) $(ARM64_TESTS)
 # The region's rules are the arm64e kext's alone (RgfxRegionMapping.hpp).
 $(ARM64_TESTS) $(BUILD)/tests/arm64_region_test: TEST_FLAGS = -DRGFX_GUEST_ARM64=1
 
+# The test's stand-ins for the kernel's IOKit classes, a device of its own.
+$(BUILD)/tests/device_bars_test: TEST_FLAGS = -Itests/iokit
+$(BUILD)/tests/device_bars_test: $(wildcard tests/iokit/IOKit/*.h tests/iokit/IOKit/pci/*.h)
+
 $(filter-out %/wire_sizes_test,$(NATIVE_TESTS)): $(BUILD)/tests/%: tests/%.cpp $(TEST_DEPS)
 	@mkdir -p $(@D)
 	$(TEST_CXX) $< -o $@

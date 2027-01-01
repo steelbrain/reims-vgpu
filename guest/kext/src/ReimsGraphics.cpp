@@ -16,7 +16,6 @@
 #include "RgfxPipeColor.hpp"
 #include "RgfxPointerDevice.hpp"
 #include "RgfxRegionMapping.hpp"
-#include "RgfxRegisterMailbox.hpp"
 #include "RgfxResumed.hpp"
 #include "RgfxRingPosts.hpp"
 #include "RgfxStopRequest.hpp"
@@ -198,18 +197,12 @@ inline UInt64 clockAbsolute(UInt64 ns)
 
 UInt32 ReimsGraphics::readRegister(UInt32 offset) const
 {
-	if (mailbox)
-		return rgfxMailboxRead(registers, offset);
-	return rgfxRegisterRead32(registers + offset);
+	return rgfxDeviceRead32(registers, offset, mailbox);
 }
 
 void ReimsGraphics::writeRegister(UInt32 offset, UInt32 value)
 {
-	rgfxRegisterWriteBarrier();
-	if (mailbox)
-		rgfxMailboxWrite(registers, offset, value);
-	else
-		rgfxRegisterWrite32(registers + offset, value);
+	rgfxDeviceWrite32(registers, offset, value, mailbox);
 }
 
 volatile UInt8 *ReimsGraphics::ring(UInt32 offset) const
