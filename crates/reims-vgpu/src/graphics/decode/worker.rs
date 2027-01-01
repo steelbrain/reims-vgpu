@@ -98,6 +98,9 @@
 //! answered. The close has set the context's events past every value by then, so no command buffer
 //! such a job waits for waits for the close. A reset takes the views out without that wait: it
 //! holds the gate the jobs take.
+//! The wait has no bound here. The kext bounds the process's end: a close not answered in 10 s
+//! (`kCloseAnswerMs`) lets the process go, and what its context held stays the device's until the
+//! answer comes. Other contexts' messages are on lanes of their own and go on.
 //!
 //! **From the control thread.** A small pages block's `SURFACE_PAGES` with nothing before it comes
 //! from ring 0's control thread itself ([`Worker::try_submit_waitless`]), where a thread is idle and
