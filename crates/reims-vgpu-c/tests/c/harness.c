@@ -258,11 +258,12 @@ static void check_graphics(void) {
 
 /* A graphics device of two displays with no windows: it offers MULTI_DISPLAY, FEATURES_HI's bit
  * 16; each display reads back, black with no scanout, at 1920 x 1080, and has its cursor at
- * (0, 0); a display past the count is refused with a size of 0 x 0; it has no scanouts and no
- * plug. The same device with a connected state offers DISPLAY_CONNECT, FEATURES_EXT's bit 4, has
- * its scanouts open from the guest's take to a reset, and plugs display 1 in and out. And the
- * configs the library refuses (more than RVG_GRAPHICS_DISPLAYS_MAX displays, display windows with
- * no window). */
+ * (0, 0); a display past the count is refused with a size of 0 x 0; a display takes the mode and
+ * the rate the host sets, and one past the count is refused; it has no scanouts and no plug. The
+ * same device with a connected state offers DISPLAY_CONNECT, FEATURES_EXT's bit 4, has its
+ * scanouts open from the guest's take to a reset, and plugs display 1 in and out. And the configs
+ * the library refuses (more than RVG_GRAPHICS_DISPLAYS_MAX displays, display windows with no
+ * window). */
 static void check_displays(void) {
     RvgGraphicsCallbacks cb;
     memset(&cb, 0, sizeof cb);
@@ -314,6 +315,22 @@ static void check_displays(void) {
         rvg_graphics_device_display_frame_at(d, 2, &count, &frame, &shown, &width, &height),
         RVG_ERR_INVALID_ARGUMENT);
     CHECK(width == 0 && height == 0);
+    CHECK_STATUS(rvg_graphics_device_set_headless_mode(d, 1, 1367, 768), RVG_OK);
+    count = 0;
+    CHECK_STATUS(
+        rvg_graphics_device_display_frame_at(d, 1, &count, &frame, &shown, &width, &height),
+        RVG_OK);
+    /* Each side down to even. */
+    CHECK(frame != NULL && width == 1366 && height == 768);
+    rvg_display_frame_release(frame);
+    CHECK_STATUS(rvg_graphics_device_set_headless_mode(d, 2, 1366, 768), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_set_headless_mode(NULL, 0, 1366, 768),
+                 RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_set_headless_refresh(d, 1, 120000), RVG_OK);
+    CHECK_STATUS(rvg_graphics_device_set_headless_refresh(d, 1, 999), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_set_headless_refresh(d, 2, 60000), RVG_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(rvg_graphics_device_set_headless_refresh(NULL, 0, 60000),
+                 RVG_ERR_INVALID_ARGUMENT);
     /* Without a connected state: no scanouts, never open, no plug. */
     uint64_t scanouts_size = 7;
     CHECK(rvg_graphics_device_scanouts(d, &scanouts_size) == NULL && scanouts_size == 0);

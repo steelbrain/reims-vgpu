@@ -1303,6 +1303,44 @@ RvgStatus rvg_graphics_device_set_display_connected(RvgGraphicsDevice *device,
                                                     uint32_t display,
                                                     uint32_t connected);
 
+// Has display `display`, which shows no window, offer `width` x `height` first in place of the
+// mode it offers: at first the config's (RvgGraphicsDeviceConfig's `headless_mode_width` and
+// `headless_mode_height`, or its own of `headless_modes`). It is for a host that shows the
+// display in a window of its own, which calls it as that window resizes. The refresh rate stays
+// (rvg_graphics_device_set_headless_refresh). Each side is rounded down to even, and a 0 in
+// either is 1920 x 1080. The width is not rounded to a multiple of 16, as a config's is, so that
+// the image covers a window of any size but for a last odd column or row; a host whose GPU draws
+// the guest's desktop in place, over the guest's own pages, which takes a multiple of 16, asks for
+// one. Where what the display offers changes, the guest is told at the display's next refresh
+// (DISPLAY_CHANGED), as at a window's resize, and asks for the displays again; the display's
+// frames (rvg_graphics_device_display_frame_at) are of the new mode from then on. The mode it
+// offers already changes nothing. Refused (RVG_ERR_INVALID_ARGUMENT): a display at or past the
+// device's count, and one with a window (RvgGraphicsDeviceConfig's `window` or
+// `display_windows`), open or not, whose mode is the window's size. On any thread, the host's
+// lock held or not: waits for nothing. Calls back: never.
+//
+// # Safety
+// `device` is NULL or a live graphics device handle.
+RvgStatus rvg_graphics_device_set_headless_mode(RvgGraphicsDevice *device,
+                                                uint32_t display,
+                                                uint16_t width,
+                                                uint16_t height);
+
+// Refreshes display `display`, which shows no window, at `refresh_mhz` thousandths of a hertz in
+// place of the rate it offers (60 Hz at first): for a host that shows the display in a window of
+// its own, the rate of the screen that window is on. The display offers its sizes at that rate
+// first, and then at those of 120 and 60 Hz below it. Its size stays, and
+// rvg_graphics_device_set_headless_mode keeps the rate. The guest is told as there, and the rate
+// the display offers already changes nothing. Refused (RVG_ERR_INVALID_ARGUMENT): a rate below
+// 1000 or above 1000000, and the displays rvg_graphics_device_set_headless_mode refuses. On any
+// thread, the host's lock held or not: waits for nothing. Calls back: never.
+//
+// # Safety
+// `device` is NULL or a live graphics device handle.
+RvgStatus rvg_graphics_device_set_headless_refresh(RvgGraphicsDevice *device,
+                                                   uint32_t display,
+                                                   uint32_t refresh_mhz);
+
 // A 32-bit read of BAR 0 at `offset`, below RVG_GRAPHICS_MSIX_OFFSET; offsets with no register
 // read 0. On any thread, the vCPU's included. Calls back: never.
 //
