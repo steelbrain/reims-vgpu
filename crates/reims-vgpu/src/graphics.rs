@@ -4651,7 +4651,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             decoder.mark_closed(context);
             // Its compiles first, so none stores a pipeline in the table its close empties.
             self.pending.cancel_context(context);
-            let (dropped, closed) = decoder.close_tables(&self.device, context);
+            let (dropped, closed) = decoder.close_guest_tables(&self.device, context);
             self.pool.context_closed(context);
             self.presents.context_gone(context);
             self.queue_sinks
@@ -5347,7 +5347,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
     /// guest that took `IMPORT_ADDRESSES_LATER` is answered as soon as its runs are carried out,
     /// with no address ([`CompleteAnswer::answers_later`]), and its view is made and given its
     /// address after the answer, on the views worker, off the surface worker's threads
-    /// ([`GraphicsDecoder::hand_off_surface_pages`]), before the block settles: the messages that
+    /// ([`GraphicsDecoder::hand_off_surface_pages_for`]), before the block settles: the messages that
     /// name the block wait for that on the host's side, and the guest's call for none of it, nor
     /// another block's `SURFACE_PAGES` for a thread behind it.
     fn start_surface_pages(
@@ -5434,8 +5434,12 @@ impl<P: ApiPlatform> GraphicsControl<P> {
             drop(settle);
             None
         };
+        // Even a private block never granted to the client is unwired once
+        // the close is answered. Count it through the creation of a late view.
+        let group = (flags & reims_vgpu_graphics::wire::RGFX_SURFACE_PAGES_PRIVATE != 0)
+            .then(|| pages_context(pages.context));
         entry::run(|| {
-            self.decoder().hand_off_surface_pages(block, job);
+            self.decoder().hand_off_surface_pages_for(block, group, job);
         });
     }
 
