@@ -347,6 +347,12 @@ impl Worker {
         self.policy & 1 != 0 && self.gate.policy.load(Ordering::Acquire) == self.policy
     }
 
+    // The focus notification can be behind a read or an ACK already queued.
+    // Only guest-to-host copies have a grace period after loss of focus.
+    fn can_send(&self) -> bool {
+        self.state.active && self.gate.focused.load(Ordering::Acquire) && self.permitted()
+    }
+
     fn restart(&mut self) {
         self.gate.revision.fetch_add(1, Ordering::AcqRel);
         self.policy = self.gate.policy.load(Ordering::Acquire);
@@ -408,7 +414,7 @@ impl Worker {
                     // A notification may beat the result of our own write.
                     self.state.observe_after_publish = true;
                 } else if self.retry_active.is_none()
-                    && self.permitted()
+                    && self.can_send()
                     && self.state.change(generation)
                 {
                     self.gate.revision.fetch_add(1, Ordering::AcqRel);
@@ -421,10 +427,10 @@ impl Worker {
                 }
             }
             Event::Read(stamp, item) if stamp == self.state.stamp && self.state.reading => {
-                self.state.reading = false;
-                if !self.permitted() {
+                if !self.can_send() {
                     return;
                 }
+                self.state.reading = false;
                 if let Some(item) = item {
                     self.state.sending = Some(Sending {
                         bytes: encode(&item),
@@ -536,6 +542,10 @@ impl Worker {
     }
 
     fn send_chunk(&mut self) {
+        // Encoding a large item can outlast the focus or policy it was read under.
+        if !self.can_send() {
+            return;
+        }
         if let (Some(link), Some(pending)) = (&self.link, &mut self.state.sending) {
             let stamp = self.state.stamp;
             if let Some(end) = link.set(stamp, stamp.set_epoch, pending.end, &pending.bytes) {
@@ -651,8 +661,30 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_read_cannot_pass_a_focus_loss() {
+        let sync = Sync::new(true);
+        sync.focus(true, 7);
+        let (tx, _) = mpsc::channel();
+        let mut worker = Worker::new(sync.gate.clone(), tx);
+        worker.restart();
+        worker.state.focused = true;
+        worker.state.start(true);
+        assert!(worker.state.change(7));
+        let stamp = worker.state.stamp;
+        // The UI has already relinquished focus, but its notification is
+        // behind the read completion in the worker's queue.
+        sync.focus(false, 7);
+        let now = MonoTime::from_nanos(0);
+        worker.handle(Event::Read(stamp, Some(Item::default())), now);
+        assert!(worker.state.sending.is_none());
+        worker.handle(Event::Focus(false, 7), now);
+        assert!(!worker.state.accepts(stamp, 1));
+    }
+
+    #[test]
     fn policy_cycle_and_reset_cancel_old_callbacks() {
         let sync = Sync::new(true);
+        sync.focus(true, 1);
         let (tx, _) = mpsc::channel();
         let mut worker = Worker::new(sync.gate.clone(), tx);
         worker.restart();
