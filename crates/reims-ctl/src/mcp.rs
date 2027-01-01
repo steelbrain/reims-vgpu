@@ -33,7 +33,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -147,14 +147,12 @@ snapshot, rename, resize, usb, disks, insert, eject and update-opencore. Each sa
 with --help.";
 
 /// Where a server's answers go: a line each.
-type Out = Arc<Mutex<Box<dyn Write + Send>>>;
+type Out = Arc<Mutex<BufWriter<Box<dyn Write + Send>>>>;
 
 fn say(out: &Out, message: &Value) {
-    let mut line = message.to_string();
-    line.push('\n');
     let mut out = out.lock().unwrap();
     // A client that is gone closes stdin too, which ends the server.
-    let _ = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+    let _ = writeln!(out, "{message}").and_then(|()| out.flush());
 }
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
@@ -263,7 +261,7 @@ fn serve(
     input: impl BufRead + Send + 'static,
     output: Box<dyn Write + Send>,
 ) {
-    let out: Out = Arc::new(Mutex::new(output));
+    let out: Out = Arc::new(Mutex::new(BufWriter::new(output)));
     let (line_tx, lines) = channel();
     std::thread::spawn(move || read_lines(input, |l| line_tx.send(l).is_ok()));
     let (call_tx, calls) = channel::<Call>();
@@ -455,7 +453,9 @@ fn answered(id: &Value, content: Result<Vec<Value>>) -> Value {
             Err(e) => (vec![text(format!("{e:#}"))], true),
         },
     };
-    json!({ "jsonrpc": "2.0", "id": id, "result": { "content": content, "isError": failed } })
+    let mut reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "isError": failed } });
+    reply["result"]["content"] = Value::Array(content);
+    reply
 }
 
 fn text(s: impl Into<String>) -> Value {
@@ -2085,11 +2085,9 @@ impl Server {
             kept += v.pixels.as_ref().map_or(0, |p| p.len());
             v.pixels.take_if(|_| kept > KEPT_PIXELS);
         }
-        let data = String::from_utf8(base64(&png))?;
-        Ok(vec![
-            json!({ "type": "image", "data": data, "mimeType": "image/png" }),
-            text(said),
-        ])
+        let mut image = json!({ "type": "image", "mimeType": "image/png" });
+        image["data"] = Value::String(String::from_utf8(base64(&png))?);
+        Ok(vec![image, text(said)])
     }
 
     /// The picture `number` of `vm`, and the VM, which runs.
@@ -2550,6 +2548,17 @@ mod tests {
             of,
             pixels: None,
         }
+    }
+
+    #[test]
+    fn an_answer_keeps_the_picture_buffer() {
+        let mut image = json!({ "type": "image", "mimeType": "image/png" });
+        let data = "ABCD".repeat(32 * 1024);
+        let pixels = data.as_ptr();
+        image["data"] = Value::String(data);
+        let reply = answered(&json!(1), Ok(vec![image]));
+        let sent = reply["result"]["content"][0]["data"].as_str().unwrap();
+        assert_eq!(sent.as_ptr(), pixels);
     }
 
     /// A server answers each request in turn with its id, its version where the client's is none
