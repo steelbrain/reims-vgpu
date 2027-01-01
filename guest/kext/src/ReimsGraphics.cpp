@@ -505,14 +505,17 @@ IOReturn ReimsGraphics::postLifecycle(UInt32 type, const void *message, UInt32 s
 	w->replyType = replyType;
 	w->length = 0;
 	w->done = false;
+	const bool download = type == RGFX_CMD_SURFACE_DOWNLOAD;
+	const UInt64 lookNs = rgfxAnswerLookNs(download, w->downloadMisses);
 	IOLockUnlock(stateLock);
 
 	UInt64 s = 0;
 	IOReturn r = post(type, message, size, &s, &w->seqno);
 	// Most answers come within tens of microseconds: looked for here first (RgfxAnswerLook.hpp).
 	if (r == kIOReturnSuccess)
-		lookForAnswer(w);
+		lookForAnswer(w, lookNs);
 	IOLockLock(stateLock);
+	const bool quick = download && w->done;
 	// Each waiter sleeps on its own `done`, so an answer wakes only the thread it is for, not
 	// every waiter (which, with many in flight, would herd on stateLock and starve the work loop
 	// that delivers the answers). The free event below stays the shared array, a slot's seekers'.
@@ -520,6 +523,8 @@ IOReturn ReimsGraphics::postLifecycle(UInt32 type, const void *message, UInt32 s
 		r = rgfxWaitReturn(rgfxAwait([w] { return w->done; }, upNow,
 		                             [&sleepOn, w] { return sleepOn(&w->done); }));
 	if (r == kIOReturnSuccess) {
+		if (download)
+			w->downloadMisses = rgfxDownloadMisses(w->downloadMisses, quick);
 		UInt32 n = w->length < replyCapacity ? w->length : replyCapacity;
 		memcpy(reply, w->reply, n);
 		if (replyLength)
@@ -1201,7 +1206,7 @@ IOReturn ReimsGraphics::takeAction(OSObject *owner, void *waiter, void *, void *
 // for a lock this thread's caller holds (the event hooks take the release table's lock and the
 // pipe clients'), which only the sleep's deadline below bounds. A device that stops meanwhile ends
 // the look: its caller then waits as before.
-void ReimsGraphics::lookForAnswer(const LifecycleWaiter *w)
+void ReimsGraphics::lookForAnswer(const LifecycleWaiter *w, UInt64 lookNs)
 {
 	IOCommandGate *gate = lookGate;
 	if (!ready || !gate)
@@ -1209,7 +1214,7 @@ void ReimsGraphics::lookForAnswer(const LifecycleWaiter *w)
 	gate->retain();
 	volatile UInt8 *events = ring(RGFX_CONTROL_COMPLETE_OFFSET);
 	uint64_t span = 0;
-	nanoseconds_to_absolutetime(kRgfxAnswerLookNs, &span);
+	nanoseconds_to_absolutetime(lookNs, &span);
 	rgfxLookForAnswer(
 	    mach_absolute_time() + span, [] { return mach_absolute_time(); },
 	    [this, w] {
