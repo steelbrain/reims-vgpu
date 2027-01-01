@@ -88,7 +88,7 @@ in software.
 | HEVC 4:2:2 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | none listed | none listed | Main 4:2:2 10 offered (card test 80028); 8 and 12 bits not listed by the arm |
 | HEVC 4:4:4 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | not listed by the arm |
 | HEVC Main 4:2:2 10 | encode | none listed | offered (78959, 79699, 79800), one GPU repack a frame (below) | none listed | none listed | offered (no run on file) |
-| HEVC Main 4:4:4, Main 4:4:4 10 | encode | none listed | offered (a contributor's card tests, 2027-01-02), one GPU repack a frame (below) | offered (a contributor's card tests on an RTX 4090 D, 2027-01-02), one GPU split a frame (below) | none listed | offered (an M3 Max's round trip, potluck job 215135) |
+| HEVC Main 4:4:4, Main 4:4:4 10 | encode | none listed | offered (card tests, 2027-01-01), one GPU repack a frame (below) | offered (an RTX 2080's and an RTX 5080's card tests, 2027-01-01), one GPU split a frame (below) | none listed | offered (an M3 Max's round trip, potluck job 215135) |
 | HEVC 12 bits, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | none listed |
 | VP9 profile 0 (4:2:0, 8 bits) | decode | offered (XTX: 77354; 780M: 77433) | offered (77382) | offered (77355, 77373) | offered (no run on file) | offered (card test 116525) |
 | VP9 profile 2 at 10 bits | decode | offered (XTX: 77354) | offered (77382) | offered (77355, 77373) | offered (no run on file) | offered (card test 116525) |
@@ -125,8 +125,10 @@ plane of interleaved Cb and Cr, which no encoder here takes: iHD's takes a pixel
 one word, XYUV's or Y410's, and the same kernel packs them; NVENC takes Cb and Cr in a plane each,
 and another splits them (`videoEncodeSplit444`, in `graphics/nvidia/encode/fill.rs`). The host's
 tests encode a guest's frames so and decode them back, above 40 dB through VA-API and 35 dB through
-NVENC. They passed for a contributor on an Iris Xe of an i7-1265U (iHD 26.3.5) and an RTX 4090 D
-(2027-01-02).
+NVENC. They passed for us on an Iris Xe, an RTX 2080 and an RTX 5080 (2027-01-01), and for a
+contributor on an Iris Xe of an i7-1265U (iHD 26.3.5) and an RTX 4090 D. On our Iris Xe, Main 4:4:4
+came back at 52.6 to 54.1 dB in luma and 51.0 to 52.1 in chroma, and Main 4:4:4 10 at 55.8 to 58.0
+and 48.9 to 54.0. A Radeon 780M's driver encodes neither.
 
 HEVC with alpha plays on both guests. macOS's VideoToolbox decodes such a video as two plain HEVC
 streams of one size, its colour and its alpha, and puts the two together itself, so the device
