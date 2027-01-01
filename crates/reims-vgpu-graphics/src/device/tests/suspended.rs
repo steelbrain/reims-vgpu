@@ -241,6 +241,10 @@ const COMMANDS: &[(&[&str], Leaves)] = &[
         Leaves::Elsewhere("the object's record, as the last change of the whole object"),
     ),
     (
+        &["CLIPBOARD"],
+        Leaves::Elsewhere("nothing: the guest sends READY on resume to begin a new session"),
+    ),
+    (
         &["MESSAGE_IN_BLOCK"],
         Leaves::Elsewhere(
             "what the message in the block leaves: it is copied out as it is carried out",

@@ -5,7 +5,8 @@
 # Graft (graft/, vendored from Graft's repository with its record),
 # ReimsGraphics (kext/), injected dormant for Graft to bind against the
 # System kernel collection's libraries, and RgfxGate (rgfxgate/), a Graft
-# client that carries the Metal bundle (bundle/). Both sets hold
+# client that carries the Metal bundle (bundle/) and the per-user clipboard
+# agent (integration/). Both sets hold
 # ReimsWlan (wlan/) too, the driver of QEMU's Wi-Fi device reims-wlan, dormant
 # as well: a kext for macOS 26, and one each for macOS 15 to 11, of which the
 # arm64e set has 15's and 14's; reims-ctl gives them to no VM without that device. Builds on a Mac
@@ -89,7 +90,8 @@ MAKEOVERRIDES =
 set:
 	$(MAKE) -C kext BUILD=$(WORK)/kext
 	$(MAKE) -C bundle BUILD=$(WORK)/bundle package
-	$(MAKE) -C rgfxgate BUILD=$(WORK)/rgfxgate BUNDLE_DIR=$(BUNDLE)
+	$(MAKE) -C integration BUILD=$(WORK)/integration ARCH=x86_64
+	$(MAKE) -C rgfxgate BUILD=$(WORK)/rgfxgate BUNDLE_DIR=$(BUNDLE) AGENT=$(WORK)/integration/ReimsIntegrationAgent
 	$(MAKE) -C wlan BUILD=$(WORK)/wlan
 	ditto graft/Graft.kext $(WORK)/Graft.kext
 	python3 -I -B tools/prebuilt.py stage $(OUT) $(WORK)
@@ -102,7 +104,8 @@ prebuilt:
 set-arm64e:
 	$(MAKE) -C kext ARCH_NAME=arm64e BUILD=$(WORK64)/kext
 	$(MAKE) -C bundle ARCH=arm64e PACKAGE_ARCHS="arm64e arm64" BUILD=$(WORK64)/bundle package
-	$(MAKE) -C rgfxgate ARCH_NAME=arm64e BUILD=$(WORK64)/rgfxgate BUNDLE_DIR=$(BUNDLE64)
+	$(MAKE) -C integration BUILD=$(WORK64)/integration ARCH=arm64
+	$(MAKE) -C rgfxgate ARCH_NAME=arm64e BUILD=$(WORK64)/rgfxgate BUNDLE_DIR=$(BUNDLE64) AGENT=$(WORK64)/integration/ReimsIntegrationAgent
 	$(MAKE) -C wlan ARCH_NAME=arm64e BUILD=$(WORK64)/wlan
 	ditto graft/Graft-arm64e.kext $(WORK64)/Graft-arm64e.kext
 	python3 -I -B tools/prebuilt.py stage-arm64e $(OUT64) $(WORK64)
@@ -132,6 +135,7 @@ test:
 	python3 -I -B tools/divisors.py kext/src rgfxgate/src wlan/src
 	$(MAKE) -C kext test
 	$(MAKE) -C rgfxgate test
+	$(MAKE) -C integration test
 	$(MAKE) -C wlan test
 	$(MAKE) -C wlan ARCH_NAME=arm64e BUILD=build/arm64e test
 	$(MAKE) -C bundle test

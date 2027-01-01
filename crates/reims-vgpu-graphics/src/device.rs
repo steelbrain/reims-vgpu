@@ -315,6 +315,8 @@ use crate::wire::*;
 pub use guest_drivers::GuestBundle;
 
 mod backlog;
+/// cbindgen:ignore
+pub mod clipboard;
 mod desktop;
 mod gate;
 mod guest_drivers;
@@ -427,7 +429,8 @@ pub(crate) const TAKEN_EXT_FEATURES: u32 = RGFX_FEATURE_EXT_SURFACE_HOLD
     | RGFX_FEATURE_EXT_RESUMED
     | RGFX_FEATURE_EXT_MANAGED_PLACE
     | RGFX_FEATURE_EXT_MANAGED_OWN_COPY
-    | RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES;
+    | RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES
+    | RGFX_FEATURE_EXT_CLIPBOARD;
 
 /// The `RGFX_QUEUE_*` flags the host carries out, each with the feature of bits 0 to 63 the guest's
 /// driver must take for a `QUEUE_CREATE` to ask for it: [`RGFX_QUEUE_QUIET_SCHEDULED`] (the
@@ -802,6 +805,13 @@ pub trait Host: Send + Sync + 'static {
     /// default does nothing, for a host with no Metal decoder.
     fn metal_message(&self, completion: &CompletionPoster, message: &[u8]) {
         let _ = (completion, message);
+    }
+
+    /// A negotiated clipboard command on the control thread. Return whether the host accepted
+    /// the message for processing. A worker can retain the link until disconnect or reset.
+    /// The caller waits for neither native clipboard access nor further traffic.
+    fn clipboard(&self, _message: clipboard::Guest, _link: clipboard::Link) -> bool {
+        false
     }
 
     /// A `VT_MESSAGE` of the guest's VideoToolbox ([`RGFX_FEATURE_VT_MESSAGES`]), its runs,
@@ -1465,6 +1475,10 @@ pub(crate) struct Shared {
     /// A weak handle to this shared state, set at the device's make: a queue's service thread and
     /// its completion poster hold it, so neither keeps the device alive.
     weak_self: OnceLock<Weak<Shared>>,
+    /// Changes whenever the guest clipboard client connects or disconnects.
+    clipboard_client: AtomicU64,
+    /// The last published SET chunk. Never trust BAR 2 for the next sequence.
+    clipboard_sequence: AtomicU64,
     /// How many completion records were handed over to the queues' threads to post
     /// ([`CompletionPoster::post_unwaiting`]).
     handed_over: AtomicU64,
@@ -3092,6 +3106,8 @@ impl Device {
             pages_dropped: AtomicU64::new(0),
             pages_bound: AtomicBool::new(false),
             weak_self: OnceLock::new(),
+            clipboard_client: AtomicU64::new(0),
+            clipboard_sequence: AtomicU64::new(0),
             handed_over: AtomicU64::new(0),
             handed_logged_ns: AtomicU64::new(0),
             handed_wait_ns: AtomicU64::new(0),

@@ -39,7 +39,8 @@ sources).
 """
 import os
 import re
-import struct
+from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -331,62 +332,17 @@ def check(binary, arch_name):
     return fails, reads, others
 
 
-MH64 = b"\xcf\xfa\xed\xfe"
-FAT = b"\xca\xfe\xba\xbe"
-
-
-def macho_size(data, off):
-    """The bytes of the Mach-O (thin 64-bit or fat) at `off` of `data`: its segments' and code
-    signature's end, or 0 for none that reads whole."""
-    try:
-        if data[off:off + 4] == FAT:
-            n = struct.unpack(">I", data[off + 4:off + 8])[0]
-            if n == 0 or n > 8:
-                return 0
-            end = 0
-            for i in range(n):
-                _, _, offset, size, _ = struct.unpack(">IIIII", data[off + 8 + 20 * i:off + 28 + 20 * i])
-                end = max(end, offset + size)
-            return end
-        if data[off:off + 4] == MH64:
-            ncmds = struct.unpack("<I", data[off + 16:off + 20])[0]
-            p, end = off + 32, 0
-            for _ in range(ncmds):
-                cmd, size = struct.unpack("<II", data[p:p + 8])
-                if cmd == 0x19:  # LC_SEGMENT_64
-                    fileoff, filesize = struct.unpack("<QQ", data[p + 40:p + 56])
-                    end = max(end, fileoff + filesize)
-                elif cmd == 0x1d:  # LC_CODE_SIGNATURE
-                    dataoff, datasize = struct.unpack("<II", data[p + 8:p + 16])
-                    end = max(end, dataoff + datasize)
-                p += size
-            return end
-    except struct.error:
-        return 0
-    return 0
-
-
 def embedded(kext, scratch):
-    """The Mach-O files a kext's executable carries past its own (RgfxGate's payload: the bundle's
-    executable, tools/pack-payload.py), each written to `scratch`."""
-    data = open(kext, "rb").read()
-    out, pos = [], 1
-    while True:
-        found = [i for i in (data.find(MH64, pos), data.find(FAT, pos)) if i >= 0]
-        if not found:
-            break
-        off = min(found)
-        size = macho_size(data, off)
-        if size > 4096 and off + size <= len(data):
-            path = os.path.join(scratch, "embedded-%d" % len(os.listdir(scratch)))
-            with open(path, "wb") as f:
-                f.write(data[off:off + size])
-            out.append(path)
-            pos = off + size
-        else:
-            pos = off + 4
+    """The embedded Metal bundles, excluding the separately signed user agent."""
+    tools = Path(__file__).resolve().parents[2] / "tools"
+    bundles = runpy.run_path(str(tools / "embedded_bundle.py"))["bundles"]
+    out = []
+    for blob in bundles(Path(kext).read_bytes()):
+        path = os.path.join(scratch, "embedded-%d" % len(os.listdir(scratch)))
+        Path(path).write_bytes(blob)
+        out.append(path)
     if not out:
-        die("%s carries no Mach-O past its own" % kext)
+        die("%s carries no Metal bundle" % kext)
     return out
 
 

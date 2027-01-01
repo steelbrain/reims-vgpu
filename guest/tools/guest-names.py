@@ -31,11 +31,10 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
-
-MAGIC = b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"
 
 
 def collections():
@@ -63,14 +62,15 @@ class Names:
 
     def __init__(self, path):
         data = Path(path).read_bytes()
-        # Past a kext's own start, the first Mach-O is the bundle it carries.
         kext = data[12:16] == b"\x0b\0\0\0"
         with tempfile.TemporaryDirectory(prefix="guest-names.") as scratch:
-            at = min((i for i in (data.find(m, 1) for m in MAGIC) if i > 0), default=0) if kext else 0
-            if kext and not at:
-                fail(f"{path} carries no bundle")
+            if kext:
+                bundles = runpy.run_path(str(Path(__file__).with_name("embedded_bundle.py")))["bundles"]
+                data = next(bundles(data), None)
+                if data is None:
+                    fail(f"{path} carries no bundle")
             binary = os.path.join(scratch, "bundle")
-            Path(binary).write_bytes(data[at:])
+            Path(binary).write_bytes(data)
             self.libraries, self.names = set(), {}
             for arch in run("lipo", "-archs", binary)[0].split():
                 self._read(binary, arch, self.names.setdefault(arch.removesuffix("e"), set()))

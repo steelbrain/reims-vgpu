@@ -1749,7 +1749,7 @@
 // [`RGFX_FEATURE_EXT_STOP_REQUEST`], [`RGFX_FEATURE_EXT_QUEUE_COUNT`],
 // [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], [`RGFX_FEATURE_EXT_RESUMED`],
 // [`RGFX_FEATURE_EXT_MANAGED_PLACE`], [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`],
-// [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`]): a guest that sees one of the others may send the messages it names, and the host carries out nothing else for
+// [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`], [`RGFX_FEATURE_EXT_CLIPBOARD`]): a guest that sees one of the others may send the messages it names, and the host carries out nothing else for
 // a guest that does, so a guest that never reads it gets the wire it had before. It reads
 // [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`], [`RGFX_FEATURE_EXT_SURFACE_HOLD`],
 // [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`],
@@ -1757,8 +1757,8 @@
 // [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], [`RGFX_FEATURE_EXT_RESUMED`],
 // [`RGFX_FEATURE_EXT_MANAGED_PLACE`], [`RGFX_FEATURE_EXT_PIPELINE_AWAIT`],
 // [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`], [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`],
-// [`RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES`], [`RGFX_FEATURE_EXT_PAGES_NO_MEMORY`] and
-// [`RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK`] where the host offers them; 0 from a host older than
+// [`RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES`], [`RGFX_FEATURE_EXT_PAGES_NO_MEMORY`],
+// [`RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK`] and [`RGFX_FEATURE_EXT_CLIPBOARD`] where the host offers them; 0 from a host older than
 // it, as at any offset a host does not know. A write is ignored. Bit 1 is offered by no host:
 // hosts built before the hold word left the block's header offered `SURFACE_HOLD` there, with the
 // word in the header, and kexts built before it take it; a write of it takes nothing, so such a
@@ -1772,7 +1772,7 @@
 // [`RGFX_FEATURE_EXT_STOP_REQUEST`], [`RGFX_FEATURE_EXT_QUEUE_COUNT`],
 // [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], [`RGFX_FEATURE_EXT_RESUMED`],
 // [`RGFX_FEATURE_EXT_MANAGED_PLACE`], [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`],
-// [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`]). A write takes the bits written that `FEATURES_EXT` offers and that are taken, and a read answers the bits
+// [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`], [`RGFX_FEATURE_EXT_CLIPBOARD`]). A write takes the bits written that `FEATURES_EXT` offers and that are taken, and a read answers the bits
 // taken. As at `DRIVER_FEATURES_LO`, a write while `STATUS` reads [`RGFX_STATUS_DRIVER_READY`] is
 // ignored, and a reset clears it. A guest that never writes it (the option ROM, a kext built
 // before it) gets the wire it had before; a host older than it reads 0 there and ignores a write,
@@ -1988,6 +1988,10 @@
 // whose message is too large: a pipeline of more linked functions than one ring message holds is
 // then refused in the guest. Used with no take. Every host offers it.
 #define RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK (1 << 16)
+
+// `FEATURES_EXT` bit 17, feature bit 81. The driver takes it to exchange [`RgfxClipboard`]
+// messages. The host can disable sharing independently of this negotiation.
+#define RGFX_FEATURE_EXT_CLIPBOARD (1 << 17)
 
 // `GUEST_CLOCK`, WO: what the guest's kext does at a [`RGFX_EVT_RESUMED`]. An arm64 guest's kext
 // writes [`RGFX_GUEST_CLOCK_SETS`] once a start, so the host knows that the guest makes up for time
@@ -2215,6 +2219,26 @@
 // only at its last, so a frame of up to 127 of them, about 2 MiB, goes in before the guest takes
 // any of it.
 #define RGFX_VT_RING_DATA_SIZE 2097152
+
+// Sequence word for the SET staging area. The host writes zero, fences, copies, then
+// publishes the chunk's sequence with release. A reader checks it with acquire before
+// the copy and after a full fence following the copy, to catch a cancelled transfer.
+#define RGFX_CLIPBOARD_SEQUENCE_OFFSET 2293760
+
+// Start of the host's clipboard staging area in BAR 2, after the VideoToolbox ring.
+#define RGFX_CLIPBOARD_SET_OFFSET 2359296
+
+// Start of the guest's clipboard staging area in BAR 2.
+#define RGFX_CLIPBOARD_PUSH_OFFSET 3276800
+
+// Capacity of each staging area. At most one chunk in flight in each direction.
+#define RGFX_CLIPBOARD_CHUNK 917504
+
+// Sum of the lengths of all representations, in bytes.
+#define RGFX_CLIPBOARD_MAX (64 << 20)
+
+// Largest encoded item, including its count and up to five format and length pairs.
+#define RGFX_CLIPBOARD_ITEM_MAX (RGFX_CLIPBOARD_MAX + 44)
 
 // Where the video caps ([`RgfxVideoCaps`]) sit in the region: right after the device-info blob
 // (whose size is 1432 bytes and 64 per format), written with it at the device's init. A host
@@ -2826,6 +2850,10 @@
 // The most bytes a message in a block has: 4 MiB.
 #define RGFX_MESSAGE_IN_BLOCK_MAX (4 << 20)
 
+// A guest [`RgfxClipboard`] on ring 0, answered with a COMPLETE once the host has taken
+// the chunk or refused the command. The guest may then reuse its staging area.
+#define RGFX_CMD_CLIPBOARD 581
+
 // `CONTEXT_CLOSE` ([`RgfxContextClose`]), on ring 0 from the accelerator kext: the process that
 // held context `context` closed the device or died. The host ends the context's command queues
 // and drops every object whose id lies in its range ([`RGFX_CONTEXT_OBJ_ID_SHIFT`]), then answers
@@ -3221,6 +3249,9 @@
 // wait: one the ring has no room for is dropped, and the lock looks again within 1 ms.
 #define RGFX_EVT_SURFACE_HOLD_LOWERED 1043
 
+// A host [`RgfxClipboard`] on the control completion ring with `seqno` zero.
+#define RGFX_EVT_CLIPBOARD 1044
+
 // A command buffer's status in [`RgfxCbComplete`]: finished with no error.
 #define RGFX_CB_OK 0
 
@@ -3296,6 +3327,42 @@
 
 // Where a `DISPLAYS` message's first display record starts: right after `count`.
 #define RGFX_DISPLAYS_ENTRIES_OFFSET 20
+
+// The version of [`RgfxClipboard`] and the clipboard item's encoding.
+#define RGFX_CLIPBOARD_VERSION 1
+
+// Guest client opened, reopened or resumed. Forget previous transfers and await ACTIVE.
+#define RGFX_CLIPBOARD_READY 1
+
+// Guest client disconnected. Forget all transfers.
+#define RGFX_CLIPBOARD_CLOSED 2
+
+// Host focus and sharing state. Only `session`, `set_epoch` and `active` are used.
+#define RGFX_CLIPBOARD_ACTIVE 3
+
+// Host chunk in the SET staging area. The host awaits ACK before reusing the area.
+#define RGFX_CLIPBOARD_SET 4
+
+// Guest ACK of a SET through `offset` bytes. The last ACK certifies publication.
+#define RGFX_CLIPBOARD_ACK 5
+
+// Guest chunk in the PUSH staging area.
+#define RGFX_CLIPBOARD_PUSH 6
+
+// Plain text, UTF-8.
+#define RGFX_CLIPBOARD_TEXT 1
+
+// A URI, UTF-8.
+#define RGFX_CLIPBOARD_URL 2
+
+// HTML, UTF-8.
+#define RGFX_CLIPBOARD_HTML 3
+
+// Rich text, RTF.
+#define RGFX_CLIPBOARD_RTF 4
+
+// An image, PNG.
+#define RGFX_CLIPBOARD_PNG 5
 
 // [`RgfxScrollDevices`]'s `devices`: the guest's mouse takes wheel notches, up and sideways
 // ([`RgfxScroll`]'s `notches_up` and `notches_right`).
@@ -4706,6 +4773,36 @@ typedef struct {
   // The command buffer that is submitted.
   uint64_t cb_obj_id;
 } RgfxCbSubmitted;
+
+// Clipboard control record. Unused fields are zero. Chunks are consecutive from offset
+// zero. Each starts at the beginning of its direction's staging area. An item is a u32
+// count (zero clears), then that many distinct (u32 format, u32 length, bytes) records
+// without padding. Only complete items may be published.
+typedef struct {
+  // [`RGFX_CMD_CLIPBOARD`] or [`RGFX_EVT_CLIPBOARD`].
+  RgfxMsgHeader header;
+  // [`RGFX_CLIPBOARD_VERSION`].
+  uint32_t version;
+  // READY, CLOSED, ACTIVE, SET, ACK or PUSH.
+  uint32_t operation;
+  // Host focus session. Its final PUSH after focus loss still names that session.
+  uint64_t session;
+  // Host clipboard generation on the wire. A PUSH echoes the last applied SET's epoch
+  // or its initial ACTIVE's. A newer host copy supersedes an older PUSH.
+  uint64_t set_epoch;
+  // Nonzero identifier common to all chunks of one item and its acknowledgements.
+  uint64_t transfer;
+  // Total encoded length, including framing.
+  uint32_t total;
+  // Offset in the encoded item, or end of the acknowledged chunk.
+  uint32_t offset;
+  // Bytes in this chunk.
+  uint32_t length;
+  // One while focused and enabled, zero otherwise.
+  uint32_t active;
+  // Nonzero staging sequence of this SET chunk. Zero for all other messages.
+  uint64_t sequence;
+} RgfxClipboard;
 
 // One colour attachment of a render pipeline
 // (`MTLRenderPipelineColorAttachmentDescriptor`). Each enum is its Metal raw

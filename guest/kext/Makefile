@@ -77,7 +77,7 @@ FLAGS = $(ARCH) $(GRAFT_INC) $(GUEST_FLAGS) -mkernel -nostdinc -isystem $(KERNEL
 CXXFLAGS = $(FLAGS) -std=c++17 -fapple-kext -fno-rtti -fno-exceptions
 CFLAGS   = $(FLAGS) -std=c11
 
-HEADERS = $(wildcard src/*.hpp src/shim/*/*.h src/shim/*/*/*.h)
+HEADERS = src/RgfxClipboardABI.h $(wildcard src/*.hpp src/shim/*/*.h src/shim/*/*/*.h)
 
 # The Stage-2 framebuffer (ReimsGraphics), the Stage-3 Metal accelerator
 # (RgfxAccelerator) and its region-map + doorbell user client, the guest's own mouse for
@@ -99,6 +99,7 @@ OBJECTS = $(BUILD)/obj/ReimsGraphics.o \
 	$(BUILD)/obj/RgfxPointerScroll.o \
 	$(BUILD)/obj/RgfxTrackpadDevice.o \
 	$(BUILD)/obj/RgfxAcceleratorUserClient.o \
+	$(BUILD)/obj/RgfxClipboardUserClient.o \
 	$(BUILD)/obj/RgfxDisplayPipeUserClient.o \
 	$(BUILD)/obj/kmod_info.o \
 	$(BUILD)/obj/RgfxAcceleratorContexts.o \

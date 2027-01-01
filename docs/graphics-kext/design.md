@@ -4960,6 +4960,46 @@ the clock its firmware keeps. The resume does the same:
   told, it would have the clock ahead by the whole sleep. What stands still where
   is in [qemu.md](../qemu.md), "arm64 guests: the clock".
 
+## Shared clipboard
+
+The display 0 framebuffer takes `FEATURES_EXT` bit 17, `CLIPBOARD`, when
+both sides support the transport. This is independent of the host's per-VM
+setting. Ring 0 carries `RGFX_CMD_CLIPBOARD` and `RGFX_EVT_CLIPBOARD`, both
+`RgfxClipboard` version 1. A command's `COMPLETE` releases the guest's
+staging area. A host SET holds its area until the matching ACK or cancellation.
+
+| BAR 2 offset | use |
+|---|---|
+| 0x230000 | SET sequence, zero while the host replaces or cancels the chunk |
+| 0x240000 | SET from the host, up to 0xe0000 bytes |
+| 0x320000 | PUSH from the guest, up to 0xe0000 bytes |
+
+The guest checks the sequence on both sides of a SET copy. Each chunk names
+the session, host copy epoch, transfer, total length, offset and length.
+ACK names the end offset. The last ACK follows pasteboard publication.
+The item starts with a little-endian u32 count, then one u32 format, u32
+byte count and that many bytes per representation. Formats 1 to 5 are
+UTF-8 text, URL and HTML, RTF and PNG, in descending priority. The 64 MiB
+limit excludes the framing (at most 44 bytes). Zero representations means
+clear. A source with only unsupported formats or privacy markers sends
+nothing.
+
+The active console user's connection to `RgfxAccelerator` sends READY
+on open and CLOSED on close. A resume wakes the waiter to reconnect.
+The host answers READY with ACTIVE. An active agent samples the pasteboard
+every 100 ms. On focus loss ACTIVE turns off in the same session for a
+final sample. A new session cancels it. The host checks the native
+generation before publication and rejects PUSH from an earlier epoch.
+An incomplete transfer expires after five seconds without progress.
+
+RgfxGate places the normally signed user executable in
+`/Library/Application Support/Reims` and its Aqua job in
+`/Library/LaunchAgents` during the full system's Data volume pass.
+The agent uses the ordinary arm64 slice on an arm64 guest. Its signature
+is separate from the Metal bundle's admission rules. Verify on each
+architecture that the first login sees the new job and that changing
+console users closes the old connection before the new one takes over.
+
 ## The stop request
 
 `reims-ctl stop` asks macOS to shut down with Control-Option-Command-Power

@@ -17,6 +17,7 @@ int main()
 {
 	// The boundaries: QUEUE_CREATE is made through its own selector, CONTEXT_CLOSE and the
 	// block messages above it are the kext's; neither end is accepted through submit.
+	check(!rgfxSubmitAdmitted(RGFX_CMD_CLIPBOARD), "CLIPBOARD needs the console client");
 	check(!rgfxSubmitAdmitted(RGFX_CMD_QUEUE_CREATE), "QUEUE_CREATE is not a submit message");
 	check(!rgfxSubmitAdmitted(RGFX_CMD_CONTEXT_CLOSE), "CONTEXT_CLOSE is the kext's");
 	check(!rgfxSubmitAdmitted(RGFX_CMD_RESOURCE_ID_SMALL_CHUNK),
