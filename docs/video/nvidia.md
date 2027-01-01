@@ -665,12 +665,17 @@ within the same frame deadline, then goes on polling. The stream query
 still decides completion. The decoder polls directly where the driver
 lacks the entry point, the enqueue fails, or the copies are pageable.
 
-On an RTX 5080 the first sleep for 100 µs typically took 520 µs. In eight
-pairs of hardware VideoToolbox runs, the median change at 1920×1080 HEVC
-Main was 70% more frames per second and 13% fewer host process cycles per
-frame. That test hashes the first pass and reads back the last timed
-frame as well. The 4K results varied, and a short H.264 stream used more
-cycles per frame, so both keep the original poll.
+A contributor measured it on one Windows PC with an RTX 5080: the first
+sleep for 100 µs typically took 520 µs, and in eight pairs of hardware
+VideoToolbox runs, the median change at 1920×1080 HEVC Main was 70% more
+frames per second and 13% fewer host process cycles per frame. That test
+hashes the first pass and reads back the last timed frame as well. The 4K
+results varied, and a short H.264 stream used more cycles per frame, so both keep the original poll. We have no Windows PC
+with an NVIDIA card, so we have not run it there ourselves: our tests call
+the entry point on Linux alone, on an RTX 2080. What the wake can cost at
+worst is read from the code: where it never comes, a picture waits up to a
+millisecond more, and one that is not done is never handed on, as the
+stream query alone says so.
 
 Past the deadline, that picture fails as a malfunction
 (`Error::Stalled`), and each later call on the decoder or encoder fails at

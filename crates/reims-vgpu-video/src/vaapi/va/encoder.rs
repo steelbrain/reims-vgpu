@@ -1345,22 +1345,34 @@ mod tests {
         }
     }
 
-    /// On the driver, for each HEVC profile it encodes from uploads, pictures of encoders that live
-    /// at once decode in one stream as in their own
+    /// On the driver, where it encodes HEVC Main from uploads, pictures of encoders that live at
+    /// once decode in one stream as in their own
     /// ([`crate::codec::hevc::place::tests::placed_pictures_decode_as_in_their_own`]). Passes with
-    /// a note where the driver lists no encode entrypoint for such a profile.
+    /// a note where the driver lists no encode entrypoint for it.
     #[test]
     #[ignore = "needs a VA-API GPU: run on the VA-API host"]
     fn pictures_placed_in_one_stream_decode_as_in_their_own() {
+        placed_in_one_stream(Profile::HevcMain);
+    }
+
+    /// As above in Main 10. In a process of its own, as no encoder of a process is to begin once
+    /// others ended and decoders ran between (docs/video/bugs.md, U27).
+    #[test]
+    #[ignore = "needs a VA-API GPU: run on the VA-API host"]
+    fn main_10_pictures_placed_in_one_stream_decode_as_in_their_own() {
+        placed_in_one_stream(Profile::HevcMain10);
+    }
+
+    fn placed_in_one_stream(profile: Profile) {
         use super::super::{HevcDecoder, PlaneRows};
         use crate::codec::hevc::place::tests::placed_pictures_decode_as_in_their_own;
 
         let node = crate::vaapi::tested_node::render_node();
         let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
         let mut profiles = uploaded_profiles(&display);
-        profiles.retain(|p| p.codec() == Codec::Hevc);
+        profiles.retain(|&p| p == profile);
         if profiles.is_empty() {
-            eprintln!("{node}: not run: the driver encodes no HEVC from uploads");
+            eprintln!("{node}: not run: the driver encodes no {profile:?} from uploads");
         }
         for profile in profiles {
             let mut settings = EncoderSettings::new(profile, 640, 360);

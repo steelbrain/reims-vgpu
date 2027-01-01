@@ -145,8 +145,8 @@ functions! {
 }
 
 // cuLaunchHostFunc and CUhostFn as declared by the CUDA driver API on Windows.
-// Older drivers need only cuStreamQuery.
-#[cfg(windows)]
+// Older drivers need only cuStreamQuery. The tests load it on every system.
+#[cfg(any(windows, test))]
 functions! {
     /// An optional notification after the work already queued on a stream.
     pub(crate) struct CudaNotify {

@@ -22,6 +22,7 @@ use super::{Stream, ffi};
 
 /// The longest the waiter relies on a notification before asking the
 /// driver again. The picture's deadline still takes precedence.
+#[cfg_attr(not(windows), allow(dead_code))]
 const NOTIFY_FOR: Duration = Duration::from_millis(1);
 
 // A driver may call back before the enqueue returns, after the deadline,
@@ -62,6 +63,7 @@ fn listen(
 impl Stream {
     /// An optional wake ahead of the next stream query. The caller holds
     /// the stream's context current until the query and unmap.
+    #[cfg(windows)]
     pub(crate) fn wake_for_copy(&self, runtime: &dyn Runtime, deadline: MonoTime) {
         self.listen_for_tail(runtime, runtime.deadline_in(NOTIFY_FOR).min(deadline));
     }
