@@ -10,15 +10,18 @@
 //! - What the GPU's owner can do without is given back first ([`Room::give_back_by`]: the images
 //!   of surfaces no texture uses, the memory the Vulkan device was given back and has yet to free),
 //!   and again before each try, as more of it comes free as the GPU's work ends.
+//! - Where a wait ran out, no other is waited within [`RESTED`]: what is asked for meanwhile is
+//!   asked for once more, after memory is given back, as an app may ask for a decoder at every
+//!   picture, and each would hold up the guest's other work.
 //! - The caller then has a last way to ask for less (`nvdec::decoder`: fewer decode surfaces).
 //!
-//! Each refusal that is waited out, or not, is logged at warn with what was asked for and what the
-//! GPU had free, as a report's log is the only place a user's full GPU shows.
+//! Each wait is logged at warn with what was asked for, what the GPU had free and how it ended, as
+//! a report's log is the only place a user's full GPU shows; a try without one, at debug.
 
 use std::fmt::Display;
 use std::time::Duration;
 
-use crate::core::runtime::Runtime;
+use crate::core::runtime::{MonoTime, Runtime};
 use crate::core::sync::Mutex;
 use crate::nvidia::error::Error;
 
@@ -26,6 +29,9 @@ use crate::nvidia::error::Error;
 /// command buffers, whose other work waits meanwhile, and a guest's player that sees no picture for
 /// longer gives up by itself.
 const WAIT: Duration = Duration::from_secs(2);
+
+/// How long after a wait that ran out a GPU out of memory is not waited for again.
+const RESTED: Duration = Duration::from_secs(10);
 
 /// The first pause between two tries, doubled at each up to [`LONGEST_PAUSE`].
 const FIRST_PAUSE: Duration = Duration::from_millis(10);
@@ -42,6 +48,8 @@ type GivesBack = Box<dyn Fn() -> String + Send + Sync>;
 #[derive(Default)]
 pub(crate) struct Room {
     givers: Mutex<Vec<GivesBack>>,
+    /// When a GPU that is out of memory may be waited for again ([`RESTED`]).
+    rested: Mutex<MonoTime>,
 }
 
 impl Room {
@@ -58,11 +66,26 @@ impl Room {
         }
         gave.join("; ")
     }
+
+    /// How long from `now` the GPU may be waited for.
+    fn wait(&self, now: MonoTime) -> Duration {
+        if now < *self.rested.lock() {
+            Duration::ZERO
+        } else {
+            WAIT
+        }
+    }
+
+    /// A wait ran out at `now`.
+    fn ran_out(&self, now: MonoTime) {
+        *self.rested.lock() = now.saturating_add(RESTED);
+    }
 }
 
 /// What `make` makes, asked again on `runtime`'s clock for [`WAIT`] at most while it answers that
 /// the GPU is out of memory ([`Error::is_out_of_memory`]), `room` asked for some before each try.
-/// `make` is given how long it was waited so far. Any other answer is `make`'s at once. `what`
+/// `make` is given how long it was waited so far, [`WAIT`] in the one try where a wait ran out within
+/// [`RESTED`]. Any other answer is `make`'s at once. `what`
 /// names it in the log, with what the GPU has free.
 pub(crate) fn made_in_room<T, W: Display>(
     runtime: &dyn Runtime,
@@ -77,24 +100,41 @@ pub(crate) fn made_in_room<T, W: Display>(
     let give_back = || room.map_or_else(|| "no memory to give back".to_owned(), Room::give_back);
     // Not among the line's arguments, which are left out where no log takes it.
     let gave = give_back();
-    log::warn!(
-        kind:% = first;
+    let start = runtime.now();
+    let wait = room.map_or(WAIT, |room| room.wait(start));
+    let level = if wait.is_zero() {
+        log::Level::Debug
+    } else {
+        log::Level::Warn
+    };
+    log::log!(
+        level, kind:% = first;
         "the GPU is out of memory for {}: {first}; asked again for {} ms at most: {gave}",
         what(),
-        WAIT.as_millis()
+        wait.as_millis()
     );
-    let start = runtime.now();
-    let deadline = runtime.deadline_in(WAIT);
+    let deadline = start.saturating_add(wait);
     let (mut pause, mut tries) = (FIRST_PAUSE, 1u32);
     loop {
-        let answer = make(runtime.elapsed_since(start));
+        // The one try where nothing is waited for takes what the last of a wait would.
+        let answer = make(if wait.is_zero() {
+            WAIT
+        } else {
+            runtime.elapsed_since(start)
+        });
         tries += 1;
         let now = runtime.now();
         match answer {
             Err(error) if error.is_out_of_memory() && now < deadline => {}
             Err(error) => {
-                log::warn!(
-                    kind:% = error;
+                if let Some(room) = room
+                    && !wait.is_zero()
+                    && error.is_out_of_memory()
+                {
+                    room.ran_out(now);
+                }
+                log::log!(
+                    level, kind:% = error;
                     "no room for {} after {tries} tries in {} ms: {error}",
                     what(),
                     runtime.elapsed_since(start).as_millis()
@@ -102,8 +142,8 @@ pub(crate) fn made_in_room<T, W: Display>(
                 return Err(error);
             }
             Ok(made) => {
-                log::warn!(
-                    "room for it after {} ms, at try {tries}",
+                log::log!(
+                    level, "room for it after {} ms, at try {tries}",
                     runtime.elapsed_since(start).as_millis()
                 );
                 return Ok(made);
@@ -226,6 +266,31 @@ mod tests {
             MonoTime::from_nanos(30_000_000),
             "10 and 20 ms"
         );
+    }
+
+    /// A GPU that stays full is waited for once in a while, not for each picture of an app that asks
+    /// for a decoder again at each: until then it is asked once more, with memory given back.
+    #[test]
+    fn a_gpu_that_stays_full_is_not_waited_for_again_at_once() {
+        let (clock, room, tries) = (Slept::default(), Room::default(), Cell::new(0));
+        let ask = || {
+            let (start, before) = (clock.now(), tries.get());
+            let made = made_in_room(
+                &clock,
+                Some(&room),
+                || "a decoder",
+                |_| {
+                    tries.set(tries.get() + 1);
+                    Err::<(), _>(full())
+                },
+            );
+            assert_eq!(made, Err(full()));
+            (clock.elapsed_since(start), tries.get() - before)
+        };
+        assert_eq!(ask().0, WAIT);
+        assert_eq!(ask(), (Duration::ZERO, 2));
+        clock.sleep_until(clock.now().saturating_add(RESTED));
+        assert_eq!(ask().0, WAIT);
     }
 
     /// One that stays full is refused once the wait is over, and an error of another kind at once.

@@ -461,7 +461,10 @@ again, are waited for (`crates/reims-vgpu-video/src/nvidia/room.rs`):
    pictures are the same; a decode then waits until an earlier picture has
    landed where no surface is free. For a 4K 10-bit stream each surface is
    24 MiB.
-4. After 2 s the picture fails.
+4. After 2 s the picture fails. For the next 10 s such a request is not waited
+   for: memory is given back and it is asked for once more, without the spare
+   surfaces too. So a player that asks again at each picture doesn't hold up the
+   guest's other work at each.
 
 Each is logged at `warn`, with the decoder's size, its surfaces' memory, the
 GPU's free memory (`cuMemGetInfo`) and what the runtime holds. The tests refuse
