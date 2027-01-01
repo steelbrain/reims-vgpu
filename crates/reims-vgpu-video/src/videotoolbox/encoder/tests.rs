@@ -669,6 +669,29 @@ fn a_hardware_session_takes_a_pixel_aspect_ratio() {
     }
 }
 
+/// A hardware session takes each level a guest may name of each HEVC profile the host's encoder
+/// lists, at a size the lowest of them doesn't hold too: it lists none of those names, and one it
+/// refused would end the guest's session, which was told its `ProfileLevel` is taken.
+#[test]
+#[ignore = "needs VideoToolbox's hardware encoder: run on a Mac host"]
+fn a_hardware_session_takes_each_hevc_level_a_guest_may_name() {
+    let listed = hardware_profile_levels(Codec::Hevc).expect("a hardware HEVC encoder");
+    let mut refused = Vec::new();
+    for profile in listed.iter().filter_map(|name| auto_level_profile(name)) {
+        let named = (0..=u8::MAX).map(|level| (level, profile_level_name(profile, Some(level))));
+        let named: Vec<_> = (named.filter(|(_, name)| !name.ends_with("_AutoLevel"))).collect();
+        eprintln!("{profile:?}: {} levels", named.len());
+        for (level, name) in named {
+            let mut config = config(profile, 1920, 1080);
+            config.settings.level = Some(level);
+            if let Err(error) = Encoder::new(&config, StdRuntime::shared()) {
+                refused.push(format!("{name}: {error}"));
+            }
+        }
+    }
+    assert!(refused.is_empty(), "{refused:#?}");
+}
+
 /// What the host's hardware encoders answer, printed for the arm's docs (E3 and E4 of the Mac
 /// host's encode): the `ProfileLevel` values each codec's lists, the offers, which sizes a
 /// session is made at, how long each frame's output takes with no frame held back, whether a
