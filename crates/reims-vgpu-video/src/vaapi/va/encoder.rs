@@ -1352,7 +1352,7 @@ mod tests {
     #[test]
     #[ignore = "needs a VA-API GPU: run on the VA-API host"]
     fn pictures_placed_in_one_stream_decode_as_in_their_own() {
-        placed_in_one_stream(Profile::HevcMain);
+        placed_in_one_stream(encode::Profile::HevcMain);
     }
 
     /// As above in Main 10. In a process of its own, as no encoder of a process is to begin once
@@ -1360,10 +1360,10 @@ mod tests {
     #[test]
     #[ignore = "needs a VA-API GPU: run on the VA-API host"]
     fn main_10_pictures_placed_in_one_stream_decode_as_in_their_own() {
-        placed_in_one_stream(Profile::HevcMain10);
+        placed_in_one_stream(encode::Profile::HevcMain10);
     }
 
-    fn placed_in_one_stream(profile: Profile) {
+    fn placed_in_one_stream(profile: encode::Profile) {
         use super::super::{HevcDecoder, PlaneRows};
         use crate::codec::hevc::place::tests::placed_pictures_decode_as_in_their_own;
 
