@@ -93,11 +93,14 @@
 //! thread writes back in place, of each loaded library that something ran since the device was made,
 //! the pages of its code and constants that the process has in use and that are still its file's, as
 //! its page map gives them (`/proc/self/pagemap`). So the next compile runs in memory Linux does not
-//! drop. What nothing ran is neither read nor held, nor is a library only its load used: the Vulkan
-//! loader loads each driver the host has, a software one with its LLVM among them. The thread waits
-//! [`SETTLE`] first, so the compiles of one burst are followed by few passes, and it leaves a
-//! library that was loaded meanwhile, which may still write its code as it sets itself up, to the
-//! pass after the next compile. What a pass keeps stays loaded until the process ends.
+//! drop. A library nothing ran is not held, nor is one only its load used: the Vulkan loader loads
+//! each driver the host has, a software one with its LLVM among them. Of these a pass reads the
+//! pages that hold their names ([`own_names`]). Where Linux had dropped those pages as the device was
+//! made, a pass can't tell that read from a compile's: it holds such a library too, and keeps the
+//! pages of it that are in memory, and no others. The thread waits [`SETTLE`] first, so the compiles
+//! of one burst are followed by few passes, and it leaves a library that was loaded meanwhile, which
+//! may still write its code as it sets itself up, to the pass after the next compile. What a pass
+//! keeps stays loaded until the process ends.
 //!
 //! **The loader's lock.** `dlopen` holds one lock of the process's from its first look at a name to
 //! its end, the disk's reads among it, and whoever needs the lock waits: a thread being born, and
@@ -817,6 +820,10 @@ mod tests {
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        // A test that fails shows it itself; one that passes may say what it could not check.
+        if out.status.success() {
+            eprint!("{stderr}");
+        }
         (out.status.success(), stderr)
     }
 
@@ -1023,7 +1030,8 @@ mod tests {
     }
 
     /// The KiB of the mappings of the file at `path` whose protection starts with `protection`, those
-    /// of them in memory and those that are the process's own.
+    /// of them in memory and those that are the process's own. One of its own that Linux wrote to swap
+    /// counts as in memory: it is no page of the file.
     fn kib_of(path: &str, protection: &str) -> [usize; 3] {
         let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
         let (mut sums, mut here) = ([0; 3], false);
@@ -1033,12 +1041,18 @@ mod tests {
             if !field.ends_with(':') {
                 let of = |m: Mapped<'_>| m.path == path && m.protection.starts_with(protection);
                 here = mapped(line).is_some_and(of);
-            } else if let Some(at) = ["Size:", "Rss:", "Anonymous:"]
-                .iter()
-                .position(|f| *f == field)
-                && here
-            {
-                sums[at] += words.next().unwrap().parse::<usize>().unwrap();
+            } else if here {
+                let counted: &[usize] = match field {
+                    "Size:" => &[0],
+                    "Rss:" => &[1],
+                    "Anonymous:" => &[2],
+                    "Swap:" => &[1, 2],
+                    _ => continue,
+                };
+                let kib: usize = words.next().unwrap().parse().unwrap();
+                for &at in counted {
+                    sums[at] += kib;
+                }
             }
         }
         sums
@@ -1062,6 +1076,45 @@ mod tests {
             .flat_map(|pages| pages.step_by(page))
             .filter(is_own)
             .collect()
+    }
+
+    /// The pages of the library's code and constants that are in use and the file's.
+    fn of_the_file(library: &(String, usize)) -> BTreeSet<usize> {
+        let pages = in_use().unwrap().remove(&library.0);
+        pages.unwrap_or_default().into_iter().collect()
+    }
+
+    /// The pages a pass may keep of a library whose pages `later` were in use since `at_first`: none
+    /// where nothing brought one into use, else any of them, as it keeps a library's pages together.
+    fn may_be_kept(later: BTreeSet<usize>, at_first: &BTreeSet<usize>) -> BTreeSet<usize> {
+        if later.is_subset(at_first) {
+            BTreeSet::new()
+        } else {
+            later
+        }
+    }
+
+    /// Drops `page` as Linux does: one of a library's, which nothing wrote, so that the next read
+    /// brings it back from the file.
+    fn drop_page(page: usize) {
+        let first = std::ptr::with_exposed_provenance_mut(page);
+        // SAFETY: a whole page of the file's, unwritten.
+        let dropped = unsafe { libc::madvise(first, page_size() as usize, libc::MADV_DONTNEED) };
+        assert_eq!(dropped, 0, "{}", Error::last_os_error());
+    }
+
+    /// Brings `pages` into memory and has Linux drop none of them; whether it does. It refuses where
+    /// the process may lock too little (`RLIMIT_MEMLOCK`), as in some containers: that is said on
+    /// stderr, and the test is then to allow for dropped pages.
+    fn lock(pages: &Range<usize>) -> bool {
+        let first = std::ptr::with_exposed_provenance(pages.start);
+        // SAFETY: a loaded library's pages, whose bytes and protection stay as they are.
+        let locked = unsafe { libc::mlock(first, pages.len()) } == 0;
+        if !locked {
+            let error = Error::last_os_error();
+            eprintln!("Linux may drop pages of this test's: it locks none in memory: {error}");
+        }
+        locked
     }
 
     /// The files of a pair as NVIDIA names it ([`CORES`]), as [`loaded_as`] makes them.
@@ -1247,7 +1300,9 @@ mod tests {
     ///
     /// Linux may drop a file's page between two lines here, as it does on a machine at work, so a page
     /// that is not the file's is not yet kept: the test reads each again with every compile that ends,
-    /// as a compile does, and follows them by their addresses.
+    /// as a compile does, and follows them by their addresses. The library nothing runs is locked in
+    /// memory: a page of it that was dropped as the device was made would count as used once a pass
+    /// reads its name (`a_library_whose_dropped_pages_are_read_is_kept`).
     #[test]
     fn what_a_compile_used_is_kept() {
         if !can_write_back() {
@@ -1257,13 +1312,11 @@ mod tests {
             let (passed, stderr) = in_a_child("what_a_compile_used_is_kept");
             return assert!(passed && stderr.contains("kept what it used"), "{stderr}");
         }
-        let of_the_file = |library: &(String, usize)| -> BTreeSet<usize> {
-            let pages = in_use().unwrap().remove(&library.0);
-            pages.unwrap_or_default().into_iter().collect()
-        };
         let folder = std::env::temp_dir().join(format!("rvg-code-{}", std::process::id()));
         let [driver, unused] = loaded_as(&folder, ["libdriver.so.1", "libunused.so.1"]);
         assert_eq!(run(unused.1), 0x1234);
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let stays = (unwritable(&maps, &unused.0, CODE_AND_CONSTANTS).iter()).all(lock);
         let never_kept = own_pages(&unused.0);
         keep_code_in_memory(driver.1);
         let kept_first = (0..2000).any(|_| {
@@ -1271,6 +1324,8 @@ mod tests {
             AT_FIRST.get().is_some()
         });
         assert!(kept_first);
+        let at_first = AT_FIRST.get().unwrap();
+        assert!(!stays || of_the_file(&unused).is_subset(at_first));
 
         let [compiler] = loaded_as(&folder, ["libcompiler.so.1"]);
         assert_eq!(run(compiler.1), 0x1234);
@@ -1280,18 +1335,16 @@ mod tests {
         let constants = unwritable(&maps, &compiler.0, "r--");
         for page in of_the_file(&compiler) {
             if constants.iter().any(|pages| pages.contains(&page)) {
-                let first = std::ptr::with_exposed_provenance_mut(page);
-                // SAFETY: a whole page of the file's, unwritten, which the next read brings back.
-                let dropped =
-                    unsafe { libc::madvise(first, page_size() as usize, libc::MADV_DONTNEED) };
-                assert_eq!(dropped, 0, "{}", Error::last_os_error());
+                drop_page(page);
             }
         }
+        assert_eq!(run(compiler.1), 0x1234);
         let used = of_the_file(&compiler);
         assert!(!used.is_empty());
         let written = own_pages(&compiler.0);
         // What was in use at any time: a page read again can bring its neighbours.
         let mut in_use_once = used.clone();
+        let mut unused_later = BTreeSet::new();
         let is_kept = (0..2000).any(|_| {
             for page in &used {
                 let first = std::ptr::with_exposed_provenance::<u8>(*page);
@@ -1300,6 +1353,7 @@ mod tests {
             }
             own_names(loaded().keys()); // As a pass does before it asks the loader.
             in_use_once.extend(of_the_file(&compiler));
+            unused_later.extend(of_the_file(&unused));
             crate::os::make_ended(Duration::ZERO);
             std::thread::sleep(Duration::from_millis(10));
             used.is_subset(&own_pages(&compiler.0))
@@ -1311,12 +1365,61 @@ mod tests {
             .difference(&written)
             .filter(|page| !in_use_once.contains(page));
         assert_eq!(unread.count(), 0, "pages kept that were not in use");
-        assert_eq!(own_pages(&unused.0), never_kept);
+        let own = own_pages(&unused.0);
+        if stays {
+            assert_eq!(own, never_kept);
+        } else {
+            let allowed = &never_kept | &may_be_kept(unused_later, at_first);
+            assert!(own.is_subset(&allowed), "{own:x?}, not in {allowed:x?}");
+        }
         for (_, function) in [&driver, &unused, &compiler] {
             assert_eq!(run(*function), 0x1234);
         }
         std::fs::remove_dir_all(&folder).unwrap();
         eprintln!("kept what it used");
+    }
+
+    /// A library nothing ran is kept too where Linux had dropped its pages as the device was made and
+    /// something reads one later, as a pass reads each library's name itself. Then what is in memory
+    /// of it is kept and no other page is read; and nothing is as long as nothing reads it.
+    #[test]
+    fn a_library_whose_dropped_pages_are_read_is_kept() {
+        if !can_write_back() {
+            return;
+        }
+        if std::env::var_os(CHILD).is_none() {
+            let (passed, stderr) = in_a_child("a_library_whose_dropped_pages_are_read_is_kept");
+            return assert!(passed && stderr.contains("kept what was read"), "{stderr}");
+        }
+        let folder = std::env::temp_dir().join(format!("rvg-code-{}", std::process::id()));
+        let [unused] = loaded_as(&folder, ["libunused.so.1"]);
+        assert_eq!(run(unused.1), 0x1234);
+        let never_kept = own_pages(&unused.0);
+        for page in of_the_file(&unused) {
+            drop_page(page);
+        }
+        let at_first: BTreeSet<usize> = in_use().unwrap().into_values().flatten().collect();
+        assert!(of_the_file(&unused).is_disjoint(&at_first));
+        let pass = || {
+            let loaded = std::fs::read_to_string("/proc/self/maps").unwrap();
+            keep_used(&loaded, &at_first).unwrap()
+        };
+        pass();
+        assert_eq!(own_pages(&unused.0), never_kept);
+
+        own_names(loaded().keys());
+        let read = of_the_file(&unused);
+        assert!(!read.is_empty());
+        let page = page_size() as usize;
+        let stays = read.iter().all(|&at| lock(&(at..at + page)));
+        pass();
+        let own = own_pages(&unused.0);
+        let allowed = &never_kept | &may_be_kept(read, &at_first);
+        assert!(own.is_subset(&allowed), "{own:x?}, not in {allowed:x?}");
+        assert!(!stays || own == allowed, "{own:x?}, not {allowed:x?}");
+        assert_eq!(run(unused.1), 0x1234);
+        std::fs::remove_dir_all(&folder).unwrap();
+        eprintln!("kept what was read");
     }
 
     /// What the next compile uses of a library that is held is kept while another thread's `dlopen`
@@ -1336,19 +1439,22 @@ mod tests {
         let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
         let constants = unwritable(&maps, &compiler.0, "r--");
         // One the loader wrote nothing in, so that it reads as it did once it is dropped.
-        let page = *(in_use().unwrap()[&compiler.0].iter())
-            .find(|page| constants.iter().any(|pages| pages.contains(page)))
+        let written = own_pages(&compiler.0);
+        let page = (constants.iter())
+            .flat_map(|pages| pages.clone().step_by(page_size() as usize))
+            .find(|page| !written.contains(page))
             .unwrap();
-        // The page is the file's and in use, as one a compile reads for the first time is.
+        // The page is the file's and in use, as one a compile reads for the first time is, and Linux
+        // does not drop it before the pass.
         let use_it = || {
-            // SAFETY: a whole page of the library's constants, which nothing wrote: the read brings it
-            // back from the file.
-            unsafe {
-                let first = std::ptr::with_exposed_provenance_mut::<u8>(page);
-                let dropped =
-                    libc::madvise(first.cast(), page_size() as usize, libc::MADV_DONTNEED);
-                assert_eq!(dropped, 0, "{}", Error::last_os_error());
-                first.read_volatile();
+            let first = std::ptr::with_exposed_provenance::<u8>(page);
+            // SAFETY: a whole page of the library's constants, which stays loaded.
+            let unlocked = unsafe { libc::munlock(first.cast(), page_size() as usize) };
+            assert_eq!(unlocked, 0, "{}", Error::last_os_error());
+            drop_page(page);
+            if !lock(&(page..page + page_size() as usize)) {
+                // SAFETY: that page, which is readable: the read brings it back from the file.
+                unsafe { first.read_volatile() };
             }
         };
         let pass = || {
