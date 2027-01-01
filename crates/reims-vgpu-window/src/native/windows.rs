@@ -538,9 +538,8 @@ struct VolumeKeys {
     before: [bool; 3],
     /// Gone down for the guest, by the hook or by its message, and not up yet.
     taken: [bool; 3],
-    /// When the last up and the last down the hook saw were, taken or not, in the time of the
-    /// window's messages.
-    seen: [[Option<u32>; 2]; 3],
+    /// When the last down the hook saw was, taken or not, in the time of the window's messages.
+    seen: [Option<u32>; 3],
 }
 
 impl VolumeKeys {
@@ -559,7 +558,9 @@ impl VolumeKeys {
     /// for the repeats of a key held since before the hook came; an up is where its down was.
     fn key(&mut self, vk: u32, down: bool, time: u32) -> Option<(SDL_Scancode, bool)> {
         let at = volume_key(vk as usize)?;
-        self.seen[at][usize::from(down)] = Some(time);
+        if down {
+            self.seen[at] = Some(time);
+        }
         if self.before[at] {
             self.before[at] = down;
             return None;
@@ -574,17 +575,20 @@ impl VolumeKeys {
         let Some(at) = volume_key(vk) else {
             return Message::Sdls;
         };
-        // The hook runs before a message waiting is there to take, so it may have seen later keys
-        // too. The times wrap.
-        let seen = self.seen[at][usize::from(down)]
-            .is_some_and(|last| last.wrapping_sub(time) <= u32::MAX / 2);
+        // How long before the last down the hook saw: the hook runs before a message waiting is
+        // there to take, so it may have seen later keys. The times wrap.
+        let before = self.seen[at]
+            .map(|last| last.wrapping_sub(time))
+            .filter(|&by| by <= u32::MAX / 2);
         if down {
-            if seen || self.before[at] || std::mem::replace(&mut self.taken[at], true) {
+            if before.is_some() || self.before[at] || std::mem::replace(&mut self.taken[at], true) {
                 return Message::Dropped;
             }
             return Message::Missed(VOLUME_KEYS[at].1);
         }
-        if seen {
+        // An up from before that down is an earlier press's, and that down's own is yet to come. One
+        // that the hook saw too counts: its down may have been a message, read after it.
+        if before.is_some_and(|by| by > 0) {
             return Message::Sdls;
         }
         self.before[at] = false;
@@ -1413,6 +1417,68 @@ mod tests {
         assert_eq!(sent(), []);
         assert!(hook(true, 5000));
         VOLUME_HOOK.set(None);
+    }
+
+    /// Two presses, the first with a repeat, in every order this thread can meet them in: each of the
+    /// five the hook's or missed by it, each message read at once or after any of the later ones, and
+    /// the first press begun before the hook came or not. Nothing stays down in the guest, and where
+    /// each message is read before the next key, the guest has each press once
+    #[test]
+    fn no_order_of_a_volume_key_s_hook_and_messages_leaves_it_down() {
+        use std::collections::VecDeque;
+        const PRESSES: [bool; 5] = [true, true, false, true, false];
+        let vk = VK_VOLUME_UP.0;
+        // What the guest has of the key, as `crate::keys::KeyState` keeps it, and its downs.
+        fn tell(guest: &mut (bool, u32), down: bool, repeat: bool) {
+            if down && !guest.0 && !repeat {
+                *guest = (true, guest.1 + 1);
+            } else if !down {
+                guest.0 = false;
+            }
+        }
+        let read = |keys: &mut VolumeKeys, guest: &mut (bool, u32), (down, time)| {
+            if let Message::Missed(_) = keys.message(vk.into(), down, time) {
+                tell(guest, down, false);
+            }
+        };
+        // Of each key: whether the hook missed it, and how many messages are left unread after it.
+        for order in 0..2 * 2_u32.pow(5) * 4_u32.pow(5) {
+            let held = order % 2 == 1;
+            let missed = |n: usize| order >> (1 + n) & 1 == 1;
+            let unread = |n: usize| (order >> (6 + 2 * n) & 3) as usize;
+            let mut keys = VolumeKeys {
+                before: [held; 3],
+                ..VolumeKeys::default()
+            };
+            let (mut guest, mut messages) = ((false, 0), VecDeque::new());
+            for (n, down) in PRESSES.into_iter().enumerate() {
+                let time = 100 * n as u32;
+                let taken = (!missed(n)).then(|| keys.key(vk.into(), down, time));
+                if let Some(Some((_, repeat))) = taken {
+                    tell(&mut guest, down, repeat);
+                }
+                // The hook keeps a down it takes, and nothing else.
+                if !(down && matches!(taken, Some(Some(_)))) {
+                    messages.push_back((down, time));
+                }
+                while messages.len() > unread(n) {
+                    if let Some(message) = messages.pop_front() {
+                        read(&mut keys, &mut guest, message);
+                    }
+                }
+            }
+            for message in messages {
+                read(&mut keys, &mut guest, message);
+            }
+            assert!(
+                !guest.0,
+                "order {order:#x}: the key stays down in the guest"
+            );
+            assert_eq!(keys.taken, [false; 3], "order {order:#x}");
+            if (0..5).all(|n| unread(n) == 0) {
+                assert_eq!(guest.1, if held { 1 } else { 2 }, "order {order:#x}");
+            }
+        }
     }
 
     /// The message box's answer is Turn Off by its OK alone, Cancel by any other end, and none

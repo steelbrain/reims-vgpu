@@ -1740,6 +1740,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::windows::the_volume_keys_are_taken_and_the_other_media_keys_are_not`,
   `test: native::windows::a_volume_key_passed_on_late_goes_down_once_in_the_guest`,
   `test: native::windows::a_volume_key_the_hook_missed_goes_down_and_up_once_in_the_guest`,
+  `test: native::windows::no_order_of_a_volume_key_s_hook_and_messages_leaves_it_down`,
   `manual` (a Windows host: mute, volume down and volume up change the
   guest's volume alone while the window holds the keyboard, and Windows'
   again after the release chord or when another window has focus; play and
