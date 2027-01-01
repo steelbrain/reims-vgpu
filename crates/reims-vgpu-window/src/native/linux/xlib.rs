@@ -69,6 +69,7 @@ macro_rules! calls {
 calls! {
     open_display = c"XOpenDisplay", fn(*const c_char) -> *mut c_void;
     close_display = c"XCloseDisplay", fn(*mut c_void) -> c_int;
+    connection_number = c"XConnectionNumber", fn(*mut c_void) -> c_int;
     display_string = c"XDisplayString", fn(*mut c_void) -> *const c_char;
     default_root_window = c"XDefaultRootWindow", fn(*mut c_void) -> c_ulong;
     intern_atom = c"XInternAtom", fn(*mut c_void, *const c_char, c_int) -> c_ulong;
