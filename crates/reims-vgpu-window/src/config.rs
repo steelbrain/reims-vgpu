@@ -248,6 +248,8 @@ pub enum Landed {
 /// that input goes nowhere.
 #[derive(Clone, Default)]
 pub struct WindowCallbacks {
+    /// The clipboard shared by all displays of this VM.
+    pub clipboard: Option<Arc<dyn crate::clipboard::Listener>>,
     /// The pointer moved, or a button went down or up.
     pub pointer: Option<PointerFn>,
     /// A key went down or up.
@@ -272,6 +274,7 @@ pub struct WindowCallbacks {
 impl std::fmt::Debug for WindowCallbacks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WindowCallbacks")
+            .field("clipboard", &self.clipboard.is_some())
             .field("pointer", &self.pointer.is_some())
             .field("key", &self.key.is_some())
             .field("close", &self.close.is_some())
