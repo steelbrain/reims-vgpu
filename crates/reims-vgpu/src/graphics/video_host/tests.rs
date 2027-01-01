@@ -986,7 +986,7 @@ fn a_stream_is_decoded_again_after_a_picture_the_host_failed() {
     let pages = buffer(&p, 16384, STORAGE_SHARED);
     let unit = |kind: u8, n: u8| {
         let bitstream = buffer(&p, 4096, STORAGE_SHARED);
-        let mut au = vec![n | 0x80; 100];
+        let mut au = [n | 0x80; 100];
         au[..5].copy_from_slice(&[0, 0, 0, 1, kind]);
         // SAFETY: the fake's Shared buffer holds 4096 host bytes.
         let to = unsafe { bitstream.contents().as_ptr::<u8>().add(256) };
