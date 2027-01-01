@@ -73,6 +73,36 @@ fn the_bridge_is_the_hosts_own_or_made_of_its_wired_card() {
     assert!(refused(Some("enp1s0")).contains("no bridge enp1s0"));
 }
 
+/// A card is found beneath a bridge however many interfaces lie between, as a VLAN of a bond of two
+/// cards, each of which names only those right beneath it. The same on no card is refused, and a
+/// host on such a VLAN without a bridge is told to make one.
+#[test]
+fn a_bridge_s_card_is_found_beneath_a_vlan_of_a_bond() {
+    let env = Env::new("bridge-vlan");
+    let files = files(&env.root);
+    interface(&files, "enp1s0", &["device"]);
+    interface(&files, "enp2s0", &["device"]);
+    interface(&files, "bond0", &["lower_enp1s0", "lower_enp2s0"]);
+    interface(&files, "bond0.10", &["lower_bond0"]);
+    interface(&files, "br0", &["bridge", "brif/bond0.10"]);
+    routes(&files, &[("br0", 100)]);
+    assert_eq!(files.way(None).unwrap(), Way::There("br0".into()));
+    assert_eq!(files.way(Some("br0")).unwrap(), Way::There("br0".into()));
+    assert_eq!(files.notes("br0"), [""; 0]);
+    // The same of a bond of no card's.
+    interface(&files, "bond1", &["lower_dummy0"]);
+    interface(&files, "bond1.10", &["lower_bond1"]);
+    interface(&files, "br1", &["bridge", "brif/bond1.10"]);
+    let refused = |asked| files.way(asked).unwrap_err().to_string();
+    assert!(refused(Some("br1")).contains("has no network card"));
+    routes(&files, &[("bond0.10", 100)]);
+    assert!(
+        refused(None).contains("make a bridge with bond0.10 on it"),
+        "{}",
+        refused(None)
+    );
+}
+
 /// A VM starts on the bridge of the helper's list, and on none where that is not set up, is another
 /// user's, is gone or has lost its card, each said with what to do.
 #[test]
