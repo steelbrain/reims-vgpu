@@ -515,13 +515,13 @@ pub(crate) fn set_clipboard(vm: &Vm, enabled: bool) -> Result<()> {
         vm.config.clipboard = enabled;
         Ok(())
     })?;
-    apply_clipboard(&vm)
+    apply_clipboard(&vm, qmp::ANSWER)
 }
 
 /// The preference has been saved. An older QEMU may lack the property.
-pub(crate) fn apply_clipboard(vm: &Vm) -> Result<()> {
+pub(crate) fn apply_clipboard(vm: &Vm, timeout: Duration) -> Result<()> {
     if running(vm) {
-        qmp::Qmp::connect(&vm.qmp_socket(), qmp::ANSWER)
+        qmp::Qmp::connect(&vm.qmp_socket(), timeout)
             .and_then(|mut q| q.set_display("clipboard", json!(vm.config.clipboard)))
             .context("shared clipboard saved, but could not update the running VM")?;
     }
@@ -8825,7 +8825,7 @@ mod tests {
 
     #[test]
     fn clipboard_changes_reach_the_running_vm() {
-        let f = FakeQemu::new("clipboard", "running", false);
+        let f = FakeQemu::new("clipboard-live", "running", false);
         f.vm.save().unwrap();
         set_clipboard(&f.vm, false).unwrap();
         assert!(!Vm::load(&f.vm.dir).unwrap().config.clipboard);

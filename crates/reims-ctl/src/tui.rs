@@ -593,6 +593,8 @@ struct App {
     spawned: u64,
     /// The settings that each edit form, by its id, shows, or saved itself.
     opened: BTreeMap<u64, crate::vm::VmConfig>,
+    /// Saved preferences that QEMU has not acknowledged. Keep across form reopens.
+    pending_clipboard: BTreeSet<String>,
     /// The forms closed while the work they started runs, by its id: one whose work fails
     /// opens again.
     closed_forms: BTreeMap<u64, (FormKind, Form)>,
@@ -664,6 +666,7 @@ impl App {
             ipsws_asked: false,
             spawned: 0,
             opened: BTreeMap::new(),
+            pending_clipboard: BTreeSet::new(),
             closed_forms: BTreeMap::new(),
             failed_forms: Vec::new(),
             failed_errors: Vec::new(),
@@ -3646,9 +3649,11 @@ impl App {
                     }
                 };
                 self.opened.insert(f.id, vm.config.clone());
-                if vm.config.clipboard != was.config.clipboard && was.config.graphics().library() {
-                    runtime::apply_clipboard(&vm)?;
-                }
+                let clipboard = self.apply_sharing(
+                    name,
+                    vm.config.clipboard != was.config.clipboard && was.config.graphics().library(),
+                    || runtime::apply_clipboard(&vm, Duration::from_secs(2)),
+                );
                 drop(held);
                 if wireless {
                     self.wireless_on = Some(name.clone());
@@ -3693,10 +3698,12 @@ impl App {
                     .flatten()
                     .map(|n| format!("; {n}"))
                     .collect::<String>();
-                self.say(
-                    &format!("{name}: saved{note}{webcam}{driver}{firewall}{bridge}"),
-                    Level::Ok,
-                );
+                if clipboard.is_ok() {
+                    self.say(
+                        &format!("{name}: saved{note}{webcam}{driver}{firewall}{bridge}"),
+                        Level::Ok,
+                    );
+                }
                 self.reload()?;
                 // After the rest is saved: a DMG takes seconds to convert, and a new OpenCore image
                 // about as long. The image first: the form, submitted again after a failure, finds
@@ -3718,9 +3725,25 @@ impl App {
                         Ok(done.join("; "))
                     })?;
                 }
-                Ok(())
+                clipboard
             }
         }
+    }
+
+    fn apply_sharing(
+        &mut self,
+        name: &str,
+        changed: bool,
+        apply: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        if changed {
+            self.pending_clipboard.insert(name.to_owned());
+        }
+        if self.pending_clipboard.contains(name) {
+            apply()?;
+            self.pending_clipboard.remove(name);
+        }
+        Ok(())
     }
 
     fn spec_from(&self, profile: Profile, f: &Form) -> Result<Spec> {
@@ -8357,6 +8380,21 @@ mod tests {
         assert_eq!(typed("auto").unwrap(), None);
         let e = typed("0").unwrap_err().to_string();
         assert!(e.contains("a refresh rate is 1 to 1000 Hz, not 0"), "{e}");
+    }
+
+    #[test]
+    fn clipboard_retry_applies_even_when_the_saved_value_is_unchanged() {
+        let mut app = test_app(vec![vm_row("t")]);
+        assert!(app.apply_sharing("t", true, || bail!("QMP busy")).is_err());
+        let mut retried = false;
+        app.apply_sharing("t", false, || {
+            retried = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(retried);
+        app.apply_sharing("t", false, || bail!("already applied"))
+            .unwrap();
     }
 
     #[test]
