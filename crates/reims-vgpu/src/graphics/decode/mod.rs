@@ -2570,6 +2570,28 @@ impl<P: Platform> GraphicsDecoder<P> {
         self.surface_caches.set_cache_budget(budget);
     }
 
+    /// What gives the GPU's memory back for the host's video, where the GPU has none left
+    /// ([`GraphicsVideo::gives_back_memory`]): the caches' images no texture references
+    /// ([`surface_cache::Caches::let_go_of_unreferenced`]), then what the platform was given back
+    /// and has yet to free. It says what came back, and what the platform holds of the GPU's
+    /// memory. It keeps neither the caches nor the platform alive.
+    pub(crate) fn gives_back_memory(&self) -> Box<dyn Fn() -> String + Send + Sync> {
+        let caches = Arc::downgrade(&self.surface_caches);
+        let platform = Arc::downgrade(&self.platform);
+        Box::new(move || {
+            let (Some(caches), Some(platform)) = (caches.upgrade(), platform.upgrade()) else {
+                return "the graphics device is gone".to_owned();
+            };
+            let images = caches.let_go_of_unreferenced();
+            let freed = platform.free_given_back();
+            format!(
+                "{} MiB of surfaces' images let go of, {freed} allocations freed; {}",
+                images >> 20,
+                platform.gpu_memory_held()
+            )
+        })
+    }
+
     /// Has that budget read again from `read` while the VM runs, on the platform's clock
     /// ([`surface_cache::Caches::follow_cache_budget`]): set once, at the device's make.
     pub(crate) fn follow_cache_budget(&self, read: impl Fn() -> u64 + Send + Sync + 'static) {

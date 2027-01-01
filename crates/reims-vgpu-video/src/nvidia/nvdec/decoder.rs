@@ -129,6 +129,7 @@ use std::ffi::{c_int, c_ulong, c_ulonglong, c_void};
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use crate::core::runtime::{Answer, Unanswered};
 use crate::core::sync::Mutex;
@@ -139,6 +140,7 @@ use crate::nvidia::cuda::ffi::{CU_MEMORYTYPE_DEVICE, CU_MEMORYTYPE_HOST, CUDA_ME
 use crate::nvidia::cuda::{Gpu, Pinned, Stream};
 use crate::nvidia::error::Error;
 use crate::nvidia::on_demand::GpuSource;
+use crate::nvidia::room::made_in_room;
 use crate::nvidia::wait::{self, Calls, Unfinished};
 use crate::video_delay::{self, Delay, Point};
 
@@ -236,6 +238,21 @@ pub(crate) struct DecoderSpec {
     /// The surfaces: the DPB, the picture being decoded, and spares for
     /// frames waiting to be copied.
     pub(crate) surfaces: u32,
+}
+
+impl DecoderSpec {
+    /// The decoder and its surfaces' memory, for the log.
+    fn says(&self) -> String {
+        format!(
+            "a {}x{} {:?} decoder of {} bits, its {} surfaces {} MiB",
+            self.width,
+            self.height,
+            self.codec,
+            self.bit_depth,
+            self.surfaces,
+            surface_bytes(self) >> 20
+        )
+    }
 }
 
 struct Inner {
@@ -498,6 +515,12 @@ pub(crate) fn spare_count(gpu: &Gpu) -> usize {
         .count()
 }
 
+/// The surfaces of each kept decoder, the one kept longest first, for a test of the hardware.
+#[cfg(test)]
+pub(crate) fn kept_surfaces() -> Vec<u32> {
+    KEPT.lock().iter().map(|made| made.spec.surfaces).collect()
+}
+
 /// Destroys every kept decoder, for a test that starts from none.
 #[cfg(test)]
 pub(crate) fn destroy_kept() {
@@ -522,6 +545,32 @@ fn make_in_room<T>(
                 "an NVDEC decoder is made again, the kept ones destroyed: {e}"
             );
             make()
+        }
+        made => made,
+    }
+}
+
+/// How long a decoder with every surface is asked for on a GPU that is out of memory, before one
+/// without the spare ones is taken: what the GPU's owner gives back at once comes free within it.
+const ALL_SURFACES_FOR: Duration = Duration::from_millis(250);
+
+/// What `make` makes of `surfaces` decode surfaces, or, once a GPU without the memory for them was
+/// `waited` for long enough ([`ALL_SURFACES_FOR`]), without the spare ones ([`SPARE_SURFACES`]): the
+/// references and the picture being decoded keep theirs, and a decode waits for the surface of a
+/// picture that has yet to land ([`Decoder::picture_of_size`]), which a spare one saves it.
+fn fewer_later<T>(
+    surfaces: u32,
+    waited: Duration,
+    mut make: impl FnMut(u32) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let fewest = surface_count((surfaces as usize).saturating_sub(SPARE_SURFACES)).max(1);
+    match make(surfaces) {
+        Err(error)
+            if error.is_out_of_memory() && waited >= ALL_SURFACES_FOR && fewest < surfaces =>
+        {
+            let made = make(fewest)?;
+            log::warn!("an NVDEC decoder is made with {fewest} surfaces of the {surfaces} asked");
+            Ok(made)
         }
         made => made,
     }
@@ -677,6 +726,8 @@ pub(crate) struct Decoder {
     /// The size it was asked for, its pictures': its surfaces' where it was
     /// made, no larger where it was taken kept.
     size: (u32, u32),
+    /// Whether it was made with fewer surfaces than asked ([`fewer_later`]).
+    no_spares: bool,
 }
 
 impl Decoder {
@@ -755,12 +806,23 @@ impl Decoder {
                 }
             }
         }
-        let made = make_in_room(
-            || Self::make(&gpu, nvdec, spec, output),
-            || destroy_kept_on(&gpu),
-        )?;
+        let asked = spec.surfaces.clamp(1, MAX_SURFACES);
+        let of = |surfaces| {
+            let spec = DecoderSpec { surfaces, ..*spec };
+            make_in_room(
+                || Self::make(&gpu, nvdec, &spec, output),
+                || destroy_kept_on(&gpu),
+            )
+        };
+        let said = DecoderSpec { surfaces: asked, ..*spec };
+        let what = || format!("{}, {}", said.says(), gpu.memory_said());
+        let made = made_in_room(&**wait::runtime(), source.room(), what, |waited| {
+            fewer_later(asked, waited, of)
+        })?;
         reserve::requested(&source, &made.gpu, *spec, output);
-        Ok(Self::of(made, (spec.width, spec.height), source))
+        let no_spares = made.spec.surfaces < asked;
+        let decoder = Self::of(made, (spec.width, spec.height), source);
+        Ok(Self { no_spares, ..decoder })
     }
 
     /// Makes a decoder for `spec`, which NVDEC said it decodes into `output` ([`Decoder::new`]).
@@ -795,6 +857,8 @@ impl Decoder {
         let mut handle: CUvideodecoder = std::ptr::null_mut();
         {
             let _current = gpu.push()?;
+            #[cfg(any(test, feature = "testkit"))]
+            crate::nvidia::room::refused::decoder_of(surfaces)?;
             // SAFETY: the info is live and filled; the handle is written.
             let result = unsafe { (nvdec.f.cuvidCreateDecoder)(&raw mut handle, &raw mut info) };
             gpu.cuda().check("cuvidCreateDecoder", result)?;
@@ -830,6 +894,7 @@ impl Decoder {
         } = made;
         let surface_count = c_int::try_from(spec.surfaces).unwrap_or(1);
         Self {
+            no_spares: false,
             inner: Arc::new(Inner {
                 gpu,
                 _source: source,
@@ -872,9 +937,16 @@ impl Decoder {
     /// A free surface for a new picture mapped at `size`, no larger than
     /// its surfaces'. NVDEC decodes it at its own size into the surface, and scales it to
     /// the decoder's target size when it is mapped, so it is mapped with
-    /// the decoder reconfigured to `size` ([`Picture::read_back`]).
+    /// the decoder reconfigured to `size` ([`Picture::read_back`]). A decoder made without its
+    /// spare surfaces ([`fewer_later`]) waits for one a picture lands from, for as long as any work
+    /// of the GPU's is waited for.
     pub(crate) fn picture_of_size(&self, size: (u32, u32)) -> Result<Picture, Error> {
-        let index = self.inner.free.lock().pop().ok_or(Error::OutOfSurfaces)?;
+        let free = || self.inner.free.lock().pop();
+        let index = match free() {
+            None if self.no_spares => wait::poll(wait::deadline(), free),
+            index => index,
+        };
+        let index = index.ok_or(Error::OutOfSurfaces)?;
         Ok(Picture {
             index,
             size: Mutex::new(size),
@@ -2708,6 +2780,36 @@ pub(crate) mod tests {
             || false,
         );
         assert_eq!((failed, tries.get()), (Err(Error::OutOfSurfaces), 1));
+    }
+
+    /// A decoder the GPU has no memory for is asked for with every surface while the GPU's owner
+    /// may still give some back, and without its spare ones from then on; one of no spares, and an
+    /// error of another kind, are asked for once.
+    #[test]
+    fn a_full_gpu_s_decoder_goes_without_its_spare_surfaces_once_waited_for() {
+        let asked = |surfaces, waited, room: u32| {
+            let mut asked = Vec::new();
+            let made = fewer_later(surfaces, waited, |surfaces| {
+                asked.push(surfaces);
+                match surfaces <= room {
+                    true => Ok(surfaces),
+                    false => Err(crate::nvidia::room::refused::out_of_memory("a make")),
+                }
+            });
+            (made.ok(), asked)
+        };
+        let soon = ALL_SURFACES_FOR / 2;
+        assert_eq!(asked(9, soon, 9), (Some(9), vec![9]));
+        assert_eq!(asked(9, soon, 7), (None, vec![9]));
+        assert_eq!(asked(9, ALL_SURFACES_FOR, 7), (Some(7), vec![9, 7]));
+        assert_eq!(asked(9, ALL_SURFACES_FOR, 6), (None, vec![9, 7]));
+        assert_eq!(asked(1, ALL_SURFACES_FOR, 0), (None, vec![1]));
+        let mut tries = 0;
+        let other: Result<(), _> = fewer_later(9, ALL_SURFACES_FOR, |_| {
+            tries += 1;
+            Err(Error::OutOfSurfaces)
+        });
+        assert_eq!((other, tries), (Err(Error::OutOfSurfaces), 1));
     }
 
     /// Past the budget, the decoders kept longest go first, until the rest fit; a decoder alone

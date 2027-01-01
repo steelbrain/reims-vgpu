@@ -807,6 +807,12 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
         self.0.lands()
     }
 
+    /// For a decoder, or CUDA's context, that the GPU has no memory for (the NVIDIA crate's
+    /// `OnDemand::give_back_by`).
+    fn gives_back_memory(&self, gives: Box<dyn Fn() -> String + Send + Sync>) {
+        self.0.gpu.give_back_by(gives);
+    }
+
     /// NVDEC's decoders land in any memory: by the GPU, into its view registered with CUDA, or
     /// by the CPU.
     fn guest_decodes(&self) -> bool {

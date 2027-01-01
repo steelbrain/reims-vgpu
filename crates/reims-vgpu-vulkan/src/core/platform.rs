@@ -178,6 +178,11 @@ pub trait Platform: Sized + Send + Sync + 'static {
     /// deallocator takes, and never from one. Answers how many of the device's allocations it
     /// freed: 0 where no device was made.
     fn free_given_back(&self) -> usize;
+    /// No Metal counterpart: what the platform's GPU device holds of the GPU's memory now, for a
+    /// log line alone. By default nothing is known.
+    fn gpu_memory_held(&self) -> String {
+        "what the GPU's device holds is not known".to_owned()
+    }
 
     // The process's exit.
     /// No Metal counterpart: stops what the platform runs on its GPU devices, its threads and

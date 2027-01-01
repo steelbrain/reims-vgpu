@@ -1398,6 +1398,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         video.displays_asleep(asleep);
                     }
                 }));
+                video.gives_back_memory(decoder.gives_back_memory());
                 region.write(RGFX_VIDEO_CAPS_OFFSET, caps.as_bytes());
                 // A codec the video finds later: the thread that found it adds its entry, or takes
                 // it out where the video finds the codec gone.

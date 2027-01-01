@@ -843,6 +843,28 @@ pub(super) fn gauges() -> Option<rt::Gauges> {
     (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.gauges())
 }
 
+/// What rt holds of the GPU's memory now and how it has gone short of it since the device was made,
+/// for a line that says why the host's video had none (core's `Platform::gpu_memory_held`).
+pub(super) fn memory_held() -> String {
+    let (Some(g), Some(m)) = (gauges(), metrics()) else {
+        return "no GPU device is made".to_owned();
+    };
+    let mib = |bytes: u64| bytes >> 20;
+    format!(
+        "the GPU's device holds {} MiB in Private allocations, {} of it idle, {} MiB in textures' \
+         own and {} MiB exported, with {} MiB spilled to the host's memory ({} allocations and {} \
+         submits tried again, {} command buffers out of memory)",
+        mib(g.private_allocation_bytes),
+        mib(g.private_idle_bytes),
+        mib(g.texture_own_bytes),
+        mib(g.export_bytes),
+        mib(g.spilled_bytes),
+        m.allocation_retries,
+        m.submit_retries,
+        m.command_buffers_out_of_memory,
+    )
+}
+
 /// The process's device's live `VkDeviceMemory` allocations now (rt's `Gauges::blocks`): a
 /// diagnostic's read, by reims-vgpu's trip line; `None` before the device is made.
 pub fn live_blocks_now() -> Option<u64> {

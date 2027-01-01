@@ -202,6 +202,10 @@ pub trait GraphicsVideo<P: Platform>: Send + Sync {
     fn on_later_codec(&self, _found: LaterCodec) -> bool {
         false
     }
+    /// Has `gives` called, from any thread, each time the GPU has no memory left for what the
+    /// hardware video makes: it gives back what the device can do without of the GPU's memory, and
+    /// says what, for the log. An arm that asks for none so, the default, drops it.
+    fn gives_back_memory(&self, _gives: Box<dyn Fn() -> String + Send + Sync>) {}
     /// Every display of the guest sleeps, or one woke (`SET_DISPLAY_POWER`). It returns at once. An
     /// arm with nothing to do meanwhile, the default, does nothing.
     fn displays_asleep(&self, _asleep: bool) {}

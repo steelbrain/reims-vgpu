@@ -94,6 +94,8 @@ pub(crate) const NV_ENC_RESTORE_ENCODER_STATE_PARAMS_VER: u32 = struct_version(2
 pub(crate) const NVENC_INFINITE_GOPLENGTH: u32 = 0xffff_ffff;
 
 pub(crate) const NV_ENC_SUCCESS: NVENCSTATUS = 0;
+/// `NV_ENC_ERR_OUT_OF_MEMORY` ([`NVENCSTATUS_NAMES`]).
+pub(crate) const NV_ENC_ERR_OUT_OF_MEMORY: NVENCSTATUS = 10;
 
 /// `NVENCSTATUS`'s names, by value.
 pub(crate) const NVENCSTATUS_NAMES: [&str; 27] = [

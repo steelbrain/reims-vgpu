@@ -31,6 +31,9 @@ pub(crate) const CUDA_SUCCESS: CUresult = 0;
 /// `CUDA_ERROR_NOT_READY`: work queued on a stream is not done yet
 /// (`cuStreamQuery`).
 pub(crate) const CUDA_ERROR_NOT_READY: CUresult = 600;
+/// `CUDA_ERROR_OUT_OF_MEMORY`: the device has not the memory a call asks for. CUDA's `cuda.h`
+/// defines it; ffnvcodec's headers, which the layout test reads, do not.
+pub(crate) const CUDA_ERROR_OUT_OF_MEMORY: CUresult = 2;
 
 /// `CU_STREAM_NON_BLOCKING`: the stream does not wait for the null stream,
 /// nor it for this one.
@@ -152,6 +155,16 @@ functions! {
     pub(crate) struct CudaNotify {
         cuLaunchHostFunc: fn(CUstream, extern "system" fn(*mut c_void), *mut c_void) -> CUresult
             = c"cuLaunchHostFunc";
+    }
+}
+
+functions! {
+    /// libcuda's account of a context's device's memory (`cuMemGetInfo`, which `cuda.h` binds to
+    /// `cuMemGetInfo_v2`): its free and its whole bytes. ffnvcodec's header does not declare it, so
+    /// `crate::nvidia::layout` cannot check it. Loaded apart from [`CudaFunctions`], as a log line
+    /// alone reads it.
+    pub(crate) struct CudaMemoryInfo {
+        cuMemGetInfo_v2: fn(*mut usize, *mut usize) -> CUresult = c"cuMemGetInfo_v2";
     }
 }
 

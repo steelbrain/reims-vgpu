@@ -2,7 +2,9 @@
 
 use std::fmt;
 
+use crate::nvidia::cuda::ffi::CUDA_ERROR_OUT_OF_MEMORY;
 use crate::nvidia::dl::LoadError;
+use crate::nvidia::nvenc::ffi::NV_ENC_ERR_OUT_OF_MEMORY;
 
 /// Why an NVIDIA operation failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +101,16 @@ impl fmt::Display for Error {
 }
 
 impl Error {
+    /// Whether the GPU has not the memory a call asked for, which it may have later
+    /// (`crate::nvidia::room`).
+    pub fn is_out_of_memory(&self) -> bool {
+        match self {
+            Self::Cuda { code, .. } => *code == CUDA_ERROR_OUT_OF_MEMORY,
+            Self::Nvenc { status, .. } => *status == NV_ENC_ERR_OUT_OF_MEMORY,
+            _ => false,
+        }
+    }
+
     /// Whether the error is one picture's of the stream, after which the
     /// decoder goes on ([`Self::Picture`], a missing reference,
     /// [`Self::MissingReference`], and a leading picture skipped,

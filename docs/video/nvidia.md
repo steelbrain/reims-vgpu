@@ -442,6 +442,37 @@ serves can wait for one spare. On Windows, not measured by us, the change's
 author had the longest decode command of a page of clips go from 33.2 ms to
 1.9 ms on an RTX 5080.
 
+### On a full GPU
+
+CUDA and NVDEC take the GPU's own memory or answer `CUDA_ERROR_OUT_OF_MEMORY`.
+The Vulkan device beside them goes on in the host's memory where the GPU's is
+full, so an app in the guest can fill the GPU and run on, slower, while no
+decoder can be made. One failed picture ends VideoToolbox's HEVC session in an
+x86-64 guest: AppleGVA answers every later frame of it with
+`kVTVideoDecoderMalfunctionErr`. So a decoder, and CUDA's context as it opens
+again, are waited for (`crates/reims-vgpu-video/src/nvidia/room.rs`):
+
+1. The kept decoders on that GPU are destroyed.
+2. The graphics device gives back what it can do without: the surfaces' images
+   that no texture references, and what metal2vulkan's runtime was given back
+   and has yet to free (`GraphicsDecoder::gives_back_memory`). It is asked again
+   before each try, 10 ms apart at first and 160 ms at most.
+3. After 250 ms a decoder without its two spare surfaces is taken too. Its
+   pictures are the same; a decode then waits until an earlier picture has
+   landed where no surface is free. For a 4K 10-bit stream each surface is
+   24 MiB.
+4. After 2 s the picture fails.
+
+Each is logged at `warn`, with the decoder's size, its surfaces' memory, the
+GPU's free memory (`cuMemGetInfo`) and what the runtime holds. The tests refuse
+the memory themselves (`nvidia::refused`), as no test fills a GPU.
+
+The guest is told of less memory than the GPU has, too: a GPU of its own memory
+answers `recommendedMaxWorkingSetSize` 1 GiB short of it, or an eighth short
+under 8 GiB (`working_set`, `crates/reims-vgpu-vulkan/src/rt_platform/answers.rs`),
+so an app that fills what it is told leaves the video engine and the host's
+desktop that much.
+
 ### Concealment
 
 A frame lost from an H.264 stream whose SPS allows no gap in

@@ -2183,6 +2183,32 @@ mod tests {
         assert_eq!((counts.found, counts.again), (1, 0), "the newest kept");
     }
 
+    /// Where the host's video has none of the GPU's memory left, the device gives back every shape
+    /// no texture references, whatever the caches' budget, and keeps the one a texture does; one
+    /// given back is made again for its next texture.
+    #[test]
+    fn a_full_gpu_has_the_shapes_no_texture_references_given_back() {
+        let mut r = shaped();
+        texture(&mut r, 21, 80, (4, 8));
+        texture(&mut r, 22, 80, (5, 8));
+        destroy(&mut r, 22);
+        texture(&mut r, 23, 80, (6, 8));
+        destroy(&mut r, 23);
+        // 8 rows of 4-byte texels each; the buffer holds no memory.
+        let row = 8 * 4;
+        assert_eq!(r.dec.caches().live().cache_bytes, (4 + 5 + 6) * row);
+        let gives = r.dec.gives_back_memory();
+        let said = gives();
+        assert!(said.contains("surfaces' images let go of"), "{said}");
+        assert_eq!(r.dec.caches().live().cache_bytes, 4 * row);
+        assert_eq!(r.dec.caches().counts().shapes.dropped, 2);
+        texture(&mut r, 24, 80, (5, 8));
+        let counts = r.dec.caches().counts().shapes;
+        assert_eq!((counts.made, counts.again), (4, 1), "made again");
+        drop(r);
+        assert_eq!(gives(), "the graphics device is gone");
+    }
+
     /// How [`ahead`]'s images were made: on the thread that asked, or ahead of the ask; and what
     /// each make ahead waits for first, where the test holds them.
     #[derive(Default)]

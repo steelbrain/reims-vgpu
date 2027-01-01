@@ -6817,11 +6817,24 @@ impl<P: Platform> SurfaceCaches<P> {
         }
         let swept: u64 = gone.iter().map(|shape| shape.bytes).sum();
         self.cache_bytes = self.cache_bytes.saturating_sub(swept);
-        // Each shape the budget trims gives its bytes back at once, so the trims stop as soon as
-        // the caches fit.
-        while let Some(budget) = self.cache_budget
-            && self.cache_bytes > budget
-        {
+        if let Some(budget) = self.cache_budget {
+            self.trim_to(budget, &mut gone);
+        }
+        for shape in &gone {
+            self.counts.shapes.dropped += 1;
+            self.counts.shapes.dropped_bytes += shape.bytes;
+        }
+        self.let_go_of_imports();
+        (gone.into_iter().flat_map(shapes::Shape::into_images))
+            .chain(held)
+            .collect()
+    }
+
+    /// Takes the unreferenced shapes of any block that are not dirty, least recently used first,
+    /// until the caches hold no more than `budget` or none is left: added to `gone`. Each gives its
+    /// bytes back at once, so the trims stop as soon as the caches fit.
+    fn trim_to(&mut self, budget: u64, gone: &mut Vec<shapes::Shape<P::Texture>>) {
+        while self.cache_bytes > budget {
             let oldest = (self.by_block.iter())
                 .filter_map(|(&at, c)| Some((c.shapes.oldest_unreferenced()?, at)))
                 .min();
@@ -6835,14 +6848,19 @@ impl<P: Platform> SurfaceCaches<P> {
             self.cache_bytes = self.cache_bytes.saturating_sub(shape.bytes);
             gone.push(shape);
         }
-        for shape in &gone {
-            self.counts.shapes.dropped += 1;
-            self.counts.shapes.dropped_bytes += shape.bytes;
-        }
-        self.let_go_of_imports();
-        (gone.into_iter().flat_map(shapes::Shape::into_images))
-            .chain(held)
-            .collect()
+    }
+
+    /// Every unreferenced shape of any block that is not dirty, whatever the budget: their images,
+    /// for the caller to let go of with the lock let go of, and their bytes.
+    fn take_unreferenced(&mut self) -> (Vec<P::Texture>, u64) {
+        let mut gone = Vec::new();
+        self.trim_to(0, &mut gone);
+        let bytes = gone.iter().map(|shape| shape.bytes).sum();
+        let counts = &mut self.counts.shapes;
+        counts.dropped += gone.len() as u64;
+        counts.dropped_bytes += bytes;
+        let images = gone.into_iter().flat_map(shapes::Shape::into_images);
+        (images.collect(), bytes)
     }
 
     /// The first fill the block at `block`'s cache owes taken as met by a decode that writes the
@@ -11707,6 +11725,15 @@ impl<P: Platform> Caches<P> {
     /// ([`Self::read_cache_budget_again`]).
     pub(crate) fn set_cache_budget(&self, budget: u64) {
         self.lock().set_cache_budget(budget);
+    }
+
+    /// Lets go of every shape no texture references and no write is owed of, for what needs the
+    /// GPU's memory more (`graphics::nvidia`'s decoders): a texture that takes one again has it
+    /// made and filled again, as one the budget trimmed. Answers their bytes.
+    pub(crate) fn let_go_of_unreferenced(&self) -> u64 {
+        let (images, bytes) = self.lock().take_unreferenced();
+        let_go_of_shapes(0, images);
+        bytes
     }
 
     /// Has the caches' budget read again from `read` as it comes due

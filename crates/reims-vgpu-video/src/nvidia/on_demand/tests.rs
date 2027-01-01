@@ -62,6 +62,7 @@ fn on_demand(
         linger,
         Box::new(move || Fake::open(&opens)),
         Box::new(before_let_go),
+        Arc::default(),
     )
 }
 

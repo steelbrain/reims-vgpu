@@ -633,6 +633,11 @@ impl Platform for RtPlatform {
         made.map_or(0, |device| device.rt().free_given_back())
     }
 
+    /// rt's gauges of its memory and its counts of calls short of it ([`device::memory_held`]).
+    fn gpu_memory_held(&self) -> String {
+        device::memory_held()
+    }
+
     /// The library's threads first, then rt's: closes the live device's stage fills
     /// ([`stage`]), so that a dispatch held on one is refused at once, its helper killed, and none
     /// starts; closes the exit gate ahead of the exit, so that a thread of the library's parks at

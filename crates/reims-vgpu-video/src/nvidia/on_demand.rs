@@ -35,6 +35,7 @@ use crate::core::sync::Mutex;
 
 use crate::nvidia::cuda::Gpu;
 use crate::nvidia::error::Error;
+use crate::nvidia::room::{Room, made_in_room};
 
 /// How long the context stays open once its last lease is dropped. The first picture after it went
 /// comes 0.11 to 0.15 s later (**measured**, `docs/video/nvidia.md`), which a person who starts one
@@ -63,6 +64,8 @@ struct Shared<T> {
     runtime: Arc<dyn Runtime>,
     open: Opens<T>,
     before_let_go: Empties<T>,
+    /// What gives some of the GPU's memory back where it is full.
+    room: Arc<Room>,
     state: Mutex<State<T>>,
     /// Rung as `state.gpu` changes, and as the owner goes.
     bell: Bell,
@@ -104,16 +107,21 @@ impl OnDemand<Gpu> {
     ) -> Self {
         let address = gpu.info().pci_bus_id.clone();
         let selector = crate::nvidia::cuda::GpuSelector::PciBusId(address);
+        let room = Arc::new(Room::default());
+        let (clock, full) = (Arc::clone(runtime), Arc::clone(&room));
         Self::of(
             gpu,
             runtime,
             LINGER,
-            Box::new(move || Gpu::open(&selector)),
+            Box::new(move || {
+                made_in_room(&*clock, Some(&full), || "CUDA's context", |_| Gpu::open(&selector))
+            }),
             Box::new(move |gpu| {
                 before_let_go(gpu);
                 crate::nvidia::zero_copy::drop_registrations(gpu);
                 crate::nvidia::nvdec::decoder::destroy_kept_on(gpu);
             }),
+            room,
         )
     }
 }
@@ -125,11 +133,13 @@ impl<T: Send + Sync + 'static> OnDemand<T> {
         linger: Duration,
         open: Opens<T>,
         before_let_go: Empties<T>,
+        room: Arc<Room>,
     ) -> Self {
         let shared = Arc::new(Shared {
             runtime: Arc::clone(runtime),
             open,
             before_let_go,
+            room,
             state: Mutex::new(State {
                 gpu: Held::Open(gpu),
                 linger,
@@ -162,6 +172,13 @@ impl<T: Send + Sync + 'static> OnDemand<T> {
         Arc::new(Lease {
             shared: Arc::clone(shared),
         })
+    }
+
+    /// Has `gives` asked, from any thread, each time the GPU has not the memory a decoder or its
+    /// context takes: it gives back what of the GPU's memory it can do without, and says what, for
+    /// the log (`crate::nvidia::room`).
+    pub fn give_back_by(&self, gives: impl Fn() -> String + Send + Sync + 'static) {
+        self.shared.room.give_back_by(Box::new(gives));
     }
 
     /// Has the context stay open for `linger` after its last lease from now on, for a test.
@@ -459,6 +476,14 @@ impl GpuSource {
         match self {
             Self::Held(gpu) => Ok(Arc::clone(gpu)),
             Self::Leased(lease) => lease.gpu(),
+        }
+    }
+
+    /// What gives some of the GPU's memory back where it is full: a leased one's.
+    pub(crate) fn room(&self) -> Option<&Room> {
+        match self {
+            Self::Held(_) => None,
+            Self::Leased(lease) => Some(&lease.shared.room),
         }
     }
 

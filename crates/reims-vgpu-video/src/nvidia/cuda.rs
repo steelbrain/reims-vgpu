@@ -47,6 +47,8 @@ pub(crate) struct Cuda {
     pub(crate) registration: Option<CudaRegistration>,
     /// Its import of other APIs' memory, where it has it.
     pub(crate) external: Option<CudaExternalMemory>,
+    /// Its account of a device's memory, where it has it.
+    memory: Option<ffi::CudaMemoryInfo>,
     /// Its Windows LUID query (`cuDeviceGetLuid`), where it has it.
     luid: Option<CudaLuid>,
     driver_version: i32,
@@ -89,6 +91,7 @@ impl Cuda {
             f,
             registration,
             external,
+            memory: ffi::CudaMemoryInfo::load(&library).ok(),
             luid,
             #[cfg(any(windows, test))]
             notify: ffi::CudaNotify::load(&library).ok(),
@@ -411,6 +414,8 @@ impl Gpu {
         cuda.check("cuDeviceGetByPCIBusId", unsafe {
             (cuda.f.cuDeviceGetByPCIBusId)(&raw mut device, bus_id.as_ptr())
         })?;
+        #[cfg(any(test, feature = "testkit"))]
+        super::room::refused::one_of(&super::room::refused::CONTEXTS, "cuDevicePrimaryCtxRetain")?;
         let mut context: CUcontext = std::ptr::null_mut();
         // SAFETY: the pointer is to a live CUcontext, and the device is a
         // handle the driver returned.
@@ -442,6 +447,28 @@ impl Gpu {
     /// The context, for the APIs that take it (NVENC's session).
     pub(crate) fn context(&self) -> CUcontext {
         self.context
+    }
+
+    /// The GPU's free memory and its whole, for the log, as CUDA counts them for every process on
+    /// the GPU.
+    pub(crate) fn memory_said(&self) -> String {
+        let asked = || {
+            let info = (self.cuda.memory.as_ref())
+                .ok_or_else(|| Error::Unsupported("no cuMemGetInfo".to_owned()))?;
+            let _current = self.push()?;
+            let (mut free, mut whole) = (0, 0);
+            // SAFETY: the pointers are to live counts, and the GPU's context is current.
+            self.cuda.check("cuMemGetInfo", unsafe {
+                (info.cuMemGetInfo_v2)(&raw mut free, &raw mut whole)
+            })?;
+            Ok::<_, Error>((free, whole))
+        };
+        asked().map_or_else(
+            |error| format!("the GPU's free memory not known: {error}"),
+            |(free, whole)| {
+                format!("{} MiB of the GPU's {} free", free >> 20, whole >> 20)
+            },
+        )
     }
 
     /// Makes the GPU's context current on this thread until the guard is

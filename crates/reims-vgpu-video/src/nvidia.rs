@@ -40,6 +40,7 @@ mod nvdec;
 mod nvenc;
 mod on_demand;
 mod probe;
+mod room;
 mod wait;
 mod zero_copy;
 
@@ -69,6 +70,8 @@ pub use nvenc::encoder::{
 pub use nvenc::max_api_version;
 pub use on_demand::{GpuSource, Lease, OnDemand};
 pub use probe::{EncodeCodecReport, EncoderReport, encoder_report};
+#[cfg(any(test, feature = "testkit"))]
+pub use room::refused;
 pub use wait::use_runtime;
 
 /// The host's NVIDIA GPUs, as CUDA lists them; an error where the host has
