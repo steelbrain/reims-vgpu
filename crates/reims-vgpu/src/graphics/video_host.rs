@@ -149,6 +149,17 @@
 //!   ([`HANDED_LANDED_CODE`], [`HANDED_FAILED_CODE`], [`HANDED_UNDECODED_CODE`]), in the
 //!   counts a report at the default level holds, where those that landed are counted by how
 //!   too ([`Way::code`]), and those the hardware failed ([`HARDWARE_FAILED_CODE`]).
+//! - **After a picture the host failed** (its decoder or its memory refused, as where the card is
+//!   full for a moment), an H.264 stream's next pictures predict from one the decoder never had,
+//!   up to the next IDR picture, and the guest is told of none of it: its H.264 decoder takes
+//!   every picture for decoded (docs/video/bugs.md, D25), and hands on the zeros of their new
+//!   outputs, which show green. So the session keeps the stream from its last IDR picture on, up
+//!   to [`REPLAY_MOST`] ([`KeptStream`]), and has it decoded again before the next picture, each
+//!   picture landing nowhere ([`Decoding::recover`]): that picture and those after it are right
+//!   again as soon as the host takes them. It tries at the first, second, fourth, eighth decode
+//!   after the failure, and so on, each try ending at the first unit the host fails. An HEVC
+//!   session's guest is told of the failure and ends the session, so nothing of its stream is
+//!   kept.
 //! - **The event** is a shared event, as the host signals it: the runtime holds a command
 //!   buffer's wait for it on the host until the value is reached.
 //! - **An end** ([`Drop`]) closes the landing threads' queue and waits up to [`TEARDOWN_WAIT`]
@@ -336,6 +347,15 @@ pub(crate) const HARDWARE_FAILED_CODE: &str = "video-pictures-hardware-failed";
 /// process.
 pub(crate) const HANDED_FAILED_CODE: &str = "video-pictures-handed-failed";
 
+/// The code of a stream decoded again after a picture the host failed, so that the pictures after
+/// it are right again (the module docs, "After a picture the host failed"), counted per process.
+pub(crate) const REPLAYED_CODE: &str = "video-stream-decoded-again";
+
+/// The most bytes of a session's H.264 stream kept to be decoded again after a picture the host
+/// failed: a second between IDR pictures at 128 Mbit/s. Past it, the pictures up to the next IDR
+/// picture are lost as well. Ours.
+const REPLAY_MOST: usize = 16 << 20;
+
 /// The code of a decode's picture handed to the guest that no decode ran for: the decode
 /// answered none, a picture of the stream that does not decode among them (the module docs,
 /// "What each decode hands the guest"), counted per process.
@@ -373,9 +393,16 @@ pub(crate) trait HostDecoder<P: Platform>: Send + 'static {
     ) -> Result<Option<Box<dyn HostPicture<P>>>, BackendError>;
 
     /// Whether it takes access units whose pictures land nowhere ([`Self::pass`]): false, the
-    /// default, where its session goes on in no later process.
+    /// default, where its session decodes nothing again, neither in a later process nor after a
+    /// picture the host failed.
     fn passes(&self) -> bool {
         false
+    }
+
+    /// Whether its session is saved with a VM that is suspended, and goes on in another process:
+    /// where it [`passes`](Self::passes) access units, unless the backend says not.
+    fn saves(&self) -> bool {
+        self.passes()
     }
 
     /// Starts the decode of the access unit `au` as [`Self::decode`] does, for the pictures after
@@ -2036,11 +2063,26 @@ struct Decoding<P: Platform> {
     decoder: Box<dyn HostDecoder<P>>,
     /// Whether its first decode was logged.
     first_said: bool,
-    /// The part of its stream that a save writes, where one can (the module docs, "A session
-    /// saved").
+    /// The part of its stream the next pictures follow from: what a save writes, where one can
+    /// (the module docs, "A session saved"), and what an H.264 stream is decoded again from (the
+    /// module docs, "After a picture the host failed").
     kept: Option<KeptStream>,
+    /// Whether `kept` is a save's too ([`GraphicsVideoSession::keep_for_save`]).
+    saves: bool,
     /// Its decoder was handed none of `kept` yet, which a save in another process wrote.
     behind: bool,
+    /// The host failed a picture of an H.264 stream, and the pictures after it miss it: how many
+    /// decodes came since ([`Self::recover`]).
+    lost: Option<u32>,
+}
+
+/// What came of a stream handed the decoder again ([`Decoding::hand_again`]).
+#[derive(Default)]
+struct HandedAgain {
+    pictures: u64,
+    /// The units that failed, and why the first did.
+    failed: u64,
+    first: Option<String>,
 }
 
 impl<P: Platform> Decoding<P> {
@@ -2068,7 +2110,13 @@ impl<P: Platform> Decoding<P> {
         if std::mem::take(&mut self.behind) {
             self.catch_up(au, lander.name, &*lander.clock);
         }
+        self.recover(au, lander.name, &*lander.clock);
         let answer = self.decoder.decode(au, output);
+        if let Err(error) = &answer
+            && !error.is::<NotDecoded>()
+        {
+            self.lost.get_or_insert(0);
+        }
         if let Some(kept) = &mut self.kept {
             kept.took(au);
         }
@@ -2113,51 +2161,110 @@ impl<P: Platform> Decoding<P> {
             return;
         };
         let began = clock.now();
-        let decoder = &mut self.decoder;
-        let mut failed = 0u64;
-        let mut first = None;
-        let mut note = |done: Result<(), BackendError>| {
-            if let Err(error) = done {
-                failed += 1;
-                first.get_or_insert_with(|| error.to_string());
+        let sets = kept.starts_alone(au).then(|| kept.sets_in_force());
+        let again = Self::hand_again(&mut *self.decoder, kept, sets, false);
+        let ms = clock.now().saturating_duration_since(began).as_secs_f64() * 1e3;
+        let first = (again.first).map_or_else(String::new, |why| format!(", the first: {why}"));
+        log::info!(
+            "hardware video: {name}: a session goes on where a suspended VM's was: {} pictures \
+             decoded again in {ms:.1} ms, {} units failed{first}",
+            again.pictures,
+            again.failed
+        );
+    }
+
+    /// Before the access unit `au` of an H.264 stream, after a picture of it that the host failed
+    /// (the module docs, "After a picture the host failed"): hands the decoder the stream from its
+    /// last IDR picture on again, so that `au` finds what it predicts from. Nothing where `au`
+    /// starts afresh, or the stream kept starts at no IDR picture; and not at each decode, as the
+    /// host may go on failing it.
+    fn recover(&mut self, au: &[u8], name: &str, clock: &dyn Runtime) {
+        let (Some(since), Some(kept)) = (self.lost, &self.kept) else {
+            return;
+        };
+        if kept.starts_alone(au) {
+            self.lost = None;
+            return;
+        }
+        let since = since.saturating_add(1);
+        self.lost = Some(since);
+        let first = kept.units().find_map(|unit| match unit {
+            KeptUnit::Picture(unit) => Some(unit),
+            KeptUnit::Sets(_) => None,
+        });
+        let starts = kept.is_whole() && first.is_some_and(|unit| kept.starts_alone(unit));
+        if !starts || !since.is_power_of_two() {
+            return;
+        }
+        let began = clock.now();
+        let again = Self::hand_again(&mut *self.decoder, kept, None, true);
+        let ms = clock.now().saturating_duration_since(began).as_secs_f64() * 1e3;
+        if let Some(why) = again.first {
+            log::debug!(
+                "hardware video: {name}: an H.264 stream is not decoded again yet, {since} \
+                 decodes after a picture the host failed: {why}"
+            );
+            return;
+        }
+        self.lost = None;
+        reims_vgpu_vulkan::answer::count_kind(REPLAYED_CODE);
+        log::warn!(
+            kind = REPLAYED_CODE;
+            "hardware video: {name}: the host failed a picture of an H.264 stream; {since} decodes \
+             later the {} pictures from its last IDR picture on were decoded again in {ms:.1} ms, \
+             so the next ones are right",
+            again.pictures
+        );
+    }
+
+    /// Hands `decoder` the parameter sets and units `kept` holds, each picture landing nowhere, or
+    /// the parameter sets `alone` where given; where `strict`, up to the first unit the host fails
+    /// (a picture of the stream that does not decode is none).
+    fn hand_again(
+        decoder: &mut dyn HostDecoder<P>,
+        kept: &KeptStream,
+        alone: Option<Vec<u8>>,
+        strict: bool,
+    ) -> HandedAgain {
+        let mut again = HandedAgain::default();
+        let note = |again: &mut HandedAgain, done: Result<(), BackendError>| match done {
+            Err(error) if !strict || !error.is::<NotDecoded>() => {
+                again.failed += 1;
+                again.first.get_or_insert_with(|| error.to_string());
             }
+            _ => {}
         };
-        let alone = kept.starts_alone(au);
-        let sets = if alone {
-            kept.sets_in_force()
-        } else {
-            kept.sets()
-        };
+        let units_too = alone.is_none();
+        let sets = alone.unwrap_or_else(|| kept.sets());
         if !sets.is_empty() {
-            note(decoder.parameter_sets(&sets));
+            note(&mut again, decoder.parameter_sets(&sets));
         }
         let most = decoder.most_unlanded().max(1);
         let mut passed: VecDeque<Box<dyn PassedPicture>> = VecDeque::new();
-        let mut pictures = 0u64;
-        for unit in kept.units().take_while(|_| !alone) {
+        for unit in kept.units().take_while(|_| units_too) {
+            if strict && again.failed > 0 {
+                break;
+            }
             match unit {
-                KeptUnit::Sets(sets) => note(decoder.parameter_sets(sets)),
+                KeptUnit::Sets(sets) => note(&mut again, decoder.parameter_sets(sets)),
                 KeptUnit::Picture(unit) => {
                     if passed.len() == most
                         && let Some(oldest) = passed.pop_front()
                     {
-                        note(oldest.wait());
+                        note(&mut again, oldest.wait());
                     }
-                    pictures += 1;
+                    again.pictures += 1;
                     match decoder.pass(unit) {
                         Ok(picture) => passed.extend(picture),
-                        Err(error) => note(Err(error)),
+                        Err(error) => note(&mut again, Err(error)),
                     }
                 }
             }
         }
-        passed.into_iter().for_each(|picture| note(picture.wait()));
-        let ms = clock.now().saturating_duration_since(began).as_secs_f64() * 1e3;
-        let first = first.map_or_else(String::new, |why| format!(", the first: {why}"));
-        log::info!(
-            "hardware video: {name}: a session goes on where a suspended VM's was: {pictures} \
-             pictures decoded again in {ms:.1} ms, {failed} units failed{first}"
-        );
+        for picture in passed {
+            note(&mut again, picture.wait());
+        }
+        again
     }
 }
 
@@ -2207,6 +2314,8 @@ impl<P: Platform> HostVideoSession<P> {
             "hardware video: {name}: a session started, of {}",
             codec_says(codec)
         );
+        let kept = (codec == RGFX_VIDEO_CODEC_H264 && decoder.passes())
+            .then(|| KeptStream::new(KeptCodec::H264, REPLAY_MOST));
         Some(Self {
             codec,
             name,
@@ -2222,8 +2331,10 @@ impl<P: Platform> HostVideoSession<P> {
                 decoding: Mutex::new(Decoding {
                     decoder,
                     first_said: false,
-                    kept: None,
+                    kept,
+                    saves: false,
                     behind: false,
+                    lost: None,
                 }),
             }),
             event,
@@ -2278,8 +2389,9 @@ impl<P: Platform> GraphicsVideoSession<P> for HostVideoSession<P> {
 
     fn keep_for_save(&self) {
         let mut decoding = self.taking.decoding.lock();
-        if decoding.decoder.passes() && decoding.kept.is_none() {
+        if decoding.decoder.saves() && !decoding.saves {
             decoding.kept = kept_codec(self.codec).map(|codec| KeptStream::new(codec, KEPT_MOST));
+            decoding.saves = decoding.kept.is_some();
         }
     }
 
@@ -2287,8 +2399,9 @@ impl<P: Platform> GraphicsVideoSession<P> for HostVideoSession<P> {
     /// no decode after them among it, is in no part of the stream kept.
     fn is_savable(&self) -> bool {
         let state = self.taking.state.lock();
-        let kept = &self.taking.decoding.lock().kept;
-        state.waiting.is_none() && kept.as_ref().is_some_and(KeptStream::is_whole)
+        let decoding = self.taking.decoding.lock();
+        let kept = decoding.kept.as_ref().filter(|_| decoding.saves);
+        state.waiting.is_none() && kept.is_some_and(KeptStream::is_whole)
     }
 
     fn saved(&self) -> Option<Vec<u8>> {
@@ -2296,17 +2409,20 @@ impl<P: Platform> GraphicsVideoSession<P> for HostVideoSession<P> {
         if state.waiting.is_some() {
             return None;
         }
-        self.taking.decoding.lock().kept.as_ref()?.write()
+        let decoding = self.taking.decoding.lock();
+        let kept = decoding.kept.as_ref().filter(|_| decoding.saves);
+        kept?.write()
     }
 
     fn restore(&self, saved: &[u8]) -> bool {
         let read =
             kept_codec(self.codec).and_then(|codec| KeptStream::read(codec, KEPT_MOST, saved));
         let mut decoding = self.taking.decoding.lock();
-        if !decoding.decoder.passes() || read.is_none() {
+        if !decoding.decoder.saves() || read.is_none() {
             return false;
         }
         decoding.kept = read;
+        decoding.saves = true;
         decoding.behind = true;
         true
     }

@@ -597,6 +597,15 @@ entry serves VideoToolbox's paravirtual decoders alone ("Which hardware"), and a
   decode (above) fails the session's next decode in its stead, whose command buffer completes
   failed at its end: the guest is told of the failure one picture late, counted as a degradation
   (`video-landing-failure-carried`).
+- **After an H.264 picture the host failed, the stream is decoded again**, as the guest hears of
+  no failure and would show the pictures up to the next IDR picture as new outputs' zeros, which
+  are green. A session keeps its H.264 stream from the last IDR picture on, up to 16 MiB
+  (`REPLAY_MOST`), and before the next picture hands it to the decoder again, each picture landing
+  nowhere, so that the next picture and those after it are right. Where the host still fails it,
+  it tries again at the second, fourth, eighth decode, and so on. Counted as
+  `video-stream-decoded-again`; the process's first is logged at warn. The failed picture itself
+  stays as above, and so does a stream that did not start at an IDR picture, or whose pictures
+  since it are past the 16 MiB.
 - **A picture whose copy into its output's caches the runtime makes no blit encoder for**
   (metal2vulkan-runtime's refusal, which it counts under `rt-refused-<kind>`) does not land: the
   caches never held it, so the landing fails as any picture's that did not land (above), its

@@ -472,6 +472,40 @@ fn picture_md5s(decoder: &mut AnnexBDecoder, stream: &(Vec<u8>, Vec<Vec<u8>>)) -
     hashes
 }
 
+/// An H.264 stream that lost a picture on the host goes on right once its decoder is handed it
+/// again from its IDR picture on, each picture let go of as soon as its decode was sent, as
+/// reims-vgpu's sessions do after a picture the host failed: the pictures after it are those of the
+/// stream decoded whole.
+#[test]
+#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+fn a_stream_handed_over_again_goes_on_as_if_it_had_lost_nothing() {
+    let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
+    let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
+    let params = EncodeParams {
+        width: 1920,
+        height: 1080,
+        coding_order: false,
+        ..params(Profile::H264High)
+    };
+    let (sets, units) = encoded(&gpu, &params, 32);
+    let whole = (sets.clone(), units.clone());
+    let want = picture_md5s(
+        &mut AnnexBDecoder::new(&gpu, AnnexBCodec::H264, &runtime),
+        &whole,
+    );
+    let mut decoder = AnnexBDecoder::new(&gpu, AnnexBCodec::H264, &runtime);
+    // The 21st picture never reached it.
+    let first = (sets.clone(), units[..20].to_vec());
+    assert_eq!(picture_md5s(&mut decoder, &first), want[..20]);
+    decoder.parameter_sets(&sets).expect("the parameter sets");
+    for (n, unit) in units[..=20].iter().enumerate() {
+        let picture = decoder.decode(unit);
+        drop(picture.unwrap_or_else(|error| panic!("picture {n} again: {error}")));
+    }
+    let rest = (sets, units[21..].to_vec());
+    assert_eq!(picture_md5s(&mut decoder, &rest), want[21..]);
+}
+
 /// A 400x258 H.264, HEVC Main and HEVC Main 10 stream, a movie's thumbnail's size, decodes on a
 /// kept 1920x1088 decoder of its codec and bit depth, taken rather than made, to the pictures it
 /// decodes to on a decoder made for it; and a 1920x1080 stream decodes on the same decoder after

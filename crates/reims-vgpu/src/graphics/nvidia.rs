@@ -149,8 +149,8 @@ use super::gather::{Gatherer, Planar, Ungathered, gather_pipeline, gathers};
 use super::video_blit::Unblitted;
 use super::video_host::{
     BackendError, CONVERTED_CODE, DecodeOutput, Extent, Failed, HostDecoder, HostEncodeSession,
-    HostPicture, HostVideoSession, Landing, OutputPlane, SourcePlane, h264_entry, hevc_entry,
-    once_a_device, picture_error, vp9_entry,
+    HostPicture, HostVideoSession, Landing, OutputPlane, PassedPicture, SourcePlane, h264_entry,
+    hevc_entry, once_a_device, picture_error, vp9_entry,
 };
 use super::video_pass::{Pipeline, exportable};
 use super::vt::surface_view;
@@ -893,6 +893,28 @@ struct NvdecDecoder<P: Platform> {
     declined: Arc<AtomicBool>,
 }
 
+impl<P: Platform> NvdecDecoder<P> {
+    /// The picture of the access unit `au`, its decode handed to NVDEC.
+    fn picture(&mut self, au: &[u8]) -> Result<Option<AnnexBPicture>, BackendError> {
+        match self.decoder.decode(au) {
+            Ok(picture) => Ok(picture),
+            Err(error) if error.is_picture_error() => Err(picture_error(error)),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+/// A picture of an access unit decoded again, which lands nowhere. NVDEC decodes its pictures in
+/// order and read the access unit within the call, so nothing waits for it: its surface goes back
+/// to the decoder as it drops.
+struct NvdecPassed;
+
+impl PassedPicture for NvdecPassed {
+    fn wait(self: Box<Self>) -> Result<(), BackendError> {
+        Ok(())
+    }
+}
+
 impl<P: Platform> HostDecoder<P> for NvdecDecoder<P> {
     fn parameter_sets(&mut self, sets: &[u8]) -> Result<(), BackendError> {
         Ok(self.decoder.parameter_sets(sets)?)
@@ -903,12 +925,7 @@ impl<P: Platform> HostDecoder<P> for NvdecDecoder<P> {
         au: &[u8],
         _output: &DecodeOutput<P>,
     ) -> Result<Option<Box<dyn HostPicture<P>>>, BackendError> {
-        let picture = match self.decoder.decode(au) {
-            Ok(picture) => picture,
-            Err(error) if error.is_picture_error() => return Err(picture_error(error)),
-            Err(error) => return Err(error.into()),
-        };
-        Ok(picture.map(|picture| {
+        Ok(self.picture(au)?.map(|picture| {
             Box::new(NvdecPicture {
                 picture,
                 gpu: self.gpu.clone(),
@@ -916,6 +933,20 @@ impl<P: Platform> HostDecoder<P> for NvdecDecoder<P> {
                 declined: Arc::clone(&self.declined),
             }) as Box<dyn HostPicture<P>>
         }))
+    }
+
+    fn passes(&self) -> bool {
+        true
+    }
+
+    /// No session on an NVIDIA GPU is saved: a VM that uses one is not suspended to disk.
+    fn saves(&self) -> bool {
+        false
+    }
+
+    fn pass(&mut self, au: &[u8]) -> Result<Option<Box<dyn PassedPicture>>, BackendError> {
+        let picture = self.picture(au)?;
+        Ok(picture.map(|_| Box::new(NvdecPassed) as Box<dyn PassedPicture>))
     }
 
     /// The GPU's context, opened on a thread as the session was made (module doc).

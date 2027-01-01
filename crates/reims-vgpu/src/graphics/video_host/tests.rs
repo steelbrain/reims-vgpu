@@ -412,6 +412,9 @@ impl HostPicture<P> for Picture {
 struct Decoder {
     log: Log,
     answers: VecDeque<Result<Option<Picture>, BackendError>>,
+    /// What it answers the access units whose pictures land nowhere, in turn: why it fails one,
+    /// and each after them passes.
+    passes: VecDeque<Option<BackendError>>,
     decoded: u8,
     most_unlanded: usize,
     into_outputs: bool,
@@ -459,6 +462,9 @@ impl HostDecoder<P> for Decoder {
 
     fn pass(&mut self, au: &[u8]) -> Result<Option<Box<dyn PassedPicture>>, BackendError> {
         self.log.lock().push(Seen::Passed(au.to_vec()));
+        if let Some(Some(error)) = self.passes.pop_front() {
+            return Err(error);
+        }
         Ok(Some(Box::new(Passed(Arc::clone(&self.log)))))
     }
 
@@ -517,6 +523,7 @@ fn session_sparing(
         Decoder {
             log: Arc::clone(log),
             answers: answers.into(),
+            passes: VecDeque::new(),
             decoded: 0,
             most_unlanded,
             into_outputs: false,
@@ -535,6 +542,7 @@ fn session_opening(
     let decoder = Decoder {
         log: Arc::clone(log),
         answers: answers.into(),
+        passes: VecDeque::new(),
         decoded: 0,
         most_unlanded: 1,
         into_outputs: false,
@@ -964,6 +972,92 @@ fn a_session_goes_on_from_what_another_saved() {
         panic!("the units kept, then the rest: {handed:?}");
     };
     assert_eq!(after, [Seen::Sets(sets.to_vec()), at(&third)]);
+}
+
+/// After a picture of an H.264 stream that the host failed, here the IDR picture, the decoder is
+/// handed the stream from that picture on again before the next one, the pictures landing nowhere,
+/// so the next one predicts from what it needs: the guest's H.264 decoder is told of no failure,
+/// and would show a new output's zeros, green, until the next IDR picture. Where the host still
+/// fails it, each try ends at the unit failed, and the next come at the second, fourth and eighth
+/// decode after the failure. A picture that starts afresh has nothing decoded again.
+#[test]
+fn a_stream_is_decoded_again_after_a_picture_the_host_failed() {
+    let p = FakePlatform::new();
+    let pages = buffer(&p, 16384, STORAGE_SHARED);
+    let unit = |kind: u8, n: u8| {
+        let bitstream = buffer(&p, 4096, STORAGE_SHARED);
+        let mut au = vec![n | 0x80; 100];
+        au[..5].copy_from_slice(&[0, 0, 0, 1, kind]);
+        // SAFETY: the fake's Shared buffer holds 4096 host bytes.
+        let to = unsafe { bitstream.contents().as_ptr::<u8>().add(256) };
+        // SAFETY: as above, and nothing else uses them yet.
+        unsafe { std::ptr::copy_nonoverlapping(au.as_ptr(), to, au.len()) };
+        bitstream
+    };
+    let units: Vec<_> = (std::iter::once(unit(0x65, 0)))
+        .chain((1..9).map(|n| unit(0x41, n)))
+        .chain([unit(0x65, 9), unit(0x41, 10)])
+        .collect();
+    let full = || BackendError::from("no memory for a decoder");
+    let missing = || Err(picture_error("a reference frame is missing"));
+    // Which unit each call of the decoder's was for: `+` one whose picture lands, `-` one decoded
+    // again. Each decode of `answers` is as the decoder answers it.
+    let run = |answers: Vec<Result<Option<Picture>, BackendError>>,
+               passes: Vec<Option<BackendError>>,
+               count: usize| {
+        let log = Log::default();
+        let decoder = Decoder {
+            log: Arc::clone(&log),
+            answers: answers.into(),
+            passes: passes.into(),
+            decoded: 0,
+            most_unlanded: 2,
+            into_outputs: false,
+            hardware: None,
+        };
+        let s = session_on(&p, decoder);
+        for unit in &units[..count] {
+            let _ = s.decode(&decode(unit, planes(&pages, &pages, 96)));
+        }
+        let at = |n: usize| units[n].contents().addr() + 256;
+        let handed: Vec<String> = (log.lock().iter())
+            .filter_map(|seen| match seen {
+                Seen::Passed(au) => {
+                    Some(format!("-{}", if au[4] == 0x65 { 0 } else { au[5] & 0x7f }))
+                }
+                Seen::Unit(from, _) => {
+                    Some(format!("+{}", (0..units.len()).find(|n| at(*n) == *from)?))
+                }
+                _ => None,
+            })
+            .collect();
+        (handed.join(" "), s.is_savable())
+    };
+    // The IDR picture fails once: the next picture has it decoded first.
+    let (handed, savable) = run(vec![Err(full())], vec![], 4);
+    assert_eq!(handed, "+0 -0 +1 +2 +3");
+    assert!(!savable, "kept for no save");
+    // A picture further on fails: the whole stream from the IDR picture on, the failed one too.
+    let ok = || Ok(Some(Picture::Fill(1, Log::default())));
+    let (handed, _) = run(vec![ok(), ok(), Err(full())], vec![], 5);
+    assert_eq!(handed, "+0 +1 +2 -0 -1 -2 +3 +4");
+    // The host goes on failing: tries at the first, second, fourth and eighth decode after it.
+    let answers = (std::iter::once(Err(full()))).chain((0..7).map(|_| missing()));
+    let fails = (0..3).map(|_| Some(full())).collect();
+    let (handed, _) = run(answers.collect(), fails, 9);
+    let again = "-0 -1 -2 -3 -4 -5 -6 -7";
+    assert_eq!(
+        handed,
+        format!("+0 -0 +1 -0 +2 +3 -0 +4 +5 +6 +7 {again} +8")
+    );
+    // It fails up to the next IDR picture, which needs nothing decoded again.
+    let answers = (std::iter::once(Err(full()))).chain((0..8).map(|_| missing()));
+    let fails = (0..4).map(|_| Some(full())).collect();
+    let (handed, _) = run(answers.collect(), fails, 11);
+    assert!(handed.ends_with("+7 -0 +8 +9 +10"), "{handed}");
+    // A picture of the stream that does not decode is no failure of the host's.
+    let (handed, _) = run(vec![ok(), missing()], vec![], 4);
+    assert_eq!(handed, "+0 +1 +2 +3");
 }
 
 /// Parameter sets reach the decoder whatever becomes of the picture they came with: a decode the
@@ -2471,6 +2565,7 @@ fn a_session_that_decodes_into_outputs_has_the_decode_wait_for_the_uses() {
     let decoder = Decoder {
         log: Log::default(),
         answers: VecDeque::new(),
+        passes: VecDeque::new(),
         decoded: 0,
         most_unlanded: 8,
         into_outputs: true,
