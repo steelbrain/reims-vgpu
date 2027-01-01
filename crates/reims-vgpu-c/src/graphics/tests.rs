@@ -41,6 +41,7 @@ fn config(callbacks: &RvgGraphicsCallbacks) -> RvgGraphicsDeviceConfig {
         loads_snapshot: 0,
         guest_cpu_emulated: 0,
         region_memory: std::ptr::null_mut(),
+        clipboard_disabled: 0,
     }
 }
 
@@ -64,6 +65,40 @@ fn doorbells() -> (*mut c_void, *mut c_void, std::os::windows::io::OwnedHandle) 
     // SAFETY: `CreateEventW` made it, and nothing else owns it.
     let event = unsafe { OwnedHandle::from_raw_handle(event) };
     (std::ptr::null_mut(), event.as_raw_handle(), event)
+}
+
+/// A reset leaves the host's clipboard preference in place. Refused values change nothing.
+#[test]
+fn clipboard_policy_is_the_hosts() {
+    let cb = callbacks();
+    let mut c = config(&cb);
+    let mut device = std::ptr::null_mut();
+    // SAFETY: a live config and out-pointer, each device live through its release.
+    unsafe {
+        for disabled in [0, 1] {
+            c.clipboard_disabled = disabled;
+            assert_eq!(rvg_graphics_device_create(&c, &mut device), RVG_OK);
+            assert_eq!(rvg_graphics_device_clipboard_enabled(device), 1 - disabled);
+            for enabled in [0, 0, 1] {
+                assert_eq!(
+                    rvg_graphics_device_set_clipboard_enabled(device, enabled),
+                    RVG_OK
+                );
+                assert_eq!(
+                    rvg_graphics_device_set_clipboard_enabled(device, 2),
+                    RVG_ERR_INVALID_ARGUMENT
+                );
+                rvg_graphics_device_reset(device);
+                assert_eq!(rvg_graphics_device_clipboard_enabled(device), enabled);
+            }
+            rvg_graphics_device_release(device);
+        }
+        c.clipboard_disabled = 2;
+        assert_eq!(
+            rvg_graphics_device_create(&c, &mut device),
+            RVG_ERR_INVALID_ARGUMENT
+        );
+    }
 }
 
 /// A headless device: its region is mapped, its registers answer, and a second doorbell or a closed
@@ -183,6 +218,10 @@ fn a_null_device_is_an_invalid_argument_where_a_status_answers() {
         );
         assert_eq!(
             rvg_graphics_device_set_doorbell(d, open),
+            RVG_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            rvg_graphics_device_set_clipboard_enabled(d, 1),
             RVG_ERR_INVALID_ARGUMENT
         );
         assert_eq!(

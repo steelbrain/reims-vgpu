@@ -489,6 +489,9 @@ pub struct GraphicsConfig {
     /// (display 0 is always plugged in), with a bit at or past the count, on a device of fewer
     /// than two displays, or for an arm64 guest, whose processes count their displays once.
     pub connected_displays: Option<u32>,
+    /// Start with clipboard sharing off. A host preference, independent of guest resets and
+    /// snapshots, which the host may change with [`GraphicsDevice::set_clipboard_enabled`].
+    pub clipboard_disabled: bool,
     /// Whether the device is made to load a snapshot ([`GraphicsDevice::snapshot_load`]) before
     /// its guest runs. The load takes the guest's blocks again at the GPU addresses it holds, and
     /// a driver may have given one of them to anything the device took before. Such a device
@@ -754,6 +757,8 @@ pub struct GraphicsDevice<P: ApiPlatform = DefaultPlatform> {
     /// for one unplugged ([`GraphicsConfig::connected_displays`]). Each closes when its link
     /// drops: at its display's unplug, else before the device.
     windows: Mutex<Vec<Option<WindowLink>>>,
+    /// The sharing policy for all windows of this device.
+    clipboard_enabled: Arc<AtomicBool>,
     /// What a plug or an unplug of a display opens or closes its window with.
     plugs: Plugs<P>,
     /// The device.
@@ -1714,6 +1719,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             LIVE.fetch_add(1, Ordering::SeqCst);
             Ok(GraphicsDevice {
                 windows: Mutex::new(windows),
+                clipboard_enabled: Arc::new(AtomicBool::new(!config.clipboard_disabled)),
                 plugs: Plugs {
                     platform: Arc::clone(&platform),
                     region: plug_region,
@@ -1976,6 +1982,16 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
     /// ([`GraphicsConfig::display_count`]).
     pub fn display_count(&self) -> u32 {
         u32::try_from(self.reads.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Whether the host permits clipboard sharing, regardless of keyboard focus.
+    pub fn clipboard_enabled(&self) -> bool {
+        self.clipboard_enabled.load(Ordering::Acquire)
+    }
+
+    /// Change the host's clipboard sharing preference without clearing either clipboard.
+    pub fn set_clipboard_enabled(&self, enabled: bool) {
+        self.clipboard_enabled.store(enabled, Ordering::Release);
     }
 
     /// Plugs display `display` in (`connected`) or out, on a device made with a connected state

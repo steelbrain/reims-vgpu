@@ -547,6 +547,15 @@ the order cbindgen parses them, the order of `lib.rs`'s public modules. On the R
 are `pub type RvgStatus = u32` and `pub const` items, so a host's out-of-range value is never a
 Rust enum; the handle is a Rust struct cbindgen emits as opaque; the configs are `#[repr(C)]`.
 
+### Shared clipboard
+
+Zero in `RvgGraphicsDeviceConfig.clipboard_disabled` allows sharing. One
+disables it. `rvg_graphics_device_set_clipboard_enabled` takes 0 to disable
+sharing or 1 to enable it for all windows of a device.
+`rvg_graphics_device_clipboard_enabled` reports this policy independently
+of keyboard focus and guest capability. The host applies the current
+setting before resuming a VM. The snapshot carries no clipboard policy.
+
 ## 3. The Rust API (`reims-vgpu`)
 
 `reims-vgpu` is the device; the C API wraps it one to one. Its rustdoc is the reference:
