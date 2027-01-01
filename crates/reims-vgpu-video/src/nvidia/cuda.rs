@@ -465,9 +465,7 @@ impl Gpu {
         };
         asked().map_or_else(
             |error| format!("the GPU's free memory not known: {error}"),
-            |(free, whole)| {
-                format!("{} MiB of the GPU's {} free", free >> 20, whole >> 20)
-            },
+            |(free, whole)| format!("{} MiB of the GPU's {} free", free >> 20, whole >> 20),
         )
     }
 

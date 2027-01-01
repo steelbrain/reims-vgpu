@@ -844,7 +844,11 @@ fn a_session_on_a_full_gpu_waits_for_its_decoder_and_loses_no_picture() {
         asked.store(0, Ordering::SeqCst);
         refused::DECODERS.store(3, Ordering::SeqCst);
         assert_eq!(one_by_one(), want, "{profile:?}: refused three times");
-        assert_eq!(asked.load(Ordering::SeqCst), 3, "{profile:?}: asked for more");
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            3,
+            "{profile:?}: asked for more"
+        );
         assert_eq!(kept_surfaces(), [all], "{profile:?}: every surface");
 
         destroy_kept();
@@ -852,7 +856,11 @@ fn a_session_on_a_full_gpu_waits_for_its_decoder_and_loses_no_picture() {
         let few = landed(Duration::from_millis(10));
         refused::MOST_SURFACES.store(0, Ordering::SeqCst);
         assert_eq!(few, want, "{profile:?}: without the spare surfaces");
-        assert_eq!(kept_surfaces(), [all - 2], "{profile:?}: the spare ones gone");
+        assert_eq!(
+            kept_surfaces(),
+            [all - 2],
+            "{profile:?}: the spare ones gone"
+        );
     }
     destroy_kept();
     on_demand.linger_for(Duration::ZERO);

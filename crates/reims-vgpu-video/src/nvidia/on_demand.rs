@@ -114,7 +114,12 @@ impl OnDemand<Gpu> {
             runtime,
             LINGER,
             Box::new(move || {
-                made_in_room(&*clock, Some(&full), || "CUDA's context", |_| Gpu::open(&selector))
+                made_in_room(
+                    &*clock,
+                    Some(&full),
+                    || "CUDA's context",
+                    |_| Gpu::open(&selector),
+                )
             }),
             Box::new(move |gpu| {
                 before_let_go(gpu);

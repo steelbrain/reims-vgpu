@@ -133,7 +133,7 @@ pub mod refused {
 
     /// `CUDA_ERROR_OUT_OF_MEMORY` of `call`, where one of `of` is left.
     pub(crate) fn one_of(of: &AtomicU32, call: &'static str) -> Result<(), Error> {
-        let left = of.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        let left = of.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
         left.map_or(Ok(()), |_| Err(out_of_memory(call)))
     }
 
@@ -206,12 +206,25 @@ mod tests {
             format!("{} given", gives.fetch_add(1, Ordering::SeqCst) + 1)
         }));
         let (clock, tries) = (Slept::default(), Cell::new(0));
-        let made = made_in_room(&clock, Some(&room), || "a decoder", |_| {
-            tries.set(tries.get() + 1);
-            if given.load(Ordering::SeqCst) < 3 { Err(full()) } else { Ok(7) }
-        });
+        let made = made_in_room(
+            &clock,
+            Some(&room),
+            || "a decoder",
+            |_| {
+                tries.set(tries.get() + 1);
+                if given.load(Ordering::SeqCst) < 3 {
+                    Err(full())
+                } else {
+                    Ok(7)
+                }
+            },
+        );
         assert_eq!((made, tries.get()), (Ok(7), 4));
-        assert_eq!(clock.now(), MonoTime::from_nanos(30_000_000), "10 and 20 ms");
+        assert_eq!(
+            clock.now(),
+            MonoTime::from_nanos(30_000_000),
+            "10 and 20 ms"
+        );
     }
 
     /// One that stays full is refused once the wait is over, and an error of another kind at once.
@@ -224,10 +237,15 @@ mod tests {
 
         let (clock, tries) = (Slept::default(), Cell::new(0));
         let other = Error::Unsupported("a size".to_owned());
-        let refused = made_in_room(&clock, None, || "a decoder", |_| {
-            tries.set(tries.get() + 1);
-            Err::<(), _>(other.clone())
-        });
+        let refused = made_in_room(
+            &clock,
+            None,
+            || "a decoder",
+            |_| {
+                tries.set(tries.get() + 1);
+                Err::<(), _>(other.clone())
+            },
+        );
         assert_eq!((refused, tries.get()), (Err(other), 1));
         assert_eq!(clock.now(), MonoTime::default());
     }

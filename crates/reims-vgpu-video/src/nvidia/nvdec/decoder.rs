@@ -814,7 +814,10 @@ impl Decoder {
                 || destroy_kept_on(&gpu),
             )
         };
-        let said = DecoderSpec { surfaces: asked, ..*spec };
+        let said = DecoderSpec {
+            surfaces: asked,
+            ..*spec
+        };
         let what = || format!("{}, {}", said.says(), gpu.memory_said());
         let made = made_in_room(&**wait::runtime(), source.room(), what, |waited| {
             fewer_later(asked, waited, of)
@@ -822,7 +825,10 @@ impl Decoder {
         reserve::requested(&source, &made.gpu, *spec, output);
         let no_spares = made.spec.surfaces < asked;
         let decoder = Self::of(made, (spec.width, spec.height), source);
-        Ok(Self { no_spares, ..decoder })
+        Ok(Self {
+            no_spares,
+            ..decoder
+        })
     }
 
     /// Makes a decoder for `spec`, which NVDEC said it decodes into `output` ([`Decoder::new`]).
