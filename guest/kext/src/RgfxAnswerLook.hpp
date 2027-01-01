@@ -11,7 +11,8 @@
 // holds waits at most kRgfxAnswerLookNs for the look, then the waiter sleeps as before; the asks
 // that wait with no deadline (RgfxAnswerWait.hpp) are posted holding no lock the work loop takes.
 // It looks only while its own call waits
-// for an answer, and only that long: an answer that comes later wakes it as before.
+// for an answer, and only that long: an answer that comes later wakes it as before. A surface's
+// download looks for less where its waiter's last ones took longer (rgfxAnswerLookNs).
 //
 // Header-only and free of the kernel's headers, so its native test (tests/answer_look_test.cpp)
 // builds it as the kext does.
@@ -27,24 +28,30 @@
 // thread's CPU than that.
 constexpr uint64_t kRgfxAnswerLookNs = 150 * 1000;
 
-// A download may wait for a GPU copy. If twice in a row its reply was still
-// absent when the thread came back to the lock, check briefly for an answer
-// already on the way. Try the full interval again after seven short looks.
-// Each waiter remembers only its own downloads. Other commands, including
-// SURFACE_PAGES which shares the slots, always get the full look.
+// A download's answer may wait for the GPU, and a program that reads surface after surface would
+// then spend the whole look's CPU at each, and sleep all the same. So once two answers in a row
+// took a waiter's downloads longer than the whole look, its next ones look for
+// kRgfxDownloadShortNs alone, an answer on its way already, and each eighth looks for the whole
+// again. An answer that came within the whole look's time of its post, its thread asleep or not,
+// has the next one look for the whole at once: the sleep costs such an answer the interrupt and
+// the two wakes above, so of a run of quick answers behind slow ones the first alone pays them.
+// Only one that came within the look and woke its thread past it waits for the eighth's look. Each
+// waiter counts its own downloads, whichever thread took it; every other command that waits,
+// SURFACE_PAGES among them, which takes the same waiters, looks for the whole.
 constexpr uint64_t kRgfxDownloadShortNs = 10 * 1000;
 constexpr uint8_t kRgfxDownloadProbe = 8;
 
+// How long a waiter looks, `misses` its downloads' count (rgfxDownloadMisses).
 constexpr uint64_t rgfxAnswerLookNs(bool download, uint8_t misses)
 {
 	return download && misses >= 2 ? kRgfxDownloadShortNs : kRgfxAnswerLookNs;
 }
 
-// Call only after a successful wait. A quick answer restores the full look
-// immediately. A missed probe starts another short run.
-constexpr uint8_t rgfxDownloadMisses(uint8_t misses, bool quick)
+// A waiter's count after a download answered `tookNs` after its post, from its count before: 0
+// where the whole look would have met the answer. A missed whole look begins another short run.
+constexpr uint8_t rgfxDownloadMisses(uint8_t misses, uint64_t tookNs)
 {
-	if (quick)
+	if (tookNs <= kRgfxAnswerLookNs)
 		return 0;
 	return misses == kRgfxDownloadProbe ? 1 : static_cast<uint8_t>(misses + 1);
 }

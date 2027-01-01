@@ -511,11 +511,11 @@ IOReturn ReimsGraphics::postLifecycle(UInt32 type, const void *message, UInt32 s
 
 	UInt64 s = 0;
 	IOReturn r = post(type, message, size, &s, &w->seqno);
+	const UInt64 posted = mach_absolute_time();
 	// Most answers come within tens of microseconds: looked for here first (RgfxAnswerLook.hpp).
 	if (r == kIOReturnSuccess)
 		lookForAnswer(w, lookNs);
 	IOLockLock(stateLock);
-	const bool quick = download && w->done;
 	// Each waiter sleeps on its own `done`, so an answer wakes only the thread it is for, not
 	// every waiter (which, with many in flight, would herd on stateLock and starve the work loop
 	// that delivers the answers). The free event below stays the shared array, a slot's seekers'.
@@ -524,7 +524,8 @@ IOReturn ReimsGraphics::postLifecycle(UInt32 type, const void *message, UInt32 s
 		                             [&sleepOn, w] { return sleepOn(&w->done); }));
 	if (r == kIOReturnSuccess) {
 		if (download)
-			w->downloadMisses = rgfxDownloadMisses(w->downloadMisses, quick);
+			w->downloadMisses = rgfxDownloadMisses(
+			    w->downloadMisses, clockNs(mach_absolute_time() - posted));
 		UInt32 n = w->length < replyCapacity ? w->length : replyCapacity;
 		memcpy(reply, w->reply, n);
 		if (replyLength)
@@ -1200,7 +1201,7 @@ IOReturn ReimsGraphics::takeAction(OSObject *owner, void *waiter, void *, void *
 	return kIOReturnSuccess;
 }
 
-// Looks for `w`'s answer for at most kRgfxAnswerLookNs (RgfxAnswerLook.hpp), taking the
+// Looks for `w`'s answer for at most `lookNs` (rgfxAnswerLookNs, RgfxAnswerLook.hpp), taking the
 // completion ring in the work loop's gate where it holds a record the work loop has not taken,
 // and the gate is free (lookGate's attemptAction): it never waits for it, as its holder may wait
 // for a lock this thread's caller holds (the event hooks take the release table's lock and the

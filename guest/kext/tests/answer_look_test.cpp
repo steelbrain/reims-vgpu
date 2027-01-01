@@ -92,8 +92,8 @@ int main()
 		check(!w.look(20), "a gate held to the deadline ends the look unanswered");
 		check(w.takes == 0 && w.pendingRecord, "leaving the record for the work loop");
 	}
-	// A slot trims only downloads, only after two misses and for seven
-	// attempts at a time. Quick replies during either interval restore it.
+	// A waiter trims only its downloads' looks, only after two slow answers and for seven at a
+	// time. An answer within the whole look's time restores it, its thread asleep by then or not.
 	{
 		uint8_t misses = 0;
 		for (unsigned i = 0; i < 26; ++i) {
@@ -103,15 +103,16 @@ int main()
 			      "two full looks, then one full probe per eight downloads");
 			check(rgfxAnswerLookNs(false, misses) == kRgfxAnswerLookNs,
 			      "pages and other commands retain the full look");
-			check(rgfxDownloadMisses(misses, true) == 0, "a quick reply restores the look");
-			misses = rgfxDownloadMisses(misses, false);
+			check(rgfxDownloadMisses(misses, kRgfxDownloadShortNs + 50000) == 0,
+			      "an answer past the short look and within the whole restores it");
+			check(rgfxDownloadMisses(misses, kRgfxAnswerLookNs) == 0, "as does one at its end");
+			misses = rgfxDownloadMisses(misses, kRgfxAnswerLookNs + 1);
 		}
 		check(kRgfxDownloadShortNs == 10000, "a short look is 10 us");
 		World w;
 		w.landsAfter = 4;
 		check(w.look(rgfxAnswerLookNs(true, misses)), "a short look takes an early record");
-		check(rgfxAnswerLookNs(true, rgfxDownloadMisses(misses, w.answered)) ==
-		          kRgfxAnswerLookNs,
+		check(rgfxAnswerLookNs(true, rgfxDownloadMisses(misses, w.clock)) == kRgfxAnswerLookNs,
 		      "the next download takes a full look");
 	}
 	// The short look gives up no record. A waiter that cannot enter the gate
