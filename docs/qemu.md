@@ -1790,8 +1790,10 @@ compute buffer took 231 ms to complete, up from 112 ms. On that boot
 the same-process p95 rose from 47.92 to 53.73 ms. The 257-dispatch
 buffers together took 13% longer in the first pair and 11% less in
 the second. These are offscreen renders. A window's input and scanout
-have their own waits. What the parts' length does on a Radeon 780M is in
-`decode/split.rs`'s `DISPATCH_SLICE`.
+have their own waits. Both figures are of parts sized for 750 µs of GPU
+time. They are sized for 3 ms now, which costs a long compute buffer less
+and lets another queue wait some ms longer: `decode/split.rs`'s
+`DISPATCH_SLICE` has what each size does.
 
 ### Windows hosts: the guest's disk
 

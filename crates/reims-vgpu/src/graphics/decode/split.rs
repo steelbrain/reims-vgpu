@@ -511,14 +511,17 @@ const MIN_THREADS: u64 = FIRST_THREADS / 8;
 const MAX_THREADS: u64 = FIRST_THREADS * 16;
 
 /// The GPU time a part of direct dispatches is sized for, by the last one seen complete ("Direct
-/// dispatches by their threads"). On a Radeon 780M (RADV), `dispatch_cost`'s heavy shape beside
-/// another queue that filled 1 MiB each 8.33 ms, in four rounds of two runs, with other jobs on
-/// the host: 95 % of the fills were done within 25 to 30 ms of their begin with parts cut by
-/// [`PART_GPU`] alone, 15 to 17 at 8 ms, 8 to 9 at 4 ms, 4.2 to 4.3 at 2 ms and 1.7 to 2.2 at
-/// 750 µs. Without the other queue the shape's own latency was 215 to 241 ms by [`PART_GPU`]
-/// alone and 223 to 255 at 750 µs, each round's median: no loss above the rounds' own spread, and
-/// one of a few per cent would not show (measured).
-const DISPATCH_SLICE: Duration = Duration::from_micros(750);
+/// dispatches by their threads"): the shortest of those tried that made a long buffer less than
+/// 0.5 % longer, since each part costs its boundary. On an RTX 5080 Laptop GPU, `dispatch_cost`'s
+/// heavy shape took 415.0 ms with parts cut by [`PART_GPU`] alone, 422.3 at 750 µs (+1.8 %), 418.0
+/// at 1.5 ms, 417.3 at 2 ms, 416.2 at 3 ms (+0.3 %), 415.7 at 4 ms and 415.4 at 6 ms: medians of
+/// two rounds of two runs, of seven for the first two sizes, each size's rounds within 0.7 ms.
+/// Beside it, another queue filled 1 MiB each 8.33 ms, and 95 % of the fills were done within
+/// 32 ms of their begin with [`PART_GPU`] alone, 1.7 at 750 µs, 4.0 at 2 ms, 5.9 at 3 ms, 8.2 at
+/// 4 ms and 12.2 at 6 ms. On a Radeon 780M (RADV), 25 to 30 ms, 1.7 to 2.2 at 750 µs, 4.2 to 4.3
+/// at 2 ms and 8 to 9 at 4 ms; 3 ms was not tried there, and its rounds lay too far apart, 215 to
+/// 255 ms, to show a loss of a few per cent (measured).
+const DISPATCH_SLICE: Duration = Duration::from_millis(3);
 
 /// A peer waits for the last host commit, so the walk cannot wait for
 /// a slot. Spend a slot only on at least its share of the work left.
@@ -1401,7 +1404,7 @@ mod tests {
         assert!(!parts.ahead.lock().dispatches_in_flight());
         let b = parts.part_handler((), Some((part(FIRST_THREADS), AT)));
         assert!(parts.ahead.lock().dispatches_in_flight());
-        a(completed(Some(Duration::from_millis(12))));
+        a(completed(Some(DISPATCH_SLICE * 16)));
         assert!(!parts.ahead.lock().dispatches_in_flight());
         assert_eq!(parts.ahead.lock().thread_limit(), Some(MIN_THREADS));
         b(completed(Some(Duration::from_micros(1))));
