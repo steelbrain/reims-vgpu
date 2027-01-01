@@ -124,13 +124,14 @@ impl Files {
     }
 
     /// Whether the interface `name` is a device of the computer's, or stands on one, as a bond of
-    /// two cards and a VLAN of one do.
+    /// two cards, a VLAN of one and a VLAN of that bond do. Each names only those right beneath it,
+    /// and Linux lets none stand on itself.
     fn is_card(&self, name: &str) -> bool {
         let folder = self.interfaces.join(name);
         folder.join("device").exists()
             || (names(&folder).iter())
                 .filter_map(|n| n.strip_prefix("lower_"))
-                .any(|lower| lower != name && self.interfaces.join(lower).join("device").exists())
+                .any(|lower| lower != name && self.is_card(lower))
     }
 
     fn is_wifi(&self, name: &str) -> bool {
