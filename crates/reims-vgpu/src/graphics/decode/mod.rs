@@ -969,7 +969,7 @@ const VIEWS_LOGGED_AFTER: std::time::Duration = std::time::Duration::from_secs(6
 const PAGES_COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The most jobs that wait at once on the views worker
-/// ([`GraphicsDecoder::hand_off_surface_pages`]), a pages block's view made after its
+/// ([`GraphicsDecoder::hand_off_surface_pages_for`]), a pages block's view made after its
 /// `SURFACE_PAGES`' answer and its block's later jobs: a `SURFACE_PAGES` that finds that many
 /// waits for room on its surface worker's thread. The busiest 100 ms of an OpenCL benchmark's
 /// boot on an RTX 3090 carried out 140 `SURFACE_PAGES` (12-02).
@@ -1352,7 +1352,7 @@ pub(crate) struct Shared<P: Platform> {
     surface_worker: Arc<worker::Worker>,
     /// The threads a pages block's view is made on after its `SURFACE_PAGES`' answer, and its
     /// block's jobs behind it, off the surface worker's
-    /// ([`GraphicsDecoder::hand_off_surface_pages`]), at most [`VIEWS_WAITING`] of them waiting.
+    /// ([`GraphicsDecoder::hand_off_surface_pages_for`]), at most [`VIEWS_WAITING`] of them waiting.
     view_worker: Arc<worker::Worker>,
     /// The threads a block's device cache is let go of on, at its release
     /// ([`Caches::release`]) or once its block is named again without one, each block's in
@@ -2849,9 +2849,15 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// `Shared::tell_reset`), so a begin before the reset reads the count before it and makes
     /// nothing, and one after reads it raised, as when the begin took the lock.
     pub(crate) fn begin_surface_pages(&self, block: u64) -> worker::Settle {
+        self.begin_surface_pages_for(block, None)
+    }
+
+    fn begin_surface_pages_for(&self, block: u64, group: Option<u64>) -> worker::Settle {
         let resets = self.shared.views_resets.load(Ordering::Acquire);
         let begun = self.platform.clock().now_mono();
-        self.shared.unsettled.begin(block, resets, begun)
+        self.shared
+            .unsettled
+            .begin_grouped(block, resets, begun, group)
     }
 
     /// Hands the `SURFACE_PAGES` of the block at `block` to the surface worker, behind the
@@ -2865,12 +2871,13 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// the surface worker that finds one of the block's on the views worker, this one or a
     /// `BUFFER_OVER_PAGES` ([`Self::on_surface_worker`]), runs behind it there, so the block's
     /// jobs keep their order; this one then makes the view itself.
-    pub(crate) fn hand_off_surface_pages(
+    pub(crate) fn hand_off_surface_pages_for(
         &self,
         block: u64,
+        group: Option<u64>,
         job: impl FnOnce(worker::Settle) -> Option<worker::Job> + Send + 'static,
     ) {
-        let settle = self.begin_surface_pages(block);
+        let settle = self.begin_surface_pages_for(block, group);
         let begun = settle.begun;
         let views = Arc::clone(&self.shared.view_worker);
         let carried = move || {
@@ -2898,6 +2905,15 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .saturating_duration_since(begun)
                 .as_micros()
         );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hand_off_surface_pages(
+        &self,
+        block: u64,
+        job: impl FnOnce(worker::Settle) -> Option<worker::Job> + Send + 'static,
+    ) {
+        self.hand_off_surface_pages_for(block, None, job);
     }
 
     /// The pages the `SURFACE_PAGES` `pages`, of `runs` and with `flags`, would have the platform
@@ -4554,7 +4570,7 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// Hands `job`, of the block at `block`, to the surface worker, behind the block's jobs handed
     /// to it before, and behind those on the views worker, where it runs where the views worker
-    /// holds one ([`Self::hand_off_surface_pages`]).
+    /// holds one ([`Self::hand_off_surface_pages_for`]).
     pub(crate) fn on_surface_worker(&self, block: u64, job: worker::Job) {
         let views = Arc::clone(&self.shared.view_worker);
         self.shared
@@ -4626,6 +4642,12 @@ impl<P: Platform> GraphicsDecoder<P> {
     pub(crate) fn flush_surfaces(&self) {
         self.shared.surface_worker.flush();
         self.shared.views_let_go.flush();
+    }
+
+    /// Whether this decoder saw a waiter for a pending pages job.
+    #[cfg(test)]
+    pub(crate) fn saw_pages_wait(&self) -> bool {
+        self.shared.unsettled.saw_wait.load(Ordering::Acquire)
     }
 
     /// Whether the block at `block` is unsettled ([`worker::Unsettled`], for the tests).
@@ -4956,6 +4978,27 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// left the region before. How many objects it held, and what it took out, for the caller to
     /// let go of ([`Closed`]).
     pub(crate) fn close_tables(&self, device: &P::Device, context: u32) -> (usize, Closed<P>) {
+        // A reset holds the reset gate exclusively. A worker waiting for that gate
+        // will see the new views generation and must never be awaited here.
+        self.close_tables_in(device, context, None)
+    }
+
+    /// On a guest close only, finish this context's private registrations before
+    /// detaching the views the close gives back to the guest.
+    pub(crate) fn close_guest_tables(
+        &self,
+        device: &P::Device,
+        context: u32,
+    ) -> (usize, Closed<P>) {
+        self.close_tables_in(device, context, Some(super::pages_context(context)))
+    }
+
+    fn close_tables_in(
+        &self,
+        device: &P::Device,
+        context: u32,
+        private_pages: Option<u64>,
+    ) -> (usize, Closed<P>) {
         for holder in self.shared.id_chunks.lock().iter_mut() {
             if *holder == Some(context) {
                 *holder = None;
@@ -5003,6 +5046,13 @@ impl<P: Platform> GraphicsDecoder<P> {
         // Let go of with no lock held: a view may hold the last of an import of the guest's
         // pages, which the platform may take long to let go of, and every context's surface
         // pages take the views' lock.
+        // The guest may have abandoned its wait for SURFACE_PAGES before
+        // granting the block. No BLOCK_RELEASE is then required to precede
+        // this close. Wait after releasing events and ending queues, without
+        // holding any lock a surface or views worker needs.
+        if let Some(group) = private_pages {
+            self.shared.unsettled.wait(group);
+        }
         let views = self.shared.surface_views.lock().context_closed(context);
         // The kext grants the closed context's blocks to others with no BLOCK_RELEASE of them, of
         // other sizes at the same offsets, as after a reset.

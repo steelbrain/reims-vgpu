@@ -16034,6 +16034,162 @@ fn a_device_released_while_pages_views_are_made_after_their_answers_ends_clean()
     assert!(!decoder.surface_unsettled(blocks[0]) && !decoder.surface_unsettled(blocks[1]));
 }
 
+/// A reset drops a real context while its private pages job has not begun.
+/// It must not wait for the group under the reset gate. The stale job then
+/// retires both keys without publishing a view or an answer.
+#[test]
+fn a_reset_skips_a_held_private_pages_group_of_a_live_context() {
+    let (device, _, _ram, page) = surface_device(8);
+    let mut guest = Guest::new(&device);
+    let decoder = device.control.decoder();
+    guest.send(&device, event_create(obj(1, 11)));
+    assert!(objects_become(&device, 1));
+    let mut message = surface_pages(&device, page, &[(1, 1)]);
+    message.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_PRIVATE,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
+    let worker = decoder.surface_worker();
+    worker.submit(7, Box::new(|| {}));
+    worker.flush();
+    worker.hold();
+    guest.send(&device, message);
+    let pending = eventually(|| decoder.surface_unsettled(SURFACE_BLOCK));
+    let grouped = decoder.surface_unsettled(pages_context(1));
+    device.reset();
+    let progressed =
+        eventually(|| decoder.saw_pages_wait() || decoder.views_of_surfaces().resets() == 1);
+    let waited = decoder.saw_pages_wait();
+    worker.release();
+    assert!(pending && grouped);
+    assert!(
+        progressed && !waited,
+        "a reset waited for the private pages group"
+    );
+    decoder.flush_surfaces();
+    assert!(!decoder.surface_unsettled(SURFACE_BLOCK));
+    assert!(!decoder.surface_unsettled(pages_context(1)));
+    assert_eq!(decoder.views_of_surfaces().private_len(), 0);
+    assert_eq!(device.decoder_object_count(), 0);
+    assert!(guest.event_now().is_none());
+}
+
+/// The run list is valid, but its page lies beyond the fake RAM. Refusal
+/// on the worker must release the same two keys as success.
+#[test]
+fn a_refused_private_pages_registration_leaves_no_group_behind() {
+    let (device, _, _ram, page) = surface_device(8);
+    let mut guest = Guest::new(&device);
+    let decoder = device.control.decoder();
+    let mut message = surface_pages(&device, page, &[(9, 1)]);
+    message.extend_from_slice(
+        RgfxSurfacePagesCache {
+            flags: RGFX_SURFACE_PAGES_PRIVATE,
+            reserved_04: 0,
+        }
+        .as_bytes(),
+    );
+    guest.send(&device, message);
+    let first = complete_of(&guest.event().expect("refusal"));
+    assert_eq!(first.0, guest.seqno);
+    assert_ne!(first.1, RGFX_STATUS_OK);
+    decoder.flush_surfaces();
+    assert!(!decoder.surface_unsettled(SURFACE_BLOCK));
+    assert!(!decoder.surface_unsettled(pages_context(1)));
+    assert_eq!(decoder.views_of_surfaces().private_len(), 0);
+    assert_eq!(
+        answered(&device, &mut guest, context_close(1)),
+        RGFX_STATUS_OK
+    );
+    assert!(guest.event_now().is_none());
+}
+
+/// A view made after the answer keeps its owner's group until the import
+/// itself ends. A different context can close independently.
+#[test]
+fn a_close_waits_only_for_its_private_pages_view_after_the_answer() {
+    let (imports, importing) = HeldImports::held();
+    let (device, _ram, mut guest, _, page) = later_device(importing, 0);
+    let decoder = device.control.decoder();
+    let (_, status, address) = pages_answered(&device, &mut guest, SURFACE_BLOCK, page, 1);
+    let importing = eventually(|| imports.begun() == 1);
+    guest.send(&device, context_close(1));
+    let closing = guest.seqno;
+    let reached = eventually(|| decoder.saw_pages_wait() || guest.event_waiting());
+    let early = guest.event_now();
+    guest.send(&device, context_close(2));
+    let unrelated = guest.seqno;
+    let other = guest.event();
+    imports.open();
+    assert_eq!((status, address), (RGFX_STATUS_OK, 0));
+    assert!(importing && reached);
+    assert!(early.is_none(), "the owner closed during the late import");
+    assert_eq!(
+        complete_of(&other.expect("the unrelated close")),
+        (unrelated, RGFX_STATUS_OK)
+    );
+    assert_eq!(
+        complete_of(&guest.event().expect("the owner close")),
+        (closing, RGFX_STATUS_OK)
+    );
+    decoder.flush_surfaces();
+    assert!(!decoder.surface_unsettled(SURFACE_BLOCK));
+    assert_eq!(decoder.views_of_surfaces().view_addresses_held(), 0);
+    assert_eq!(decoder.views_of_surfaces().private_len(), 0);
+    assert!(guest.event_now().is_none());
+}
+
+/// A guest interrupted while waiting for SURFACE_PAGES may close without
+/// either granting the block or sending a release. Keep the worker before the
+/// private-table insertion until the close has either replied or actually waited.
+#[test]
+fn a_close_cannot_pass_ungranted_private_pages() {
+    for warm in [false, true] {
+        let (device, _, _ram, page) = surface_device(8);
+        let mut guest = Guest::new(&device);
+        let decoder = device.control.decoder();
+        let worker = decoder.surface_worker();
+        if warm {
+            worker.submit(7, Box::new(|| {}));
+            worker.flush();
+        }
+        let mut pages = surface_pages(&device, page, &[(1, 1)]);
+        pages.extend_from_slice(
+            RgfxSurfacePagesCache {
+                flags: RGFX_SURFACE_PAGES_PRIVATE,
+                reserved_04: 0,
+            }
+            .as_bytes(),
+        );
+        worker.hold();
+        guest.send(&device, pages);
+        let registered = guest.seqno;
+        let pending = eventually(|| decoder.surface_unsettled(SURFACE_BLOCK));
+        guest.send(&device, context_close(1));
+        let closing = guest.seqno;
+        let progressed = eventually(|| guest.event_waiting() || decoder.saw_pages_wait());
+        let early = guest.event_now().map(|bytes| complete_of(&bytes));
+        worker.release();
+        decoder.flush_surfaces();
+        let stale = decoder.views_of_surfaces().private_len() != 0;
+        assert!(pending && progressed);
+        assert_eq!(
+            early, None,
+            "close passed an ungranted block (warm={warm}, stale private entry={stale})"
+        );
+        let first = complete_of(&guest.event().expect("pages answer"));
+        let second = complete_of(&guest.event().expect("close answer"));
+        assert_eq!(first, (registered, RGFX_STATUS_OK));
+        assert_eq!(second, (closing, RGFX_STATUS_OK));
+        assert!(!decoder.surface_unsettled(SURFACE_BLOCK));
+        assert_eq!(decoder.views_of_surfaces().private_len(), 0);
+        assert!(guest.event_now().is_none());
+    }
+}
+
 /// A pages block's view, which its first `BUFFER_OVER_PAGES` makes, is made off ring 0's threads:
 /// while it is being made, ring 0 goes on with another context's messages, before and after the
 /// buffer's context's next messages, an object's create and the buffer's destroy, and the block's

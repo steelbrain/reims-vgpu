@@ -654,6 +654,8 @@ impl Gate {
 /// The keys whose job was handed to a worker and is not yet done, each with how many of them.
 #[derive(Default)]
 pub(crate) struct Unsettled {
+    #[cfg(test)]
+    pub(crate) saw_wait: AtomicBool,
     keys: Mutex<HashMap<u64, u32>>,
     /// Signalled as each settles.
     settled: Condvar,
@@ -665,11 +667,28 @@ impl Unsettled {
     /// `key` is unsettled until the returned [`Settle`] drops; `resets` is the caller's count of
     /// the device's resets, and `begun` the time.
     pub(crate) fn begin(self: &Arc<Self>, key: u64, resets: u64, begun: MonoTime) -> Settle {
-        *self.keys.lock().entry(key).or_insert(0) += 1;
+        self.begin_grouped(key, resets, begun, None)
+    }
+
+    /// Count this job under its block and, optionally, its owner's close key.
+    /// Register and release both under the same lock.
+    pub(crate) fn begin_grouped(
+        self: &Arc<Self>,
+        key: u64,
+        resets: u64,
+        begun: MonoTime,
+        group: Option<u64>,
+    ) -> Settle {
+        let mut keys = self.keys.lock();
+        *keys.entry(key).or_insert(0) += 1;
+        if let Some(group) = group {
+            *keys.entry(group).or_insert(0) += 1;
+        }
         self.count.fetch_add(1, Ordering::AcqRel);
         Settle {
             unsettled: Arc::clone(self),
             key,
+            group,
             resets,
             begun,
             asked: None,
@@ -699,6 +718,8 @@ impl Unsettled {
         let began = reims_vgpu_vulkan::core::long_waits::begin();
         let mut open = OpenWait::new("surface-worker");
         while keys.contains_key(&key) {
+            #[cfg(test)]
+            self.saw_wait.store(true, Ordering::Release);
             open.wait(&self.settled, &mut keys, |keys| {
                 let count = keys.len();
                 format!("a job handed to a worker for {key:#x}, of {count} keys with one")
@@ -731,6 +752,7 @@ impl Unsettled {
 pub(crate) struct Settle {
     unsettled: Arc<Unsettled>,
     key: u64,
+    group: Option<u64>,
     /// The caller's count of the device's resets at the begin.
     pub(crate) resets: u64,
     /// When it was begun.
@@ -743,10 +765,12 @@ pub(crate) struct Settle {
 impl Drop for Settle {
     fn drop(&mut self) {
         let mut keys = self.unsettled.keys.lock();
-        if let Some(n) = keys.get_mut(&self.key) {
-            *n -= 1;
-            if *n == 0 {
-                keys.remove(&self.key);
+        for key in [Some(self.key), self.group].into_iter().flatten() {
+            if let Some(n) = keys.get_mut(&key) {
+                *n -= 1;
+                if *n == 0 {
+                    keys.remove(&key);
+                }
             }
         }
         self.unsettled.count.fetch_sub(1, Ordering::AcqRel);
@@ -801,6 +825,30 @@ mod tests {
             let _ = wait.recv();
         });
         (job, go)
+    }
+
+    /// Several blocks and repeated registrations share a close group.
+    /// Settling another group and settling one of a key's jobs are independent.
+    #[test]
+    fn private_pages_groups_release_only_at_the_last_job() {
+        let jobs = Arc::new(Unsettled::default());
+        let now = MonoTime::from_nanos(1);
+        let (a, b) = (101, 102);
+        let held = |key| jobs.any(std::iter::once(key));
+        let first = jobs.begin_grouped(1, 0, now, Some(a));
+        let second = jobs.begin_grouped(2, 0, now, Some(a));
+        let same = jobs.begin_grouped(1, 0, now, Some(a));
+        let other = jobs.begin_grouped(3, 0, now, Some(b));
+        assert!(held(a) && held(b) && held(1) && held(2) && held(3));
+        drop(first);
+        drop(other);
+        assert!(held(a) && held(1) && held(2));
+        assert!(!held(b) && !held(3));
+        drop(same);
+        assert!(held(a) && !held(1) && held(2));
+        drop(second);
+        assert!(!held(a) && !held(2));
+        assert!(jobs.keys.lock().is_empty());
     }
 
     /// A key whose job never ends holds its own later jobs, not another key's
