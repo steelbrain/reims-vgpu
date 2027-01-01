@@ -449,21 +449,28 @@ impl Gpu {
         self.context
     }
 
-    /// The GPU's free memory and its whole, for the log, as CUDA counts them for every process on
-    /// the GPU.
+    /// The GPU's free memory and its whole, in bytes, as CUDA counts them for every process on it.
+    fn memory(&self) -> Result<(u64, u64), Error> {
+        let info = (self.cuda.memory.as_ref())
+            .ok_or_else(|| Error::Unsupported("no cuMemGetInfo".to_owned()))?;
+        let _current = self.push()?;
+        let (mut free, mut whole) = (0usize, 0usize);
+        // SAFETY: the pointers are to live counts, and the GPU's context is current.
+        self.cuda.check("cuMemGetInfo", unsafe {
+            (info.cuMemGetInfo_v2)(&raw mut free, &raw mut whole)
+        })?;
+        Ok((free as u64, whole as u64))
+    }
+
+    /// [`Self::memory`]'s free bytes, for a test of the hardware.
+    #[cfg(test)]
+    pub(crate) fn free_memory(&self) -> Result<u64, Error> {
+        self.memory().map(|(free, _)| free)
+    }
+
+    /// [`Self::memory`], for the log.
     pub(crate) fn memory_said(&self) -> String {
-        let asked = || {
-            let info = (self.cuda.memory.as_ref())
-                .ok_or_else(|| Error::Unsupported("no cuMemGetInfo".to_owned()))?;
-            let _current = self.push()?;
-            let (mut free, mut whole) = (0, 0);
-            // SAFETY: the pointers are to live counts, and the GPU's context is current.
-            self.cuda.check("cuMemGetInfo", unsafe {
-                (info.cuMemGetInfo_v2)(&raw mut free, &raw mut whole)
-            })?;
-            Ok::<_, Error>((free, whole))
-        };
-        asked().map_or_else(
+        self.memory().map_or_else(
             |error| format!("the GPU's free memory not known: {error}"),
             |(free, whole)| format!("{} MiB of the GPU's {} free", free >> 20, whole >> 20),
         )
