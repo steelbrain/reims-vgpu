@@ -1862,15 +1862,14 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
     }
 
     /// Keeps the platform's refusal of the draw of the colour's table for `made_for` in the
-    /// table's place, where no table for something else took it meanwhile, logged and counted
-    /// ([`TABLE_REFUSED_CODE`]): the draws for it take the colour's pass from now on (the module
-    /// doc, "The colour as a table").
+    /// table's place, logged and counted ([`TABLE_REFUSED_CODE`]), where the table is still the one
+    /// whose draw was refused, known by `attempt`, its mark of having been drawn: the draws for it
+    /// take the colour's pass from now on (the module doc, "The colour as a table").
     fn table_refused(&self, made_for: (u64, u64, u64), attempt: &Arc<AtomicBool>) {
         let mut kept = self.color_table.lock();
-        // The public colour/format key can be reused after a device recovery, or after
-        // the display changes away and back while an earlier encoder is still recording.
-        // Only the concrete table that this attempt retained can publish its refusal. The
-        // retained Arc prevents token address reuse; no new atomic operation or allocation.
+        // A display that changes away and back while an encoder still records the old table's draw
+        // has a new table for the same colour and formats, which that refusal says nothing of. The
+        // encoder holds the mark it began with, so no other table's has its address.
         let same_attempt = kept.as_ref().is_some_and(|t| {
             t.made_for == made_for
                 && t.made
@@ -3705,10 +3704,10 @@ mod tests {
         assert_eq!(textures.len(), 3, "the frame through the table");
     }
 
-    /// Two recording attempts straddle cache replacement with identical logical colour
-    /// and formats. A refusal from the old table cannot poison the new table or its marker.
+    /// The refusal of an old table's draw leaves the table made after it for the same colour and
+    /// formats in its place, as one for others does; the refusal of that table's own draw takes it.
     #[test]
-    fn a_late_color_table_refusal_cannot_poison_a_replacement_with_the_same_key() {
+    fn a_late_refusal_leaves_a_newer_table_for_the_same_colour() {
         let (_platform, draw, _presented, texture) = rig();
         let key = (17, 80, 80);
         let old = Arc::new(AtomicBool::new(false));
@@ -3720,8 +3719,7 @@ mod tests {
             });
         };
         install(&old);
-        // The old encoder kept its Arc when the table lock was released; a new
-        // table (same logical key) is now present under exactly the same lock.
+        // An encoder still records the old table's draw as the new one takes its place.
         install(&new);
         draw.table_refused(key, &old);
         draw.table_refused((18, 80, 80), &new);
@@ -3738,9 +3736,6 @@ mod tests {
                 .as_ref()
                 .is_some_and(|t| t.made.is_none())
         );
-        // An old success is allowed to publish to its own token only.
-        old.store(true, Ordering::Release);
-        assert!(!new.load(Ordering::Acquire));
     }
 
     /// Where the platform refuses the draw of the colour's table at encode (the fake's nil for

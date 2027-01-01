@@ -822,11 +822,11 @@ pub trait Host: Send + Sync + 'static {
     /// A `QUEUE_CREATE` made the command queue `completion` posts for: its rings and its service
     /// thread are the device's. Called on the context's lane with no lock held, before the create
     /// is answered, so before the guest's processes know the queue, whose buffers a buffer of
-    /// another queue may name from the answer on. A newly spawned worker waits for this
-    /// announcement before handing the host the create and any already published buffers
-    /// ([`Host::metal_message`]). [`CompletionPoster::published_seqno`] reads what the queue's
-    /// submission ring has published, until the queue ends. Not called for a create the device
-    /// refuses. The default does nothing.
+    /// another queue may name from the answer on. The queue's service thread hands the host the
+    /// queue's create ([`Host::metal_message`]), and the buffers published before it, only once
+    /// this has returned, so this must not wait for that thread.
+    /// [`CompletionPoster::published_seqno`] reads what the queue's submission ring has published,
+    /// until the queue ends. Not called for a create the device refuses. The default does nothing.
     fn queue_made(&self, completion: &CompletionPoster) {
         let _ = completion;
     }
@@ -7366,12 +7366,10 @@ impl Shared {
             self.gate.every();
         }
         let service = Arc::clone(&queue);
-        // The service can otherwise take a pre-published first buffer and
-        // ask the host for its queue generation before `queue_made` has
-        // installed it. In particular, the host may then cache sinks with
-        // no QueueTaken for the entire ring lifetime. The caller does not
-        // wait for the worker; only this new worker waits for the already
-        // required host announcement, with no device or ring lock held.
+        // The service thread waits here until the host has been told of the queue: the guest may have
+        // published the first buffer already, and a host handed it before would keep what it makes
+        // for the queue's ring without the queue's record of what the ring has published. It waits
+        // with no lock of the device's or of the ring's held, and this thread never waits for it.
         let announcement = Arc::new(Mutex::new(()));
         let announced = announcement.lock();
         let service_announcement = Arc::clone(&announcement);

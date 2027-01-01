@@ -2907,11 +2907,10 @@ fn a_queue_s_rings_lie_in_its_process_s_blocks() {
     assert_eq!(*seen.handed.lock().first().unwrap(), RGFX_CMD_QUEUE_CREATE);
 }
 
-/// A newly spawned service must not create its handle or take the first
-/// pre-published buffer before the host has its actual queue generation.
-/// The ring0 caller still does not wait for the service thread.
+/// A queue's service thread hands the host nothing, its `QUEUE_CREATE` included, before the host's
+/// [`Host::queue_made`] for the queue has returned, however long that takes.
 #[test]
-fn stable_queue_service_starts_only_after_host_queue_announcement() {
+fn a_queue_s_service_hands_over_nothing_before_the_host_is_told_of_the_queue() {
     use std::sync::mpsc::{Receiver, Sender, channel};
     struct AnnouncementHost {
         entered: Sender<()>,
@@ -2949,13 +2948,16 @@ fn stable_queue_service_starts_only_after_host_queue_announcement() {
     const QUEUE: u64 = (7 << RGFX_CONTEXT_OBJ_ID_SHIFT) | 1;
     let seq = send_queue_create(&mut rig, QUEUE);
     let announced = entered.recv_timeout(Duration::from_secs(2)).is_ok();
-    // The host announcement deliberately has not returned. Do not sleep on
-    // the worker or ring; wait only for a possible erroneous actual callback.
+    // `queue_made` has not returned: a service thread that doesn't wait for it hands the create over
+    // now.
     let overtook = created.recv_timeout(Duration::from_millis(50)).is_ok();
-    let _ = release.send(()); // release before any assertion, even a failure
-    assert!(announced, "the actual host announcement was never entered");
+    let _ = release.send(()); // before any assertion, which would leave the host's thread waiting
+    assert!(announced, "the host was never told of the queue");
     assert_eq!(rig.complete(), (seq, RGFX_STATUS_OK));
-    assert!(!overtook, "service create happened before host publication");
+    assert!(
+        !overtook,
+        "the create was handed over before the host was told of the queue"
+    );
     assert!(created.recv_timeout(Duration::from_secs(2)).is_ok());
     assert_eq!(*order.lock(), ["announcement returned", "service create"]);
 }
