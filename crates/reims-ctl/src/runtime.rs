@@ -4401,30 +4401,41 @@ pub fn stop(
     stopped
 }
 
-/// Ask macOS to shut down as with [`stop`], but leave QEMU alone on failure.
-/// A timeout still allows the guest driver to request a shutdown without a save prompt.
+/// Asks macOS to shut down as [`stop`] does, and never powers the VM off: where macOS has not shut
+/// down within `timeout`, or can't, it ends with an error and leaves the VM as it is. So it does at
+/// once with a VM that is being suspended or whose suspend was cut off, and with one in its first
+/// boot ([`crate::first_boot::left`]).
 pub fn stop_without_power_off(
     vm: &Vm,
     timeout: Option<Duration>,
     progress: impl FnMut(&str),
 ) -> Result<Off> {
     if running(vm) && (crate::suspend::under_way(vm) || crate::suspend::cut_off(vm)) {
-        bail!("{} has a pending suspend, leaving QEMU alone", vm.name());
+        bail!(
+            "{} is being suspended, or its suspend was cut off: this stop left it as it is",
+            vm.name()
+        );
     }
     let stopped = stop_qemu(vm, StopMode::NoPowerOff, timeout, progress);
     crate::usb::let_go(&vm.config.usb);
     stopped
 }
 
+/// What a stop may do to the VM.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StopMode {
+    /// Ask macOS to shut down, and power the VM off where it doesn't.
     Normal,
+    /// Power it off at once.
     Force,
+    /// Ask alone.
     NoPowerOff,
 }
 
-/// Keep an opt-in, bounded stop on one QMP session. Never replay a command
-/// after an ambiguous failure, or continue the sequence on a different boot.
+/// Asks the guest to shut down, as [`stop`] does, and waits up to `timeout` until it has, over one
+/// connection to QEMU: on a second one it could miss that macOS restarted, and ask the next boot to
+/// shut down. It asks nothing more once the guest is no longer the one it asked first, or once it
+/// can't tell whether QEMU took a request. QEMU answers nobody else meanwhile.
 fn watch_guest_stop(
     sock: &Path,
     keys: serde_json::Value,
@@ -4433,8 +4444,8 @@ fn watch_guest_stop(
 ) -> Result<()> {
     let mut q = qmp::Qmp::connect(sock, qmp::ANSWER)?;
     let running = |q: &mut qmp::Qmp| -> Result<bool> {
-        // Drain events queued behind the preceding response. Querying the
-        // run state also catches pauses that predate this connection.
+        // The events that came since the last answer, and the state, which has a pause from before
+        // this connection too.
         if q.wait_for_guest_stop(Duration::from_millis(1))? {
             return Ok(false);
         }
@@ -4444,7 +4455,7 @@ fn watch_guest_stop(
         }
         let status = status?;
         if status["status"] != "running" || status["running"] != true {
-            bail!("QEMU is no longer running the guest");
+            bail!("macOS stands still");
         }
         Ok(true)
     };
@@ -4466,8 +4477,8 @@ fn watch_guest_stop(
         }
         Err(e) => return Err(e),
     };
-    // As for a normal stop, let the desktop handle its save prompts first.
-    // Only an explicit key rejection allows the earlier power button.
+    // As in any stop: the button a third of the timeout in, so that a desktop asks about unsaved
+    // work first, and at once only where QEMU refused the keys.
     let button_at = timeout / 3;
     let mut waited = crate::work::Waited::new();
     let mut button = false;
@@ -4475,7 +4486,7 @@ fn watch_guest_stop(
     loop {
         let spent = waited.look();
         if spent >= timeout && button && requested {
-            bail!("timed out waiting for the guest to shut down");
+            bail!("macOS did not shut down in {} s", timeout.as_secs_f64());
         }
         if !button && (!asked || spent >= button_at) {
             if !running(&mut q)? {
@@ -4532,7 +4543,7 @@ fn stop_qemu(
     let no_power_off = mode == StopMode::NoPowerOff;
     let first_boot = !force && crate::first_boot::left(vm);
     if no_power_off && first_boot {
-        bail!("{}, leaving QEMU alone", first_boot_stop(vm));
+        bail!("{}: this stop left it as it is", first_boot_stop(vm));
     }
     if first_boot && timeout.is_none() {
         bail!(
@@ -4550,9 +4561,6 @@ fn stop_qemu(
         return Ok(Off::Shut);
     }
     if !force && crate::suspend::cut_off(vm) && matches!(paused(vm, PAUSE_WAIT), Ok(Some(_))) {
-        if no_power_off {
-            bail!("{} has a pending suspend, leaving QEMU alone", vm.name());
-        }
         if crate::suspend::saved(vm) {
             progress("it is suspended, its state whole: ending its QEMU");
             return qemu.power_off(vm, &mut progress).map(|()| Off::Shut);
@@ -4569,17 +4577,19 @@ fn stop_qemu(
     // reason, as it would wait for good, and it powers nothing off. A QMP socket that does not
     // answer says nothing of either.
     let failed = || match paused(vm, PAUSE_WAIT) {
-        Ok(Some(_)) if no_power_off => {
-            bail!("{} is paused, leaving QEMU alone", vm.name())
+        Ok(Some(why)) if no_power_off => {
+            bail!(
+                "{}'s guest stands still, so it cannot shut down, and this stop left it as it is: \
+                 {}",
+                vm.name(),
+                why.explain(vm)
+            )
         }
         Ok(Some(Paused::Failed)) => Ok(true),
         Ok(Some(why)) if timeout.is_none() => Err(anyhow::Error::msg(why.unstopped(vm))),
         _ => Ok(false),
     };
-    // A protected session does its own status check before the keys,
-    // using the same connection that observes the rest of this boot.
-    let guarded = timeout.filter(|_| no_power_off);
-    if !force && !first_boot && guarded.is_none() && failed()? {
+    if !force && !first_boot && failed()? {
         progress(FAILED);
         return qemu.power_off(vm, &mut progress).map(|()| Off::Cut);
     }
@@ -4589,11 +4599,17 @@ fn stop_qemu(
             .map(|k| json!({ "type": "qcode", "data": k }))
             .collect();
         let keys = json!({ "keys": chord, "hold-time": 200 });
-        if let Some(limit) = guarded {
-            watch_guest_stop(&sock, keys, limit, &mut progress)
-                .map_err(|e| anyhow!("{}: {e:#}, leaving QEMU alone", vm.name()))?;
+        if let Some(limit) = timeout.filter(|_| no_power_off) {
+            watch_guest_stop(&sock, keys, limit, &mut progress).map_err(|e| {
+                let left = match qemu.ended() {
+                    true => "It is off",
+                    false => "This stop left the VM as it is",
+                };
+                anyhow!("{}: {e:#}. {left}", vm.name())
+            })?;
+            progress(ENDING);
             if !qemu.ends_in(crate::os::QUIT_WAIT) {
-                bail!("{} is still closing, leaving QEMU alone", vm.name());
+                bail!("macOS in {} is off, but QEMU has not ended yet", vm.name());
             }
             progress("shut down");
             return Ok(Off::Shut);
@@ -4655,7 +4671,7 @@ fn stop_qemu(
                 progress(ENDING);
                 if !qemu.ends_in(crate::os::QUIT_WAIT) {
                     if no_power_off {
-                        bail!("{} is still closing, leaving QEMU alone", vm.name());
+                        bail!("macOS in {} is off, but QEMU has not ended yet", vm.name());
                     }
                     qemu.power_off(vm, &mut progress)?;
                 }
@@ -4703,7 +4719,7 @@ fn stop_qemu(
             return Ok(Off::Shut);
         }
         bail!(
-            "{} did not shut down in time, leaving QEMU alone",
+            "{} did not shut down: this stop left it as it is",
             vm.name()
         );
     }
@@ -9848,7 +9864,9 @@ mod tests {
         assert_eq!(quits(&f), 0);
     }
 
-    /// A private QMP socket only. No virtual machine is started.
+    /// A stop that never powers the VM off sends each request once, over one connection, and none
+    /// once the guest reset, panicked, paused or went to sleep, or QEMU's connection broke: what
+    /// follows would ask another boot. It succeeds only by QEMU's word that the guest shut down.
     #[test]
     fn a_protected_stop_never_takes_another_boot_with_it() {
         use std::io::{BufRead, BufReader, Write};
@@ -9938,13 +9956,20 @@ mod tests {
         }
     }
 
+    /// Such a stop leaves the VM running where macOS doesn't shut down in time, and where its guest
+    /// stands still, of which it asks nothing and says why.
     #[test]
     fn a_stop_without_power_off_leaves_qemu_on_timeout_or_failure() {
         for status in ["running", "internal-error", "paused"] {
             let f = FakeQemu::new("no-power-off", status, false);
             let err =
                 stop_without_power_off(&f.vm, Some(Duration::from_millis(60)), |_| {}).unwrap_err();
-            assert!(err.to_string().contains("leaving QEMU alone"), "{err}");
+            let why = match status {
+                "running" => "did not shut down in 0.06 s. This stop left the VM as it is",
+                "paused" => "this stop left it as it is: something paused it",
+                _ => "this stop left it as it is: this computer's hypervisor could not go on",
+            };
+            assert!(err.to_string().contains(why), "{err}");
             assert!(pid(&f.vm).is_some());
             let sent = f.commands();
             assert!(!sent.iter().any(|c| c == "quit"));

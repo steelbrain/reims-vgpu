@@ -187,8 +187,9 @@ pub enum Cmd {
         /// Power off at once
         #[arg(long)]
         force: bool,
-        /// Return an error if macOS cannot shut down. Never cut power to the VM.
-        #[arg(long, env = "REIMS_CTL_NO_POWER_OFF", conflicts_with = "force")]
+        /// Never power the VM off: where macOS has not shut down when the timeout ends, fail and
+        /// leave the VM as it is
+        #[arg(long, conflicts_with = "force")]
         no_power_off: bool,
         /// Seconds to wait for the guest before powering it off; 0 for no limit, waiting until
         /// the guest shuts down (the VM's own setting by default)
@@ -768,9 +769,11 @@ asks nothing of the drivers, and waits for the guest; where the guest stands sti
 disk, it powers nothing off and says why. A VM that this computer's hypervisor could not go on with \
 can't run on, so stop powers it off at once, whatever the timeout.
 
-With --no-power-off the timeout still bounds the wait for macOS. Stop still asks the drivers \
-to shut it down, which skips save prompts. If the guest cannot shut down, stop returns an \
-error and leaves QEMU alone. This option refuses to interrupt a suspend or a first boot.
+With --no-power-off stop asks macOS the same way and for as long, but never powers the VM off: \
+where macOS has not shut down when the timeout ends, or restarts or stands still, stop says so, \
+exits with 1 and leaves the VM as it is. So it does at once with a VM that is being suspended, and \
+an arm64 VM in its first boot. The drivers' shutdown a third of the timeout in skips macOS's \
+questions about unsaved documents here too; --timeout 0 never asks for it.
 
 Stop exits with 0 once macOS has shut down, and with 3 where it powered the VM off instead, unless \
 --force asked for that.
@@ -5162,6 +5165,7 @@ mod tests {
     use super::*;
     use crate::testenv::Env;
 
+    /// A stop that is never to power the VM off is not also told to.
     #[test]
     fn a_stop_without_power_off_cannot_also_force_it() {
         let args = ["ctl", "stop", "mac", "--timeout", "60", "--no-power-off"];

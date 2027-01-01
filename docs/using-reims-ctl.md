@@ -240,14 +240,15 @@ the desktop has no such dialog; in the terminal interface, Enter does it and `su
 window has the button under **This computer**, and `B` opens the terminal interface's question.
 `reims-ctl update` updates them too.
 
-### Stop without cutting power
+### Stop a VM without ever cutting its power
 
-Use `reims-ctl stop mac --timeout 60 --no-power-off` for a bounded wait. With this option
-the controller still asks the guest drivers to shut macOS down after a third of the timeout.
-That request can skip save prompts. Save open work first. If macOS fails to exit, the command
-returns an error and leaves QEMU running. It also refuses to interrupt a suspend or the first
-boot of an arm64 VM. For scripts, setting `REIMS_CTL_NO_POWER_OFF=true` on the command has
-the same effect. This option conflicts with `--force`.
+`reims-ctl stop mac` asks macOS to shut down, and powers the VM off if it hasn't when the timeout
+ends. In a script, `reims-ctl stop mac --timeout 60 --no-power-off` waits up to a minute, then
+leaves the VM running and exits with 1. It exits with 0 only once macOS has shut down. Save your
+work first: after a third of the timeout macOS is told to shut down without asking about unsaved
+documents. A VM that is being suspended, and an arm64 VM in its first boot, are left as they are at
+once. While such a stop waits, QEMU answers no other program, so other `reims-ctl` commands may say
+that the VM doesn't answer.
 
 ### Suspend a VM
 

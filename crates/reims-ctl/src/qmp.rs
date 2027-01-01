@@ -29,9 +29,10 @@ pub struct Qmp {
     line: String,
     /// The reason of the SHUTDOWN event it read, kept as other events are skipped.
     shutdown: Option<String>,
-    /// Sticky only for the bounded, protected stop reader.
+    /// Whether it read that the guest reset, panicked, paused or went to sleep
+    /// ([`Qmp::wait_for_guest_stop`]).
     stop_interrupted: bool,
-    /// True only after an explicit rejection of the latest command.
+    /// Whether QEMU answered the last command with an error.
     refused: bool,
     /// Whether it read a RESUME event ([`Qmp::resumed`]).
     resumed: bool,
@@ -227,25 +228,26 @@ impl Qmp {
         self.answers_within(self.timeout)
     }
 
-    /// Events and replies share this connection. A reset, panic, or stopped
-    /// guest ends a protected request stream, even if a later RESUME arrives.
+    /// Reads QEMU's events for `time`: whether the guest shut down. An error where it reset,
+    /// panicked, paused or went to sleep at any time since this client connected, though it runs
+    /// again, and where QEMU ended another way: what follows would reach another boot, or none.
     pub(crate) fn wait_for_guest_stop(&mut self, time: Duration) -> Result<bool> {
         let start = Instant::now();
         loop {
             if self.stop_interrupted {
-                bail!("the guest reset, panicked, or stopped during shutdown");
+                bail!("macOS restarted, panicked or paused instead of shutting down");
             }
             if let Some(reason) = self.shutdown.as_deref() {
                 if reason == "guest-shutdown" {
                     return Ok(true);
                 }
-                bail!("QEMU ended without confirming a guest shutdown");
+                bail!("QEMU ended, and not by macOS shutting down ({reason})");
             }
             let left = time.saturating_sub(start.elapsed());
             if left.is_zero() {
                 self.answers_within(self.timeout)?;
-                // A timeout may have split an event across reads. Finish
-                // that line before authorizing any subsequent command.
+                // The time may have ended within an event's line: it is read to its end before
+                // another command goes out.
                 if self.line.is_empty() {
                     return Ok(false);
                 }
@@ -255,15 +257,15 @@ impl Qmp {
             unless_closed(self.reader.get_ref().set_read_timeout(Some(left)))?;
             match self.next_line() {
                 Ok(Some(_)) => {}
-                Ok(None) => bail!("QMP closed before confirming guest shutdown"),
+                Ok(None) => bail!("QEMU closed its socket, and macOS may not have shut down"),
                 Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
                 Err(e) => return Err(self.failed(e)),
             }
         }
     }
 
-    /// Only a matching error reply permits the usual next step on a
-    /// protected stop. A transport error leaves command delivery unknown.
+    /// Whether QEMU refused the last command. After any other error the command may have reached
+    /// the guest all the same.
     pub(crate) fn command_refused(&self) -> bool {
         self.refused
     }
