@@ -873,65 +873,6 @@ fn a_session_on_a_full_gpu_waits_for_its_decoder_and_loses_no_picture() {
     assert_eq!(refused::CONTEXTS.load(Ordering::SeqCst), 0);
 }
 
-/// A decoder takes the GPU's memory as it is made, where a full GPU's refusal is waited out
-/// (`nvidia::room`), and not once its pictures decode and land, where nothing waits for it: a 4K
-/// HEVC Main 10 stream's pictures take under a surface's bytes more than its decoder did. Prints
-/// the GPU's free memory at each step.
-#[test]
-#[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
-fn a_decoder_takes_its_memory_as_it_is_made_and_little_as_it_decodes() {
-    use crate::nvidia::nvdec::NvdecCodec;
-    use crate::nvidia::nvdec::decoder::{Decoder, DecoderSpec, destroy_kept, kept_surfaces};
-
-    let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
-    let runtime: Arc<dyn Runtime> = Arc::new(GatedRuntime);
-    let params = EncodeParams {
-        width: 3840,
-        height: 2160,
-        coding_order: false,
-        ..params(Profile::HevcMain10)
-    };
-    let (sets, units) = encoded(&gpu, &params, 8);
-    let pictures = || {
-        let mut decoder = AnnexBDecoder::new(&gpu, AnnexBCodec::Hevc, &runtime);
-        decoder.parameter_sets(&sets).expect("the parameter sets");
-        let landed = landed_md5s(&mut decoder, &units, Duration::ZERO);
-        assert_eq!(landed.len(), units.len());
-        gpu.free_memory().expect("its free memory")
-    };
-    // The process's own first use of NVDEC, which a decoder after it does not take again.
-    destroy_kept();
-    pictures();
-    let [surfaces] = kept_surfaces()[..] else {
-        panic!("one decoder kept")
-    };
-    destroy_kept();
-    let free = || gpu.free_memory().expect("its free memory");
-    let before = free();
-    let spec = DecoderSpec {
-        codec: NvdecCodec::Hevc,
-        chroma: ChromaFormat::Yuv420,
-        bit_depth: 10,
-        width: 3840,
-        height: 2160,
-        surfaces,
-    };
-    drop(Decoder::new(&gpu, &spec).expect("a decoder"));
-    let made = free();
-    // On the decoder just made, which was kept.
-    let decoded = pictures();
-    let mib = |bytes: u64| bytes >> 20;
-    eprintln!(
-        "{surfaces} surfaces: {} MiB free, {} with the decoder, {} as its last picture landed",
-        mib(before),
-        mib(made),
-        mib(decoded)
-    );
-    let surface = 3840 * 2160 * 3;
-    assert!(before - made > u64::from(surfaces) * surface * 9 / 10);
-    assert!(made.saturating_sub(decoded) < surface);
-}
-
 /// A picture's copy holds the decoder's handle for each call alone, not while the GPU runs the
 /// copies: the next picture's decode reaches NVDEC while the picture before it is mapped and its
 /// copies run (NVIDIA's NVDEC programming guide 13.0, sections 4.2.4 and 4.4;

@@ -466,6 +466,12 @@ again, are waited for (`crates/reims-vgpu-video/src/nvidia/room.rs`):
    surfaces too. So a player that asks again at each picture doesn't hold up the
    guest's other work at each.
 
+Its make is the one call that needs the wait: a decoder takes its memory as it
+is made, and none as its pictures decode, are mapped and land. One of a 4K
+10-bit HEVC stream, of 8 surfaces, took 263 MiB of an RTX 2080's, and the
+card's free memory stayed the same through the two streams of 8 pictures it
+then decoded (**measured**, with `cuMemGetInfo` on a card nothing else used).
+
 Each is logged at `warn`, with the decoder's size, its surfaces' memory, the
 GPU's free memory (`cuMemGetInfo`) and what the runtime holds. The tests refuse
 the memory themselves (`nvidia::refused`), as no test fills a GPU.
