@@ -42,6 +42,9 @@ use super::{BackendEncoder, EncoderBackend, EncoderConfig, SourceFrame};
 /// past which no strip's last picture is there to predict from.
 const MOST_STRIPS: usize = 16;
 
+/// The most pictures a reference picture set keeps: those of a full DPB but the frame itself.
+const MOST_KEPT: usize = MOST_STRIPS - 1;
+
 /// The SATD said of each 8x8 block of a picture ([`Strips::satd`]).
 const BLOCK_SATD: i64 = 400;
 
@@ -96,7 +99,8 @@ fn entries(value: &Value) -> &[Value] {
 }
 
 /// The pictures of the reference picture set `info` says (`RPSInfo`), one of `sets` or its own;
-/// `None` where it holds pictures after the frame, or is predicted from another set.
+/// `None` where it holds pictures after the frame or more than a DPB does, or is predicted from
+/// another set.
 fn kept(info: &Value, sets: Option<&Value>) -> Option<Vec<u32>> {
     let says = |of: &Value, key: &str| of.get(key).and_then(Value::as_boolean) == Some(true);
     let set = if says(info, "ShortTermRefPicSetSPSFlag") {
@@ -109,6 +113,9 @@ fn kept(info: &Value, sets: Option<&Value>) -> Option<Vec<u32>> {
         return None;
     }
     let count = usize::try_from(integer(set.get("NumNegativePics")?)?).ok()?;
+    if count > MOST_KEPT {
+        return None;
+    }
     let mut distance = 0u32;
     (entries(set.get("DeltaPOCS0Minus1")?).get(..count)?.iter())
         .map(|minus1| {
@@ -219,11 +226,12 @@ impl Strips {
             references,
             qp,
         } = planned;
-        // How far before the frame the last picture of `strip` is, where it may predict from it.
+        // How far before the frame the last picture of `strip` is, where it may predict from it
+        // and the stream still keeps it.
         let reference = |strip: &Strip| {
             let last = references.iter().find(|&&number| number == strip.last)?;
             let picture = self.dpb.iter().find(|picture| picture.number == *last)?;
-            order.checked_sub(picture.order)
+            (order.checked_sub(picture.order)).filter(|before| kept.contains(before))
         };
         let found = (self.strips.iter().enumerate())
             .find_map(|(index, strip)| Some((index, reference(strip)?)));
@@ -379,7 +387,9 @@ impl Strips {
 impl Drop for Strips {
     /// Waits for the frames under way, whose surfaces their encoders read until then.
     fn drop(&mut self) {
-        while self.next_out().is_some() {}
+        for frame in &self.under_way {
+            let _ = frame.coded.wait_until(&*self.runtime, MonoTime::END);
+        }
     }
 }
 

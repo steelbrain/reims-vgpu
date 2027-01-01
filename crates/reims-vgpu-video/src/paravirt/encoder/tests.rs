@@ -1135,8 +1135,9 @@ fn a_stream_the_guest_plans_is_coded_by_an_encoder_for_each_strip() {
 }
 
 /// A strip that fails comes out so and is in no DPB. The other goes on from its own last picture,
-/// and the failed one's encoder starts it again. A frame whose set has pictures after it, which
-/// the host's encoders cannot keep, is refused.
+/// and the failed one's encoder starts it again, as does that of a strip whose last picture the
+/// stream keeps no longer, whatever the frame names. A frame whose set has pictures after it, which
+/// the host's encoders cannot keep, or more than a DPB holds, is refused.
 #[test]
 fn a_strip_that_fails_starts_again_and_the_other_goes_on() {
     let mut sender = Sender::new(Vec::new());
@@ -1166,9 +1167,13 @@ fn a_strip_that_fails_starts_again_and_the_other_goes_on() {
         let set = own_set(&vec![0; order as usize], 0);
         assert_eq!(sender.coded(order, set, references), placed, "{order}");
     }
-    sender.send(5, own_set(&[0], 1), &[14]);
-    let refused = status_of(&sender.guest.next_of(b"efrm").1);
-    assert_eq!(refused, Some(status::PARAMETER));
+    let placed = (3, vec![(-1, false)], vec![14, 15]);
+    assert_eq!(sender.coded(5, own_set(&[0], 0), &[13]), Ok(placed));
+    for set in [own_set(&[0], 1), own_set(&[0; 16], 0)] {
+        sender.send(6, set, &[15]);
+        let refused = status_of(&sender.guest.next_of(b"efrm").1);
+        assert_eq!(refused, Some(status::PARAMETER));
+    }
 }
 
 /// Two strips are coded at once and come out in the order they came, whichever is done first. A
