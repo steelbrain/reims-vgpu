@@ -2121,6 +2121,33 @@ mod tests {
         made.expect("a function of the table")
     }
 
+    /// The vertex descriptor of `render_vdesc`'s states, buffer 0's layout of the stride `stride`: a
+    /// `float2` position at byte 0 and a normalized `uchar4` colour at byte 8.
+    fn positions_and_colours(stride: u64) -> VertexDesc {
+        VertexDesc {
+            layouts: vec![BufferLayoutDesc {
+                buffer_index: 0,
+                stride,
+                step_function: 1,
+                step_rate: 1,
+            }],
+            attributes: vec![
+                AttributeDesc {
+                    attribute_index: 0,
+                    format: 29,
+                    offset: 0,
+                    buffer_index: 0,
+                },
+                AttributeDesc {
+                    attribute_index: 1,
+                    format: 9,
+                    offset: 8,
+                    buffer_index: 0,
+                },
+            ],
+        }
+    }
+
     /// The state of `render_vdesc` and `fragment` on `device`, into one `RGBA8Unorm` colour
     /// attachment: its vertex descriptor reads a `float2` position at byte 0 and a normalized
     /// `uchar4` colour at byte 8 of each 12 bytes of buffer 0.
@@ -2150,28 +2177,7 @@ mod tests {
     ) -> RtObj<RtRenderPipeline> {
         let vdesc = function(device, VDESC, "render_vdesc");
         let mut desc = FullRenderPipelineDesc::new(&vdesc, Some(fragment));
-        desc.fields.vertex_descriptor = Some(VertexDesc {
-            layouts: vec![BufferLayoutDesc {
-                buffer_index: 0,
-                stride,
-                step_function: 1,
-                step_rate: 1,
-            }],
-            attributes: vec![
-                AttributeDesc {
-                    attribute_index: 0,
-                    format: 29,
-                    offset: 0,
-                    buffer_index: 0,
-                },
-                AttributeDesc {
-                    attribute_index: 1,
-                    format: 9,
-                    offset: 8,
-                    buffer_index: 0,
-                },
-            ],
-        });
+        desc.fields.vertex_descriptor = Some(positions_and_colours(stride));
         desc.fields.colors = vec![(
             0,
             ColorAttachmentDesc {
@@ -5027,6 +5033,207 @@ mod tests {
         let refused = made().render_encoder(&layered(1, opaque(1.0, 0.0, 0.0), 2));
         assert!(refused.is_none());
         assert_eq!((counted(metal), counted(ours)), (before.2 + 1, before.0));
+    }
+
+    /// A draw that reads its colour attachment in the fragment function stores Metal's codes where
+    /// no Vulkan blend would: into `ARGB8Unorm`, whose image holds the alpha first, a blend by the
+    /// destination's alpha and a function's own `[[color(0)]]`, and into `R10Unorm_X6` and
+    /// `RG10Unorm_X12`, whose images hold raw words, a premultiplied source-over. The device rounds
+    /// the blend, so each channel may be a code off. A device with neither the attachment feedback
+    /// loop nor ordered attachment reads may refuse such a state, and a device with the loop none.
+    #[test]
+    fn a_function_blends_over_what_no_vulkan_blend_reads_on_vulkan() {
+        use crate::gpu::shaders::GPU_CHECK;
+        // `MTLPixelFormatARGB8Unorm` (private), `R10Unorm_X6` and `RG10Unorm_X12`.
+        const ARGB8: u64 = 84;
+        const R10: u64 = 576;
+        const RG10: u64 = 578;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let looped = (device.rt().extensions().iter())
+            .any(|name| format!("{name:?}").contains("attachment_feedback_loop_layout"));
+        let color = function(&device, COLOR, "render_color");
+        // Factors of the colour and of the alpha: the source's and the destination's.
+        let blended = |format, [(s, d), (sa, da)]: [(u64, u64); 2]| {
+            let vdesc = function(&device, VDESC, "render_vdesc");
+            let mut desc = FullRenderPipelineDesc::new(&vdesc, Some(&color));
+            desc.fields.vertex_descriptor = Some(positions_and_colours(12));
+            desc.fields.colors = vec![(
+                0,
+                ColorAttachmentDesc {
+                    pixel_format: format,
+                    blending_enabled: true,
+                    source_rgb_blend_factor: s,
+                    destination_rgb_blend_factor: d,
+                    source_alpha_blend_factor: sa,
+                    destination_alpha_blend_factor: da,
+                    ..ColorAttachmentDesc::default()
+                },
+            )];
+            device.new_render_pipeline_state_full(&desc)
+        };
+        let fetched = || {
+            let quad = function(&device, GPU_CHECK, "quad_vertex");
+            let adds = function(&device, GPU_CHECK, "quad_on_own_color");
+            let mut desc = FullRenderPipelineDesc::new(&quad, Some(&adds));
+            desc.fields.colors = vec![(
+                0,
+                ColorAttachmentDesc {
+                    pixel_format: ARGB8,
+                    ..ColorAttachmentDesc::default()
+                },
+            )];
+            device.new_render_pipeline_state_full(&desc)
+        };
+        let clear = |red, green, blue, alpha| ClearColor {
+            red,
+            green,
+            blue,
+            alpha,
+        };
+        // The quad's edges, its colour, and its depth, padded to the struct's 48 bytes.
+        let quad: Vec<u8> = [
+            -1.0f32, -1.0, 1.0, 1.0, 0.2, 0.2, 0.2, -0.6, 0.0, 0.0, 0.0, 0.0,
+        ]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+        let corners = |colour| (TRIANGLE, 3, vertices(&[colour]));
+        // `MTLBlendFactor`: zero 0, one 1, one minus the source's alpha 5, the destination's alpha
+        // 8 and one minus it 9.
+        let premultiplied = [(1, 5), (1, 5)];
+        // Each channel's code in the texel's order, of `bits` bits a channel.
+        let cases = [
+            (
+                "by the destination's alpha",
+                ARGB8,
+                blended(ARGB8, [(8, 9), (0, 1)]),
+                clear(0.0, 1.0, 0.0, 0.4),
+                corners([150, 0, 100, 255]),
+                vec![102, 60, 153, 40],
+            ),
+            (
+                "over its own colour",
+                ARGB8,
+                fetched(),
+                clear(0.2, 0.4, 0.6, 0.8),
+                (TRIANGLE_STRIP, 4, quad),
+                vec![51, 102, 153, 204],
+            ),
+            (
+                "over ten bits",
+                R10,
+                blended(R10, premultiplied),
+                clear(0.25, 0.0, 0.0, 0.0),
+                corners([51, 0, 0, 51]),
+                vec![409],
+            ),
+            (
+                "over two of ten bits",
+                RG10,
+                blended(RG10, premultiplied),
+                clear(0.25, 0.75, 0.0, 0.0),
+                corners([51, 0, 0, 51]),
+                vec![409, 614],
+            ),
+        ];
+        for (name, format, state, under, (primitive, count, bytes), want) in cases {
+            let state = match state {
+                Ok(state) => state.expect("a render state"),
+                Err(e) => {
+                    assert!(!looped, "{name}: {}", e.description);
+                    println!("{name}: refused on a device without the loop");
+                    continue;
+                }
+            };
+            let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+                pixel_format: format,
+                width: 4,
+                height: 4,
+                usage: 5,
+                ..TextureDesc::default()
+            }));
+            let target = target.expect("a render target");
+            let buffer = shared(&device, &bytes);
+            let draw = vec![
+                RenderCmd::SetRenderPipelineState {
+                    pipeline_state: Some(&state),
+                },
+                RenderCmd::SetVertexBuffer {
+                    buffer: Some(&buffer),
+                    offset: 0,
+                    index: 0,
+                },
+                RenderCmd::primitives(primitive, 0, count),
+            ];
+            let made = queue.command_buffer().expect("a command buffer");
+            let status = run(&made, &pass_cleared(&target, 2, under), draw);
+            assert_eq!(status, CommandBufferStatus::COMPLETED, "{name}");
+            let wide = if format == R10 { 2 } else { 4 };
+            let mut texels = vec![0u8; 4 * 4 * wide];
+            target.read_pixels(&mut texels, 4 * wide);
+            let codes: Vec<u16> = match format {
+                ARGB8 => texels.iter().map(|&code| code.into()).collect(),
+                _ => (texels.as_chunks::<2>().0.iter())
+                    .map(|&word| u16::from_le_bytes(word) >> 6)
+                    .collect(),
+            };
+            for (at, texel) in codes.chunks_exact(want.len()).enumerate() {
+                let off = (texel.iter().zip(&want)).any(|(t, w)| t.abs_diff(*w) > 1);
+                assert!(!off, "{name}: texel {at} is {texel:?}, not {want:?}");
+            }
+        }
+    }
+
+    /// A vertex buffer bound 1, 2 or 3 bytes past the vertices draws as one bound at them, with a
+    /// state made for indirect command buffers, whose vertex function fetches the attributes
+    /// itself, as with a plain one: a Mac rounds the offset down to the attribute's component,
+    /// of 4 bytes here for the position, and the runtime to the largest of a buffer's.
+    #[test]
+    fn a_vertex_buffer_s_offset_is_rounded_down_to_a_component_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let color = function(&device, COLOR, "render_color");
+        // The vertices lie 12 bytes in, before other bytes that are no vertices.
+        let mut bytes = vec![0xa5; 12];
+        bytes.extend(vertices(&[[10, 200, 30, 255]]));
+        bytes.extend([0xa5; 12]);
+        let buffer = shared(&device, &bytes);
+        let target = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+            width: 4,
+            height: 4,
+            usage: 5,
+            ..TextureDesc::default()
+        }));
+        let target = target.expect("a render target");
+        for flagged in [false, true] {
+            let state = vdesc_state_with(&device, &color, 12, |fields| {
+                fields.support_indirect_command_buffers = flagged;
+            });
+            for past in 0..4 {
+                let made = queue.command_buffer().expect("a command buffer");
+                let draw = vec![
+                    RenderCmd::SetRenderPipelineState {
+                        pipeline_state: Some(&state),
+                    },
+                    RenderCmd::SetVertexBuffer {
+                        buffer: Some(&buffer),
+                        offset: 12 + past,
+                        index: 0,
+                    },
+                    RenderCmd::primitives(TRIANGLE, 0, 3),
+                ];
+                let status = run(&made, &pass(&target, 2), draw);
+                assert_eq!(status, CommandBufferStatus::COMPLETED);
+                let mut texels = [0u8; 4 * 4 * 4];
+                target.read_pixels(&mut texels, 16);
+                for texel in texels.as_chunks::<4>().0 {
+                    assert_eq!(*texel, [10, 200, 30, 255], "{past} past, flagged {flagged}");
+                }
+            }
+        }
     }
 
     /// A pass whose colour attachment, a 4-sample texture, resolves into its resolve texture

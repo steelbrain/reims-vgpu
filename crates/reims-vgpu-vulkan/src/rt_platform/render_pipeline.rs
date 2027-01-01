@@ -1569,26 +1569,12 @@ mod tests {
         assert_eq!(counted(RtRefusal::Gap.code()), before);
     }
 
-    /// The `VkPipeline`s one finish of a render state makes on `device`: its main one, made
-    /// twice on a device without the attachment feedback loop, once against each form of its
-    /// render pass object, both in the one make rt counts as one finished pipeline. rt enables the
-    /// loop's extensions where, and only where, the device takes the loop
-    /// (`rt::floor::ATTACHMENT_READ_EXTENSIONS`).
-    fn pipelines_a_finish_makes(device: &rt::Device) -> u64 {
-        let enabled = device.extensions();
-        let looped = (rt::floor::ATTACHMENT_READ_EXTENSIONS.iter())
-            .all(|&name| enabled.iter().any(|on| on.as_c_str() == name));
-        match looped {
-            true => 1,
-            false => 2,
-        }
-    }
-
     /// A render state's finish, on the GPU the test holds, is the driver's create of its main
     /// pipeline (rt's `finish_pipeline`): rt's make of a state whose descriptor names no
-    /// primitive class makes no `VkPipeline`, its finish makes its triangle class's (one for each
-    /// form of the render pass object without the feedback loop: [`pipelines_a_finish_makes`]),
-    /// counted as one finished, and a second finish makes nothing
+    /// primitive class makes no `VkPipeline`, its finish makes its triangle class's, one without
+    /// the attachment feedback loop too, where a pipeline belongs to one of two forms of the render
+    /// pass object (rt makes the form nearly every pass takes, and both at once on Qualcomm's
+    /// driver alone), and a second finish makes nothing
     #[test]
     fn a_finish_makes_the_render_state_s_main_pipeline_on_vulkan() {
         let platform = RtPlatform::new();
@@ -1621,11 +1607,10 @@ mod tests {
         let state = device.new_render_pipeline_state_full(&desc);
         let state = state.expect("a render state").expect("a render state");
         assert_eq!(made(), before, "the state's make made a VkPipeline");
-        let finish = pipelines_a_finish_makes(device.rt());
         assert_eq!(state.finish(), Ok(()));
-        assert_eq!(made(), (before.0 + finish, before.1 + 1));
+        assert_eq!(made(), (before.0 + 1, before.1 + 1));
         assert_eq!(state.finish(), Ok(()));
-        assert_eq!(made(), (before.0 + finish, before.1 + 1));
+        assert_eq!(made(), (before.0 + 1, before.1 + 1));
     }
 
     /// A render state, on the GPU the test holds, keeps none of a library the guest released: it
@@ -1674,10 +1659,9 @@ mod tests {
     }
 
     /// The display's present pipeline, on the GPU the test holds: its finish, which the display
-    /// asks for as it makes it, creates its main `VkPipeline` (one for each form of the render
-    /// pass object without the feedback loop: [`pipelines_a_finish_makes`]), counted as one
-    /// finished, so the display's first draw with it waits for no make; a second finish makes
-    /// nothing
+    /// asks for as it makes it, creates its main `VkPipeline`, one
+    /// ([`a_finish_makes_the_render_state_s_main_pipeline_on_vulkan`]), so the display's first
+    /// draw with it waits for no make; a second finish makes nothing
     #[test]
     fn the_display_s_pipeline_is_whole_once_finished_on_vulkan() {
         let platform = RtPlatform::new();
@@ -1694,7 +1678,6 @@ mod tests {
             let made = library.new_function(name);
             made.expect("a function")
         };
-        let finish = pipelines_a_finish_makes(device.rt());
         let before = made();
         let pipeline = device.new_render_pipeline_state(&RenderPipelineDesc {
             label: None,
@@ -1706,7 +1689,7 @@ mod tests {
         let pipeline = pipeline.expect("a render state").expect("a render state");
         for _ in 0..2 {
             assert_eq!(pipeline.finish(), Ok(()));
-            assert_eq!(made(), (before.0 + finish, before.1 + 1));
+            assert_eq!(made(), (before.0 + 1, before.1 + 1));
         }
     }
 }
