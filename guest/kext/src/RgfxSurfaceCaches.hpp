@@ -62,7 +62,11 @@
 // pages without the GPU's writes. The device's stop ends it, and so does the locking thread's
 // abort. A naming the host refused is made again for a while from the first refusal
 // (kRgfxAttachRetryWaitMs): each naming's answer is waited for in full, and the bound is on the
-// refusals.
+// refusals. So is a download the host refused: its GPU was out of memory for the copy, say, and
+// the cache still holds the GPU's writes, which the next download copies. Pages gone on over
+// without them read as zeros where the surface is new, a solid green picture in a video's format,
+// and nothing tells the app. Once a lock gave up on one, the next locks' refused downloads are
+// asked once each, until one is answered OK.
 //
 // A surface is named by its key, the device cache the kext made on it, as in RgfxSurfaceLocks.
 // The caller holds one lock around every call. Header-only and free of the kernel's headers, so
@@ -184,6 +188,9 @@ struct RgfxCacheTable {
 	uint32_t capacity;
 	// How many entries were added so far (RgfxCachedSurface::made).
 	uint64_t made = 0;
+	// A lock gave up on a refused download, and none was answered OK since
+	// (rgfxCacheCopyGivenUp).
+	bool copiesRefused = false;
 };
 
 // The cached surface of key `key`, or null.
@@ -601,31 +608,52 @@ inline void rgfxReleaseWaitEnds(RgfxReleaseLockWaits &w, uint64_t since, uint64_
 		w.most = waited;
 }
 
-// The download asked at `mark` of the entry `made` (rgfxCacheNext's) was answered, OK where `ok`:
+// How a download ended: answered OK, answered otherwise, or not answered (the device stopped, or
+// the thread aborted).
+enum RgfxCacheCopy : uint8_t {
+	kRgfxCacheCopied,
+	kRgfxCacheCopyRefused,
+	kRgfxCacheCopyUnanswered,
+};
+
+// The download asked at `mark` of the entry `made` (rgfxCacheNext's) ended as `ended`: copied,
 // the pages hold the writes named up to it. Writes named since are still to copy. A download not
 // answered OK copies nothing. Where the surface's entry is another by now, its block released and
 // a new one cached before the lock that asked ran again, the answer says nothing of it: `mark`
-// counts the old block's writes, and would pass for copies of the new one's not made.
-inline void rgfxCacheDownloaded(RgfxCacheTable &t, uint64_t key, uint64_t made, uint64_t mark,
-                                bool ok)
+// counts the old block's writes, and would pass for copies of the new one's not made. Whether the
+// lock asks it again, after a wait (rgfxAttachRetryMs), rather than go on over pages without the
+// GPU's writes: where the host refused it, unless a lock gave up on one and none was copied since.
+[[nodiscard]] inline bool rgfxCacheDownloaded(RgfxCacheTable &t, uint64_t key, uint64_t made,
+                                              uint64_t mark, RgfxCacheCopy ended)
 {
+	if (ended == kRgfxCacheCopied)
+		t.copiesRefused = false;
 	RgfxCachedSurface *c = rgfxCacheFind(t, key);
-	if (c == nullptr || c->made != made)
-		return;
-	c->downloading = false;
-	if (ok && mark > c->copied)
-		c->copied = mark;
+	if (c != nullptr && c->made == made) {
+		c->downloading = false;
+		if (ended == kRgfxCacheCopied && mark > c->copied)
+			c->copied = mark;
+	}
+	return ended == kRgfxCacheCopyRefused && !t.copiesRefused;
 }
 
-// How long a lock, or the release, waits to name a deferred block's pages again after a naming
-// not answered OK (kRgfxPagesNotNamed: the surface's memory not wired, its runs not taken or not
-// written, or the host refusing them), `tries` namings made so far: from kRgfxAttachRetryFirstMs,
-// doubling to kRgfxAttachRetryMostMs. A naming that fails for a moment (the guest short of wired
-// memory, the host's views full) is made again within kRgfxAttachRetryWaitMs of the first
-// refusal, and one that keeps failing costs a dozen namings in its 2 s. Each naming's answer is
-// waited for in full (a SURFACE_PAGES waits with no deadline): the host answered these, and the
-// bound is on its refusals. The lock goes on over pages that do not hold the cache's bytes only
-// once that bound is past.
+// A lock's refused download was asked again until its wait ended (kRgfxAttachRetryWaitMs): a host
+// that refuses every one, its GPU lost, holds up no later lock as long.
+inline void rgfxCacheCopyGivenUp(RgfxCacheTable &t)
+{
+	t.copiesRefused = true;
+}
+
+// How long a lock waits to ask a refused download again (rgfxCacheDownloaded), and a lock, or the
+// release, to name a deferred block's pages again after a naming not answered OK
+// (kRgfxPagesNotNamed: the surface's memory not wired, its runs not taken or not written, or the
+// host refusing them), `tries` namings made so far: from kRgfxAttachRetryFirstMs, doubling to
+// kRgfxAttachRetryMostMs. A naming that fails for a moment (the guest short of wired memory, the
+// host's views full) is made again within kRgfxAttachRetryWaitMs of the first refusal, and one
+// that keeps failing costs a dozen namings in its 2 s. Each naming's answer is waited for in full
+// (a SURFACE_PAGES waits with no deadline): the host answered these, and the bound is on its
+// refusals. The lock goes on over pages that do not hold the cache's bytes only once that bound is
+// past.
 constexpr uint32_t kRgfxAttachRetryFirstMs = 10;
 constexpr uint32_t kRgfxAttachRetryMostMs = 320;
 constexpr uint32_t kRgfxAttachRetryWaitMs = 2000;

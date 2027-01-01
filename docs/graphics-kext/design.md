@@ -775,8 +775,11 @@ It was built in stages, which the sections are named after:
         cache with the block, and its control function, at op 2 of a CPU
         lock once the GPU's writes are done, asks `SURFACE_DOWNLOAD` where
         the GPU wrote the surface since the pages last took the cache, and
-        waits for the answer, one lock of a surface asking at a time. A
-        read-write lock then moves the surface's CPU generation, the count
+        waits for the answer, one lock of a surface asking at a time. One the
+        host refuses, its GPU out of memory for the copy, is asked again for
+        2 s from the first refusal, as the cache still holds the picture and
+        the pages don't; once a lock gave up, the next ask theirs once until
+        one is answered OK. A read-write lock then moves the surface's CPU generation, the count
         the kext writes into the block's header for the processes. IOSurface
         calls op 2 at every read-write lock of a surface with a device cache,
         current or not, and at a read-only lock only where a GPU write made

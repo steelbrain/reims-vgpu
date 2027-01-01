@@ -34,6 +34,7 @@
 // kept, and a lock that sleeps for anything else counts none.
 #include "RgfxSurfaceCaches.hpp"
 #include "check.hpp"
+#include "kext_source.hpp"
 
 #include <cstdio>
 
@@ -46,7 +47,15 @@ constexpr uint32_t kId = 42, kOtherId = 43;
 void downloaded(RgfxCacheTable &t, uint64_t key, uint64_t mark, bool ok)
 {
 	const RgfxCachedSurface *c = rgfxCacheFind(t, key);
-	rgfxCacheDownloaded(t, key, c != nullptr ? c->made : 0, mark, ok);
+	(void)rgfxCacheDownloaded(t, key, c != nullptr ? c->made : 0, mark,
+	                          ok ? kRgfxCacheCopied : kRgfxCacheCopyUnanswered);
+}
+
+// The download asked at `mark` of kSurface's entry `made` was answered OK.
+void copiedNow(RgfxCacheTable &t, uint64_t made, uint64_t mark)
+{
+	check(!rgfxCacheDownloaded(t, kSurface, made, mark, kRgfxCacheCopied),
+	      "a download answered OK is not asked again");
 }
 
 // A download answered to a lock that runs again only once the block it was asked of is released
@@ -70,11 +79,11 @@ void lateDownload()
 	const RgfxCachedSurface *c = rgfxCacheAdd(t, kSurface, kBlock, kId);
 	check(c != nullptr && rgfxCacheNoteWrite(t, kSurface) && rgfxCacheNoteWrite(t, kSurface),
 	      "a new block of the surface takes the offset, and the GPU writes it twice");
-	rgfxCacheDownloaded(t, kSurface, made, mark, true);
+	copiedNow(t, made, mark);
 	check(c->copied == 0, "the old block's answer copied none of the new block's writes");
 	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made) == kRgfxCacheDownload,
 	      "so the next lock asks its download");
-	rgfxCacheDownloaded(t, kSurface, made, mark, true);
+	copiedNow(t, made, mark);
 	check(rgfxCacheNext(t, kSurface, &offset, &mark) == kRgfxCacheGoOn, "and goes on once answered");
 }
 
@@ -817,6 +826,52 @@ void keptAttachWire()
 	          !keep && c->deferral == kRgfxCacheAttached,
 	      "its attach, answered, leaves the release to let the pages go");
 }
+// A download the host refused (its GPU out of memory for the copy) is asked again by the lock that
+// asked it, which goes on over the pages only once the GPU's picture is in them: a new surface's
+// pages are zeros until then, a solid green picture, and nothing tells the app. Where a lock gave up
+// on one, the next ask theirs once, until one is copied.
+void refusedDownload()
+{
+	RgfxCachedSurface entries[1] = {};
+	RgfxCacheTable t = {entries, 0, 1};
+	uint64_t offset = 0, mark = 0, made = 0;
+	const RgfxCachedSurface *c = rgfxCacheAdd(t, kSurface, kBlock, kId);
+	check(c != nullptr && rgfxCacheNoteWrite(t, kSurface), "the GPU writes a cached surface");
+	const auto asks = [&]() {
+		return rgfxCacheNext(t, kSurface, &offset, &mark, false, &made) == kRgfxCacheDownload;
+	};
+	for (int i = 0; i < 3; i++) {
+		check(asks(), "a lock asks its download");
+		check(rgfxCacheDownloaded(t, kSurface, made, mark, kRgfxCacheCopyRefused) &&
+		          c->copied == 0 && !c->downloading,
+		      "refused, it is asked again, the pages without the picture");
+	}
+	check(asks() && !rgfxCacheDownloaded(t, kSurface, made, mark, kRgfxCacheCopied) &&
+	          c->copied == 1,
+	      "copied, the lock goes on");
+
+	check(rgfxCacheNoteWrite(t, kSurface) && asks() &&
+	          rgfxCacheDownloaded(t, kSurface, made, mark, kRgfxCacheCopyRefused),
+	      "a later one refused is asked again");
+	rgfxCacheCopyGivenUp(t);
+	check(asks() && !rgfxCacheDownloaded(t, kSurface, made, mark, kRgfxCacheCopyRefused),
+	      "after a lock gave up on one, the next is asked once");
+	check(asks() && !rgfxCacheDownloaded(t, kSurface, made, mark, kRgfxCacheCopied) &&
+	          rgfxCacheNoteWrite(t, kSurface) && asks() &&
+	          rgfxCacheDownloaded(t, kSurface, made, mark, kRgfxCacheCopyRefused),
+	      "and once one is copied, a refused one is asked again");
+	check(asks() && !rgfxCacheDownloaded(t, kSurface, made, mark, kRgfxCacheCopyUnanswered),
+	      "one not answered, the device stopped, is not");
+
+	// The lock loop: what rgfxCacheDownloaded answers has it wait and ask again.
+	const std::string locks = source("RgfxAcceleratorLocks.cpp");
+	const size_t asked = locks.find("accel->downloadSurfaceCache(offset)");
+	const size_t again = locks.find("if (again) {", asked);
+	check(asked != std::string::npos && again != std::string::npos && again - asked < 1200 &&
+	          locks.find("attachBackoff(++copyTries, copyUntil)", again) - again < 400,
+	      "a CPU lock waits and asks a refused download again");
+}
+
 // A naming not taken (the surface's memory not wired, its runs not written, the host refusing
 // them) is made again: by the lock that asked it, after a GPU write or for a read-write lock,
 // and by the release, while the other locks wait; the waits between back off.
@@ -1279,14 +1334,14 @@ static void laterWrites()
 	RgfxCacheMet second = rgfxCacheMeet(t, kSurface);
 	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &second) == kRgfxCacheWait,
 	      "a lock that waited for both writes waits for the first's answer");
-	rgfxCacheDownloaded(t, kSurface, made, 1, true);
+	copiedNow(t, made, 1);
 	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &first) == kRgfxCacheGoOn &&
 	          rgfxCacheFind(t, kSurface)->copied == 1,
 	      "the first lock goes on, the later write not counted copied");
 	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &second) == kRgfxCacheDownload &&
 	          mark == 2,
 	      "the lock that waited for the later write asks its download");
-	rgfxCacheDownloaded(t, kSurface, made, mark, true);
+	copiedNow(t, made, mark);
 	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made, &second) == kRgfxCacheGoOn,
 	      "and goes on");
 
@@ -1302,7 +1357,7 @@ static void laterWrites()
 	check(rgfxCacheNext(t, kSurface, &offset, &mark, true, &made, &one) == kRgfxCacheDownload &&
 	          mark == 3,
 	      "one that owes a write asks the download of that write alone");
-	rgfxCacheDownloaded(t, kSurface, made, mark, true);
+	copiedNow(t, made, mark);
 	check(rgfxCacheNext(t, kSurface, &offset, &mark, true, &made, &one) == kRgfxCacheGoOn,
 	      "and leaves the later one");
 	check(rgfxCacheMeet(t, kNotCached).made == 0, "a surface not cached owes nothing");
@@ -1437,6 +1492,7 @@ int main()
 	forgottenAttach();
 	keptAttachWire();
 	attachRetry();
+	refusedDownload();
 	unanswered();
 	otherBlocks();
 	writeBack();

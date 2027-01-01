@@ -425,9 +425,9 @@ Slept sleepForHost(RgfxAccelerator *accel)
 	           : Slept::kWoken;
 }
 
-// Sleeps, out of state.lock, until the next naming of a deferred block's pages after `tries`
-// not taken (rgfxAttachRetryMs), or `deadline` where sooner; false, sleeping not, where
-// `deadline` has passed. Under state.lock. No wake ends the sleep early: the next naming backs
+// Sleeps, out of state.lock, until the next naming of a deferred block's pages, or the next
+// asking of a download, after `tries` not taken (rgfxAttachRetryMs), or `deadline` where
+// sooner; false, sleeping not, where `deadline` has passed. Under state.lock. No wake ends the sleep early: the next naming backs
 // off whatever moves meanwhile, and what moves is read again at the wake. The sleeps are bounded
 // by `deadline`, kRgfxAttachRetryWaitMs from the first refusal: a wait on the host's refusals,
 // not on its work, each naming's answer itself waited for in full.
@@ -594,8 +594,8 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 #endif
 	// A cached surface: the pages take what the GPU wrote, one lock asking at a time, and a
 	// read-write lock moves its CPU generation.
-	uint32_t attachTries = 0;
-	uint64_t attachUntil = 0, releaseSince = 0;
+	uint32_t attachTries = 0, copyTries = 0;
+	uint64_t attachUntil = 0, copyUntil = 0, releaseSince = 0;
 	if (const RgfxCachedSurface *c = rgfxCacheFind(state.caches, key)) {
 		if (!surfaceId)
 			surfaceId = c->surfaceId;
@@ -630,10 +630,20 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 			IOLockUnlock(state.lock);
 			const IOReturn r = accel->downloadSurfaceCache(offset);
 			IOLockLock(state.lock);
-			const bool ok = r == kIOReturnSuccess;
-			rgfxCacheDownloaded(state.caches, key, made, mark, ok);
+			const RgfxCacheCopy ended = r == kIOReturnSuccess       ? kRgfxCacheCopied
+			                            : r == kIOReturnUnsupported ? kRgfxCacheCopyRefused
+			                                                        : kRgfxCacheCopyUnanswered;
+			const bool again = rgfxCacheDownloaded(state.caches, key, made, mark, ended);
 			wakeLocked();
-			if (!ok) {
+			if (again) {
+				// Asked again for kRgfxAttachRetryWaitMs from the first refusal.
+				if (!copyUntil)
+					copyUntil = deadlineAfter(mach_absolute_time(), kRgfxAttachRetryWaitMs);
+				if (attachBackoff(++copyTries, copyUntil))
+					continue;
+				rgfxCacheCopyGivenUp(state.caches);
+			}
+			if (ended != kRgfxCacheCopied) {
 				waitedFor = r == kIOReturnAborted
 				                ? "its device cache's copy into its pages unanswered, its thread "
 				                  "aborted"
