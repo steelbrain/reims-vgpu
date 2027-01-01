@@ -2617,8 +2617,11 @@ the host answers it. A queue's `QUEUE_CREATE` goes the same way, its rings
 checked to lie in the process's blocks, and is answered once the host has the
 rings. At the process's close or death the kext destroys its queues, then
 closes its context (`CONTEXT_CLOSE`: the host takes its objects out of its
-tables, lets go of them on a worker of its own, `reims-vgpu.graphics-closes-<n>`,
-and answers once it has and the context's command buffers have finished),
+tables, and its pages blocks' views once each of its `SURFACE_PAGES` still being
+carried out has made its own, as a thread killed in its wait for one leaves the
+block with no release; it lets go of them on a worker of its own,
+`reims-vgpu.graphics-closes-<n>`, and answers once it has and the context's
+command buffers have finished),
 then, on that answer only, frees its chunks of resource ids, its blocks and its
 slot of GPU addresses. A command
 buffer is decoded once the host has carried out every control-ring message of
@@ -2698,9 +2701,13 @@ block's views and device cache and of a buffer over a view at its destroy, and
 an `ICB_CREATE`. A worker runs the jobs of one key one at a time, in the order
 they were handed over, and different keys' at once, on at most four threads. The
 surface worker's key is the block, the ICB worker's the process, so a block's
-slow view holds up only that block's later jobs. A pages block's view made after
-its answer (`IMPORT_ADDRESSES_LATER`) and the let-go of views each have a worker
-of their own, so other blocks' `SURFACE_PAGES` do not wait behind them.
+slow view holds up only that block's later jobs. The control thread hands the
+`SURFACE_PAGES` of a pages block of 64 KiB and 16 runs at most to an idle thread
+of the surface worker's itself, where no earlier message is left that it would
+wait for and that takes no wait; else it goes to the block's lane. A pages
+block's view made after its answer (`IMPORT_ADDRESSES_LATER`) and the let-go of
+views each have a worker of their own, so other blocks' `SURFACE_PAGES` do not
+wait behind them.
 
 What the guest can tell apart from one thread: two `BUFFER_OVER_PAGES` of one
 process on different blocks are made in either order, which no answer orders,

@@ -394,14 +394,7 @@ fn case(rng: &mut Rng) -> Vec<Sent> {
                 }
                 Sent {
                     block,
-                    ..message(
-                        bytes,
-                        RGFX_CMD_SURFACE_PAGES,
-                        context,
-                        block,
-                        true,
-                        true,
-                    )
+                    ..message(bytes, RGFX_CMD_SURFACE_PAGES, context, block, true, true)
                 }
             }
             110..116 => Sent {

@@ -9757,7 +9757,8 @@ fn sender_context(poster: &CompletionPoster, message: &[u8]) -> u32 {
 }
 
 /// The key the no-copy buffers of context `context` being made are unsettled under in
-/// `GraphicsControl::pages_buffers`, apart from their blocks' offsets, which lie below 2^63.
+/// `GraphicsControl::pages_buffers`, and its pages blocks' `SURFACE_PAGES` in the decoder's
+/// `unsettled`, apart from their blocks' offsets, which lie below 2^63.
 fn pages_context(context: u32) -> u64 {
     1 << 63 | u64::from(context)
 }

@@ -91,6 +91,19 @@
 //! wait there for room; the views worker's jobs wait for no job of the surface worker's and hand
 //! none to the views worker (a `SURFACE_PAGES` run there makes its view itself), so that wait ends.
 //!
+//! **A pages block's context.** A pages block's `SURFACE_PAGES` is counted under its context's key
+//! too ([`Unsettled::begin_grouped`]), until its view is made. The context's `CONTEXT_CLOSE` waits
+//! for that key on its lane before it takes the context's views out, as the kext takes back the pages
+//! of a block whose maker left its wait for the answer, with no release, once the close is
+//! answered. The close has set the context's events past every value by then, so no command buffer
+//! such a job waits for waits for the close. A reset takes the views out without that wait: it
+//! holds the gate the jobs take.
+//!
+//! **From the control thread.** A small pages block's `SURFACE_PAGES` with nothing before it comes
+//! from ring 0's control thread itself ([`Worker::try_submit_waitless`]), where a thread is idle and
+//! each lock is free at a try: that thread waits for nothing, starts no thread and runs no job. One
+//! refused goes to its block's lane as if it had not been offered.
+//!
 //! What the keys keep of a single thread's order:
 //! - A doorbell's thread asks as before ([`Unsettled::try_any`]): the unsettled keys and their
 //!   counts are those of a single thread.
