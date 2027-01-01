@@ -470,12 +470,6 @@ Each is logged at `warn`, with the decoder's size, its surfaces' memory, the
 GPU's free memory (`cuMemGetInfo`) and what the runtime holds. The tests refuse
 the memory themselves (`nvidia::refused`), as no test fills a GPU.
 
-The guest is told of less memory than the GPU has, too: a GPU of its own memory
-answers `recommendedMaxWorkingSetSize` 1 GiB short of it, or an eighth short
-under 8 GiB (`working_set`, `crates/reims-vgpu-vulkan/src/rt_platform/answers.rs`),
-so an app that fills what it is told leaves the video engine and the host's
-desktop that much.
-
 ### Concealment
 
 A frame lost from an H.264 stream whose SPS allows no gap in

@@ -10,8 +10,7 @@
 //!   `macOS_ReadWriteTextureTier2` (10002) and the tvOS ones ([`feature_set`]);
 //! - `recommendedMaxWorkingSetSize` is the sum of the device-local heaps, the memory the GPU
 //!   reaches at its own speed, as Metal answers on a Mac of a discrete GPU from its VRAM
-//!   ([`device_local_bytes_of`]), less what the host keeps of it
-//!   (`crate::rt_platform::answers`'s `working_set`), and the budget of the device's own memory its heaps' budgets
+//!   ([`device_local_bytes_of`]), each byte of it once ([`own_memory`]), and the budget of the device's own memory its heaps' budgets
 //!   ([`device_local_budget_of`]);
 //! - `architecture.name` names the GPU and its driver's compiled pipelines
 //!   ([`architecture_name`]), and the driver's private sizes are Metal's or the M3 Max's
@@ -70,23 +69,56 @@ pub(crate) fn feature_set(set: u64, families: &[bool; 20]) -> bool {
     feature_set_family(set).is_some_and(|family| families[at(family)])
 }
 
-/// The bytes of the device-local memory heaps of the physical device `physical` of `instance`,
-/// summed.
+/// The bytes of each device-local memory heap of the physical device `physical` of `instance`.
 ///
 /// # Safety
 ///
 /// `physical` is a physical device `instance` lists, and `instance` is live.
+pub(crate) unsafe fn device_local_heaps_of(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+) -> Vec<u64> {
+    // SAFETY: the caller's.
+    let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
+    (memory.memory_heaps_as_slice().iter())
+        .filter(|heap| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+        .map(|heap| heap.size)
+        .collect()
+}
+
+/// [`device_local_heaps_of`]'s, summed.
+///
+/// # Safety
+///
+/// As [`device_local_heaps_of`].
 pub(crate) unsafe fn device_local_bytes_of(
     instance: &ash::Instance,
     physical: vk::PhysicalDevice,
 ) -> u64 {
     // SAFETY: the caller's.
-    let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
-    memory
-        .memory_heaps_as_slice()
-        .iter()
-        .filter(|heap| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
-        .fold(0u64, |sum, heap| sum.saturating_add(heap.size))
+    let heaps = unsafe { device_local_heaps_of(instance, physical) };
+    heaps.iter().copied().fold(0, u64::saturating_add)
+}
+
+/// The memory a GPU of its own memory has, whose device-local heaps are of these `heaps` bytes:
+/// their sum, or the largest alone where the others lie within it.
+///
+/// Without resizable BAR the host maps 256 MiB of such a GPU's memory, and a driver lists that
+/// window as a heap of its own. RADV and the Windows drivers of AMD's take it off the other heap, so
+/// the two are the card's memory. NVIDIA's lists it beside a heap of the whole: 246 MiB beside
+/// 8192 MiB on an RTX 2080 of 8 GiB (**measured**), 8438 MiB in all. Cards have a whole number of
+/// half GiB, and a driver answers no more than there is, so heaps whose sum is past the next half
+/// GiB from the largest name some memory twice.
+pub(crate) fn own_memory(heaps: &[u64]) -> u64 {
+    const STEP: u64 = 512 << 20;
+    let largest = heaps.iter().copied().max().unwrap_or(0);
+    let sum = heaps.iter().copied().fold(0, u64::saturating_add);
+    let most = largest.checked_next_multiple_of(STEP);
+    if most.is_some_and(|most| sum > most) {
+        largest
+    } else {
+        sum
+    }
 }
 
 /// The bytes of the device-local memory heaps of the physical device `physical` of `instance` the
@@ -288,6 +320,24 @@ mod tests {
         let mut expected: Vec<u64> = (0..=16).collect();
         expected.extend([10000, 10001, 10003, 10004, 10005]);
         assert_eq!(answers, expected);
+    }
+
+    /// A GPU of its own memory has no more than its card: a small heap the host sees is counted
+    /// where it is taken off the other one, and not where it names part of it again. One heap is
+    /// all there is, and no heap nothing.
+    #[test]
+    fn a_gpu_is_never_told_more_memory_than_its_card_has() {
+        let mib = |sizes: &[u64]| own_memory(&sizes.iter().map(|n| n << 20).collect::<Vec<_>>());
+        // NVIDIA's without resizable BAR, of an 8 GiB card and of one whose driver keeps 81 MiB.
+        assert_eq!(mib(&[8192, 246]), 8192 << 20);
+        assert_eq!(mib(&[16_303, 246]), 16_303 << 20);
+        // The two parts of a card of 4 GiB and of one of 24, whose driver keeps 16 MiB.
+        assert_eq!(mib(&[3840, 256]), 4096 << 20);
+        assert_eq!(mib(&[256, 24_304]), 24_560 << 20);
+        // With resizable BAR, one heap.
+        assert_eq!(mib(&[24_560]), 24_560 << 20);
+        assert_eq!(mib(&[]), 0);
+        assert_eq!(own_memory(&[u64::MAX, 1]), u64::MAX);
     }
 
     /// Memory properties of heaps of `sizes`, with no memory types.

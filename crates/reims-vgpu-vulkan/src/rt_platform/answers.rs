@@ -184,7 +184,7 @@ pub struct Facts {
     pub float32_filtering: bool,
     /// Whether the device renders `R32G32B32A32_SFLOAT` at 4 samples.
     pub float32_msaa: bool,
-    /// The bytes of its device-local memory heaps, summed.
+    /// The bytes of its device-local memory heaps, each of them once (`identity::own_memory`).
     pub device_local: u64,
     /// On a GPU that shares the host's memory, the most of it the device may hold for the guest,
     /// rt's `DeviceOptions::host_memory_limit`, where it was opened with one.
@@ -242,27 +242,16 @@ pub fn registry_id(uuid: &[u8; vk::UUID_SIZE]) -> u64 {
     word(low) ^ word(high)
 }
 
-/// `recommendedMaxWorkingSetSize`: less than the memory there is, as an app may fill what it is
-/// told.
-///
-/// - **On a device that shares the host's memory** at most what the device may hold
-///   ([`Facts::shared_limit`]) less 1 GiB, or less half of a limit under 2 GiB, and no more than its
-///   heaps: that GiB is the desktop's, where at the limit the runtime refuses the next allocation,
-///   any process's.
-/// - **On a device of its own memory** its heaps less 1 GiB, or less an eighth under 8 GiB. The
-///   host's desktop and the hardware video have theirs of the same memory, which no answer of the
-///   guest's Metal counts, and the video's decoders have no other: one of a 4K 10-bit HEVC stream
-///   holds 224 MiB of pictures, and an editor keeps several. A Mac's discrete GPU tells all but
-///   16 MiB of its 4 GiB, its driver moving an app's memory out for the rest. An NVIDIA card
-///   without resizable BAR lists the 246 MiB the host maps of its memory as a heap of its own
-///   beside the whole, so its heaps are more than it has: 8438 MiB on an RTX 2080 of 8 GiB.
+/// `recommendedMaxWorkingSetSize`: the device's own memory, and where it shares the host's at most
+/// what the device may hold ([`Facts::shared_limit`]) less 1 GiB, or less half of a limit under
+/// 2 GiB. An app that fills what it is told then leaves the desktop that GiB, where at the limit
+/// the runtime refuses the next allocation, any process's.
 fn working_set(facts: &Facts) -> u64 {
-    const KEPT_BACK: u64 = 1 << 30;
-    let own = facts.device_local;
-    match facts.shared_limit {
-        Some(limit) => own.min(limit - KEPT_BACK.min(limit / 2)),
-        None => own - KEPT_BACK.min(own / 8),
-    }
+    const DESKTOP_S: u64 = 1 << 30;
+    let told = |limit: u64| limit - DESKTOP_S.min(limit / 2);
+    (facts.shared_limit).map_or(facts.device_local, |limit| {
+        facts.device_local.min(told(limit))
+    })
 }
 
 /// `maxArgumentBufferSamplerCount`: the indices of rt's sampler class, each of which a sampler
@@ -727,11 +716,9 @@ pub(crate) mod tests {
 
     /// On a GPU that shares the host's memory `recommendedMaxWorkingSetSize` leaves a GiB of what
     /// the device may hold, or half of a limit under 2 GiB, and never passes the device's heaps;
-    /// a GPU with memory of its own leaves the host's video and desktop a GiB of it, or an eighth
-    /// of less than 8 GiB, so that no card of 8 GiB is told more than it has, whose window of
-    /// 246 MiB is listed beside it.
+    /// a GPU with memory of its own answers that memory whole.
     #[test]
-    fn a_gpu_tells_a_gib_less_than_it_may_hold() {
+    fn a_gpu_that_shares_the_host_s_memory_tells_a_gib_less_than_it_may_hold() {
         const GIB: u64 = 1 << 30;
         let told = |device_local: u64, shared_limit: Option<u64>| {
             let facts = Facts {
@@ -746,9 +733,7 @@ pub(crate) mod tests {
         assert_eq!(told(11 * GIB, Some(13 * GIB / 4)), 9 * GIB / 4);
         assert_eq!(told(11 * GIB, Some(GIB)), GIB / 2);
         assert_eq!(told(2 * GIB, Some(5 * GIB)), 2 * GIB);
-        assert_eq!(told(16 * GIB, None), 15 * GIB);
-        assert_eq!(told(4 * GIB, None), 4 * GIB - GIB / 2);
-        assert_eq!(told((8192 + 246) << 20, None), (8192 + 246 - 1024) << 20);
+        assert_eq!(told(16 * GIB, None), 16 * GIB);
     }
 
     /// `supportsFunctionPointers` is rt's answer, on every device.

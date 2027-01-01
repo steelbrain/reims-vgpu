@@ -1966,7 +1966,13 @@ fn facts(
         float32_filtering: filtering,
         float32_msaa: msaa,
         // SAFETY: as above.
-        device_local: unsafe { identity::device_local_bytes_of(instance, physical) },
+        device_local: unsafe {
+            if device.has_unified_memory() {
+                identity::device_local_bytes_of(instance, physical)
+            } else {
+                identity::own_memory(&identity::device_local_heaps_of(instance, physical))
+            }
+        },
         shared_limit: None,
         buffers_apart: device.keeps_buffer_blocks_apart(),
         page_size,
@@ -2631,15 +2637,15 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
         true
     }
 
-    /// The device-local heaps' budgets (`crate::gpu::identity::device_local_budget_of`), on a GPU
-    /// that shares the host's memory at most what the device may hold of it
-    /// ([`Facts::shared_limit`]): the surfaces' caches, which take a share of the answer, count
-    /// against that limit.
+    /// The device-local heaps' budgets (`crate::gpu::identity::device_local_budget_of`), no more
+    /// than the device's own memory ([`Facts::device_local`]), and on a GPU that shares the host's
+    /// at most what the device may hold of it ([`Facts::shared_limit`]): the surfaces' caches,
+    /// which take a share of the answer, count against that limit.
     fn own_memory_budget(&self) -> u64 {
         let raw = self.rt.raw();
         // SAFETY: the instance and physical device are rt's, read only, while the device lives.
         let budget = unsafe { identity::device_local_budget_of(raw.instance, raw.physical_device) };
-        within_limit(budget, self.facts.shared_limit)
+        within_limit(budget.min(self.facts.device_local), self.facts.shared_limit)
     }
 
     /// Every heap's size, as the Vulkan platform answers.

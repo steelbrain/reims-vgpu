@@ -458,7 +458,7 @@ fn lane(mut identity: IdentityCaps, guest_ram: Option<u64>) -> IdentityCaps {
 /// (macOS 11.7.11, 12.7.6 and 26.7.2) and 24950464512 on an Iris Xe (macOS 14.8.9). A GPU of its
 /// own memory answers that memory, as an AMD Radeon Pro 5300M answers 4278190080 bytes, its 4 GiB
 /// less 16 MiB (macOS 26.7.1), whatever the Mac's RAM: the platform's answer is the host GPU's
-/// own, less what the host's video and desktop keep of it. Over a cold boot and a Safari scroll of a macOS 14.8.9 guest on an Iris Xe, told
+/// own. Over a cold boot and a Safari scroll of a macOS 14.8.9 guest on an Iris Xe, told
 /// 24950464512, 5726617600, 4278190080 or 1610612736 bytes, the guest's work was the same: the
 /// runtime's blocks, the page's frames and the display's presents.
 ///
