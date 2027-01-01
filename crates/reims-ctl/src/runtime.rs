@@ -4388,7 +4388,12 @@ pub fn stop(
             qemu.ends_in(end_wait(end, true));
         }
     }
-    let stopped = stop_qemu(vm, force, timeout, &mut progress);
+    let mode = if force {
+        StopMode::Force
+    } else {
+        StopMode::Normal
+    };
+    let stopped = stop_qemu(vm, mode, timeout, &mut progress);
     if saving && stopped.is_ok() {
         progress(crate::suspend::given_up(vm));
     }
@@ -4396,10 +4401,124 @@ pub fn stop(
     stopped
 }
 
+/// Ask macOS to shut down as with [`stop`], but leave QEMU alone on failure.
+/// A timeout still allows the guest driver to request a shutdown without a save prompt.
+pub fn stop_without_power_off(
+    vm: &Vm,
+    timeout: Option<Duration>,
+    progress: impl FnMut(&str),
+) -> Result<Off> {
+    if running(vm) && (crate::suspend::under_way(vm) || crate::suspend::cut_off(vm)) {
+        bail!("{} has a pending suspend, leaving QEMU alone", vm.name());
+    }
+    let stopped = stop_qemu(vm, StopMode::NoPowerOff, timeout, progress);
+    crate::usb::let_go(&vm.config.usb);
+    stopped
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StopMode {
+    Normal,
+    Force,
+    NoPowerOff,
+}
+
+/// Keep an opt-in, bounded stop on one QMP session. Never replay a command
+/// after an ambiguous failure, or continue the sequence on a different boot.
+fn watch_guest_stop(
+    sock: &Path,
+    keys: serde_json::Value,
+    timeout: Duration,
+    progress: &mut impl FnMut(&str),
+) -> Result<()> {
+    let mut q = qmp::Qmp::connect(sock, qmp::ANSWER)?;
+    let running = |q: &mut qmp::Qmp| -> Result<bool> {
+        // Drain events queued behind the preceding response. Querying the
+        // run state also catches pauses that predate this connection.
+        if q.wait_for_guest_stop(Duration::from_millis(1))? {
+            return Ok(false);
+        }
+        let status = q.execute("query-status", None);
+        if q.wait_for_guest_stop(Duration::from_millis(1))? {
+            return Ok(false);
+        }
+        let status = status?;
+        if status["status"] != "running" || status["running"] != true {
+            bail!("QEMU is no longer running the guest");
+        }
+        Ok(true)
+    };
+    if !running(&mut q)? {
+        return Ok(());
+    }
+    let sent = q.execute("send-key", Some(keys));
+    if q.wait_for_guest_stop(Duration::ZERO)? {
+        return Ok(());
+    }
+    let asked = match sent {
+        Ok(_) => {
+            progress(KEYS_SENT);
+            true
+        }
+        Err(e) if q.command_refused() => {
+            progress(&keys_unsent(&e));
+            false
+        }
+        Err(e) => return Err(e),
+    };
+    // As for a normal stop, let the desktop handle its save prompts first.
+    // Only an explicit key rejection allows the earlier power button.
+    let button_at = timeout / 3;
+    let mut waited = crate::work::Waited::new();
+    let mut button = false;
+    let mut requested = false;
+    loop {
+        let spent = waited.look();
+        if spent >= timeout && button && requested {
+            bail!("timed out waiting for the guest to shut down");
+        }
+        if !button && (!asked || spent >= button_at) {
+            if !running(&mut q)? {
+                return Ok(());
+            }
+            button = true;
+            let pressed = q.execute("system_powerdown", None);
+            if q.wait_for_guest_stop(Duration::ZERO)? {
+                return Ok(());
+            }
+            match pressed {
+                Ok(_) => progress("still running: pressed its power button"),
+                Err(e) if q.command_refused() => progress(&button_unsent(&e, asked)),
+                Err(e) => return Err(e),
+            }
+        }
+        if !requested && spent >= button_at {
+            if !running(&mut q)? {
+                return Ok(());
+            }
+            requested = true;
+            let request = q.set_display(STOP_REQUEST_PROPERTY, json!(true));
+            if q.wait_for_guest_stop(Duration::ZERO)? {
+                return Ok(());
+            }
+            match request {
+                Ok(()) => progress(REQUESTED),
+                Err(_) if q.command_refused() => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let due = if requested { timeout } else { button_at };
+        let left = due.saturating_sub(waited.look());
+        if q.wait_for_guest_stop(left.min(Duration::from_millis(300)))? {
+            return Ok(());
+        }
+    }
+}
+
 /// [`stop`]'s work on QEMU.
 fn stop_qemu(
     vm: &Vm,
-    force: bool,
+    mode: StopMode,
     timeout: Option<Duration>,
     mut progress: impl FnMut(&str),
 ) -> Result<Off> {
@@ -4409,7 +4528,12 @@ fn stop_qemu(
     };
     let qemu = Qemu::of(vm, p);
     let sock = vm.qmp_socket();
+    let force = mode == StopMode::Force;
+    let no_power_off = mode == StopMode::NoPowerOff;
     let first_boot = !force && crate::first_boot::left(vm);
+    if no_power_off && first_boot {
+        bail!("{}, leaving QEMU alone", first_boot_stop(vm));
+    }
     if first_boot && timeout.is_none() {
         bail!(
             "{}, and a stop with no timeout would wait for a shutdown that boot may never make: a \
@@ -4426,6 +4550,9 @@ fn stop_qemu(
         return Ok(Off::Shut);
     }
     if !force && crate::suspend::cut_off(vm) && matches!(paused(vm, PAUSE_WAIT), Ok(Some(_))) {
+        if no_power_off {
+            bail!("{} has a pending suspend, leaving QEMU alone", vm.name());
+        }
         if crate::suspend::saved(vm) {
             progress("it is suspended, its state whole: ending its QEMU");
             return qemu.power_off(vm, &mut progress).map(|()| Off::Shut);
@@ -4442,11 +4569,17 @@ fn stop_qemu(
     // reason, as it would wait for good, and it powers nothing off. A QMP socket that does not
     // answer says nothing of either.
     let failed = || match paused(vm, PAUSE_WAIT) {
+        Ok(Some(_)) if no_power_off => {
+            bail!("{} is paused, leaving QEMU alone", vm.name())
+        }
         Ok(Some(Paused::Failed)) => Ok(true),
         Ok(Some(why)) if timeout.is_none() => Err(anyhow::Error::msg(why.unstopped(vm))),
         _ => Ok(false),
     };
-    if !force && !first_boot && failed()? {
+    // A protected session does its own status check before the keys,
+    // using the same connection that observes the rest of this boot.
+    let guarded = timeout.filter(|_| no_power_off);
+    if !force && !first_boot && guarded.is_none() && failed()? {
         progress(FAILED);
         return qemu.power_off(vm, &mut progress).map(|()| Off::Cut);
     }
@@ -4456,6 +4589,15 @@ fn stop_qemu(
             .map(|k| json!({ "type": "qcode", "data": k }))
             .collect();
         let keys = json!({ "keys": chord, "hold-time": 200 });
+        if let Some(limit) = guarded {
+            watch_guest_stop(&sock, keys, limit, &mut progress)
+                .map_err(|e| anyhow!("{}: {e:#}, leaving QEMU alone", vm.name()))?;
+            if !qemu.ends_in(crate::os::QUIT_WAIT) {
+                bail!("{} is still closing, leaving QEMU alone", vm.name());
+            }
+            progress("shut down");
+            return Ok(Off::Shut);
+        }
         let send_keys = || qmp::run(&sock, "send-key", Some(keys.clone()));
         // QEMU may take nothing yet ([`qmp::untaken`]): the keys, whose shutdown asks what to do with
         // unsaved work, are then sent alone until it does, and the guest's time starts from there.
@@ -4512,6 +4654,9 @@ fn stop_qemu(
             if !vm.pidfile().exists() {
                 progress(ENDING);
                 if !qemu.ends_in(crate::os::QUIT_WAIT) {
+                    if no_power_off {
+                        bail!("{} is still closing, leaving QEMU alone", vm.name());
+                    }
                     qemu.power_off(vm, &mut progress)?;
                 }
                 progress("shut down");
@@ -4551,6 +4696,16 @@ fn stop_qemu(
             }
             std::thread::sleep(Duration::from_millis(300));
         }
+    }
+    if no_power_off {
+        if qemu.ended() {
+            progress("shut down");
+            return Ok(Off::Shut);
+        }
+        bail!(
+            "{} did not shut down in time, leaving QEMU alone",
+            vm.name()
+        );
     }
     // A VM QEMU paused does not shut down: its guest does not run.
     match paused(vm, PAUSE_WAIT) {
@@ -9691,6 +9846,111 @@ mod tests {
         assert_eq!(leaves.join().unwrap().last().unwrap(), "shut down");
         assert_eq!(stop.join().unwrap().last().unwrap(), "shut down");
         assert_eq!(quits(&f), 0);
+    }
+
+    /// A private QMP socket only. No virtual machine is started.
+    #[test]
+    fn a_protected_stop_never_takes_another_boot_with_it() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let order = ["send-key", "system_powerdown", "qom-set"];
+        for (tag, cut, signal, success, count) in [
+            ("s-ready", 1, "SHUTDOWN", true, 1),
+            ("s-fadt", 1, "RESET", false, 1),
+            ("s-late", 1, "AFTER", false, 1),
+            ("s-panic", 1, "GUEST_PANICKED", false, 1),
+            ("s-suspend", 1, "SUSPEND", false, 1),
+            ("s-paused", 1, "STOP", false, 1),
+            ("s-read", 1, "PAUSED", false, 1),
+            ("s-pipe", 1, "EOF", false, 1),
+            ("s-acpi", 2, "RESET", false, 2),
+            ("s-driver", 3, "SHUTDOWN", true, 3),
+            ("s-other", 1, "WRONG", false, 1),
+            ("s-normal", 4, "NONE", false, 3),
+            ("s-no-key", 1, "REJECT", false, 3),
+        ] {
+            let dir = crate::testenv::SocketDir::new(tag);
+            let sock = dir.0.join("qmp.sock");
+            let listener = crate::os::UnixListener::bind(&sock).unwrap();
+            let server = std::thread::spawn(move || {
+                let mut peer = listener.incoming().next().unwrap().unwrap();
+                peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut sent = Vec::new();
+                let mut start = None;
+                writeln!(peer, "{}", json!({"QMP": {}})).unwrap();
+                let reader = BufReader::new(peer.try_clone().unwrap());
+                for line in reader.lines().map_while(Result::ok) {
+                    let ask: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let cmd = ask["execute"].as_str().unwrap();
+                    let mut reply = json!({"id": ask["id"], "return": {}});
+                    if cmd == "query-status" {
+                        let paused = signal == "PAUSED" && sent.len() == cut;
+                        reply["return"] = json!({
+                            "status": if paused { "paused" } else { "running" },
+                            "running": !paused
+                        });
+                    } else if cmd != "qmp_capabilities" {
+                        if cmd == "send-key" {
+                            start = Some(Instant::now());
+                        } else if cmd == "qom-set" || signal != "REJECT" {
+                            assert!(start.unwrap().elapsed() >= Duration::from_millis(50));
+                        }
+                        sent.push(cmd.to_string());
+                        if sent.len() == cut {
+                            let event = match signal {
+                                "EOF" => break,
+                                "REJECT" => {
+                                    reply = json!({"id":ask["id"], "error":{"desc":"refused"}});
+                                    None
+                                }
+                                "AFTER" => {
+                                    writeln!(peer, "{reply}").unwrap();
+                                    writeln!(peer, "{}", json!({"event":"RESET"})).unwrap();
+                                    continue;
+                                }
+                                "PAUSED" => None,
+                                "SHUTDOWN" => Some(json!({
+                                    "event":"SHUTDOWN", "data":{"reason":"guest-shutdown"}
+                                })),
+                                "WRONG" => Some(json!({
+                                    "event":"SHUTDOWN", "data":{"reason":"guest-reset"}
+                                })),
+                                _ => Some(json!({"event":signal})),
+                            };
+                            if let Some(e) = event {
+                                writeln!(peer, "{e}").unwrap();
+                            }
+                        }
+                    }
+                    writeln!(peer, "{reply}").unwrap();
+                }
+                sent
+            });
+            let outcome = watch_guest_stop(
+                &sock,
+                json!({"keys": [], "hold-time": 200}),
+                Duration::from_millis(150),
+                &mut |_| {},
+            );
+            let sent = server.join().unwrap();
+            assert_eq!(sent, &order[..count], "{tag}");
+            assert_eq!(outcome.is_ok(), success, "{tag}: {outcome:?}");
+        }
+    }
+
+    #[test]
+    fn a_stop_without_power_off_leaves_qemu_on_timeout_or_failure() {
+        for status in ["running", "internal-error", "paused"] {
+            let f = FakeQemu::new("no-power-off", status, false);
+            let err =
+                stop_without_power_off(&f.vm, Some(Duration::from_millis(60)), |_| {}).unwrap_err();
+            assert!(err.to_string().contains("leaving QEMU alone"), "{err}");
+            assert!(pid(&f.vm).is_some());
+            let sent = f.commands();
+            assert!(!sent.iter().any(|c| c == "quit"));
+            assert_eq!(sent.iter().any(|c| c == "send-key"), status == "running");
+            assert_eq!(sent.iter().any(|c| c == "qom-set"), status == "running");
+        }
     }
 
     /// A stop of a VM the hypervisor failed on, with a timeout and with none, powers it off at once
