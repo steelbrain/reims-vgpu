@@ -15,6 +15,10 @@
 //!   refuses `MaxFrameDelayCount` 0 (`kVTPropertyNotSupportedErr`) is made without it: the M3
 //!   Max's hardware H.264 and HEVC sessions list the property as supported and refuse 0 (-12900,
 //!   macOS 27.0.1, **measured**, potluck jobs 85189 and 85229).
+//! - **A level too low for the stream is left to the encoder.** VideoToolbox takes a level whose
+//!   limits the stream's size or rate is past, and then refuses the session as it is prepared
+//!   (`kVTParameterErr`, an M3 Max, macOS 27.0.1, **measured**), which would end the guest's, told
+//!   that its `ProfileLevel` is taken. Such a session goes on at `AutoLevel`.
 //! - **Up to three frames are under way** ([`UNDER_WAY`]): [`Encoder::encode`] gives VideoToolbox
 //!   a frame while two are out, and returns what came out meanwhile; the rest is taken as it comes
 //!   ([`Encoder::come_out`], [`Encoder::rings`]) or at the flush, always in VideoToolbox's order.
@@ -35,7 +39,7 @@ use std::ptr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use crate::codec::encode::{Codec as EncodeCodec, InputFormat, Profile, RateControl, level_holds};
+use crate::codec::encode::{Codec as EncodeCodec, InputFormat, Profile, RateControl};
 use crate::core::runtime::{Bell, Runtime};
 use crate::core::sync::Mutex;
 use crate::paravirt::encoder::{
@@ -179,20 +183,16 @@ impl Value {
     }
 }
 
-/// The properties a stream of `config` is made with: the profile, at the guest's level where that
-/// holds the stream, no frame reordered or held back (module doc), the entropy coder, colour and pixel aspect ratio the guest set, then
+/// The properties a stream of `config` is made with: the profile and level, no frame reordered
+/// or held back (module doc), the entropy coder, colour and pixel aspect ratio the guest set, then
 /// its rate
 /// ([`rate_properties`]) and timing ([`timing_properties`]).
 pub(crate) fn properties_of(config: &EncoderConfig) -> Vec<(Key, Value)> {
     let s = &config.settings;
-    // VideoToolbox takes a level too low for the stream, and then refuses the session
-    // (`VTCompressionSessionPrepareToEncodeFrames`, -12902).
-    let size = [s.width, s.height];
-    let holds = |&level: &u8| level_holds(level, s.profile, size, s.frame_rate, s.rate_control, 1);
     let mut properties = vec![
         (
             Key::ProfileLevel,
-            Value::Text(profile_level_name(s.profile, s.level.filter(holds))),
+            Value::Text(profile_level_name(s.profile, s.level)),
         ),
         (Key::AllowFrameReordering, Value::Flag(false)),
         (Key::MaxFrameDelayCount, Value::Integer(0)),
@@ -469,11 +469,23 @@ impl Encoder {
             Err(e) if e.status == PROPERTY_NOT_SUPPORTED => {}
             other => other?,
         }
+        match encoder.prepare() {
+            Err(e) if e.status == PARAMETER && s.level.is_some() => {
+                let level = Value::Text(profile_level_name(s.profile, None));
+                encoder.set_all(&[(Key::ProfileLevel, level)])?;
+                encoder.prepare()?;
+            }
+            other => other?,
+        }
+        Ok(encoder)
+    }
+
+    /// Has the session take its properties for its first frame.
+    fn prepare(&self) -> Result<(), VtError> {
         // SAFETY: a live session.
         let status =
-            unsafe { ffi::VTCompressionSessionPrepareToEncodeFrames(encoder.session.as_ptr()) };
-        checked("VTCompressionSessionPrepareToEncodeFrames", status)?;
-        Ok(encoder)
+            unsafe { ffi::VTCompressionSessionPrepareToEncodeFrames(self.session.as_ptr()) };
+        checked("VTCompressionSessionPrepareToEncodeFrames", status)
     }
 
     /// Whether the session lists `key` among the properties it takes
@@ -828,6 +840,9 @@ pub struct EncoderOffer {
 
 /// `kVTPropertyNotSupportedErr`: a property, or its value, the session does not take.
 const PROPERTY_NOT_SUPPORTED: i32 = -12900;
+
+/// `kVTParameterErr`: what the session is refused with for a level that its stream is past.
+const PARAMETER: i32 = -12902;
 
 /// The size the encoder's properties are asked at: one every hardware encoder takes.
 const ASK_SIZE: (i32, i32) = (1920, 1080);
