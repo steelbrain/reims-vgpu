@@ -230,9 +230,11 @@
 //! host's import of the block's pages, at the shape's place and pitch, whose texels are the pages'
 //! bytes, read and written there by every use with no copy. The block's import is made at its first
 //! such ask, from the pages' runs in the guest's RAM, and kept while one of its shapes lies in
-//! place ([`Shape::in_place`]). The image is made of the usage the texture that makes the shape
-//! declares, not its kind's, as a linear image over memory takes fewer usages than an image of
-//! the platform's own (on KosmicKrisp, no render target): a later texture of the shape whose
+//! place ([`Shape::in_place`]). The image is made of its kind's usage and the usage the texture
+//! that makes the shape declares, together, where the platform tells before the import that it
+//! takes them (`ApiPlatform::shape_image_refused`), so later textures of the shape lie in it too;
+//! else of the texture's alone, as a linear image over memory takes fewer usages than an image of
+//! the platform's own (on KosmicKrisp, no render target). A later texture of the shape whose
 //! usage, or format outside the image's own and its sRGB sibling, the image does not take moves
 //! the shape to an image of its kind's usage, the platform's own, its views moved there as at a
 //! promotion ("Promotion"), the in-place image copied into it where the shape owes no fill from
@@ -1392,6 +1394,12 @@ pub(crate) struct ShapeHold {
     _tag: Arc<Tag>,
 }
 
+/// The usage of an image that takes the uses of both `a` and `b`: Metal's Unknown (0), which takes
+/// every use, where either is that.
+pub(crate) fn usages_together(a: u64, b: u64) -> u64 {
+    if a == 0 || b == 0 { 0 } else { a | b }
+}
+
 impl<T> ShapeTable<T> {
     /// A hold on the identity of the shape `id` ([`ShapeHold`]), for a check by `id` made after
     /// the table's lock was let go of; `None` where the table holds no shape of `id`.
@@ -1613,11 +1621,7 @@ impl<T> ShapeTable<T> {
     /// one, and their formats ([`Shape::formats`]).
     pub(crate) fn asked(&mut self, id: u64, usage: u64, format: u64) {
         if let Some(shape) = self.shapes.iter_mut().find(|s| s.id() == id) {
-            shape.asked = Some(match shape.asked {
-                None => usage,
-                Some(asked) if asked == 0 || usage == 0 => 0,
-                Some(asked) => asked | usage,
-            });
+            shape.asked = Some((shape.asked).map_or(usage, |asked| usages_together(asked, usage)));
             if !shape.formats.contains(&format) {
                 shape.formats.push(format);
             }
