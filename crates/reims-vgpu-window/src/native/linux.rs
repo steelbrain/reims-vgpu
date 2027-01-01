@@ -12,6 +12,7 @@
 //! Wayland compositor (`wayland_dnd`), and Linux's names for the release chord's keys in the
 //! title ([`HOST_OS`]).
 
+pub(crate) mod clipboard;
 mod connectors;
 mod feedback;
 mod fingers;
