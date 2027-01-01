@@ -591,11 +591,16 @@ pair an iPhone with the app ourselves.
 
 When you connect to an Apple silicon guest from another Mac, Apple's Screen Sharing app offers a
 High Performance type. It needs a Linux host whose GPU encodes HEVC through VA-API, as AMD's and
-Intel's do, or a Linux or Windows host with an NVIDIA GPU. So far it has been tried on three Linux
-hosts alone: a PC with a GeForce RTX 4090 D, a laptop with Intel's Iris Xe, and an Arm board with a
-CIX P1. The last two sent at most 10 frames a second of a 4K display. Nobody has tried it with an
-AMD GPU or on Windows yet. It doesn't work on a Mac, nor on Windows with another GPU, where it may
-connect and show a black window. Choose Standard there.
+Intel's do, or a Linux or Windows host with an NVIDIA GPU. So far a contributor has tried it on
+three Linux hosts: a PC with a GeForce RTX 4090 D, a laptop with Intel's Iris Xe, which sent only 2
+to 5 frames a second of a 3024x1890 display, and an Arm board with a CIX P1, which sent 3 to 10 of a
+4K one. We haven't tried it ourselves, and nobody has with an AMD GPU or on Windows yet. It doesn't
+work on a Mac, nor on Windows with another GPU, where it may connect and show a black window. Choose
+Standard there.
+
+On an NVIDIA or Intel GPU that encodes HEVC in 4:4:4, each pixel you see on the other Mac keeps its
+own colour. On any other, as on the AMD GPUs we tried, the colours of small text and thin lines are
+a little smeared there.
 
 ## An Intel Mac VM's disk can still pause for a moment while macOS writes a lot of new data
 

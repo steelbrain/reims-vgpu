@@ -88,7 +88,7 @@ in software.
 | HEVC 4:2:2 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | none listed | none listed | Main 4:2:2 10 offered (card test 80028); 8 and 12 bits not listed by the arm |
 | HEVC 4:4:4 at 8, 10 and 12 bits | decode | none listed | offered (77302, 77338) | offered (77315, 77572) | none listed | not listed by the arm |
 | HEVC Main 4:2:2 10 | encode | none listed | offered (78959, 79699, 79800), one GPU repack a frame (below) | none listed | none listed | offered (no run on file) |
-| HEVC Main 4:4:4, Main 4:4:4 10 | encode | none listed | offered (card tests, 2027-01-02), one GPU repack a frame (below) | offered (an RTX 4090 D's card tests, 2027-01-02), one GPU split a frame (below) | none listed | offered (an M2 Max's round trip, 2027-01-02) |
+| HEVC Main 4:4:4, Main 4:4:4 10 | encode | none listed | offered (a contributor's card tests, 2027-01-02), one GPU repack a frame (below) | offered (a contributor's card tests on an RTX 4090 D, 2027-01-02), one GPU split a frame (below) | none listed | offered (an M3 Max's round trip, potluck job 215135) |
 | HEVC 12 bits, SCC | encode | none listed | guest's own (F10) | guest's own (F10) | none listed | none listed |
 | VP9 profile 0 (4:2:0, 8 bits) | decode | offered (XTX: 77354; 780M: 77433) | offered (77382) | offered (77355, 77373) | offered (no run on file) | offered (card test 116525) |
 | VP9 profile 2 at 10 bits | decode | offered (XTX: 77354) | offered (77382) | offered (77355, 77373) | offered (no run on file) | offered (card test 116525) |
@@ -124,8 +124,9 @@ the second in HDR (**read** in its sender's strings). The guest's frames, `444f`
 plane of interleaved Cb and Cr, which no encoder here takes: iHD's takes a pixel's three samples in
 one word, XYUV's or Y410's, and the same kernel packs them; NVENC takes Cb and Cr in a plane each,
 and another splits them (`videoEncodeSplit444`, in `graphics/nvidia/encode/fill.rs`). The host's
-tests encode a guest's frames so and decode them back above 40 dB on an Iris Xe of an i7-1265U (iHD
-26.3.5) and an RTX 4090 D (2027-01-02).
+tests encode a guest's frames so and decode them back, above 40 dB through VA-API and 35 dB through
+NVENC. They passed for a contributor on an Iris Xe of an i7-1265U (iHD 26.3.5) and an RTX 4090 D
+(2027-01-02).
 
 HEVC with alpha plays on both guests. macOS's VideoToolbox decodes such a video as two plain HEVC
 streams of one size, its colour and its alpha, and puts the two together itself, so the device
@@ -186,8 +187,9 @@ or Windows host.
   offered.
 - **F10. HEVC range extensions and SCC encode.** VideoToolbox names 4:2:2's profile,
   `kVTProfileLevel_HEVC_Main42210_AutoLevel`, in the SDK's `VTCompressionProperties.h`, and 4:4:4's two
-  in its encoder's list alone: `HEVC_Main444_AutoLevel` and `HEVC_Main44410_AutoLevel` (**measured** on
-  an M2 Max, macOS 27.4, 2027-01-02). It has none for 12 bits or SCC, so no guest app can ask for those.
+  in its encoder's list alone: `HEVC_Main444_AutoLevel` and `HEVC_Main44410_AutoLevel` (**measured** by
+  a contributor on an M2 Max, macOS 27.4, 2027-01-02, and by us on an M3 Max, macOS 27.0.1). It has
+  none for 12 bits or SCC, so no guest app can ask for those.
   - **On x86-64 guests**, no HEVC encoder takes 4:2:2 either. Of VideoToolbox's three HEVC
     encoders, Apple's AVE lists profiles 1 and 2, and the software encoder lists 1, 2 and 3.
     AppleGVA's encoder, the one our driver serves, names no 4:2:2 profile or pixel format in its

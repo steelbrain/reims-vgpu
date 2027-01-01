@@ -92,8 +92,9 @@ makes a hardware session of it (`reims_vgpu_video::videotoolbox::encoder_offers`
 Max that is H.264 Constrained Baseline, Main and High up to 4096x4096, and HEVC Main, Main 10
 and Main 4:2:2 10 up to 8192x8192: H.264 sessions at 7680x4320 and larger are refused (−12903),
 and HEVC's at 16384x16384, and each session made at a size encoded a frame there (**measured**,
-macOS 27.0.1, potluck job 85262). An M2 Max has HEVC Main 4:4:4 and Main 4:4:4 10 too
-(**measured**, macOS 27.4, 2027-01-02). A session requires the hardware encoder and is made
+macOS 27.0.1, potluck job 85262). HEVC Main 4:4:4 and Main 4:4:4 10 go up to 8192x8192 there too
+(**measured**, macOS 27.0.1, potluck job 215135), and a contributor found both on an M2 Max (macOS
+27.4). A session requires the hardware encoder and is made
 with the properties the guest set, its frames neither reordered nor held back:
 `AllowFrameReordering` false, and `MaxFrameDelayCount` 0 where the session takes it, which the
 M3 Max's sessions list as supported and refuse at every value (−12900). With one frame at a time,
@@ -398,11 +399,11 @@ moving scene all but stops at the client there, again and again.
 The sender asks for its stream in 4:4:4, `HEVC_Main444` at 8 bits and in HDR `HEVC_Main44410` at 10,
 and where the encoder session refuses the profile it goes on in `HEVC_Main`. So the display is sent
 in 4:4:4 where the arm's encoder lists those profiles ([formats.md](formats.md)), as from a Mac, and
-with its colours halved each way elsewhere. **Measured** on an arm64 macOS 27.3.1 guest, 2027-01-02:
-a chart of colours that change from pixel to pixel came over Iris Xe and RTX 4090 D hosts above
-44 dB in Cb and Cr at either depth, where the best 4:2:0 picture of it has 21 to 33, and an M2 Max's
-hardware decoder gave each such stream's pictures as ffmpeg does, byte for byte; a CIX P1's VA-API
-driver, which encodes no 4:4:4, sent 4:2:0.
+with its colours halved each way elsewhere. **Measured** by a contributor on an arm64 macOS 27.3.1
+guest, 2027-01-02, and not by us: a chart of colours that change from pixel to pixel came over Iris
+Xe and RTX 4090 D hosts above 44 dB in Cb and Cr at either depth, where the best 4:2:0 picture of it
+has 21 to 33, and an M2 Max's hardware decoder gave each such stream's pictures as ffmpeg does, byte
+for byte; a CIX P1's VA-API driver, which encodes no 4:4:4, sent 4:2:0.
 
 The properties that the sender sets for its plan are listed only where the arm's HEVC encoder takes a
 plan (`Encoder::takes_plans`): it codes at a constant QP that may change with each picture, and
@@ -411,8 +412,8 @@ host, where the driver codes each HEVC profile it lists at a constant QP (`guest
 `graphics/vaapi/encode.rs`). NVENC does once it is asked to predict from one picture alone
 (`EncoderSettings::one_reference`), where a preset above the fastest may take several. A Mac host's
 VideoToolbox is not driven so. Without the properties the sender sends none of its frames, and the
-client's window stays black (**measured** between two arm64 macOS 27.3.1 guests, 2026-12-31;
-[known-issues.md](../known-issues.md)).
+client's window stays black (**measured** by a contributor between two arm64 macOS 27.3.1 guests,
+2026-12-31; [known-issues.md](../known-issues.md)).
 
 ## The caps
 
