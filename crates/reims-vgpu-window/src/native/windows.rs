@@ -32,13 +32,18 @@
 //!   `VK_VOLUME_MUTE`, `VK_VOLUME_DOWN` and `VK_VOLUME_UP` while that window is still the
 //!   foreground window, and pushes their SDL key events onto SDL's queue (`SDL_PushEvent`) rather
 //!   than calling the window's input directly, because the hook can run while this thread has the
-//!   windows borrowed. A key held as the hook comes is Windows' until it comes up. Where the hook
-//!   answers late and Windows passes the key on too, SDL is not given the message of a down the
-//!   hook has seen ([`is_hooked_volume_down`]), so the guest has each key once. Windows may take
-//!   away a hook that answers late, and tells nobody (Microsoft's documentation of
-//!   `LowLevelKeyboardProc`): the keys then reach the guest by their messages, and Windows too, as
-//!   without the hook. Play, next, previous and brightness are passed on: the guest has no use for
-//!   them, so Windows keeps them. The hook goes once the release chord lets the grab go, or the
+//!   windows borrowed. A key held as the hook comes is Windows' until it comes up. Where this
+//!   thread answers nothing for 300 ms, Windows gives up on the hook for that key, may never call
+//!   it for the key, and posts the key's message to the window and tells the shell of it.
+//!   **Measured** 2027-01-01 on Windows 11 with keys sent by `SendInput` in stalls of 400 ms to
+//!   2 s: SDL dropped the message of an up whose down the hook had taken, as it never heard of the
+//!   down, and the guest held the key until it was next pressed. So a volume key's message goes
+//!   through what the hook keeps of the keys ([`late_volume_key`]), never through SDL's state of
+//!   them: what the hook has seen is dropped, and what it has not is sent as the hook sends it.
+//!   Windows may take away a hook that answers late, and tells nobody (Microsoft's documentation
+//!   of `LowLevelKeyboardProc`): the keys then reach the guest by their messages, and Windows too,
+//!   as without the hook. Play, next, previous and brightness are passed on: the guest has no use
+//!   for them, so Windows keeps them. The hook goes once the release chord lets the grab go, or the
 //!   window loses the keyboard or closes, and while files are dragged out of the guest.
 //! - **Which window gets a key.** A letter, a digit or any other key but the hooks' own reaches the
 //!   guest as the key message Windows posts to one window, the one in front: SDL reads no raw
@@ -99,8 +104,7 @@
 //!   set as its video starts, [`hook_messages`]) with either message before its reset, and the
 //!   hook has the window's input lift every key and button it holds and send their ups at once
 //!   (`super::sdl_thread::sdl::modal_loop_started`); SDL's own ups then send nothing. SDL handles
-//!   every message as it would without the hook, but for a volume key's late down ("The volume
-//!   keys").
+//!   every message as it would without the hook, but for a volume key's ("The volume keys").
 //! - **An arranged window** ([`is_arranged`]): one Windows snapped to a side or a corner of its
 //!   screen, or stretched to the screen's height, keeps the size Windows gave it, as a maximized
 //!   one does (`super::sdl_thread::sdl::fit_offered`). Windows tells it by `IsWindowArranged`,
@@ -209,7 +213,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND, MSG as WinMsg, MessageBoxW, PostMessageW,
     SetDlgItemTextW, SetWindowLongPtrW, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT,
     WH_KEYBOARD_LL, WINDOWINFO, WM_COMMAND, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_KEYDOWN,
-    WM_QUERYENDSESSION, WM_SIZING, WM_SYSKEYDOWN, WNDPROC,
+    WM_KEYUP, WM_QUERYENDSESSION, WM_SIZING, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDPROC,
 };
 use windows_sys::core::{BOOL, GUID, HRESULT};
 
@@ -530,7 +534,7 @@ fn volume_key(vk: usize) -> Option<usize> {
 struct VolumeKeys {
     /// Held since before the hook came: Windows' until it comes up.
     before: [bool; 3],
-    /// Taken as it went down, and not up yet.
+    /// Gone down for the guest, by the hook or by its message, and not up yet.
     taken: [bool; 3],
     /// When the last down the hook saw was, taken or not, in the time of the window's messages.
     seen: [Option<u32>; 3],
@@ -563,13 +567,39 @@ impl VolumeKeys {
         (down || taken).then_some((VOLUME_KEYS[at].1, down && taken))
     }
 
-    /// Whether the hook has seen the down of the key `vk` that was at `time`: Windows calls it with
-    /// each key in turn, before the key's message is there to take. The times wrap.
-    fn has_seen(&self, vk: usize, time: u32) -> bool {
-        volume_key(vk)
-            .and_then(|at| self.seen[at])
-            .is_some_and(|last| last.wrapping_sub(time) <= u32::MAX / 2)
+    /// The message of the key whose virtual key code is `vk`, which went `down` or up at `time`,
+    /// came to the window: Windows passed the key on, as the hook did or as it gave up on the hook.
+    fn message(&mut self, vk: usize, down: bool, time: u32) -> Message {
+        let Some(at) = volume_key(vk) else {
+            return Message::Sdls;
+        };
+        if down {
+            // The hook runs before a message waiting is there to take, so a later down may have
+            // been its. The times wrap.
+            let seen = self.seen[at].is_some_and(|last| last.wrapping_sub(time) <= u32::MAX / 2);
+            if seen || self.before[at] || std::mem::replace(&mut self.taken[at], true) {
+                return Message::Dropped;
+            }
+            return Message::Missed(VOLUME_KEYS[at].1);
+        }
+        self.before[at] = false;
+        if std::mem::take(&mut self.taken[at]) {
+            Message::Missed(VOLUME_KEYS[at].1)
+        } else {
+            Message::Sdls
+        }
     }
+}
+
+/// What becomes of a key's message while the volume keys' hook is there ([`VolumeKeys::message`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Message {
+    /// SDL handles it: another key's, or an up the guest has no down of from the hook's keys.
+    Sdls,
+    /// Nobody does: the down of a key the hook has seen, or that the guest has down.
+    Dropped,
+    /// The hook missed the key: its event is sent in the hook's place, and SDL handles nothing.
+    Missed(SDL_Scancode),
 }
 
 /// The UI thread's low-level keyboard hook for the volume keys, while a window holds the keyboard
@@ -676,30 +706,34 @@ unsafe extern "system" fn volume_hook(code: i32, wparam: WPARAM, lparam: LPARAM)
             let (scancode, repeat) = current.keys.key(info.vkCode, down, info.time)?;
             Some((current.window, scancode, repeat))
         });
-        if let Some((window, scancode, repeat)) = taken {
-            // SAFETY: an all-zero `SDL_Event` is valid to fill; SDL's video runs on this thread,
-            // and `SDL_PushEvent` copies the event into SDL's queue.
-            let pushed = unsafe {
-                let mut event: SDL_Event = std::mem::zeroed();
-                event.key.r#type = if down {
-                    SDL_EVENT_KEY_DOWN
-                } else {
-                    SDL_EVENT_KEY_UP
-                };
-                event.key.windowID = window;
-                event.key.scancode = scancode;
-                event.key.down = down;
-                event.key.repeat = repeat;
-                event.key.r#mod = SDL_GetModState();
-                SDL_PushEvent(&mut event)
-            };
-            if pushed {
-                return 1;
-            }
+        if let Some((window, scancode, repeat)) = taken
+            && push_volume_key(window, scancode, down, repeat)
+        {
+            return 1;
         }
     }
     // SAFETY: the hook's own arguments, handed on.
     unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
+}
+
+/// Puts a volume key's event for `window` on SDL's queue: whether SDL took it. On the UI thread.
+fn push_volume_key(window: SDL_WindowID, scancode: SDL_Scancode, down: bool, repeat: bool) -> bool {
+    // SAFETY: an all-zero `SDL_Event` is valid to fill; SDL's video runs on this thread, and
+    // `SDL_PushEvent` copies the event into SDL's queue.
+    unsafe {
+        let mut event: SDL_Event = std::mem::zeroed();
+        event.key.r#type = if down {
+            SDL_EVENT_KEY_DOWN
+        } else {
+            SDL_EVENT_KEY_UP
+        };
+        event.key.windowID = window;
+        event.key.scancode = scancode;
+        event.key.down = down;
+        event.key.repeat = repeat;
+        event.key.r#mod = SDL_GetModState();
+        SDL_PushEvent(&mut event)
+    }
 }
 
 /// SDL's message hook (the module doc, "Modal loops", "A shape kept" and "Keys a program makes"),
@@ -707,7 +741,7 @@ unsafe extern "system" fn volume_hook(code: i32, wparam: WPARAM, lparam: LPARAM)
 /// modal loop starts and while it runs. A loop's start has the window's input lift what it holds,
 /// a drag of a window that keeps a shape is made whole steps of it ([`shape_drag`]), and a key a
 /// program made is told; SDL handles every message as it would without the hook, but for a volume
-/// key's down that the volume keys' hook has sent already ([`is_hooked_volume_down`]).
+/// key's while the volume keys' hook is there ([`late_volume_key`]).
 unsafe extern "C" fn message_hook(_userdata: *mut c_void, msg: *mut MSG) -> bool {
     // SAFETY: SDL hands a Win32 MSG, which sdl3-sys leaves opaque without a windows-sys feature
     // of its own (it has none for this windows-sys): windows-sys's is the same C struct.
@@ -726,21 +760,30 @@ unsafe extern "C" fn message_hook(_userdata: *mut c_void, msg: *mut MSG) -> bool
     {
         super::sdl_thread::sdl::program_key(msg.hwnd, key);
     }
-    !is_hooked_volume_down(msg)
+    !late_volume_key(msg)
 }
 
-/// Whether `msg` is the down of a volume key that the volume keys' hook has seen for that window:
-/// one Windows passed on as the hook answered late, or left Windows as it was held before the hook
-/// came. Its up may be the hook's alone, so SDL handles no such down, which would stay held in the
-/// guest. A hook's time of a key is its message's (Microsoft's documentation of
-/// `KBDLLHOOKSTRUCT`).
-fn is_hooked_volume_down(msg: &WinMsg) -> bool {
-    (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)
-        && VOLUME_HOOK.with_borrow(|hook| {
-            hook.as_ref().is_some_and(|hook| {
-                hook.hwnd == msg.hwnd && hook.keys.has_seen(msg.wParam, msg.time)
-            })
-        })
+/// Whether `msg` is a volume key's that SDL is not to handle, as the volume keys' hook is there for
+/// its window: the down of a key the hook has seen, one Windows left to itself as it was held
+/// before the hook came among them, or a key the hook missed, which is sent here in its place. SDL
+/// never hears of a key the hook takes, so it would keep its up from the guest, or keep a down as
+/// held whose up the hook takes. A hook's time of a key is its message's (Microsoft's documentation
+/// of `KBDLLHOOKSTRUCT`).
+fn late_volume_key(msg: &WinMsg) -> bool {
+    let down = match msg.message {
+        WM_KEYDOWN | WM_SYSKEYDOWN => true,
+        WM_KEYUP | WM_SYSKEYUP => false,
+        _ => return false,
+    };
+    let told = VOLUME_HOOK.with_borrow_mut(|hook| {
+        let hook = hook.as_mut().filter(|hook| hook.hwnd == msg.hwnd)?;
+        Some((hook.window, hook.keys.message(msg.wParam, down, msg.time)))
+    });
+    match told {
+        None | Some((_, Message::Sdls)) => false,
+        Some((_, Message::Dropped)) => true,
+        Some((window, Message::Missed(scancode))) => push_volume_key(window, scancode, down, false),
+    }
 }
 
 /// Where Windows says the message this thread handles came from; `None` where the call fails.
@@ -1248,39 +1291,113 @@ mod tests {
         }
     }
 
-    /// The message of a volume key's down that the hook has seen is not SDL's to handle. Its up is,
-    /// and so are another key's down, another window's, and one the hook has not seen, as where
-    /// Windows took the hook away. Times wrap
-    #[test]
-    fn a_volume_key_passed_on_late_goes_down_once_in_the_guest() {
-        use windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYUP;
-        let hwnd = 8 as HWND;
-        let handled = |hwnd: HWND, message: u32, vk: VIRTUAL_KEY, time: u32| {
-            // SAFETY: MSG is plain data, for which all zeroes is a valid value.
-            let mut msg: WinMsg = unsafe { std::mem::zeroed() };
-            (msg.hwnd, msg.message, msg.wParam, msg.time) = (hwnd, message, vk.0.into(), time);
-            // SAFETY: a valid MSG, on a thread with no window open.
-            unsafe { message_hook(null_mut(), (&raw mut msg).cast()) }
-        };
-        assert!(handled(hwnd, WM_KEYDOWN, VK_VOLUME_UP, 5), "no hook");
-        let mut keys = VolumeKeys::default();
-        for time in [u32::MAX - 10, 5] {
-            keys.key(VK_VOLUME_UP.0.into(), true, time);
-        }
+    /// A message of a key for a window, as SDL's message hook has it: whether SDL is to handle it.
+    fn sdl_handles(hwnd: HWND, message: u32, vk: VIRTUAL_KEY, time: u32) -> bool {
+        // SAFETY: MSG is plain data, for which all zeroes is a valid value.
+        let mut msg: WinMsg = unsafe { std::mem::zeroed() };
+        (msg.hwnd, msg.message, msg.wParam, msg.time) = (hwnd, message, vk.0.into(), time);
+        // SAFETY: a valid MSG, on a thread with no window open.
+        unsafe { message_hook(null_mut(), (&raw mut msg).cast()) }
+    }
+
+    /// The volume keys' hook as it is there for the window `hwnd`, with `keys`, but Windows' own.
+    fn hooked(hwnd: HWND, keys: VolumeKeys) {
         VOLUME_HOOK.set(Some(VolumeHook {
             hook: null_mut(),
             hwnd,
             window: SDL_WindowID(1),
             keys,
         }));
+    }
+
+    /// The message of a volume key's down that the hook has seen is nobody's to handle. SDL handles
+    /// an up the hook passed on, another key's down and another window's. Times wrap
+    #[test]
+    fn a_volume_key_passed_on_late_goes_down_once_in_the_guest() {
+        let hwnd = 8 as HWND;
+        let handled = sdl_handles;
+        assert!(handled(hwnd, WM_KEYDOWN, VK_VOLUME_UP, 5), "no hook");
+        let mut keys = VolumeKeys::default();
+        for (down, time) in [(true, u32::MAX - 10), (true, 5), (false, 6)] {
+            keys.key(VK_VOLUME_UP.0.into(), down, time);
+        }
+        hooked(hwnd, keys);
         for time in [u32::MAX - 10, 5] {
             assert!(!handled(hwnd, WM_KEYDOWN, VK_VOLUME_UP, time), "{time}");
         }
-        assert!(handled(hwnd, WM_KEYDOWN, VK_VOLUME_UP, 6), "not seen");
-        assert!(handled(hwnd, WM_KEYDOWN, VK_VOLUME_DOWN, 5), "not seen");
-        assert!(handled(hwnd, WM_KEYUP, VK_VOLUME_UP, 5));
+        assert!(handled(hwnd, WM_KEYUP, VK_VOLUME_UP, 6));
         assert!(handled(hwnd, WM_KEYDOWN, VIRTUAL_KEY(u16::from(b'A')), 5));
         assert!(handled(16 as HWND, WM_KEYDOWN, VK_VOLUME_UP, 5));
+        VOLUME_HOOK.set(None);
+    }
+
+    /// A key that Windows gave up on the hook for is sent from its message, whichever of its down
+    /// and its up that was: the guest has one down and one up of each press, the next press is a
+    /// press and no repeat, and SDL hears of none of it
+    #[test]
+    fn a_volume_key_the_hook_missed_goes_down_and_up_once_in_the_guest() {
+        use sdl3_sys::everything::{SDL_GETEVENT, SDL_INIT_EVENTS, SDL_Init, SDL_PeepEvents};
+        // SAFETY: SDL's event queue alone, which needs no window system.
+        assert!(unsafe { SDL_Init(SDL_INIT_EVENTS) });
+        let sent = || {
+            let mut sent = Vec::new();
+            // SAFETY: an all-zero event to fill, one at a time; the range's events are keys'.
+            unsafe {
+                let mut event: SDL_Event = std::mem::zeroed();
+                let (first, last) = (SDL_EVENT_KEY_DOWN.0, SDL_EVENT_KEY_UP.0);
+                while SDL_PeepEvents(&mut event, 1, SDL_GETEVENT, first, last) == 1 {
+                    assert_eq!(event.key.scancode, SDL_SCANCODE_VOLUMEUP);
+                    sent.push((event.key.down, event.key.repeat));
+                }
+            }
+            sent
+        };
+        // The hook's own part, which Windows calls: what it takes, and whether that is a repeat.
+        let hook = |down, time| {
+            VOLUME_HOOK.with_borrow_mut(|hook| {
+                let keys = &mut hook.as_mut()?.keys;
+                let (_, repeat) = keys.key(VK_VOLUME_UP.0.into(), down, time)?;
+                Some(repeat)
+            })
+        };
+        let hwnd = 8 as HWND;
+        let down = |time| sdl_handles(hwnd, WM_KEYDOWN, VK_VOLUME_UP, time);
+        let up = |time| sdl_handles(hwnd, WM_KEYUP, VK_VOLUME_UP, time);
+        hooked(hwnd, VolumeKeys::default());
+
+        // The up missed.
+        assert_eq!(hook(true, 10), Some(false));
+        assert!(!up(400));
+        assert_eq!(sent(), [(false, false)], "the up of a key the hook took");
+        // Both missed, with a repeat between them.
+        assert!(!down(1000) && !down(1030) && !up(1060));
+        assert_eq!(
+            sent(),
+            [(true, false), (false, false)],
+            "none of it the hook's"
+        );
+        // The down missed: the hook has the repeats and the up, whose message never comes.
+        assert!(!down(2000));
+        assert_eq!(hook(true, 2030), Some(true));
+        assert_eq!(hook(false, 2060), Some(false));
+        assert_eq!(sent(), [(true, false)], "the down alone");
+        // The down missed, and a repeat the hook has before the message is read.
+        assert_eq!(hook(true, 3030), Some(false));
+        assert!(!down(3000));
+        assert_eq!(hook(false, 3060), Some(false));
+        assert_eq!(sent(), [], "the hook sent its own");
+        // Held since before the hook, it stays Windows', and the next press is the hook's.
+        hooked(
+            hwnd,
+            VolumeKeys {
+                before: [true; 3],
+                ..VolumeKeys::default()
+            },
+        );
+        assert!(!down(4000));
+        assert!(up(4400));
+        assert_eq!(sent(), []);
+        assert_eq!(hook(true, 5000), Some(false));
         VOLUME_HOOK.set(None);
     }
 

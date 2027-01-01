@@ -1739,6 +1739,7 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::keymap::keys_off_the_keyboard_page_are_dropped`,
   `test: native::windows::the_volume_keys_are_taken_and_the_other_media_keys_are_not`,
   `test: native::windows::a_volume_key_passed_on_late_goes_down_once_in_the_guest`,
+  `test: native::windows::a_volume_key_the_hook_missed_goes_down_and_up_once_in_the_guest`,
   `manual` (a Windows host: mute, volume down and volume up change the
   guest's volume alone while the window holds the keyboard, and Windows'
   again after the release chord or when another window has focus; play and
