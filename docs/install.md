@@ -33,7 +33,7 @@ its answer for yours. Everything else runs with QEMU emulating the CPU (TCG), wh
 we've checked macOS 14, 15 and 26 that way.
 
 On a Windows PC, Rootstock runs by itself too, as a trial, in the prebuilt releases from the nightly
-published on 31 December 2026 on; with an AMD processor, from the nightly published on 2 January 2027
+published on 31 December 2026 on; with an AMD processor, from the nightly published on 1 January 2027
 or the weekly release of 4 January 2027 on. We've tried it on one PC, with an Intel processor and Intel
 graphics. A contributor has tried it on one with an AMD Ryzen 5 7600 and Windows 11, where macOS 27.3.1
 came to its desktop. Reports from other PCs are welcome (`reims-ctl report`). It needs the
