@@ -8406,6 +8406,43 @@ mod tests {
         assert_eq!((counts.downloads, counts.clean), (2, 1));
     }
 
+    /// A download that copies nothing, asked inside a make in place over the surface's pages, has
+    /// its command buffer all the same, which goes behind the make's: the pages' bytes are
+    /// undefined inside the span, and a read-only lock waits for no hold (`shapes`, "The hold")
+    #[test]
+    fn a_download_inside_a_make_in_place_is_not_answered_at_once() {
+        let mut r = shaped_staged();
+        let sibling = Mutex::new(None);
+        let (sibling, answered) = (Arc::new(sibling), Arc::new(AtomicBool::new(false)));
+        let inside = Arc::new(AtomicBool::new(true));
+        let (taken, set, seen) = (
+            Arc::clone(&sibling),
+            Arc::clone(&answered),
+            Arc::clone(&inside),
+        );
+        let made = in_place_restoring(&r, move || {
+            let next: Option<(GraphicsDecoder<FakePlatform>, _)> = taken.lock().take();
+            let Some((dec, device)) = next else {
+                return;
+            };
+            let set = Arc::clone(&set);
+            let done = Arc::clone(&set);
+            let answer = Box::new(move || set.store(true, Ordering::SeqCst));
+            dec.surface_download(&device, BLOCK, answer, no_raise());
+            seen.store(done.load(Ordering::SeqCst), Ordering::SeqCst);
+        });
+        writable_at(&mut r, 25, 0);
+        shader_writes(&mut r, 0x100, 25);
+        complete_staged(&r);
+        *sibling.lock() = Some((r.dec.sibling(), r.device.clone_ref()));
+        writable_at(&mut r, 26, 2048);
+        assert_eq!(made.lock().len(), 2, "a second shape made in place");
+        assert!(sibling.lock().is_none(), "the window ran");
+        assert!(!inside.load(Ordering::SeqCst), "not inside the span");
+        complete_staged(&r);
+        assert!(answered.load(Ordering::SeqCst), "answered behind it");
+    }
+
     /// A fill of the cache from its pages, at a use of a newer CPU generation, passes a shape in
     /// place over them by: its image holds them already (`shapes`, "In place")
     #[test]

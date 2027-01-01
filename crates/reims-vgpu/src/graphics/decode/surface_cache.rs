@@ -1227,9 +1227,10 @@ impl<P: Platform> SurfaceCache<P> {
 
     /// Whether the cache's next copy would wait for nothing: every command buffer that used the
     /// cache since its last copy has ended, by `ends`, the queues' end events, and that copy has
-    /// landed.
+    /// landed whole. One that landed short may do so with no lock of the caches' held, past the
+    /// look that takes it back ([`Self::take_refused_out`]): the pages lack its bytes.
     fn users_ended(&self, ends: &HashMap<u64, (P::SharedEvent, u64)>) -> bool {
-        (self.out.as_ref()).is_none_or(|out| out.landing.landed())
+        (self.out.as_ref()).is_none_or(|out| out.landing.landed_whole())
             && (self.users.iter()).all(|(queue, &value)| {
                 (ends.get(queue)).is_none_or(|(end, _)| end.signaled_value() >= value)
             })
@@ -8464,10 +8465,18 @@ impl<P: Platform> SurfaceCaches<P> {
         let moves_none = cache.moves_none_out();
         // Such a copy only waits for the command buffers that used the cache: where they have
         // ended the pages hold their writes, and its answer waits for no other work of the GPU's.
-        if moves_none && signal.is_none() && cache.users_ended(&self.ends) {
+        // Not inside a make in place over the pages, whose bytes are undefined until its work
+        // ends ([`shapes`]' "The hold"): the copy's command buffer goes behind that.
+        if moves_none
+            && signal.is_none()
+            && !self.making.contains_key(&block)
+            && cache.users_ended(&self.ends)
+        {
             cache.out_bytes(&mut self.counts);
             cache.users.clear();
             cache.written = false;
+            // As a copy into the pages leaves it ([`copy`]).
+            cache.changed = Changed::none();
             cache.shapes.in_place_took_pages();
             self.counts.downloads += 1;
             self.counts.downloaded_bytes += cache.moved(Way::Out);
@@ -21568,6 +21577,11 @@ pub(super) mod tests {
             "the pages as they were, none of the other surface's bytes"
         );
         assert!(counted(COPY_REFUSED) > refusals, "counted");
+        // A copy that landed short leaves the pages behind, where its copy is not taken back yet.
+        let state = r.dec.surface_caches.lock();
+        let ended = state.by_block[&BLOCK].users_ended(&state.ends);
+        assert!(!ended, "nothing behind it is answered at once");
+        drop(state);
 
         let mark = r.p.call_log().mark();
         let (done, refused) = download_completing(&r, BLOCK, |_| false);
