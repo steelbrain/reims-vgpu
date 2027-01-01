@@ -33,13 +33,13 @@ its answer for yours. Everything else runs with QEMU emulating the CPU (TCG), wh
 we've checked macOS 14, 15 and 26 that way.
 
 On a Windows PC, Rootstock runs by itself too, as a trial, in the prebuilt releases from the nightly
-of 31 December 2026 on: we've tried it on one PC, with an Intel processor and Intel graphics, and a
-contributor on one with an AMD Ryzen 5 7600. Reports from other PCs are welcome
-(`reims-ctl report`). The first of those releases use it on Intel processors only: on an AMD one,
-update if `reims-ctl doctor` says so. It needs the [Windows Hypervisor Platform](#install) turned
-on. Where Rootstock can't run a VM, QEMU emulates the CPU. Of that way we have a contributor's
-report: macOS 27.2.1 restored and booted to its desktop on Windows 11, on a laptop with a
-12th-generation Intel Core i7 and an RTX 3060 Laptop GPU.
+of 31 December 2026 on; with an AMD processor, from the nightly of 1 January 2027 or the weekly
+release of 4 January 2027 on. We've tried it on one PC, with an Intel processor and Intel graphics. A
+contributor has tried it on one with an AMD Ryzen 5 7600 and Windows 11, where macOS 27.3.1 came to its
+desktop. Reports from other PCs are welcome (`reims-ctl report`). It needs the
+[Windows Hypervisor Platform](#install) turned on. Where Rootstock can't run a VM, QEMU emulates the
+CPU. Of that way we have a contributor's report: macOS 27.2.1 restored and booted to its desktop on
+Windows 11, on a laptop with a 12th-generation Intel Core i7 and an RTX 3060 Laptop GPU.
 
 `reims-ctl` makes an arm64 VM by restoring macOS from an IPSW, Apple's restore image, onto a new
 disk, and boots it with Ambrosia, which adds our drivers to the guest as it starts.
