@@ -704,16 +704,10 @@ fn a_hardware_session_is_made_at_each_level_a_guest_may_name() {
         config.settings.level = Some(level);
         let frame = Frame::new(profile.input_format(), 1920, 1080, 0);
         let outputs = encode_all(&config, &[frame]);
-        assert!(
-            matches!(
-                outputs[..],
-                [Output {
-                    result: Ok(Some(_)),
-                    ..
-                }]
-            ),
-            "{profile:?}"
-        );
+        let said: Vec<_> = (outputs.iter())
+            .map(|o| (o.result.as_ref()).map(|sample| sample.as_ref().map(|s| s.data.len())))
+            .collect();
+        assert!(matches!(said[..], [Ok(Some(_))]), "{profile:?}: {said:?}");
     }
 }
 
