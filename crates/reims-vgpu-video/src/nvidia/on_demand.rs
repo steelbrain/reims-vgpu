@@ -190,6 +190,7 @@ impl<T: Send + Sync + 'static> OnDemand<T> {
     #[cfg(any(test, feature = "testkit"))]
     pub fn linger_for(&self, linger: Duration) {
         self.shared.state.lock().linger = linger;
+        self.shared.bell.ring();
     }
 
     /// Whether the context is open, or being opened or let go.
@@ -313,9 +314,13 @@ impl<T: Send + Sync + 'static> Shared<T> {
                     Some(until)
                 }
             };
-            let gone = || self.state.lock().gone.then_some(());
+            // Or had another time to linger (`OnDemand::linger_for`).
+            let gone = |until| {
+                let state = self.state.lock();
+                (state.gone || state.idle_since.saturating_add(state.linger) < until).then_some(())
+            };
             match until {
-                Some(until) => self.bell.wait_until(&*self.runtime, until, gone),
+                Some(until) => (self.bell).wait_until(&*self.runtime, until, || gone(until)),
                 None => self.bell.wait(&*self.runtime, || {
                     let state = self.state.lock();
                     (state.gone || !matches!(state.gpu, Held::Opening)).then_some(())
