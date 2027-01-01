@@ -5391,9 +5391,11 @@ pub(crate) mod tests {
             assert!(vm.config.clipboard);
             vm.config.clipboard = false;
             let args = invocation(&vm, &context).unwrap().args;
-            assert!(args.iter().any(|a| {
-                a.starts_with("reims-graphics-pci,") && a.contains(",clipboard=off")
-            }));
+            assert!(
+                args.iter().any(|a| {
+                    a.starts_with("reims-graphics-pci,") && a.contains(",clipboard=off")
+                })
+            );
         }
         let mut vm = q35_vm();
         vm.config.graphics = Some(Graphics::VmwareSvga);

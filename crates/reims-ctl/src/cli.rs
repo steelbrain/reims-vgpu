@@ -3354,7 +3354,10 @@ pub fn describe(vm: &Vm, host: Host, paused: Option<&runtime::Paused>) -> Vec<(S
     // reims-vgpu's displays follow their windows: of the settings, only their count, the
     // windows' first sizes, borderless and the refresh rate reach them.
     if graphics == vm::Graphics::ReimsVgpu {
-        add("shared clipboard", if c.clipboard { "on" } else { "off" }.into());
+        add(
+            "shared clipboard",
+            if c.clipboard { "on" } else { "off" }.into(),
+        );
         let n = c.display.count;
         let at = window_sizes_named(&c.display);
         match (n, c.display.borderless) {
