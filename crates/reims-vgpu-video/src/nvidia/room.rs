@@ -75,12 +75,13 @@ pub(crate) fn made_in_room<T, W: Display>(
         made => return made,
     };
     let give_back = || room.map_or_else(|| "no memory to give back".to_owned(), Room::give_back);
+    // Not among the line's arguments, which are left out where no log takes it.
+    let gave = give_back();
     log::warn!(
         kind:% = first;
-        "the GPU is out of memory for {}: {first}; asked again for {} ms at most: {}",
+        "the GPU is out of memory for {}: {first}; asked again for {} ms at most: {gave}",
         what(),
-        WAIT.as_millis(),
-        give_back()
+        WAIT.as_millis()
     );
     let start = runtime.now();
     let deadline = runtime.deadline_in(WAIT);
