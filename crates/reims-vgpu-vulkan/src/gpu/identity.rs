@@ -10,7 +10,8 @@
 //!   `macOS_ReadWriteTextureTier2` (10002) and the tvOS ones ([`feature_set`]);
 //! - `recommendedMaxWorkingSetSize` is the sum of the device-local heaps, the memory the GPU
 //!   reaches at its own speed, as Metal answers on a Mac of a discrete GPU from its VRAM
-//!   ([`device_local_bytes_of`]), and the budget of the device's own memory its heaps' budgets
+//!   ([`device_local_bytes_of`]), less what the host keeps of it
+//!   (`crate::rt_platform::answers`'s `working_set`), and the budget of the device's own memory its heaps' budgets
 //!   ([`device_local_budget_of`]);
 //! - `architecture.name` names the GPU and its driver's compiled pipelines
 //!   ([`architecture_name`]), and the driver's private sizes are Metal's or the M3 Max's
