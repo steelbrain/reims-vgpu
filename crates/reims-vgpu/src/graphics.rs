@@ -3182,6 +3182,7 @@ impl<P: ApiPlatform> Drop for GraphicsDevice<P> {
         // the source once no thread of the device's holds it and the platform freed every import
         // of its bytes (`pool`'s keeps), and the source frees them; past the release's 5 s, one
         // still held stays out, and the source is kept to the exit.
+        self.clipboard.enable(false);
         drop(self.pool.take());
         entry::run(|| {
             drop(std::mem::take(&mut *self.windows.lock()));
@@ -7859,12 +7860,8 @@ struct CallbackHost<P: ApiPlatform> {
 }
 
 impl<P: ApiPlatform> Host for CallbackHost<P> {
-    fn clipboard(
-        &self,
-        message: reims_vgpu_graphics::clipboard::Guest,
-        link: reims_vgpu_graphics::clipboard::Link,
-    ) -> bool {
-        self.clipboard.guest(message, link)
+    fn clipboard(&self, incoming: reims_vgpu_graphics::clipboard::Incoming<'_>) -> bool {
+        self.clipboard.guest(incoming)
     }
 
     fn raise_interrupt(&self, vector: u32) {

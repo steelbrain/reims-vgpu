@@ -214,7 +214,8 @@ IOReturn RgfxClipboardUserClient::readChunk(const RgfxClipboard &event, void *ou
 	const auto *sequence =
 	    reinterpret_cast<const volatile uint64_t *>(fb->ring(RGFX_CLIPBOARD_SEQUENCE_OFFSET));
 	const bool copied = rgfxClipboardCopy(sequence, event.sequence, [&] {
-		memcpy(out, const_cast<const UInt8 *>(fb->ring(RGFX_CLIPBOARD_SET_OFFSET)), event.length);
+		if (out)
+			memcpy(out, const_cast<const UInt8 *>(fb->ring(RGFX_CLIPBOARD_SET_OFFSET)), event.length);
 	});
 	// No caller sees the private copy if either the sequence or the mailbox changed.
 	return copied && current() && onConsole() ? kIOReturnSuccess : kIOReturnAborted;
@@ -255,6 +256,9 @@ IOReturn RgfxClipboardUserClient::transfer(uint32_t selector, IOExternalMethodAr
 	const UInt64 size = desc ? desc->getLength() : a->structureInputSize;
 	const UInt64 out = outputSize(a);
 	const bool read = selector == kRgfxClipboardRead;
+	const bool validate = selector == kRgfxClipboardValidate;
+	if (validate && (size != sizeof(RgfxClipboard) || out))
+		return kIOReturnBadArgument;
 	if (size < sizeof(RgfxClipboard) || size > sizeof(RgfxClipboard) + RGFX_CLIPBOARD_CHUNK ||
 	    (read ? (size != sizeof(RgfxClipboard) || !out || out > RGFX_CLIPBOARD_CHUNK) : out != 0))
 		return kIOReturnBadArgument;
@@ -280,7 +284,9 @@ IOReturn RgfxClipboardUserClient::transfer(uint32_t selector, IOExternalMethodAr
 		RgfxClipboard record;
 		memcpy(&record, data, sizeof(record));
 		UInt8 *bytes = data + sizeof(record);
-		if (read && out == record.length) {
+		if (validate) {
+			result = readChunk(record, nullptr);
+		} else if (read && out == record.length) {
 			result = readChunk(record, bytes);
 			if (result == kIOReturnSuccess)
 				result = copyOut(a, bytes, record.length);
@@ -310,7 +316,8 @@ IOReturn RgfxClipboardUserClient::externalMethod(uint32_t selector, IOExternalMe
 			return result;
 		return onConsole() ? copyOut(a, &event, sizeof(event)) : kIOReturnNotPrivileged;
 	}
-	if (selector != kRgfxClipboardRead && selector != kRgfxClipboardSend)
+	if (selector != kRgfxClipboardRead && selector != kRgfxClipboardSend &&
+	    selector != kRgfxClipboardValidate)
 		return kIOReturnUnsupported;
 	// Bound kernel memory to a single chunk even when several threads call at once.
 	if (__atomic_exchange_n(&transferring, true, __ATOMIC_ACQUIRE))

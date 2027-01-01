@@ -25,7 +25,9 @@ pub(super) fn read(expected: u64, cleared: bool, done: Read) {
         static REQUESTS: Option<mpsc::SyncSender<Request>> = start();
     }
     REQUESTS.with(|tx| {
-        let Some(tx) = tx else { return done(None) };
+        let Some(tx) = tx else {
+            return done(Err(crate::clipboard::Busy));
+        };
         let request = Request {
             expected,
             cleared,
@@ -34,7 +36,7 @@ pub(super) fn read(expected: u64, cleared: bool, done: Read) {
         if let Err(mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job)) =
             tx.try_send(request)
         {
-            (job.done)(None);
+            (job.done)(Err(crate::clipboard::Busy));
         }
     });
 }
@@ -42,7 +44,10 @@ pub(super) fn read(expected: u64, cleared: bool, done: Read) {
 fn start() -> Option<mpsc::SyncSender<Request>> {
     let (tx, rx) = mpsc::sync_channel::<Request>(8);
     // This thread only talks to the X server, never to a graphics driver.
-    #[allow(clippy::disallowed_types)]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "X selection reads call no GPU driver"
+    )]
     std::thread::Builder::new()
         .name("reims-vgpu.x11-clipboard".into())
         .spawn(move || {
@@ -52,7 +57,7 @@ fn start() -> Option<mpsc::SyncSender<Request>> {
                 } else {
                     None
                 };
-                (job.done)(result.filter(|_| generation() == job.expected));
+                (job.done)(Ok(result.filter(|_| generation() == job.expected)));
             }
         })
         .ok()?;
@@ -96,6 +101,7 @@ struct Reader {
     incr: c_ulong,
     expected: u64,
     until: MonoTime,
+    limit: MonoTime,
 }
 
 impl Drop for Reader {
@@ -142,6 +148,7 @@ impl Reader {
             window,
             expected,
             until: deadline(),
+            limit: super::limit(),
             clipboard: 0,
             property: 0,
             incr: 0,
@@ -162,13 +169,15 @@ impl Reader {
         unsafe { (self.x.get_selection_owner)(self.display, self.clipboard) }
     }
 
-    fn item(&self, cleared: bool) -> Option<Item> {
+    fn item(mut self, cleared: bool) -> Option<Item> {
         let owner = self.owner();
         if owner == 0 {
             return cleared.then(Item::default);
         }
         let targets = self.atom(c"TARGETS");
-        self.ask(targets)?;
+        if !self.ask(targets)? {
+            return None;
+        }
         let Chunk::Targets(types) = self.chunk(0)? else {
             return None;
         };
@@ -177,15 +186,18 @@ impl Reader {
         }
         let mut item = Item::default();
         let mut room = LIMIT;
-        for &(format, name) in TYPES {
-            if item.parts().iter().any(|(f, _)| *f == format) {
+        let mut omitted = Vec::new();
+        'formats: for &(format, name) in TYPES {
+            if omitted.contains(&format) || item.parts().iter().any(|(f, _)| *f == format) {
                 continue;
             }
             let target = self.atom(name);
             if !types.contains(&target) {
                 continue;
             }
-            self.ask(target)?;
+            if !self.ask(target)? {
+                continue;
+            }
             let bytes = match self.chunk(room)? {
                 Chunk::Bytes(bytes) => bytes,
                 Chunk::Start => {
@@ -195,13 +207,21 @@ impl Reader {
                         match self.chunk(room - bytes.len())? {
                             Chunk::Bytes(part) if part.is_empty() => break,
                             Chunk::Bytes(part) => bytes.extend_from_slice(&part),
-                            Chunk::TooBig => return self.oversize(item, owner),
+                            Chunk::TooBig => {
+                                self.renew(owner)?;
+                                omitted.push(format);
+                                continue 'formats;
+                            }
                             _ => return None,
                         }
                     }
                     bytes
                 }
-                Chunk::TooBig => return self.oversize(item, owner),
+                Chunk::TooBig => {
+                    self.renew(owner)?;
+                    omitted.push(format);
+                    continue;
+                }
                 Chunk::Targets(_) => return None,
             };
             add(&mut item, &mut room, format, bytes);
@@ -209,13 +229,18 @@ impl Reader {
         (!item.parts().is_empty() && self.owner() == owner).then_some(item)
     }
 
-    fn oversize(&self, item: Item, owner: c_ulong) -> Option<Item> {
-        // Closing the requestor also cancels any outstanding INCR transaction.
+    fn renew(&mut self, owner: c_ulong) -> Option<()> {
+        // Closing the requestor cancels an outstanding INCR transaction.
+        // A late part must not be mistaken for the next representation.
         log::debug!("clipboard representation exceeds the aggregate limit");
-        (!item.parts().is_empty() && self.owner() == owner).then_some(item)
+        let limit = self.limit;
+        *self = Self::open(self.expected)?;
+        self.limit = limit;
+        self.until = self.until.min(limit);
+        (self.owner() == owner && self.expected == generation()).then_some(())
     }
 
-    fn ask(&self, target: c_ulong) -> Option<()> {
+    fn ask(&mut self, target: c_ulong) -> Option<bool> {
         // SAFETY: live connection, its own atoms and requestor window, CurrentTime.
         unsafe {
             (self.x.convert_selection)(
@@ -231,7 +256,7 @@ impl Reader {
     }
 
     /// SelectionNotify for a conversion, then PropertyNewValue for each INCR chunk.
-    fn wait(&self, target: Option<c_ulong>) -> Option<()> {
+    fn wait(&mut self, target: Option<c_ulong>) -> Option<bool> {
         let mut event = XEvent::zeroed();
         // SAFETY: XNextEvent writes a union and its kind identifies the member.
         // No other reader can drain this connection between XPending and XNextEvent.
@@ -253,13 +278,18 @@ impl Reader {
                             && s.target == target
                             && s.requestor == self.window
                         {
-                            return (s.property == self.property).then_some(());
+                            if s.property == 0 {
+                                return Some(false);
+                            }
+                            self.until = deadline().min(self.limit);
+                            return (s.property == self.property).then_some(true);
                         }
                     }
                     (PROPERTY_NOTIFY, None) => {
                         let p = &*data.cast::<Property>();
                         if p.window == self.window && p.atom == self.property && p.state == 0 {
-                            return Some(());
+                            self.until = deadline().min(self.limit);
+                            return Some(true);
                         }
                     }
                     _ => {}

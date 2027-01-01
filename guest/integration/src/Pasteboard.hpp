@@ -2,6 +2,7 @@
 #pragma once
 
 #import <AppKit/AppKit.h>
+#import <ImageIO/ImageIO.h>
 
 #include "Clipboard.hpp"
 
@@ -23,6 +24,21 @@ inline bool valid(uint32_t format, NSData *data)
 {
 	return format > RGFX_CLIPBOARD_HTML ||
 	       [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] != nil;
+}
+
+// Check dimensions without decoding the pixels of a compressed TIFF.
+inline bool fitsImage(NSData *data)
+{
+	if (!data.length || data.length > RGFX_CLIPBOARD_MAX)
+		return false;
+	CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, nullptr);
+	if (!source)
+		return false;
+	NSDictionary *info = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, nullptr));
+	CFRelease(source);
+	uint64_t width = [info[(__bridge NSString *)kCGImagePropertyPixelWidth] unsignedLongLongValue];
+	uint64_t height = [info[(__bridge NSString *)kCGImagePropertyPixelHeight] unsignedLongLongValue];
+	return width && height && width <= RGFX_CLIPBOARD_MAX / 4 / height;
 }
 
 // Return false for unavailable, unsupported and private contents. Only an empty
@@ -47,7 +63,7 @@ inline bool collect(NSArray<NSPasteboardItem *> *items, Item &item)
 				data = [source dataForType:nativeType(RGFX_CLIPBOARD_URL)];
 			if (!data && format == RGFX_CLIPBOARD_PNG && item.room()) {
 				NSData *tiff = [source dataForType:NSPasteboardTypeTIFF];
-				if (tiff) {
+				if (fitsImage(tiff)) {
 					NSBitmapImageRep *image = [NSBitmapImageRep imageRepWithData:tiff];
 					data = [image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 				}

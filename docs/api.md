@@ -602,7 +602,10 @@ open), `reims-vgpu.awdl` (which waits for AWDL's next frame's time) and
 `reims-vgpu.graphics-video-<i>`, `reims-vgpu.graphics-let-go-<i>` and
 `reims-vgpu.graphics-tables-let-go` (a graphics device's), and `reims-vgpu.graphics-load`, on which
 `rvg_graphics_device_snapshot_load` makes the guest's objects and compiles its pipelines while the
-calling thread, whose stack may be small, waits. The names are diagnostics, not contract. Each of
+calling thread, whose stack may be small, waits. Clipboard workers use
+`reims-vgpu.clipboard`, with `reims-vgpu.clipboard-io` for Windows clipboard I/O
+and Mac image conversion. The Linux selection service is `reims-vgpu.selection`.
+The names are diagnostics, not contract. Each of
 them that may call a driver has 8 MiB of stack (core's `DRIVER_STACK`), as has every queue's worker,
 the display thread among them.
 

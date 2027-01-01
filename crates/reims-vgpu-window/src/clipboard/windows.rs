@@ -153,7 +153,8 @@ impl Drop for Clipboard {
 
 struct Types {
     native: [u32; 5],
-    private: [u32; 2],
+    exclude: u32,
+    history: u32,
 }
 
 fn types() -> Option<&'static Types> {
@@ -168,42 +169,39 @@ fn types() -> Option<&'static Types> {
                 RegisterClipboardFormatW(w!("Rich Text Format")),
                 RegisterClipboardFormatW(w!("PNG")),
             ],
-            private: [
-                RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")),
-                RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
-            ],
+            exclude: RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")),
+            history: RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
         }
     });
-    (!types.native.contains(&0) && !types.private.contains(&0)).then_some(types)
+    (!types.native.contains(&0) && types.exclude != 0 && types.history != 0).then_some(types)
 }
 
-pub(super) fn read() -> Option<Item> {
-    let types = types()?;
-    let clipboard = Clipboard::open()?;
+pub(super) fn read() -> super::ReadResult {
+    let Some(types) = types() else {
+        return Ok(None);
+    };
+    let clipboard = Clipboard::open().ok_or(super::Busy)?;
     // SAFETY: all IDs were registered above. Content marked private stays local.
-    for marker in types.private {
-        if unsafe { IsClipboardFormatAvailable(marker) } != 0 {
-            return None;
-        }
+    if unsafe {
+        IsClipboardFormatAvailable(types.exclude) != 0
+            || IsClipboardFormatAvailable(types.history) != 0
+                && !formats::allows_history(clipboard.get(types.history).as_deref())
+    } {
+        return Ok(None);
     }
     // SAFETY: the clipboard is open.
     if unsafe { CountClipboardFormats() } == 0 {
-        return Some(Item::default());
+        return Ok(Some(Item::default()));
     }
     let mut item = Item::default();
     for (format, id) in FORMATS.into_iter().zip(types.native) {
-        let Some(mut bytes) = clipboard.get(id) else {
+        let Some(bytes) = clipboard.get(id) else {
             continue;
         };
         let part = match format {
             Format::Text | Format::Url => formats::utf8(&bytes),
             Format::Html => formats::fragment(&bytes),
-            Format::Rtf => {
-                while bytes.last() == Some(&0) {
-                    bytes.pop();
-                }
-                Some(bytes)
-            }
+            Format::Rtf => formats::rtf(bytes),
             Format::Png => Some(bytes),
         };
         if let Some(bytes) = part {
@@ -218,15 +216,23 @@ pub(super) fn read() -> Option<Item> {
         .iter()
         .any(|(format, _)| *format == Format::Png)
     {
-        let dib = clipboard
-            .get(u32::from(CF_DIBV5))
-            .or_else(|| clipboard.get(u32::from(CF_DIB)));
+        let version = generation();
+        let first = clipboard.get(u32::from(CF_DIBV5));
         drop(clipboard);
-        if let Some(bytes) = dib.and_then(|bytes| formats::png(&bytes)) {
-            item.add(Format::Png, bytes);
+        let png = first.and_then(|bytes| formats::png(&bytes)).or_else(|| {
+            let clipboard = Clipboard::open()?;
+            if generation() != version {
+                return None;
+            }
+            let dib = clipboard.get(u32::from(CF_DIB))?;
+            drop(clipboard);
+            formats::png(&dib)
+        });
+        if let Some(png) = png {
+            item.add(Format::Png, png);
         }
     }
-    (!item.parts().is_empty()).then_some(item)
+    Ok((!item.parts().is_empty()).then_some(item))
 }
 
 struct Block(HGLOBAL);
@@ -258,19 +264,28 @@ impl Drop for Block {
     }
 }
 
-pub(super) fn write(expected: u64, item: Item, allowed: impl FnOnce() -> bool) -> Option<u64> {
+pub(super) fn write(expected: u64, item: &Item, allowed: impl FnOnce() -> bool) -> Option<u64> {
     let types = types()?;
     let mut handles = Vec::new();
     for (format, bytes) in item.parts() {
         let native = types.native[*format as usize - 1];
-        if *format == Format::Url && !item.parts().iter().any(|(f, _)| *f == Format::Text) {
-            handles.push((
-                u32::from(CF_UNICODETEXT),
-                Block::new(&formats::wide(bytes)?)?,
-            ));
-        }
         let block = match format {
-            Format::Text | Format::Url => Block::new(&formats::wide(bytes)?)?,
+            Format::Text | Format::Url => {
+                let Some(wide) = formats::wide(bytes) else {
+                    continue;
+                };
+                let text = u32::from(CF_UNICODETEXT);
+                if *format == Format::Url
+                    && !handles.iter().any(|(id, _)| *id == text)
+                    && !item
+                        .parts()
+                        .iter()
+                        .any(|(f, b)| *f == Format::Text && !b.contains(&0))
+                {
+                    handles.push((text, Block::new(&wide)?));
+                }
+                Block::new(&wide)?
+            }
             Format::Html => Block::new(&formats::html(bytes))?,
             Format::Rtf => {
                 let mut terminated = bytes.clone();
@@ -286,6 +301,9 @@ pub(super) fn write(expected: u64, item: Item, allowed: impl FnOnce() -> bool) -
         };
         handles.push((native, block));
     }
+    if handles.is_empty() && !item.parts().is_empty() {
+        return None;
+    }
     let clipboard = Clipboard::open()?;
     if expected == 0 || generation() != expected || !allowed() {
         return None;
@@ -299,7 +317,9 @@ pub(super) fn write(expected: u64, item: Item, allowed: impl FnOnce() -> bool) -
         for (format, block) in handles {
             if SetClipboardData(format, block.0).is_null() {
                 EmptyClipboard();
-                return None;
+                // This generation belongs to our cleanup. Observing it as an
+                // external clear would erase the guest's only remaining copy.
+                return Some(generation());
             }
             std::mem::forget(block);
         }

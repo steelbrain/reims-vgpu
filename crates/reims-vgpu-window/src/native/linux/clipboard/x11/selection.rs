@@ -4,7 +4,7 @@
 
 use std::ffi::{c_int, c_ulong, c_void};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use super::super::super::xlib::{quietly, symbol};
 use super::super::{Allowed, Item, Job, MonoTime, advance, deadline, generation, now, offers};
@@ -52,14 +52,17 @@ struct Transfer {
     target: c_ulong,
     offset: usize,
     until: MonoTime,
+    limit: MonoTime,
 }
 
 struct Owner {
     connection: Reader,
     changed: c_int,
     targets: c_ulong,
+    timestamp: c_ulong,
+    acquired: c_ulong,
     types: Vec<c_ulong>,
-    item: Option<Item>,
+    item: Option<Arc<Item>>,
     transfers: Vec<Transfer>,
     cleared: bool,
     clearing: bool,
@@ -93,6 +96,8 @@ impl Owner {
         Some(Self {
             changed,
             targets: c.atom(c"TARGETS"),
+            timestamp: c.atom(c"TIMESTAMP"),
+            acquired: 0,
             connection: c,
             types: Vec::new(),
             item: None,
@@ -181,6 +186,9 @@ impl Owner {
         if r.target == self.targets && self.item.is_some() {
             self.words(window, property, 4, &self.types); // XA_ATOM
             ok = true;
+        } else if r.target == self.timestamp && self.item.is_some() {
+            self.words(window, property, 19, &[self.acquired]); // XA_INTEGER
+            ok = true;
         } else if let Some(bytes) = self.data(r.target) {
             if bytes.len() <= CHUNK {
                 self.bytes(window, property, r.target, bytes);
@@ -205,6 +213,7 @@ impl Owner {
                     target: r.target,
                     offset: 0,
                     until: deadline(),
+                    limit: super::super::limit(),
                 });
                 ok = true;
             }
@@ -247,6 +256,7 @@ impl Owner {
             self.forget(i); // Zero-length terminator.
         } else {
             self.transfers[i].offset = end;
+            self.transfers[i].until = deadline().min(self.transfers[i].limit);
         }
     }
 
@@ -285,6 +295,12 @@ impl Owner {
                             continue;
                         }
                         self.cleared = change.owner == 0 && change.subtype == 0;
+                        // An intervening claim with an equal or older server
+                        // timestamp may already have lost to our new source.
+                        if self.item.is_some() && c.owner() == c.window {
+                            self.cleared = false;
+                            continue;
+                        }
                         self.cancel();
                         if !(self.clearing && self.cleared) {
                             advance();
@@ -299,10 +315,11 @@ impl Owner {
         time
     }
 
-    fn write(&mut self, expected: u64, item: Item, allowed: Allowed) -> Option<u64> {
+    fn write(&mut self, expected: u64, item: Arc<Item>, allowed: Allowed) -> Option<u64> {
         let c = &self.connection;
         let mut types: Vec<_> = offers(&item).map(|(ty, _)| c.atom(ty)).collect();
         types.push(self.targets);
+        types.push(self.timestamp);
         self.bytes(c.window, c.property, c.property, &[0]);
         // SAFETY: wait for our timestamp and all prior owner notifications.
         unsafe { (c.x.sync)(c.display, 0) };
@@ -320,6 +337,7 @@ impl Owner {
         }
         self.cancel();
         self.clearing = empty;
+        self.acquired = time;
         self.cleared = empty;
         self.types = types;
         self.item = (!empty).then_some(item);
@@ -386,7 +404,7 @@ impl Owner {
 pub(in super::super) fn serve(wait: &OwnedFd, jobs: &mpsc::Receiver<Job>) -> Option<()> {
     let mut owner = Owner::open()?;
     // A peer can destroy its requestor at any time during a transfer.
-    quietly(owner.connection.x, owner.connection.display, || {
+    quietly(owner.connection.x, owner.connection.display, move || {
         owner.run(wait, jobs)
     })
 }
@@ -409,13 +427,21 @@ fn paste_immediately_after_claiming_selection() {
     serve_offscreen();
     let write = |expected, item| {
         let (tx, rx) = mpsc::channel();
-        clipboard::publish(expected, item, || true, move |g| tx.send(g).unwrap());
+        clipboard::publish(
+            expected,
+            Arc::new(item),
+            || true,
+            move |g| tx.send(g).unwrap(),
+        );
         rx.recv_timeout(Duration::from_secs(5)).unwrap()
     };
     let read = |expected| {
         let (tx, rx) = mpsc::channel();
         clipboard::read(expected, move |item| tx.send(item).unwrap());
-        rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap()
+        rx.recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+            .unwrap()
     };
     let initial = generation();
     let mut item = Item::default();

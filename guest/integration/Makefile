@@ -6,7 +6,7 @@ KEXT ?= ../kext/src
 WIRE ?= ../../crates/reims-vgpu-graphics/include
 HEADERS = src/Clipboard.hpp $(KEXT)/RgfxClipboardABI.h $(WIRE)/reims_graphics_wire.h
 FLAGS = -std=c++17 -Wall -Wextra -Werror -Isrc -I$(KEXT) -I$(WIRE)
-MAC = -fobjc-arc -framework AppKit -framework IOKit -framework CoreGraphics -framework CoreFoundation
+MAC = -fobjc-arc -framework AppKit -framework IOKit -framework CoreGraphics -framework CoreFoundation -framework ImageIO
 MIN = $(if $(filter arm64,$(ARCH)),14.0,11.0)
 
 .PHONY: all test

@@ -1026,8 +1026,12 @@ static bool keepAgentFile(const char *path, const uint8_t *bytes, size_t count, 
 		vnode_put(stale);
 	if (found != ENOENT)
 		return false;
-	return writeFile(tmp, bytes, count, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode) == 0 &&
-	       agentPath(tmp, false, mode, ctx) && rgfxRenameNode(tmp, path, false, ctx);
+	if (writeFile(tmp, bytes, count, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode))
+		return false;
+	if (agentPath(tmp, false, mode, ctx) && rgfxRenameNode(tmp, path, false, ctx))
+		return true;
+	removeFile(tmp, ctx);
+	return false;
 }
 
 static void keepAgent() {

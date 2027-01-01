@@ -21,8 +21,8 @@ impl Host for Offers {
         RGFX_FEATURE_EXT_CLIPBOARD
     }
 
-    fn clipboard(&self, message: Guest, link: Link) -> bool {
-        self.0.lock().push((message, link));
+    fn clipboard(&self, incoming: crate::clipboard::Incoming<'_>) -> bool {
+        self.0.lock().push(incoming.accept().unwrap());
         true
     }
 }
@@ -328,6 +328,107 @@ fn invalid_chunks_and_items() {
                 bytes: words.as_bytes().to_vec(),
             }),
             Err(Invalid)
+        );
+    }
+}
+
+#[test]
+fn revoke_and_restore_scrub_set_without_destroying_guest_push() {
+    let (mut rig, mail) = client(true);
+    send(&mut rig, ready(), RGFX_STATUS_OK);
+    let (_, link) = mail.lock().pop().unwrap();
+    let stamp = Stamp {
+        session: 1,
+        set_epoch: 1,
+    };
+    let words = [1u32, RGFX_CLIPBOARD_TEXT, 4, 0x61626364];
+    let bytes = words.as_bytes();
+    assert!(link.set_if(stamp, 1, 0, bytes, || false).is_none());
+    assert_cleared(&rig, RGFX_CLIPBOARD_SET_OFFSET, bytes.len());
+    link.set(stamp, 1, 0, bytes).unwrap();
+    event(&mut rig);
+    link.revoke();
+    assert_cleared(&rig, RGFX_CLIPBOARD_SET_OFFSET, bytes.len());
+    link.set(stamp, 1, 0, bytes).unwrap();
+    event(&mut rig);
+    rig.device.quiesce().unwrap();
+    assert_cleared(&rig, RGFX_CLIPBOARD_SET_OFFSET, bytes.len());
+    assert_eq!(
+        rig.region().load_u64(RGFX_CLIPBOARD_SEQUENCE_OFFSET),
+        Some(0)
+    );
+    // Model an older save with no corresponding host staging record.
+    assert!(rig.region().write(RGFX_CLIPBOARD_SET_OFFSET, bytes));
+    assert!(rig.region().write(RGFX_CLIPBOARD_PUSH_OFFSET, bytes));
+    assert!(
+        rig.region()
+            .write(RGFX_CLIPBOARD_SEQUENCE_OFFSET, &42u64.to_le_bytes())
+    );
+    let mut loader = Rig::with_host(Box::new(Offers(mail)));
+    super::load(&rig, &mut loader);
+    assert_eq!(event(&mut loader).operation, RGFX_CLIPBOARD_RECONNECT);
+    assert_eq!(
+        loader.region().load_u64(RGFX_CLIPBOARD_SEQUENCE_OFFSET),
+        Some(0)
+    );
+    assert_cleared(&loader, RGFX_CLIPBOARD_SET_OFFSET, bytes.len());
+    assert_eq!(
+        loader
+            .region()
+            .read(RGFX_CLIPBOARD_PUSH_OFFSET, bytes.len())
+            .unwrap(),
+        bytes
+    );
+    rig.device.unquiesce();
+    assert_eq!(event(&mut rig).operation, RGFX_CLIPBOARD_RECONNECT);
+}
+
+#[test]
+fn rejected_handover_and_ack_leave_the_old_link_and_chunk_intact() {
+    struct Refuse(Mail);
+    impl Host for Refuse {
+        fn raise_interrupt(&self, _: u32) {}
+        fn features_ext(&self) -> u32 {
+            RGFX_FEATURE_EXT_CLIPBOARD
+        }
+        fn clipboard(&self, incoming: crate::clipboard::Incoming<'_>) -> bool {
+            let mut mail = self.0.lock();
+            if !mail.is_empty() {
+                return false;
+            }
+            mail.push(incoming.accept().unwrap());
+            true
+        }
+    }
+    let mail = Mail::default();
+    let mut rig = Rig::with_host(Box::new(Refuse(mail.clone())));
+    rig.device.mmio_write(
+        RGFX_REG_DRIVER_FEATURES_EXT.into(),
+        RGFX_FEATURE_EXT_CLIPBOARD,
+    );
+    rig.start();
+    send(&mut rig, ready(), RGFX_STATUS_OK);
+    let link = mail.lock()[0].1.clone();
+    link.set(Stamp::default(), 1, 0, &[0; 4]).unwrap();
+    let sequence = event(&mut rig).sequence;
+    for cmd in [
+        ready(),
+        RgfxClipboard {
+            operation: RGFX_CLIPBOARD_CLOSED,
+            ..Default::default()
+        },
+        RgfxClipboard {
+            operation: RGFX_CLIPBOARD_ACK,
+            transfer: 1,
+            offset: 4,
+            ..Default::default()
+        },
+    ] {
+        send(&mut rig, cmd, RGFX_STATUS_REFUSED);
+        assert!(link.live());
+        assert_eq!(
+            rig.region().load_u64(RGFX_CLIPBOARD_SEQUENCE_OFFSET),
+            Some(sequence)
         );
     }
 }

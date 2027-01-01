@@ -20,6 +20,13 @@ use macos as os;
 /// Aggregate size of all representations, excluding framing.
 pub const LIMIT: usize = 64 * 1024 * 1024;
 
+/// Temporary resource contention. A private or unsupported offer is instead Ok(None).
+#[derive(Debug)]
+pub struct Busy;
+
+/// A completed read, an intentional skip, or a retryable failure.
+pub type ReadResult = Result<Option<Item>, Busy>;
+
 /// In priority order. No Debug implementation for clipboard bytes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -152,33 +159,68 @@ pub fn observe(done: impl FnOnce(u64) + Send + 'static) {
     crate::native::post_clipboard(move || done(os::generation()));
 }
 
-// The calling thread is the clipboard worker. In particular, AppKit can
-// request data from another process, and converting a TIFF can take time.
 #[cfg(target_os = "macos")]
-fn access(job: impl FnOnce()) {
-    objc2::rc::autoreleasepool(|_| job());
+fn access(job: impl FnOnce() + Send + 'static) {
+    // Serialize the general pasteboard with AppKit's own accesses.
+    crate::native::post_clipboard(move || objc2::rc::autoreleasepool(|_| job()));
 }
 
 #[cfg(windows)]
-fn access(job: impl FnOnce()) {
-    job();
+use background as access;
+
+#[cfg(any(windows, target_os = "macos"))]
+fn background(job: impl FnOnce() + Send + 'static) {
+    // Delayed rendering and image conversion must not block the ring consumer.
+    use std::sync::{OnceLock, mpsc};
+    type Job = Box<dyn FnOnce() + Send>;
+    static IO: OnceLock<Option<mpsc::SyncSender<Job>>> = OnceLock::new();
+    let io = IO.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<Job>(4);
+        #[expect(
+            clippy::disallowed_types,
+            reason = "clipboard conversion does not use a GPU"
+        )]
+        std::thread::Builder::new()
+            .name("reims-vgpu.clipboard-io".into())
+            .spawn(move || {
+                for run in rx {
+                    run();
+                }
+            })
+            .ok()?;
+        Some(tx)
+    });
+    if let Some(tx) = io {
+        if let Err(error) = tx.try_send(Box::new(job)) {
+            match error {
+                mpsc::TrySendError::Full(run) | mpsc::TrySendError::Disconnected(run) => run(),
+            }
+        }
+    } else {
+        job();
+    }
 }
 
 /// Read only if this is still the generation the worker requested.
-pub fn read(expected: u64, done: impl FnOnce(Option<Item>) + Send + 'static) {
+pub fn read(expected: u64, done: impl FnOnce(ReadResult) + Send + 'static) {
     #[cfg(target_os = "linux")]
     crate::native::post_clipboard(move || linux::read(expected, done));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    access(move || macos::read(expected, done));
+    #[cfg(windows)]
     access(move || {
-        let item = (os::generation() == expected).then(os::read).flatten();
-        done(item.filter(|_| os::generation() == expected));
+        if os::generation() != expected {
+            return done(Ok(None));
+        }
+        let item = os::read();
+        done(item.map(|item| item.filter(|_| os::generation() == expected)));
     });
 }
 
 /// Check policy and native generation at the point of publication.
 pub fn publish(
     expected: u64,
-    item: Item,
+    item: Arc<Item>,
     allowed: impl FnOnce() -> bool + Send + 'static,
     done: impl FnOnce(Option<u64>) + Send + 'static,
 ) {
@@ -193,7 +235,7 @@ pub fn publish(
     #[cfg(target_os = "linux")]
     crate::native::post_clipboard(move || linux::publish(expected, item, allowed, published));
     #[cfg(not(target_os = "linux"))]
-    access(move || published(os::write(expected, item, allowed)));
+    access(move || published(os::write(expected, &item, allowed)));
 }
 
 #[cfg(test)]

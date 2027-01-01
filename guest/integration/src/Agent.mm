@@ -30,6 +30,12 @@ struct Port {
 
 	bool live() const { return revision.load() == opened; }
 
+	bool current(const RgfxClipboard &event) const
+	{
+		return live() && IOConnectCallStructMethod(connection, kRgfxClipboardValidate,
+		                                            &event, sizeof(event), nullptr, nullptr) == KERN_SUCCESS;
+	}
+
 	Result read(const RgfxClipboard &event, uint8_t *bytes)
 	{
 		size_t size = event.length;
@@ -192,8 +198,12 @@ static void matched(void *context, io_iterator_t matches)
 - (void)connect
 {
 	// Never reuse a port name until the last waiter has returned.
-	if (!_eligible || _opened != _revision.load() || _connection || _waiting || switchedOut())
+	if (!_eligible || _opened != _revision.load() || _connection || _waiting)
 		return;
+	if (switchedOut()) {
+		[self reconnect];
+		return;
+	}
 	io_service_t service =
 	    IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("RgfxAccelerator"));
 	if (!service) {
@@ -208,11 +218,21 @@ static void matched(void *context, io_iterator_t matches)
 			[self reconnect];
 		return;
 	}
+	// Keep the port name reserved even when close races the next Wait.
+	// IOServiceClose must still run immediately to wake an outstanding Wait.
+	if (IOConnectAddRef(connection) != KERN_SUCCESS) {
+		IOServiceClose(connection);
+		[self reconnect];
+		return;
+	}
 	_connection = connection;
 	_session.generation = NSPasteboard.generalPasteboard.changeCount;
 	_waiting = YES;
 	[NSThread detachNewThreadWithBlock:^{
 		[self waitForEvents:connection];
+		// The service may have converted the extra send right to a dead name.
+		if (IOConnectRelease(connection) == KERN_INVALID_RIGHT)
+			mach_port_deallocate(mach_task_self(), connection);
 	}];
 }
 
@@ -251,10 +271,14 @@ static void matched(void *context, io_iterator_t matches)
 	if (!port.live())
 		return NO;
 	if (event.operation == RGFX_CLIPBOARD_SET) {
-		Result result = _session.receive(event, port, [&port](const Bytes &bytes, int64_t &generation) {
-			return publish(bytes, generation, [&port] { return port.live(); });
+		bool cancelled = false;
+		Result result = _session.receive(event, port, [&](const Bytes &bytes, int64_t &generation) {
+			return publish(bytes, generation, [&] {
+				cancelled = !port.current(event);
+				return !cancelled;
+			});
 		});
-		return result != Result::reconnect;
+		return cancelled || result != Result::reconnect;
 	}
 	if (event.operation != RGFX_CLIPBOARD_ACTIVE || event.active > 1)
 		return NO;

@@ -90,6 +90,12 @@ fn deadline() -> MonoTime {
     now().saturating_add(Duration::from_secs(4))
 }
 
+// A slow, progressing conversion gets more than the idle timeout, but a
+// trickle of bytes cannot keep an offer or a reader slot forever.
+fn limit() -> MonoTime {
+    now().saturating_add(Duration::from_secs(30))
+}
+
 /// Wait for a pipe or X connection, bounded over the entire item.
 fn ready(fd: RawFd, events: i16, until: MonoTime) -> bool {
     let mut entry = libc::pollfd {
@@ -110,19 +116,19 @@ fn ready(fd: RawFd, events: i16, until: MonoTime) -> bool {
     }
 }
 
-type Read = Box<dyn FnOnce(Option<Item>) + Send>;
+type Read = Box<dyn FnOnce(crate::clipboard::ReadResult) + Send>;
 type Allowed = Box<dyn FnOnce() -> bool + Send>;
 type Published = Box<dyn FnOnce(Option<u64>) + Send>;
 
 enum Job {
     Read(u64, Read),
-    Write(u64, Item, Allowed, Published),
+    Write(u64, Arc<Item>, Allowed, Published),
 }
 
 impl Job {
     fn refuse(self) {
         match self {
-            Self::Read(_, done) => done(None),
+            Self::Read(_, done) => done(Err(crate::clipboard::Busy)),
             Self::Write(_, _, _, done) => done(None),
         }
     }
@@ -167,7 +173,7 @@ impl Sender {
         let (tx, rx) = mpsc::sync_channel(4);
         // No graphics driver on this thread. It serves the system selection for
         // the lifetime of the UI, even after its source window loses focus.
-        #[allow(clippy::disallowed_types)]
+        #[expect(clippy::disallowed_types, reason = "selection I/O calls no GPU driver")]
         std::thread::Builder::new()
             .name("reims-vgpu.selection".into())
             .spawn(move || {
@@ -203,17 +209,20 @@ fn submit(job: Job) {
     });
 }
 
-pub(crate) fn read(expected: u64, done: impl FnOnce(Option<Item>) + Send + 'static) {
+pub(crate) fn read(
+    expected: u64,
+    done: impl FnOnce(crate::clipboard::ReadResult) + Send + 'static,
+) {
     if generation() == expected {
         submit(Job::Read(expected, Box::new(done)));
     } else {
-        done(None);
+        done(Ok(None));
     }
 }
 
 pub(crate) fn publish(
     expected: u64,
-    item: Item,
+    item: Arc<Item>,
     allowed: impl FnOnce() -> bool + Send + 'static,
     done: impl FnOnce(Option<u64>) + Send + 'static,
 ) {

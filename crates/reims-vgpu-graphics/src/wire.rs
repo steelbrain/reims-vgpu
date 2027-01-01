@@ -2574,6 +2574,8 @@ pub const RGFX_CLIPBOARD_SET: u32 = 4;
 pub const RGFX_CLIPBOARD_ACK: u32 = 5;
 /// Guest chunk in the PUSH staging area.
 pub const RGFX_CLIPBOARD_PUSH: u32 = 6;
+/// Reopen the clipboard client after loading a snapshot.
+pub const RGFX_CLIPBOARD_RECONNECT: u32 = 7;
 
 /// Plain text, UTF-8.
 pub const RGFX_CLIPBOARD_TEXT: u32 = 1;

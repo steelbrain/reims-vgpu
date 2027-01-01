@@ -9,6 +9,7 @@ enum {
 	kRgfxClipboardWait = 0, // no input, one RgfxClipboard (ACTIVE or SET) out
 	kRgfxClipboardRead = 1, // the SET just received in, its length bytes out
 	kRgfxClipboardSend = 2, // ACK or PUSH followed by length bytes in, no output
+	kRgfxClipboardValidate = 3, // SET in, still current just before publication
 };
 
 // The kext stamps the ring header. On input leave it zero and set version to

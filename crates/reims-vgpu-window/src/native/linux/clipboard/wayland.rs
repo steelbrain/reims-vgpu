@@ -191,7 +191,7 @@ impl Connection {
         &self,
         state: &RefCell<State>,
         expected: u64,
-        item: Item,
+        item: Arc<Item>,
         allowed: Allowed,
     ) -> Option<u64> {
         let empty = item.parts().is_empty();
@@ -229,7 +229,7 @@ impl Connection {
         let mut state = state.borrow_mut();
         destroy(self.client, state.source);
         state.source = source;
-        state.item = (!empty).then(|| Arc::new(item));
+        state.item = (!empty).then_some(item);
         state.selection.pending = Some(empty);
         Some(advance())
     }
@@ -426,14 +426,23 @@ pub(super) fn serve(wait: &OwnedFd, jobs: &mpsc::Receiver<Job>) -> Option<()> {
     while !state.borrow().finished {
         // SAFETY: live display and two FDs owned by this thread.
         unsafe {
-            flush(display);
+            fds[0].events = libc::POLLIN;
+            if flush(display) < 0 {
+                match std::io::Error::last_os_error().kind() {
+                    std::io::ErrorKind::WouldBlock => fds[0].events |= libc::POLLOUT,
+                    std::io::ErrorKind::Interrupted => continue,
+                    _ => break,
+                }
+            }
             if libc::poll(fds.as_mut_ptr(), 2, -1) < 0 {
                 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                     continue;
                 }
                 break;
             }
-            if fds[0].revents != 0 && dispatch(display, conn.queue) < 0 {
+            if fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
+                || fds[0].revents & libc::POLLIN != 0 && dispatch(display, conn.queue) < 0
+            {
                 break;
             }
         }
@@ -463,7 +472,7 @@ pub(super) fn serve(wait: &OwnedFd, jobs: &mpsc::Receiver<Job>) -> Option<()> {
                         if generation() == expected {
                             pipes::receive(&state.borrow(), expected, done);
                         } else {
-                            done(None);
+                            done(Ok(None));
                         }
                     }
                     Job::Write(expected, item, allowed, done) => {

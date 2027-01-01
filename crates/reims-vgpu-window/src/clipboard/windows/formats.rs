@@ -8,6 +8,51 @@ use image::{DynamicImage, ImageDecoder, ImageFormat};
 
 use super::LIMIT;
 
+/// A registered DWORD can occupy a larger GlobalAlloc block.
+pub(super) fn allows_history(data: Option<&[u8]>) -> bool {
+    data.is_some_and(|b| b.starts_with(&1u32.to_le_bytes()))
+}
+
+/// Keep the outer RTF group only. Escaped braces and counted binary data
+/// (including NULs) do not affect its extent. GlobalSize may include slack.
+pub(super) fn rtf(mut data: Vec<u8>) -> Option<Vec<u8>> {
+    if !data.starts_with(b"{\\rtf") {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = 0;
+    while let Some(&b) = data.get(i) {
+        i += 1;
+        match b {
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    data.truncate(i);
+                    return Some(data);
+                }
+            }
+            b'\\'
+                if data[i..].starts_with(b"bin")
+                    && data.get(i + 3).is_some_and(u8::is_ascii_digit) =>
+            {
+                i += 3;
+                let mut count = 0usize;
+                while let Some(&n @ b'0'..=b'9') = data.get(i) {
+                    count = count.checked_mul(10)?.checked_add(usize::from(n - b'0'))?;
+                    i += 1;
+                }
+                i += usize::from(data.get(i) == Some(&b' '));
+                i = i.checked_add(count)?;
+            }
+            b'\\' => i += 1,
+            0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 pub(super) fn utf8(bytes: &[u8]) -> Option<Vec<u8>> {
     let units = bytes
         .as_chunks::<2>()
@@ -124,6 +169,25 @@ fn convert(decoder: impl ImageDecoder, output: ImageFormat) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_dword_and_rtf_allocation_slack() {
+        assert!(allows_history(Some(&[1, 0, 0, 0, 9])));
+        for denied in [
+            None,
+            Some(&[1][..]),
+            Some(&[0; 4][..]),
+            Some(&[2, 0, 0, 0][..]),
+        ] {
+            assert!(!allows_history(denied));
+        }
+        let payload = b"{\\rtf1 {\\bin3 \0}{a}\\}}";
+        assert_eq!(
+            rtf([payload.as_slice(), b"\0garbage"].concat()).as_deref(),
+            Some(payload.as_slice())
+        );
+        assert!(rtf(b"{\\rtf1 \\bin7 x}".to_vec()).is_none());
+    }
 
     #[test]
     fn unicode_and_newlines() {

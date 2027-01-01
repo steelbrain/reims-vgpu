@@ -1,6 +1,6 @@
 //! Transfer bytes on pipes outside both dispatch threads. An active offer may
 //! have all five MIME types requested at once, but only two reads may assemble
-//! complete items concurrently. Each operation has one deadline.
+//! complete items concurrently. Bound both idle time and total time.
 
 use std::ffi::CStr;
 use std::fs::File;
@@ -33,7 +33,7 @@ pub(super) fn send(item: Arc<Item>, ty: &'static CStr, fd: OwnedFd) {
         return;
     };
     // No graphics driver here: only the recipient's pipe and an immutable item.
-    #[allow(clippy::disallowed_types)]
+    #[expect(clippy::disallowed_types, reason = "pipe writes call no GPU driver")]
     let _ = std::thread::Builder::new()
         .name("reims-vgpu.clipboard-send".into())
         .spawn(move || {
@@ -57,11 +57,15 @@ pub(super) fn send(item: Arc<Item>, ty: &'static CStr, fd: OwnedFd) {
                     return;
                 }
             }
-            let until = deadline();
+            let limit = super::super::limit();
+            let mut until = deadline();
             while !bytes.is_empty() && ready(fd, libc::POLLOUT, until) {
                 match file.write(bytes) {
                     Ok(0) => break,
-                    Ok(n) => bytes = &bytes[n..],
+                    Ok(n) => {
+                        bytes = &bytes[n..];
+                        until = deadline().min(limit);
+                    }
                     Err(e)
                         if matches!(
                             e.kind(),
@@ -106,59 +110,152 @@ fn request(state: &State) -> Option<Vec<(Format, PipeReader)>> {
 fn assemble(
     requests: Vec<(Format, PipeReader)>,
     current: impl Fn() -> bool,
-    until: MonoTime,
+    mut until: MonoTime,
     mut room: usize,
 ) -> Option<Item> {
-    let mut item = Item::default();
+    // A producer can fill the last pipe before it touches the first. Drain
+    // every ready descriptor, retaining bytes in format priority order.
+    let limit = super::super::limit();
+    let mut fds = Vec::new();
+    let mut streams = Vec::new();
+    let mut parts = Vec::new();
+    for (format, pipe) in requests {
+        fds.push(libc::pollfd {
+            fd: pipe.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        streams.push(Some(pipe));
+        parts.push((format, Some(Vec::new())));
+    }
+    let mut held = 0;
     let mut buf = [0u8; 32 * 1024];
-    for (format, mut pipe) in requests {
-        let mut bytes = Vec::new();
-        loop {
-            if !current() || !ready(pipe.as_raw_fd(), libc::POLLIN, until) {
+    while streams.iter().any(Option::is_some) {
+        let left = until.saturating_duration_since(super::super::now());
+        if left.is_zero() || !current() {
+            return None;
+        }
+        // SAFETY: one descriptor per reader owned here. Negative FDs are ignored.
+        let n = unsafe {
+            libc::poll(
+                fds.as_mut_ptr(),
+                fds.len() as _,
+                left.as_millis() as i32 + 1,
+            )
+        };
+        if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        if n <= 0 {
+            return None;
+        }
+        for i in 0..fds.len() {
+            if fds[i].fd < 0 || fds[i].revents == 0 {
+                continue;
+            }
+            if fds[i].revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
                 return None;
             }
-            match pipe.read(&mut buf) {
-                Ok(0) => {
-                    add(&mut item, &mut room, format, bytes);
-                    break;
-                }
-                Ok(n) if n <= room - bytes.len() => bytes.extend_from_slice(&buf[..n]),
-                Ok(_) => {
-                    log::debug!("clipboard representation exceeds the aggregate limit");
-                    break;
-                }
+            // A single reader owns each pipe, so no competing reader can
+            // take its data between poll and read.
+            let count = match streams[i].as_mut()?.read(&mut buf) {
+                Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => return None,
+            };
+            until = deadline().min(limit);
+            if count == 0 {
+                streams[i] = None;
+                fds[i].fd = -1;
+                continue;
+            }
+            // Drop lower-priority representations first and close their
+            // pipes immediately. Never accumulate five times the item cap.
+            if held + count > room {
+                let earlier: usize = parts[..i]
+                    .iter()
+                    .filter_map(|p| p.1.as_ref())
+                    .map(Vec::len)
+                    .sum();
+                let last = if earlier + parts[i].1.as_ref()?.len() + count > room {
+                    i
+                } else {
+                    parts.len() - 1
+                };
+                for j in (i..=last).rev() {
+                    if let Some(data) = parts[j].1.take() {
+                        held -= data.len();
+                        streams[j] = None;
+                        fds[j].fd = -1;
+                        log::debug!("clipboard representation exceeds the aggregate limit");
+                    }
+                    if held + count <= room {
+                        break;
+                    }
+                }
+            }
+            if let Some(bytes) = &mut parts[i].1 {
+                bytes.extend_from_slice(&buf[..count]);
+                held += count;
             }
         }
-        if !current() || super::super::now() >= until {
-            return None;
+    }
+    if !current() || super::super::now() >= until {
+        return None;
+    }
+    let mut item = Item::default();
+    for (format, bytes) in parts {
+        if let Some(bytes) = bytes
+            && bytes.len() <= room
+        {
+            add(&mut item, &mut room, format, bytes);
         }
     }
     (!item.parts().is_empty()).then_some(item)
 }
 
+// Builder::spawn drops the closure on failure. Return its admission slot and
+// tell the worker to retry without waiting for the transfer timeout.
+struct Pending(Option<Read>);
+
+impl Pending {
+    fn finish(mut self, item: Option<Item>) {
+        if let Some(done) = self.0.take() {
+            done(Ok(item));
+        }
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(done) = self.0.take() {
+            done(Err(crate::clipboard::Busy));
+        }
+    }
+}
+
 pub(super) fn receive(state: &State, expected: u64, done: Read) {
     static READS: AtomicUsize = AtomicUsize::new(0);
     if !state.selection.known {
-        return done(None);
+        return done(Err(crate::clipboard::Busy));
     }
     if state.offer.is_null() {
-        return done(Some(Item::default()));
+        return done(Ok(Some(Item::default())));
     }
     let Some(slot) = reserve(&READS, 2) else {
-        return done(None);
+        return done(Err(crate::clipboard::Busy));
     };
     let Some(requests) = request(state) else {
-        return done(None);
+        return done(Ok(None));
     };
+    let done = Pending(Some(done));
     // A reader only copies a selection from file descriptors. No GPU work.
-    #[allow(clippy::disallowed_types)]
+    #[expect(clippy::disallowed_types, reason = "pipe reads call no GPU driver")]
     let _ = std::thread::Builder::new()
         .name("reims-vgpu.clipboard-read".into())
         .spawn(move || {
             let _slot = slot;
-            done(assemble(
+            done.finish(assemble(
                 requests,
                 || generation() == expected,
                 deadline(),
@@ -195,6 +292,30 @@ mod tests {
         send(Arc::new(item), c"text/plain", write.into());
         let got = assemble(vec![(Format::Text, read)], || true, deadline(), LIMIT).unwrap();
         assert_eq!(got.parts()[0].1.len(), 1 << 20);
+    }
+
+    #[test]
+    fn drain_a_later_large_offer_before_the_producer_starts_text() {
+        let (text, mut first) = io::pipe().unwrap();
+        let (png, mut second) = io::pipe().unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test-only producer writing to two pipes"
+        )]
+        let writer = std::thread::spawn(move || {
+            second.write_all(&vec![1; 1 << 20]).unwrap();
+            first.write_all(b"first").unwrap();
+        });
+        let item = assemble(
+            vec![(Format::Text, text), (Format::Png, png)],
+            || true,
+            deadline(),
+            LIMIT,
+        )
+        .unwrap();
+        writer.join().unwrap();
+        assert_eq!(item.parts()[0].1, b"first");
+        assert_eq!(item.parts()[1].1.len(), 1 << 20);
     }
 
     #[test]

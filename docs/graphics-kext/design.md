@@ -4988,10 +4988,17 @@ clear. A source with only unsupported formats or privacy markers sends
 nothing.
 
 The active console user's connection to `RgfxAccelerator` sends READY
-on open and CLOSED on close. A resume wakes the waiter to reconnect.
+on open and CLOSED on close. CLOSED also succeeds before the first READY.
+Quiescing invalidates and clears a pending SET. Loading a snapshot clears
+the entire SET slot, including any bytes saved by an older build. PUSH
+remains the guest's until submitted. RECONNECT wakes the waiter after a
+load or a cancelled SET at quiesce. Clock corrections alone leave the
+connection intact. The agent validates the final SET again before writing.
 The host answers READY with ACTIVE. An active agent samples the pasteboard
 every 100 ms. On focus loss ACTIVE turns off in the same session for a
-final sample. A new session cancels it. The host checks the native
+final sample. Returning within five seconds with the same client, policy
+and host generation continues the transfer. Focus changes cannot extend
+a pending deadline. A new session cancels it. The host checks the native
 generation before publication and rejects PUSH from an earlier epoch.
 An incomplete transfer expires after five seconds without progress.
 

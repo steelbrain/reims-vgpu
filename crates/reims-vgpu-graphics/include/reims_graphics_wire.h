@@ -3349,6 +3349,9 @@
 // Guest chunk in the PUSH staging area.
 #define RGFX_CLIPBOARD_PUSH 6
 
+// Reopen the clipboard client after loading a snapshot.
+#define RGFX_CLIPBOARD_RECONNECT 7
+
 // Plain text, UTF-8.
 #define RGFX_CLIPBOARD_TEXT 1
 

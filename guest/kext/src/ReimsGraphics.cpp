@@ -1470,7 +1470,14 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 			for (UInt32 i = 0; i < size; ++i)
 				to[i] = payload[i];
 			IOLockLock(stateLock);
-			if (clipboardOwner && clipboardMailbox.receive(event))
+			// Clock corrections also send RESUMED. Only a restored device
+			// needs a new client and a fresh READY.
+			if (event.version == RGFX_CLIPBOARD_VERSION &&
+			    event.operation == RGFX_CLIPBOARD_RECONNECT) {
+				clipboardOwner = nullptr;
+				clipboardMailbox.clear();
+				IOLockWakeup(stateLock, &clipboardMailbox, false);
+			} else if (clipboardOwner && clipboardMailbox.receive(event))
 				IOLockWakeup(stateLock, &clipboardMailbox, false);
 			IOLockUnlock(stateLock);
 		}
@@ -1498,13 +1505,6 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		stopRequested();
 		return;
 	case RGFX_EVT_RESUMED:
-		// No operation belonging to the previous host can be finished. Have the
-		// agent reopen its connection and tell the new host it is ready.
-		IOLockLock(stateLock);
-		clipboardOwner = nullptr;
-		clipboardMailbox.clear();
-		IOLockWakeup(stateLock, &clipboardMailbox, false);
-		IOLockUnlock(stateLock);
 		// The VM was suspended and has come back: the guest's wall clock is set (RgfxResumed.hpp),
 		// each display's clock learns the host's anew, no glide goes on, and no finger is on the
 		// trackpad.

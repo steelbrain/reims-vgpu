@@ -49,12 +49,11 @@ static inline uint8_t *readFile(const char *path, size_t &size, size_t limit) {
 // none of those routes, so this one stays below the MAC layer as the directory
 // creates do (RgfxGateVnop.hpp): an existing file is truncated with
 // vnode_setattr, a missing one made with VNOP_CREATE through the op vector, and
-// the bytes written with vn_rdwr. `flags` is unused: the semantics are fixed
-// (create or truncate, then write). The install calls this only after
+// the bytes written with vn_rdwr. Exclusive creation must never truncate.
+// The install calls this only after
 // rgfxVnopInstallReady has confirmed the op vector.
 static inline int writeFile(const char *path, const void *bytes, size_t size,
                             int flags, int mode) {
-    (void)flags;
     if (size > INT_MAX)
         return EFBIG;
     vfs_context_t ctx = vfs_context_create(nullptr);
@@ -62,11 +61,16 @@ static inline int writeFile(const char *path, const void *bytes, size_t size,
         return ENOMEM;
     vnode_t vp = nullptr;
     int error = 0;
-    if (vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, ctx) == 0) {
+    const int found = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
+    if (found == 0 && (flags & O_EXCL)) {
+        error = EEXIST;
+    } else if (found == 0) {
         struct vnode_attr va;
         VATTR_INIT(&va);
         VATTR_SET(&va, va_data_size, 0);
         error = vnode_setattr(vp, &va, ctx);
+    } else if (found != ENOENT) {
+        error = found;
     } else {
         const char *slash = nullptr;
         for (const char *p = path; *p; p++)

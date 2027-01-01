@@ -810,7 +810,7 @@ pub trait Host: Send + Sync + 'static {
     /// A negotiated clipboard command on the control thread. Return whether the host accepted
     /// the message for processing. A worker can retain the link until disconnect or reset.
     /// The caller waits for neither native clipboard access nor further traffic.
-    fn clipboard(&self, _message: clipboard::Guest, _link: clipboard::Link) -> bool {
+    fn clipboard(&self, _incoming: clipboard::Incoming<'_>) -> bool {
         false
     }
 
@@ -4452,7 +4452,10 @@ impl Shared {
             { self.queues.lock().by_obj.values().cloned().collect() };
         // An event whose post looked at the flag before it was set is whole on its ring once that
         // ring's lock has been held here, and none goes on after ([`Self::post_event`]).
-        drop(self.completion.lock());
+        {
+            let _completion = self.completion.lock();
+            self.clipboard_stage.lock().suspend(&self.region);
+        }
         for q in &active_queues {
             drop(q.complete.lock());
             q.wake.wake();
@@ -4535,6 +4538,17 @@ impl Shared {
             }
         }
         self.quiesced.store(false, Ordering::Release);
+        if self.clipboard_stage.lock().take_reconnect()
+            && self.driver_took_ext(RGFX_FEATURE_EXT_CLIPBOARD)
+        {
+            let event = RgfxClipboard {
+                header: event_header(RGFX_EVT_CLIPBOARD),
+                version: RGFX_CLIPBOARD_VERSION,
+                operation: RGFX_CLIPBOARD_RECONNECT,
+                ..Default::default()
+            };
+            self.post_unwaiting(&sized(&event), self.epoch.load(Ordering::Acquire));
+        }
         self.wake.wake();
         self.wake_refreshes();
         let active_queues: Vec<Arc<QueueShared>> =
@@ -4643,6 +4657,11 @@ impl Shared {
 
     fn import_snapshot(&self, snap: &DeviceSnapshot) -> Result<(), &'static str> {
         self.quiesced.store(true, Ordering::Release);
+        if snap.driver_features_ext & RGFX_FEATURE_EXT_CLIPBOARD != 0 {
+            let _completion = self.completion.lock();
+            self.clipboard_client.fetch_add(1, Ordering::AcqRel);
+            self.clipboard_stage.lock().restore(&self.region);
+        }
         self.region.import_blocks(&snap.region_blocks);
         self.lanes.loaded(&snap.region_blocks);
         self.driver_features

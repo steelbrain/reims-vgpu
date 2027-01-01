@@ -26,9 +26,32 @@ pub struct Stamp {
 pub(super) struct Staging {
     sequence: u64,
     pending: Option<RgfxClipboard>,
+    reconnect: bool,
 }
 
 impl Staging {
+    pub(super) fn suspend(&mut self, region: &Region) {
+        // A failed save can continue in the same process. The old SET
+        // cannot be acknowledged after we have invalidated its sequence.
+        self.reconnect |= self.pending.is_some();
+        self.cancel(region);
+    }
+
+    pub(super) fn restore(&mut self, region: &Region) {
+        // BAR 2 was restored as RAM, without our pending-length record.
+        // PUSH belongs to the guest until it submits the command.
+        self.pending = None;
+        self.reconnect = true;
+        region
+            .atomic_u64(RGFX_CLIPBOARD_SEQUENCE_OFFSET)
+            .store(0, Ordering::SeqCst);
+        region.zero(RGFX_CLIPBOARD_SET_OFFSET, RGFX_CLIPBOARD_CHUNK as usize);
+    }
+
+    pub(super) fn take_reconnect(&mut self) -> bool {
+        std::mem::take(&mut self.reconnect)
+    }
+
     pub(super) fn cancel(&mut self, region: &Region) {
         if let Some(chunk) = self.pending.take() {
             region
@@ -91,7 +114,8 @@ pub struct Link {
 
 impl Link {
     fn current(&self, shared: &Shared) -> bool {
-        shared.started()
+        !shared.ending()
+            && shared.started()
             && shared.driver_took_ext(RGFX_FEATURE_EXT_CLIPBOARD)
             && shared.epoch.load(Ordering::Acquire) == self.epoch
             && shared.clipboard_client.load(Ordering::Acquire) == self.client
@@ -100,6 +124,16 @@ impl Link {
     /// Whether a queued operation can still reach the same guest client.
     pub fn live(&self) -> bool {
         self.shared.upgrade().is_some_and(|s| self.current(&s))
+    }
+
+    /// Serialize revocation with SET publication. Interrupts run after unlock.
+    pub fn revoke(&self) {
+        if let Some(shared) = self.shared.upgrade() {
+            let _completion = shared.completion.lock();
+            if self.current(&shared) {
+                shared.clipboard_stage.lock().cancel(&shared.region);
+            }
+        }
     }
 
     /// Tell the agent to start or stop watching the pasteboard. False if the post failed.
@@ -113,12 +147,26 @@ impl Link {
                 ..Default::default()
             },
             &[],
+            || true,
         )
     }
 
     /// Send one chunk of a complete encoded item. Wait for an ACK of the returned end
     /// before sending the next chunk. None if the link expired or the ring could not take it.
     pub fn set(&self, stamp: Stamp, transfer: u64, offset: u32, item: &[u8]) -> Option<u32> {
+        self.set_if(stamp, transfer, offset, item, || true)
+    }
+
+    /// As for `set`, rechecking policy under the lock shared with `revoke`.
+    /// The predicate must only read atomics.
+    pub fn set_if(
+        &self,
+        stamp: Stamp,
+        transfer: u64,
+        offset: u32,
+        item: &[u8],
+        allowed: impl FnOnce() -> bool,
+    ) -> Option<u32> {
         let total = u32::try_from(item.len()).ok()?;
         let length = total.checked_sub(offset)?.min(RGFX_CLIPBOARD_CHUNK);
         if !valid_chunk(transfer, offset, total, length) || (offset == 0 && !valid_item(item)) {
@@ -137,18 +185,19 @@ impl Link {
                 ..Default::default()
             },
             item.get(offset as usize..end as usize)?,
+            allowed,
         )
         .then_some(end)
     }
 
-    fn post(&self, mut event: RgfxClipboard, bytes: &[u8]) -> bool {
+    fn post(&self, mut event: RgfxClipboard, bytes: &[u8], allowed: impl FnOnce() -> bool) -> bool {
         let Some(shared) = self.shared.upgrade() else {
             return false;
         };
         // As for Shared::post_event, keep the post and its staging bytes on the same side
         // of a reset or snapshot, and never wait for room in the ring.
         let completion = shared.completion.lock();
-        if !self.current(&shared) || shared.quiesced.load(Ordering::Acquire) {
+        if !self.current(&shared) || shared.quiesced.load(Ordering::Acquire) || !allowed() {
             return false;
         }
         // ACTIVE cancels a pending SET, including a guest read already copying
@@ -193,40 +242,22 @@ impl Shared {
         let Ok(record) = RgfxClipboard::read_from_bytes(&message.bytes) else {
             return RGFX_STATUS_INVALID_ARGUMENT;
         };
-        let Some(command) = guest_command(self, record) else {
+        let Some(command) = guest_command(record) else {
             return RGFX_STATUS_INVALID_ARGUMENT;
         };
-        let client = if matches!(command, Guest::Ready | Guest::Closed) {
-            // Serialize the handover with Link::post. An old worker that has
-            // already passed its live check must finish before the handover.
-            let _completion = self.completion.lock();
-            if self.epoch.load(Ordering::Acquire) != epoch || !self.started() {
-                return RGFX_STATUS_REFUSED;
-            }
-            self.clipboard_stage.lock().cancel(&self.region);
-            self.clipboard_client
-                .fetch_add(1, Ordering::AcqRel)
-                .wrapping_add(1)
-        } else {
-            match &command {
-                Guest::Ack { .. } => self
-                    .clipboard_stage
-                    .lock()
-                    .acknowledge(&self.region, &record),
-                // We have a private copy. The guest cannot reuse the slot until COMPLETE.
-                Guest::Push { bytes, .. } => {
-                    self.region.zero(RGFX_CLIPBOARD_PUSH_OFFSET, bytes.len())
-                }
-                _ => {}
-            }
-            self.clipboard_client.load(Ordering::Acquire)
-        };
-        let link = Link {
-            shared: self.weak_self.get().cloned().unwrap_or_default(),
+        let incoming = Incoming {
+            shared: self,
             epoch,
-            client,
+            record,
+            command,
         };
-        if link.live() && self.host.clipboard(command, link) {
+        let accepted = self.host.clipboard(incoming);
+        // A refused PUSH also releases the guest's bytes at COMPLETE.
+        if record.operation == RGFX_CLIPBOARD_PUSH {
+            self.region
+                .zero(RGFX_CLIPBOARD_PUSH_OFFSET, record.length as usize);
+        }
+        if accepted {
             RGFX_STATUS_OK
         } else {
             RGFX_STATUS_REFUSED
@@ -234,7 +265,65 @@ impl Shared {
     }
 }
 
-fn guest_command(shared: &Shared, c: RgfxClipboard) -> Option<Guest> {
+/// Validated command. Admission precedes any change of client, ACK or payload allocation.
+pub struct Incoming<'a> {
+    shared: &'a Shared,
+    epoch: u64,
+    command: Guest,
+    record: RgfxClipboard,
+}
+
+impl Incoming<'_> {
+    /// The operation for queue admission. PUSH bytes are fetched only on acceptance.
+    pub fn command(&self) -> &Guest {
+        &self.command
+    }
+
+    /// Commit this operation after reserving a queue slot. None on reset.
+    pub fn accept(self) -> Option<(Guest, Link)> {
+        let Self {
+            shared,
+            epoch,
+            mut command,
+            record,
+        } = self;
+        let _completion = shared.completion.lock();
+        if shared.epoch.load(Ordering::Acquire) != epoch || !shared.started() || shared.ending() {
+            return None;
+        }
+        let client = if matches!(command, Guest::Ready | Guest::Closed) {
+            // Serialize the handover with Link::post. An old worker that has
+            // already passed its live check must finish before the handover.
+            shared.clipboard_stage.lock().cancel(&shared.region);
+            shared
+                .clipboard_client
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1)
+        } else {
+            match &mut command {
+                Guest::Ack { .. } => shared
+                    .clipboard_stage
+                    .lock()
+                    .acknowledge(&shared.region, &record),
+                Guest::Push { bytes, .. } => {
+                    *bytes = shared
+                        .region
+                        .read(RGFX_CLIPBOARD_PUSH_OFFSET, record.length as usize)?;
+                }
+                _ => {}
+            }
+            shared.clipboard_client.load(Ordering::Acquire)
+        };
+        let link = Link {
+            shared: shared.weak_self.get().cloned().unwrap_or_default(),
+            epoch,
+            client,
+        };
+        Some((command, link))
+    }
+}
+
+fn guest_command(c: RgfxClipboard) -> Option<Guest> {
     if c.version != RGFX_CLIPBOARD_VERSION || c.active != 0 || c.sequence != 0 {
         return None;
     }
@@ -262,9 +351,7 @@ fn guest_command(shared: &Shared, c: RgfxClipboard) -> Option<Guest> {
                 transfer: c.transfer,
                 offset: c.offset,
                 total: c.total,
-                bytes: shared
-                    .region
-                    .read(RGFX_CLIPBOARD_PUSH_OFFSET, c.length as usize)?,
+                bytes: Vec::new(),
             })
         }
         _ => None,
@@ -346,25 +433,57 @@ impl Receiver {
         if !valid_chunk(transfer, offset, total, length) {
             return Err(Invalid);
         }
-        let mut item = if offset == 0 {
+        let item = if offset == 0 {
             bytes
         } else {
             let (previous, id, size, mut item) = pending.ok_or(Invalid)?;
             if (previous, id, size, item.len()) != (stamp, transfer, total, offset as usize) {
                 return Err(Invalid);
             }
-            item.try_reserve_exact(bytes.len()).map_err(|_| Invalid)?;
+            let needed = item.len() + bytes.len();
+            if needed > item.capacity() {
+                let capacity = needed
+                    .max(item.capacity().saturating_mul(2))
+                    .min(total as usize);
+                item.try_reserve_exact(capacity - item.len())
+                    .map_err(|_| Invalid)?;
+            }
             item.extend_from_slice(&bytes);
             item
         };
         if item.len() == total as usize {
             return valid_item(&item).then_some(Some(item)).ok_or(Invalid);
         }
-        // Grow geometrically up to this transfer's declared size.
-        let next = (2 * item.len()).min(total as usize);
-        item.try_reserve_exact(next - item.len())
-            .map_err(|_| Invalid)?;
         self.pending = Some((stamp, transfer, total, item));
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reassembly_grows_only_when_capacity_runs_out() {
+        let mut receiver = Receiver::default();
+        let mut previous = 0;
+        let mut changes = 0;
+        for offset in 0..1023 {
+            let part = Guest::Push {
+                stamp: Stamp::default(),
+                transfer: 1,
+                total: 1024,
+                offset,
+                bytes: vec![0],
+            };
+            assert_eq!(receiver.push(part), Ok(None));
+            let data = &receiver.pending.as_ref().unwrap().3;
+            if previous != data.capacity() {
+                assert!(previous < data.len());
+                previous = data.capacity();
+                changes += 1;
+            }
+        }
+        assert!(changes <= 11);
     }
 }

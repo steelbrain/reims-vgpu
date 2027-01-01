@@ -36,6 +36,8 @@ int main()
 		assert(image && image.bitmapData);
 		memset(image.bitmapData, 0xff, image.bytesPerRow * image.pixelsHigh);
 		assert([source setData:image.TIFFRepresentation forType:NSPasteboardTypeTIFF]);
+		assert(fitsImage(image.TIFFRepresentation));
+		assert(!fitsImage([NSData data]));
 		Item rich;
 		assert(collect(@[source], rich));
 		copy = prepare(rich.encoded());
