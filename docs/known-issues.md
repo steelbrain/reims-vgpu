@@ -873,11 +873,11 @@ and NVIDIA's and AMD's graphics cards can't read them.
 
 From the nightly release of December 31 on, our virtual GPU unpacks ordinary ASTC textures: flat
 pictures with 8 bits a color. In Maps on macOS 27.3, two buildings in Berlin that were all black from
-close up in the map view on an NVIDIA RTX 2080 are drawn in full with it. We haven't tried an AMD
-card yet. To get it before the next weekly release, run `reims-ctl update --channel nightly`, then
-shut the VM down and start it again. An unpacked texture takes several times the memory on your
-graphics card, so an app with many of them fills the card sooner. ETC2 textures, and ASTC ones in
-HDR or on cubes, are still missing.
+close up in the map view on an NVIDIA RTX 2080 are drawn in full with it, and an AMD Radeon 780M
+draws them in full too. To get it before the next weekly release, run `reims-ctl update --channel
+nightly`, then shut the VM down and start it again. An unpacked texture takes several times the
+memory on your graphics card, so an app with many of them fills the card sooner. ETC2 textures, and
+ASTC ones in HDR or on cubes, are still missing.
 
 ## A Cycles render on the GPU never starts in Blender 3.6
 
