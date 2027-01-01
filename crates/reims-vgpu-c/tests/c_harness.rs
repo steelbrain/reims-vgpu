@@ -14,6 +14,10 @@ use reims_vgpu_vulkan::core::testkit::child::{exit_signal, no_core_at_spawn};
 #[path = "support/cdylib.rs"]
 mod cdylib;
 
+#[cfg(target_env = "msvc")]
+#[path = "support/msvc.rs"]
+mod msvc;
+
 /// The crate's directory, which cargo and nextest give a test process: read at run time, so the
 /// test is the same binary in every worktree (docs/development.md, "Building through kache").
 fn crate_dir() -> PathBuf {
@@ -23,10 +27,20 @@ fn crate_dir() -> PathBuf {
 }
 
 /// The C compiler: `cc`, and on Windows `clang`, MSYS2 CLANG64's, the toolchain the library is
-/// built with there.
+/// built with there. For the MSVC target, [`msvc`]'s.
+#[cfg(not(target_env = "msvc"))]
 const CC: &str = if cfg!(windows) { "clang" } else { "cc" };
 
+/// Compiles `source` into `out`; panics with the compiler's output. For the MSVC target, with
+/// its native tools, against the DLL's MSVC import library.
+#[cfg(target_env = "msvc")]
+fn compile(source: &Path, out: &Path) {
+    let import_lib = cdylib::dir().join("reims_vgpu_c.dll.lib");
+    msvc::compile_c11(source, &crate_dir().join("include"), &import_lib, out);
+}
+
 /// Compiles `source` into `out`; panics with the compiler's output.
+#[cfg(not(target_env = "msvc"))]
 fn compile(source: &Path, out: &Path) {
     let deps = cdylib::dir();
     let mut cc = Command::new(CC);
@@ -320,7 +334,18 @@ fn c_harness_calls_every_function() {
     assert!(missing.is_empty(), "harness.c never calls {missing:?}");
 }
 
+/// The header also compiles as C++, alone, with the MSVC target's native tools
+#[cfg(target_env = "msvc")]
+#[test]
+fn header_compiles_as_cxx_and_objc() {
+    msvc::check_cxx17(
+        &crate_dir().join("include"),
+        "#include \"reims_vgpu.h\"\nint main(void) { return RVG_GRAPHICS_MSIX_VECTORS == 1 ? 0 : 1; }\n",
+    );
+}
+
 /// The header also compiles as C++ and, where the compiler has it (macOS), as Objective-C, alone
+#[cfg(not(target_env = "msvc"))]
 #[test]
 fn header_compiles_as_cxx_and_objc() {
     let include = crate_dir().join("include");
