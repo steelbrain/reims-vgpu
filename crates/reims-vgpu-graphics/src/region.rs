@@ -556,6 +556,14 @@ impl Region {
         true
     }
 
+    /// Clear a used staging span without allocating a zero-filled copy.
+    pub(crate) fn zero(&self, offset: u64, len: usize) {
+        if self.contains(offset, len as u64) {
+            // SAFETY: the same mapping and range check as in write.
+            unsafe { std::ptr::write_bytes(self.base.add(offset as usize), 0, len) };
+        }
+    }
+
     /// The `u64` the guest keeps at `offset`, read atomically (`Acquire`), as the guest writes it;
     /// `None` where it is not 8-aligned and inside the region.
     pub fn load_u64(&self, offset: u64) -> Option<u64> {

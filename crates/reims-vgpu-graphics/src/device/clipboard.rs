@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use zerocopy::FromBytes;
 
-use super::{Post, Shared, event_header};
+use super::{Post, Region, Shared, event_header};
 use crate::ring::{Message, sized};
 use crate::wire::*;
 
@@ -18,6 +18,37 @@ pub struct Stamp {
     pub session: u64,
     /// A newer host copy supersedes all guest copies that echo an older value.
     pub set_epoch: u64,
+}
+
+/// Keep the last SET's bounds and sequence on the host. A guest ACK must
+/// never choose how many bytes are cleared or release a replacement chunk.
+#[derive(Default)]
+pub(super) struct Staging {
+    sequence: u64,
+    pending: Option<RgfxClipboard>,
+}
+
+impl Staging {
+    pub(super) fn cancel(&mut self, region: &Region) {
+        if let Some(chunk) = self.pending.take() {
+            region
+                .atomic_u64(RGFX_CLIPBOARD_SEQUENCE_OFFSET)
+                .store(0, Ordering::Release);
+            std::sync::atomic::fence(Ordering::SeqCst);
+            region.zero(RGFX_CLIPBOARD_SET_OFFSET, chunk.length as usize);
+        }
+    }
+
+    fn acknowledge(&mut self, region: &Region, ack: &RgfxClipboard) {
+        if self.pending.is_some_and(|chunk| {
+            chunk.session == ack.session
+                && chunk.set_epoch == ack.set_epoch
+                && chunk.transfer == ack.transfer
+                && chunk.offset + chunk.length == ack.offset
+        }) {
+            self.cancel(region);
+        }
+    }
 }
 
 /// A command taken from the control ring. The bytes of a PUSH are already private to the host.
@@ -122,26 +153,34 @@ impl Link {
         }
         // ACTIVE cancels a pending SET, including a guest read already copying
         // from staging but not yet through its second sequence check.
-        let sequence = shared.region.atomic_u64(RGFX_CLIPBOARD_SEQUENCE_OFFSET);
-        sequence.store(0, Ordering::Release);
+        let mut stage = shared.clipboard_stage.lock();
+        stage.cancel(&shared.region);
         if !bytes.is_empty() {
+            let sequence = shared.region.atomic_u64(RGFX_CLIPBOARD_SEQUENCE_OFFSET);
+            sequence.store(0, Ordering::Release);
             std::sync::atomic::fence(Ordering::SeqCst);
             if !shared.region.write(RGFX_CLIPBOARD_SET_OFFSET, bytes) {
                 return false;
             }
-            let last = shared.clipboard_sequence.load(Ordering::Relaxed);
-            event.sequence = last.wrapping_add(1).max(1);
-            shared
-                .clipboard_sequence
-                .store(event.sequence, Ordering::Relaxed);
+            stage.sequence = stage.sequence.wrapping_add(1).max(1);
+            event.sequence = stage.sequence;
+            stage.pending = Some(event);
             sequence.store(event.sequence, Ordering::Release);
         }
+        drop(stage);
         event.header = event_header(RGFX_EVT_CLIPBOARD);
         event.version = RGFX_CLIPBOARD_VERSION;
-        matches!(
+        let posted = matches!(
             shared.post_held(completion, &sized(&event), self.epoch, true),
             Post::Done
-        )
+        );
+        if !posted && event.sequence != 0 {
+            let mut stage = shared.clipboard_stage.lock();
+            if stage.sequence == event.sequence {
+                stage.cancel(&shared.region);
+            }
+        }
+        posted
     }
 }
 
@@ -164,13 +203,22 @@ impl Shared {
             if self.epoch.load(Ordering::Acquire) != epoch || !self.started() {
                 return RGFX_STATUS_REFUSED;
             }
-            self.region
-                .atomic_u64(RGFX_CLIPBOARD_SEQUENCE_OFFSET)
-                .store(0, Ordering::Release);
+            self.clipboard_stage.lock().cancel(&self.region);
             self.clipboard_client
                 .fetch_add(1, Ordering::AcqRel)
                 .wrapping_add(1)
         } else {
+            match &command {
+                Guest::Ack { .. } => self
+                    .clipboard_stage
+                    .lock()
+                    .acknowledge(&self.region, &record),
+                // We have a private copy. The guest cannot reuse the slot until COMPLETE.
+                Guest::Push { bytes, .. } => {
+                    self.region.zero(RGFX_CLIPBOARD_PUSH_OFFSET, bytes.len())
+                }
+                _ => {}
+            }
             self.clipboard_client.load(Ordering::Acquire)
         };
         let link = Link {

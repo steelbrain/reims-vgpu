@@ -98,6 +98,11 @@ fn negotiated_connection() {
     assert!(!third.active(Stamp::default(), true));
 }
 
+fn assert_cleared(rig: &Rig, offset: u64, len: usize) {
+    let bytes = rig.region().read(offset, len).unwrap();
+    assert!(bytes.iter().all(|&b| b == 0));
+}
+
 /// A single item crosses both spans. Only the last chunk yields an item. The guest can
 /// distinguish a cancelled chunk from another that reused its staging address.
 #[test]
@@ -143,6 +148,7 @@ fn complete_items_only() {
             RGFX_STATUS_OK,
         );
         assert!(matches!(mail.lock().pop().unwrap().0, Guest::Ack { end: n, .. } if n == end));
+        assert_cleared(&rig, RGFX_CLIPBOARD_SET_OFFSET, bytes.len());
         assert!(rig.region().write(RGFX_CLIPBOARD_PUSH_OFFSET, &bytes));
         send(
             &mut rig,
@@ -154,13 +160,91 @@ fn complete_items_only() {
             RGFX_STATUS_OK,
         );
         let result = receiver.push(mail.lock().pop().unwrap().0).unwrap();
+        assert_cleared(&rig, RGFX_CLIPBOARD_PUSH_OFFSET, bytes.len());
         assert_eq!(result.as_ref(), (end == set.total).then_some(&item));
         offset = end;
     }
 }
 
 #[test]
-fn inactive_invalidates_a_staged_set() {
+fn only_the_current_ack_can_release_a_reused_slot() {
+    let (mut rig, mail) = client(true);
+    send(&mut rig, ready(), RGFX_STATUS_OK);
+    let (_, link) = mail.lock().pop().unwrap();
+    let stamp = Stamp {
+        session: 1,
+        set_epoch: 2,
+    };
+    // Replace a longer item before its ACK. Its suffix must also be gone.
+    let old = [1u32, RGFX_CLIPBOARD_TEXT, 8, 0x61626364, 0x65666768];
+    link.set(
+        Stamp {
+            set_epoch: 1,
+            ..stamp
+        },
+        1,
+        0,
+        old.as_bytes(),
+    )
+    .unwrap();
+    let previous = event(&mut rig);
+    let words = [1u32, RGFX_CLIPBOARD_TEXT, 4, 0x61626364];
+    let bytes = words.as_bytes();
+    let end = link.set(stamp, 2, 0, bytes).unwrap();
+    let sequence = event(&mut rig).sequence;
+    assert_cleared(
+        &rig,
+        RGFX_CLIPBOARD_SET_OFFSET + u64::from(end),
+        old.as_bytes().len() - bytes.len(),
+    );
+    let ack = RgfxClipboard {
+        operation: RGFX_CLIPBOARD_ACK,
+        session: stamp.session,
+        set_epoch: stamp.set_epoch,
+        transfer: 2,
+        offset: end,
+        ..Default::default()
+    };
+    for stale in [
+        RgfxClipboard {
+            transfer: previous.transfer,
+            set_epoch: previous.set_epoch,
+            offset: previous.length,
+            ..ack
+        },
+        RgfxClipboard { session: 0, ..ack },
+        RgfxClipboard {
+            set_epoch: 1,
+            ..ack
+        },
+        RgfxClipboard { transfer: 1, ..ack },
+        RgfxClipboard {
+            offset: end - 1,
+            ..ack
+        },
+    ] {
+        send(&mut rig, stale, RGFX_STATUS_OK);
+        assert_eq!(
+            rig.region().load_u64(RGFX_CLIPBOARD_SEQUENCE_OFFSET),
+            Some(sequence)
+        );
+        assert!(
+            rig.region()
+                .read(RGFX_CLIPBOARD_SET_OFFSET, bytes.len())
+                .unwrap()
+                == bytes
+        );
+    }
+    send(&mut rig, ack, RGFX_STATUS_OK);
+    assert_eq!(
+        rig.region().load_u64(RGFX_CLIPBOARD_SEQUENCE_OFFSET),
+        Some(0)
+    );
+    assert_cleared(&rig, RGFX_CLIPBOARD_SET_OFFSET, bytes.len());
+}
+
+#[test]
+fn cancellation_and_reset_release_the_entire_previous_chunk() {
     let (mut rig, mail) = client(true);
     send(&mut rig, ready(), RGFX_STATUS_OK);
     let (_, link) = mail.lock().pop().unwrap();
@@ -168,14 +252,23 @@ fn inactive_invalidates_a_staged_set() {
         session: 1,
         set_epoch: 1,
     };
-    assert_eq!(link.set(stamp, 1, 0, &[0; 4]), Some(4));
-    assert_ne!(event(&mut rig).sequence, 0);
-    assert!(link.active(stamp, false));
-    assert_eq!(event(&mut rig).operation, RGFX_CLIPBOARD_ACTIVE);
-    assert_eq!(
-        rig.region().load_u64(RGFX_CLIPBOARD_SEQUENCE_OFFSET),
-        Some(0)
-    );
+    let words = [1u32, RGFX_CLIPBOARD_TEXT, 4, 0x61626364];
+    for reset in [false, true] {
+        let bytes = words.as_bytes();
+        link.set(stamp, 1, 0, bytes).unwrap();
+        assert_ne!(event(&mut rig).sequence, 0);
+        if reset {
+            rig.device.reset();
+        } else {
+            assert!(link.active(stamp, false));
+            assert_eq!(event(&mut rig).operation, RGFX_CLIPBOARD_ACTIVE);
+        }
+        assert_eq!(
+            rig.region().load_u64(RGFX_CLIPBOARD_SEQUENCE_OFFSET),
+            Some(0)
+        );
+        assert_cleared(&rig, RGFX_CLIPBOARD_SET_OFFSET, bytes.len());
+    }
 }
 
 /// Refuse out-of-range chunks before reading memory. Refuse mixed or malformed items

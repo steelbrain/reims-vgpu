@@ -1477,8 +1477,8 @@ pub(crate) struct Shared {
     weak_self: OnceLock<Weak<Shared>>,
     /// Changes whenever the guest clipboard client connects or disconnects.
     clipboard_client: AtomicU64,
-    /// The last published SET chunk. Never trust BAR 2 for the next sequence.
-    clipboard_sequence: AtomicU64,
+    /// The host's SET staging record. Taken after completion, never across a post.
+    clipboard_stage: Mutex<clipboard::Staging>,
     /// How many completion records were handed over to the queues' threads to post
     /// ([`CompletionPoster::post_unwaiting`]).
     handed_over: AtomicU64,
@@ -3107,7 +3107,7 @@ impl Device {
             pages_bound: AtomicBool::new(false),
             weak_self: OnceLock::new(),
             clipboard_client: AtomicU64::new(0),
-            clipboard_sequence: AtomicU64::new(0),
+            clipboard_stage: Mutex::default(),
             handed_over: AtomicU64::new(0),
             handed_logged_ns: AtomicU64::new(0),
             handed_wait_ns: AtomicU64::new(0),
@@ -4847,6 +4847,7 @@ impl Shared {
         let mut states: Vec<MutexGuard<'_, DisplayState>> =
             self.displays.iter().map(|d| d.state.lock()).collect();
         let mut completion = self.completion.lock();
+        self.clipboard_stage.lock().cancel(&self.region);
         submit.consumer.reset(&self.region);
         submit.broken = false;
         submit.backlog.clear();

@@ -4966,7 +4966,10 @@ The display 0 framebuffer takes `FEATURES_EXT` bit 17, `CLIPBOARD`, when
 both sides support the transport. This is independent of the host's per-VM
 setting. Ring 0 carries `RGFX_CMD_CLIPBOARD` and `RGFX_EVT_CLIPBOARD`, both
 `RgfxClipboard` version 1. A command's `COMPLETE` releases the guest's
-staging area. A host SET holds its area until the matching ACK or cancellation.
+staging area. The host clears the used PUSH bytes after copying them and
+the used SET bytes on the matching ACK or cancellation. A delayed ACK
+cannot release a newer chunk. Guest RAM can still contain pasted data,
+including in a suspended VM.
 
 | BAR 2 offset | use |
 |---|---|
