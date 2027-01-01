@@ -1732,9 +1732,17 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `manual` (as on macOS, on a Linux host's guest boot)
 - Keys by position, as evdev reports them, so the guest's layout applies and
   ISO keys arrive as on a real ISO keyboard. The volume and mute keys are the
-  guest's; the other media keys (play, brightness) are dropped.
+  guest's, and on a Windows host the guest's alone while the keyboard grab
+  holds (not Windows' too); the other media keys (play, next, previous,
+  brightness) are dropped and stay the host's.
   `test: native::sdl_thread::keymap::scancodes_are_usb_usages`,
-  `test: native::sdl_thread::keymap::keys_off_the_keyboard_page_are_dropped`
+  `test: native::sdl_thread::keymap::keys_off_the_keyboard_page_are_dropped`,
+  `test: native::windows::the_volume_keys_are_taken_and_the_other_media_keys_are_not`,
+  `test: native::windows::a_volume_key_passed_on_late_goes_down_once_in_the_guest`,
+  `manual` (a Windows host: mute, volume down and volume up change the
+  guest's volume alone while the window holds the keyboard, and Windows'
+  again after the release chord or when another window has focus; play and
+  next track stay Windows')
 - Caps Lock follows the host's, as on macOS (Keyboard).
   `test: native::sdl_thread::input::caps_lock_pressed_elsewhere_reaches_the_guest_with_the_keyboard`,
   `manual`
@@ -1778,12 +1786,13 @@ runtime's own device. The switches above apply, and `resolution=` too.
   keyboard grab, and on a Windows host SDL's low-level keyboard hook, where
   the Windows key is that Super key (SDL's GUI key). A full screen window
   stays on screen at Alt+Tab, which is the guest's too, and on Windows
-  Alt+F4 is the guest's while the grab holds. Nothing holds the pointer: the
-  window stays resizable, and one click elsewhere leaves it. The release
-  chord, Ctrl+Alt+Super (Ctrl+Alt+Win on Windows), gives the shell its
-  shortcuts back until the window next gains the keyboard, Alt+F4 then
-  closing the window on Windows; the title names the chord while the grab
-  holds the window's keyboard or a game's lock holds the pointer. The
+  Alt+F4 and the volume keys (mute, down, up) are the guest's alone while
+  the grab holds. Nothing holds the pointer: the window stays resizable, and
+  one click elsewhere leaves it. The release chord, Ctrl+Alt+Super
+  (Ctrl+Alt+Win on Windows), gives the shell its shortcuts back until the
+  window next gains the keyboard: on Windows, Alt+F4 then closes the window
+  and the volume keys are Windows' again. The title names the chord while the
+  grab holds the window's keyboard or a game's lock holds the pointer. The
   window's end lets the grab go. A VM or a picture that stands, for whatever
   the title says of it (its GPU lost, no room on the host's disk, a save, a
   hypervisor that gave up on it, a restart that waits for the GPU, a window
@@ -1803,12 +1812,14 @@ runtime's own device. The switches above apply, and `resolution=` too.
   `test: native::sdl_thread::ui::a_full_disk_is_told_in_the_title_and_a_question_that_resumes`,
   `test: native::sdl_thread::input::the_release_chord_gives_the_keyboard_back_until_the_window_next_gains_it`,
   `test: native::sdl_thread::sdl::alt_f4_closes_the_window_only_without_the_grab`,
+  `test: native::windows::the_volume_keys_are_taken_and_the_other_media_keys_are_not`,
   `test: native::sdl_thread::sdl::each_change_of_the_grab_says_whether_sdl_holds_it`,
   `test: grab::the_title_names_the_release_chord_while_something_holds`,
   `test: sdl::shell::the_end_lets_go_of_the_grab`,
   `manual` (KDE Wayland and X11, titled and borderless, and a Windows
-  host: the 12 chords reach the guest, a click elsewhere leaves, the
-  release chord gives the shell its keys, regaining focus grabs again;
+  host: the 12 chords reach the guest, volume keys change the guest's
+  volume alone, a click elsewhere leaves, the release chord gives the shell
+  its keys and volume keys back, regaining focus grabs again;
   GNOME asks once whether the window may take its shortcuts, the answer
   kept for the installed app's entry, and Super+Escape gives GNOME its
   shortcuts until the window is focused again)
