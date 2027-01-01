@@ -27,6 +27,7 @@
 #include "RgfxKeptService.hpp"
 #include "RgfxPciClass.hpp"
 #include "RgfxRegionMapping.hpp"
+#include "RgfxRegisterMailbox.hpp"
 #include "RgfxSurfaceLimits.hpp"
 #include "RgfxSurfaceRows.hpp"
 #include "RgfxTrace.hpp"
@@ -610,13 +611,18 @@ void holdMetalName(const char *what)
 
 UInt32 RgfxAccelerator::readRegister(UInt32 offset) const
 {
+	if (mailbox)
+		return rgfxMailboxRead(registers, offset);
 	return rgfxRegisterRead32(registers + offset);
 }
 
 void RgfxAccelerator::writeRegister(UInt32 offset, UInt32 value)
 {
 	rgfxRegisterWriteBarrier();
-	rgfxRegisterWrite32(registers + offset, value);
+	if (mailbox)
+		rgfxMailboxWrite(registers, offset, value);
+	else
+		rgfxRegisterWrite32(registers + offset, value);
 }
 
 uint64_t RgfxAccelerator::featureWord() const
@@ -707,10 +713,10 @@ bool RgfxAccelerator::start(IOService *provider)
 	pci->setBusMasterEnable(true);
 #pragma clang diagnostic pop
 
-	if (!rgfxMapRegisters(pci, "RgfxAccelerator", &registerMap, &registers))
+	if (!rgfxMapRegisters(pci, "RgfxAccelerator", &registerMap, &registers, &mailbox))
 		goto fail;
 
-	if (!rgfxFindRegion(pci, "RgfxAccelerator", registers, RGFX_ALLOCATIONS_OFFSET,
+	if (!rgfxFindRegion(pci, "RgfxAccelerator", registers, mailbox, RGFX_ALLOCATIONS_OFFSET,
 	                    &region, &regionSize))
 		goto fail;
 

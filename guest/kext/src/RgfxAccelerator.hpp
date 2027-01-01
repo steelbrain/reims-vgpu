@@ -891,6 +891,9 @@ private:
 	IOService *hevcEncoder = nullptr;
 	IOMemoryMap *registerMap;
 	volatile UInt8 *registers;
+	// `registers` is a mailbox page in the guest's RAM, which the host answers register accesses
+	// in (RgfxRegisterMailbox.hpp).
+	bool mailbox;
 	IODeviceMemory *region;
 	UInt64 regionSize;
 

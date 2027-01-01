@@ -16,6 +16,7 @@
 #include "RgfxPipeColor.hpp"
 #include "RgfxPointerDevice.hpp"
 #include "RgfxRegionMapping.hpp"
+#include "RgfxRegisterMailbox.hpp"
 #include "RgfxResumed.hpp"
 #include "RgfxRingPosts.hpp"
 #include "RgfxStopRequest.hpp"
@@ -197,13 +198,18 @@ inline UInt64 clockAbsolute(UInt64 ns)
 
 UInt32 ReimsGraphics::readRegister(UInt32 offset) const
 {
+	if (mailbox)
+		return rgfxMailboxRead(registers, offset);
 	return rgfxRegisterRead32(registers + offset);
 }
 
 void ReimsGraphics::writeRegister(UInt32 offset, UInt32 value)
 {
 	rgfxRegisterWriteBarrier();
-	rgfxRegisterWrite32(registers + offset, value);
+	if (mailbox)
+		rgfxMailboxWrite(registers, offset, value);
+	else
+		rgfxRegisterWrite32(registers + offset, value);
 }
 
 volatile UInt8 *ReimsGraphics::ring(UInt32 offset) const
@@ -2565,7 +2571,7 @@ bool ReimsGraphics::start(IOService *provider)
 	UInt32 count = 0;
 	RgfxGetDisplays getDisplays = {};
 
-	if (!rgfxMapRegisters(pci, "ReimsGraphics", &registerMap, &registers))
+	if (!rgfxMapRegisters(pci, "ReimsGraphics", &registerMap, &registers, &mailbox))
 		goto fail;
 #if defined(__x86_64__)
 	// Before the region's first mapping: the guest PAT's entry 2 to write-back on every CPU, so
@@ -2575,8 +2581,8 @@ bool ReimsGraphics::start(IOService *provider)
 	rgfxPatWatchWakes();
 #endif
 
-	if (!rgfxFindRegion(pci, "ReimsGraphics", registers, RGFX_ALLOCATIONS_OFFSET + kCursorSlot,
-	                    &region, &regionSize))
+	if (!rgfxFindRegion(pci, "ReimsGraphics", registers, mailbox,
+	                    RGFX_ALLOCATIONS_OFFSET + kCursorSlot, &region, &regionSize))
 		goto fail;
 	ringMap = region->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapCopybackCache, 0,
 	                                      RGFX_ALLOCATIONS_OFFSET);

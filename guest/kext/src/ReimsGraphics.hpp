@@ -659,6 +659,9 @@ private:
 	IOPCIDevice *pci;
 	IOMemoryMap *registerMap;
 	volatile UInt8 *registers;
+	// `registers` is a mailbox page in the guest's RAM, which the host answers register accesses
+	// in (RgfxRegisterMailbox.hpp).
+	bool mailbox;
 	IODeviceMemory *region;
 	UInt64 regionSize;
 	// BAR 5, the scanouts of displays 1 and up, where the framebuffer took DISPLAY_CONNECT
