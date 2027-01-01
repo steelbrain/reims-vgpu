@@ -21,6 +21,10 @@
 //!   lane is held;
 //! - every message is carried out, once, and every answered message is answered once.
 //!
+//! The host takes some of the small pages blocks the control thread offers it
+//! (`Host::try_hand_off_pages`), and carries them out there: an offer that came before its turn
+//! breaks one of the orders above.
+//!
 //! A run is reproducible from its seed: case `i` is made from a mix of the run's seed and `i`, and
 //! a failure prints both. `RGFX_LANES_FUZZ_SEED` sets the run's seed, `RGFX_LANES_FUZZ_CASES` the
 //! number of cases.
@@ -62,6 +66,8 @@ struct FuzzHost {
     seen: Arc<Mutex<Seen>>,
     /// The milliseconds the host takes over a message, by seqno.
     slow: Arc<HashMap<u64, u64>>,
+    /// How many offered pages blocks it took.
+    offered: Arc<AtomicU64>,
 }
 
 impl FuzzHost {
@@ -100,6 +106,21 @@ impl Host for FuzzHost {
     ) {
         self.carry_out(answer.seqno, |_| {});
         answer.answer(RGFX_STATUS_OK);
+    }
+    /// A small pages block's pages the host takes no while over are carried out where the control
+    /// thread offers them; the others are left to the block's lane.
+    fn try_hand_off_pages(
+        &self,
+        pages: &RgfxSurfacePages,
+        runs: Vec<RgfxPageRun>,
+        answer: CompleteAnswer,
+    ) -> bool {
+        if self.slow.contains_key(&answer.seqno) {
+            return false;
+        }
+        self.offered.fetch_add(1, Ordering::Relaxed);
+        self.surface_pages(pages, runs, RGFX_SURFACE_PAGES_PRIVATE, None, answer);
+        true
     }
     fn surface_download(&self, _block_offset: u64, answer: CompleteAnswer) {
         self.carry_out(answer.seqno, |_| {});
@@ -213,6 +234,17 @@ const BLOCKS: [u64; 2] = [
     RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x10_0000,
     RGFX_CONTEXT_ALLOCATIONS_OFFSET + 0x20_0000,
 ];
+
+/// Lists a page of the guest's own at the start of each block, the run of its pages messages.
+fn list_runs(rig: &Rig) {
+    for (at, block) in (1u64..).zip(BLOCKS) {
+        let run = RgfxPageRun {
+            address: at * 0x8000,
+            length: 0x1000,
+        };
+        rig.region().write(block, run.as_bytes());
+    }
+}
 
 /// A case's messages, in ring order.
 fn case(rng: &mut Rng) -> Vec<Sent> {
@@ -352,10 +384,18 @@ fn case(rng: &mut Rng) -> Vec<Sent> {
                     RGFX_SURFACE_PAGES_PRIVATE,
                     RGFX_SURFACE_PAGES_CACHED | (1 << 7),
                 ][rng.below(4) as usize];
+                let mut bytes = super::surface_pages_message(context, block, flags);
+                // A small pages block's page, listed in the block ([`list_runs`]), so that the
+                // control thread may offer it.
+                if flags == RGFX_SURFACE_PAGES_PRIVATE {
+                    let (mut pages, _) = RgfxSurfacePages::read_from_prefix(&bytes).unwrap();
+                    (pages.run_count, pages.length) = (1, 0x1000);
+                    bytes[..size_of::<RgfxSurfacePages>()].copy_from_slice(pages.as_bytes());
+                }
                 Sent {
                     block,
                     ..message(
-                        super::surface_pages_message(context, block, flags),
+                        bytes,
                         RGFX_CMD_SURFACE_PAGES,
                         context,
                         block,
@@ -564,8 +604,8 @@ fn events_now(rig: &mut Rig) -> Vec<(u32, u64)> {
     }
 }
 
-/// Runs case `index` of the run seeded `seed`; a description of what went wrong, if anything did.
-fn run_case(seed: u64, index: u64) -> Result<(), String> {
+/// Runs case `index` of the run seeded `seed`, adding the offers the host took to `offered`; a description of what went wrong, if anything did.
+fn run_case(seed: u64, index: u64, offered: &Arc<AtomicU64>) -> Result<(), String> {
     let mut rng = Rng(seed ^ index.wrapping_mul(0xd1b5_4a32_d192_ed03));
     let sent = case(&mut rng);
     // The host takes 1 to 3 ms over about a third of the messages it records, and 2 to 6 ms over
@@ -584,6 +624,7 @@ fn run_case(seed: u64, index: u64) -> Result<(), String> {
     let host = FuzzHost {
         seen: Arc::clone(&seen),
         slow: Arc::new(slow),
+        offered: Arc::clone(offered),
     };
     let mut rig = Rig::with_displays(Box::new(host), Lanes::default(), DISPLAYS);
     rig.device.mmio_write(
@@ -591,6 +632,7 @@ fn run_case(seed: u64, index: u64) -> Result<(), String> {
         (RGFX_FEATURE_MULTI_DISPLAY >> 32) as u32,
     );
     rig.start();
+    list_runs(&rig);
     let mut events = Vec::new();
     for message in &sent {
         rig.send(message.bytes.clone());
@@ -684,9 +726,12 @@ fn lanes_keep_every_order_over_random_interleavings() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(64u64);
+    let offered = Arc::default();
     for index in 0..cases {
-        if let Err(what) = run_case(seed, index) {
+        if let Err(what) = run_case(seed, index, &offered) {
             panic!("seed {seed:#x} case {index}: {what}");
         }
     }
+    let offered = offered.load(Ordering::Relaxed);
+    assert!(cases < 64 || offered > 0, "the host was offered no pages");
 }
