@@ -1665,6 +1665,9 @@ impl Settle {
 struct Pointer {
     /// The reset count it is of.
     epoch: u64,
+    /// What a thread that read the reset count before the last reset finds and writes
+    /// ([`Self::at`]): nothing reads it again.
+    past: Option<Box<Pointer>>,
     /// The display of the guest's last `MOVE_CURSOR` that showed its cursor, or of the
     /// `POINTER_OVER` posted since that took its cursor hidden there ([`Pointer::crossed_hidden`]).
     cursor: u32,
@@ -1984,8 +1987,16 @@ impl Pointer {
         self.posted.len()
     }
 
-    /// The state of reset count `epoch`: made new where it is of an earlier one.
+    /// The state of reset count `epoch`: made new where it is of an earlier one. A thread whose
+    /// `epoch` is from before a reset, read before it and asked with after it, gets one of its own
+    /// with nothing in it ([`Self::past`]), so what the guest that started again has named stays.
     fn at(&mut self, epoch: u64) -> &mut Pointer {
+        if epoch < self.epoch {
+            return self.past.insert(Box::new(Pointer {
+                epoch,
+                ..Pointer::default()
+            }));
+        }
         if self.epoch != epoch {
             *self = Pointer {
                 epoch,
@@ -2004,6 +2015,7 @@ impl Pointer {
     fn saved(&self, displays: usize) -> PointerSnapshot {
         let Pointer {
             epoch: _,
+            past: _,
             cursor,
             told: _,
             told_at: _,

@@ -1643,6 +1643,34 @@ fn a_guest_that_starts_again_has_no_finger_down() {
     assert!(rig.quiet_for(100));
 }
 
+/// A thread that read the reset count before the guest's reset and asks for the pointer's state after
+/// it, as the refresh thread can where it stands between the two, finds nothing there and takes
+/// nothing from the guest that started again: its trackpad, and what is owed to it, stay
+#[test]
+fn a_look_from_before_a_reset_leaves_the_new_guest_s_trackpad() {
+    let mut rig = motion_rig(1);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    let link = rig.device.pointer_link();
+    let named = scroll_devices(ALL_SCROLL_DEVICES | RGFX_SCROLL_DEVICE_TOUCHES);
+    moved(&mut rig, named.clone());
+    let before = rig.device.shared.epoch.load(Ordering::SeqCst);
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    (rig.produced, rig.consumed, rig.seqno) = (0, 0, 0);
+    take_and_start(&rig, RGFX_FEATURE_POINTER_MOTION);
+    moved(&mut rig, named);
+    assert!(link.has_touchpad());
+    {
+        let mut pointer = rig.device.shared.pointer.lock();
+        let late = pointer.at(before);
+        assert!(late.touches.is_empty() && late.scroll_devices == 0);
+        late.scroll_devices = RGFX_SCROLL_DEVICE_WHEEL;
+    }
+    assert!(link.takes_touches());
+    rig.refresh();
+    assert_eq!(touched(&mut rig), vec![], "the touchpad's word");
+}
+
 /// A host with a touchpad has the guest make its trackpad before the first gesture, by a `TOUCHES` of
 /// no finger: at once where the guest's devices name one already, and else as they do, at each start
 /// of the guest's. A guest that names none is told nothing, and a second word of the touchpad says
