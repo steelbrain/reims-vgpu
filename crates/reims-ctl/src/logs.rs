@@ -1008,12 +1008,21 @@ fn first_lines(run: Limited, tool: &str) -> String {
     s
 }
 
+/// The Windows folder, where PowerShell and the live kernel dumps are. A test that asks nothing of
+/// its host has one without either (`testenv::no_host_tools`).
+fn windows_folder() -> PathBuf {
+    #[cfg(all(test, windows))]
+    if let Some(folder) = crate::testenv::windows_folder() {
+        return folder;
+    }
+    std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+}
+
 /// What `query` writes, as a section of system.txt on a Windows host, from Windows PowerShell,
 /// which every Windows has, under [`POWERSHELL_LIMIT`].
 fn powershell(query: &str) -> String {
-    let root =
-        std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-    let mut cmd = Command::new(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+    let mut cmd =
+        Command::new(windows_folder().join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", query]);
     first_lines(run_limited(&mut cmd, POWERSHELL_LIMIT), "powershell")
 }
@@ -2230,7 +2239,6 @@ mod tests {
     #[test]
     fn a_report_under_way_has_no_zip_in_the_downloads_folder() {
         let env = crate::testenv::Env::new("report-under-way");
-        #[cfg(unix)]
         crate::testenv::no_host_tools(&env);
         let downloads = env.root.join("downloads");
         std::fs::create_dir_all(&downloads).unwrap();
@@ -2248,6 +2256,17 @@ mod tests {
             .unwrap();
         let listed = String::from_utf8_lossy(listed);
         assert!(listed.contains("downloads: []"), "{listed}");
+        // Nor does a test's report ask the Windows it runs on.
+        if cfg!(windows) {
+            let (_, system) = (entries.iter())
+                .find(|(n, _)| n.ends_with("/system.txt"))
+                .unwrap();
+            let system = String::from_utf8_lossy(system);
+            assert!(
+                system.contains("powershell is not installed on this host"),
+                "{system}"
+            );
+        }
         let left: Vec<_> = std::fs::read_dir(&downloads)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -2270,7 +2289,6 @@ mod tests {
             let vm = vm_logging(&made, "what QEMU said\n");
             std::fs::write(vm.logs_dir().join("qemu.first.log"), "how it began\n").unwrap();
             let none = wireless::Host::at(&made.root);
-            #[cfg(unix)]
             crate::testenv::no_host_tools(&made);
             env.replace(Some(made));
             let of = || bundle_with(&vm, Host::current(), "reims-ctl-no-vulkaninfo", &none);
@@ -2464,7 +2482,6 @@ Graphics/Displays:
     #[test]
     fn a_report_zip_replaces_known_private_values() {
         let env = crate::testenv::Env::new("report-private");
-        #[cfg(unix)]
         crate::testenv::no_host_tools(&env);
         let downloads = env.root.join("downloads");
         std::fs::create_dir_all(&downloads).unwrap();

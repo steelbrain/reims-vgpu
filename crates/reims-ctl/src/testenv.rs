@@ -135,6 +135,25 @@ pub fn no_host_tools(env: &Env) {
     env.set("PATH", std::env::join_paths(dirs).unwrap());
 }
 
+/// The folder a test on Windows gives a report in the Windows folder's place, where it does
+/// ([`no_host_tools`]).
+#[cfg(windows)]
+static WINDOWS: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// [`WINDOWS`].
+#[cfg(windows)]
+pub fn windows_folder() -> Option<PathBuf> {
+    WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Has a report find no PowerShell, until `env` drops, so that a test asks nothing of the Windows it
+/// runs on: a report asks it six times, and each ask waits 30 s where WMI gives no answer.
+#[cfg(windows)]
+pub fn no_host_tools(env: &Env) {
+    let folder = env.root.join("no-windows");
+    *WINDOWS.lock().unwrap_or_else(|e| e.into_inner()) = Some(folder);
+}
+
 thread_local! {
     /// The folder that holds the Bluetooth sharing and AirDrop services of the test on this thread,
     /// and its Bluetooth adapters, where it has made up a host's ([`wifi_alone`]).
@@ -227,6 +246,10 @@ pub fn stand_in_line(tool: &str) -> String {
 impl Drop for Env {
     fn drop(&mut self) {
         SERVICES.set(None);
+        #[cfg(windows)]
+        {
+            *WINDOWS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
         for (var, old) in &self.saved {
             // SAFETY: as in set.
             unsafe {

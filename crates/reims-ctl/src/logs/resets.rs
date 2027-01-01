@@ -25,10 +25,10 @@
 //! holds. It reads as the user it runs as and asks for no other rights: where Windows refuses
 //! the folder's listing, it says so.
 
-use super::{first_lines, run_limited};
+use super::{first_lines, run_limited, windows_folder};
 use crate::build_version::civil_date;
 use crate::vm::Vm;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
@@ -137,8 +137,7 @@ pub(super) struct Window {
 /// resets over the window around its last run ([`window`]).
 pub fn report(vm: &Vm, running: bool) -> String {
     let w = around(vm, running);
-    let root =
-        std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    let root = windows_folder();
     let dumps = root.join(r"LiveKernelReports\WATCHDOG");
     text(
         &w,
