@@ -82,7 +82,19 @@ get() {
   fi
   if [ "$take" = nightly ]; then
     feed=$(curl -fsSL "$releases.atom") || unreachable
-    tag=$(printf '%s\n' "$feed" | sed -n 's|.*/releases/tag/\(nightly-[0-9a-f.-]*\).*|\1|p' | sed -n 1p)
+    # The latest day's, and of that day's the last published, as GitHub doesn't list two of one day
+    # in the order they came out. An entry's first link is its own release's: its notes may name
+    # another.
+    tag=$(printf '%s\n' "$feed" | awk '
+      match($0, /<updated>[^<]*/) { at = substr($0, RSTART + 9, RLENGTH - 9) }
+      /<entry>/ && !/<updated>/ { at = "" }
+      at != "" && match($0, /\/releases\/tag\/[^"<&]*/) {
+        tag = substr($0, RSTART + 14, RLENGTH - 14)
+        when = substr(tag, 9, 10) " " at
+        if (tag ~ /^nightly-[0-9-]+\.[0-9a-f]+$/ && when > last) { last = when; newest = tag }
+        at = ""
+      }
+      END { print newest }')
     version=${tag#nightly-}
   fi
   case $version in

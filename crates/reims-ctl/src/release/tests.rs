@@ -211,7 +211,8 @@ fn holds(root: &Path) -> BTreeMap<String, String> {
 }
 
 /// The newest weekly is the release `releases/latest` redirects to, and the newest nightly the
-/// feed's first; each request says `reims-ctl` and nothing of the host, and none goes to an API.
+/// feed's of the latest day; each request says `reims-ctl` and nothing of the host, and none goes
+/// to an API.
 #[test]
 fn the_newest_releases_are_read_from_the_pages() {
     let none = BTreeMap::new;
@@ -806,6 +807,8 @@ fn a_package_that_waits_for_a_library_is_named() {
     }
 }
 
+/// Of two nightlies of one day the last published is the newest, though GitHub lists it second, as
+/// it did on 2026-12-31 with these.
 #[test]
 fn newest_nightly_picks_latest_updated_entry() {
     let feed = r#"
@@ -826,6 +829,29 @@ fn newest_nightly_picks_latest_updated_entry() {
 </feed>
 "#;
     assert_eq!(newest_nightly(feed), Some("2026-12-30.2924cec"));
+}
+
+/// A day goes before a time: a release whose notes were edited after the newest came out is no
+/// newer for it. And a nightly that a weekly's notes link to has no time from that weekly.
+#[test]
+fn an_older_nightly_does_not_come_back() {
+    let entry = |updated: &str, tag: &str, notes: &str| {
+        let link = format!("https://github.com/o/r/releases/tag/{tag}");
+        format!("<entry><updated>{updated}</updated><link href=\"{link}\"/>{notes}</entry>")
+    };
+    let older = entry("2027-01-02T10:00:00Z", "nightly-2026-12-30.383581f", "");
+    let newest = entry("2026-12-31T09:06:51Z", "nightly-2026-12-31.2924cec", "");
+    assert_eq!(
+        newest_nightly(&(older + &newest)),
+        Some("2026-12-31.2924cec")
+    );
+
+    let notes = "&quot;https://github.com/o/r/releases/tag/nightly-2026-12-31.383581f&quot;";
+    let weekly = entry("2026-12-31T10:00:00Z", "2026-12-31.2924cec", notes);
+    assert_eq!(
+        newest_nightly(&(weekly + &newest)),
+        Some("2026-12-31.2924cec")
+    );
 }
 
 #[test]

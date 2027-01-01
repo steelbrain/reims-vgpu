@@ -506,10 +506,11 @@ Apple's credentials.
 unpacked archive and Reims OS take the releases, the weekly ones or, after `--channel nightly`, the
 nightly ones. `crates/reims-ctl/src/release.rs` finds the newest without GitHub's API, which limits
 the requests of an address: the newest weekly's tag is where `releases/latest` redirects, and the
-newest nightly's is the first `nightly-` entry of `releases.atom`. So the names of the tags and of a
-release's files, and which releases are marked as pre-releases, are an interface that installed
-copies read, and a change to them strands those. Its requests carry `User-Agent: reims-ctl` and
-nothing of the user or the machine.
+newest nightly's is that of `releases.atom`'s `nightly-` entry of the latest day, and of that day's
+the last published (`<updated>`), as `scripts/get.sh` and `scripts/get.ps1` read it too. So the
+names of the tags and of a release's files, and which releases are marked as pre-releases, are an
+interface that installed copies read, and a change to them strands those. Its requests carry
+`User-Agent: reims-ctl` and nothing of the user or the machine.
 
 An unpacked archive is updated in its own directory (`release/archive.rs`). The new QEMU goes in
 beside the old one, as `qemu-<version>/`, and `bin/reims-ctl`, which runs the QEMU of its own

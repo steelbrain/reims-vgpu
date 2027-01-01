@@ -105,7 +105,11 @@ if ($kind -eq "weekly") {
 }
 if ($kind -eq "nightly") {
     $feed = (Get-Page @("-L", "$releases.atom")) -join "`n"
-    $tag = [regex]::Match($feed, "/releases/tag/(nightly-[0-9a-f.-]+)").Groups[1].Value
+    # The latest day's, and of that day's the last published, as GitHub doesn't list two of one day
+    # in the order they came out. An entry's first link is its own release's.
+    $entry = "<updated>([^<]+)</updated>\s*<link [^>]*/releases/tag/(nightly-(\d{4}-\d\d-\d\d)\.[0-9a-f]{7})"""
+    $newest = [regex]::Matches($feed, $entry) | Sort-Object { $_.Groups[3].Value + " " + $_.Groups[1].Value } | Select-Object -Last 1
+    $tag = if ($newest) { $newest.Groups[2].Value } else { "" }
 }
 $version = $tag -replace "^nightly-", ""
 if ($version -notmatch "^\d{4}-\d\d-\d\d\.[0-9a-f]{7}$") { Die "GitHub named no $kind release: try again later" }

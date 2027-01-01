@@ -5,9 +5,9 @@
 //!
 //! The newest of each is read from GitHub's web pages, not from its API, which refuses a host
 //! more than 60 unauthenticated requests an hour: the weekly from where `releases/latest`
-//! redirects, a nightly from the first nightly in `releases.atom`, whose entries are the newest
-//! releases first. A release's files are `releases/download/<tag>/<name>`. `gh release create`
-//! keeps a release a draft, which none of these pages shows, until its last file is up.
+//! redirects, a nightly from `releases.atom`, the last published of the latest day
+//! ([`newest_nightly`]). A release's files are `releases/download/<tag>/<name>`. `gh release
+//! create` keeps a release a draft, which none of these pages shows, until its last file is up.
 //!
 //! A request's User-Agent is `reims-ctl`, and no header names the host, its user, its system or
 //! the version installed.
@@ -345,34 +345,32 @@ fn last(url: &str) -> &str {
     url.rsplit('/').next().unwrap_or(url)
 }
 
-/// The version of the newest nightly release that `releases.atom`, `feed`, lists, by each
-/// entry's `<updated>` timestamp (GitHub's feed order is not guaranteed to match publication time
-/// when two nightlies share a day). Falls back to the first nightly tag if no `<entry>` has
-/// `<updated>`.
+/// The version of the newest nightly release that `releases.atom`, `feed`, lists: one of the latest
+/// day, and of that day's the last published, as its entry's `<updated>` says, since GitHub doesn't
+/// list two of one day in the order they came out. The day comes first, so that an older release
+/// doesn't come back once its notes are edited. Where the feed has no entry, its first nightly.
 fn newest_nightly(feed: &str) -> Option<&str> {
-    let mut best: Option<(&str, &str)> = None;
-    for entry in feed.split("<entry>").skip(1) {
-        let Some(version) = entry.split("/releases/tag/").skip(1).find_map(|rest| {
-            let tag = rest.split(['"', '<', '&']).next()?;
-            Kind::Nightly.version(tag)
-        }) else {
-            continue;
-        };
-        let updated = entry
-            .split_once("<updated>")
-            .and_then(|(_, rest)| rest.split_once("</updated>"))
-            .map(|(ts, _)| ts.trim())
-            .unwrap_or("");
-        if best.is_none_or(|(best_ts, _)| updated > best_ts) {
-            best = Some((updated, version));
-        }
-    }
-    best.map(|(_, version)| version).or_else(|| {
-        feed.split("/releases/tag/").skip(1).find_map(|rest| {
-            let tag = rest.split(['"', '<', '&']).next()?;
-            Kind::Nightly.version(tag)
-        })
+    let entries = feed.split("<entry>").skip(1).filter_map(|entry| {
+        // The first link is the entry's own release's: its notes may name another.
+        let version = Kind::Nightly.version(tag_at(entry.split_once(TAG)?.1))?;
+        let published = (entry.split_once("<updated>"))
+            .and_then(|(_, rest)| rest.split_once('<'))
+            .map_or("", |(time, _)| time);
+        Some(((version.get(..10)?, published), version))
+    });
+    let newest = entries.max_by_key(|(when, _)| *when);
+    newest.map(|(_, version)| version).or_else(|| {
+        let mut links = feed.split(TAG).skip(1);
+        links.find_map(|rest| Kind::Nightly.version(tag_at(rest)))
     })
+}
+
+/// What a link to a release's page has before the release's tag.
+const TAG: &str = "/releases/tag/";
+
+/// The tag that `rest`, what follows [`TAG`] in a page, begins with.
+fn tag_at(rest: &str) -> &str {
+    rest.split(['"', '<', '&']).next().unwrap_or(rest)
 }
 
 /// The SHA-256 that `sums`, a SHA256SUMS, gives the file `name`.

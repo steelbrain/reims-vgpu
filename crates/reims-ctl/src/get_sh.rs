@@ -115,12 +115,18 @@ impl Release {
 
     /// Runs the script: whether it succeeded, and what it said.
     fn get(&self) -> (bool, String) {
+        self.get_with(&[])
+    }
+
+    /// [`Release::get`], with `args`.
+    fn get_with(&self, args: &[&str]) -> (bool, String) {
         let path = format!(
             "{}:/usr/bin:/bin:/usr/sbin:/sbin",
             self.env.root.join("stand-ins").display()
         );
         let out = Command::new("/bin/sh")
             .arg(repo().join("scripts/get.sh"))
+            .args(args)
             .env_clear()
             .env("PATH", path)
             .env("HOME", self.home())
@@ -138,6 +144,36 @@ impl Release {
         let list = std::fs::read_dir(self.home()).unwrap();
         list.map(|e| e.unwrap().path()).collect()
     }
+}
+
+/// The newest nightly is the last published of the latest day, as reims-ctl's own update takes it,
+/// wherever GitHub's feed lists it, and whatever an older release's notes were edited to since.
+#[test]
+fn the_last_published_nightly_of_the_latest_day_is_taken() {
+    let release = Release::new("get-nightly", "Linux", "linux-x86_64");
+    let entry = |updated: &str, tag: &str| {
+        format!(
+            "  <entry>\n    <updated>{updated}</updated>\n    <link type=\"text/html\" \
+             href=\"https://host.test/releases/tag/{tag}\"/>\n    <title>{tag}</title>\n    \
+             <content>https://host.test/releases/tag/nightly-2026-12-31.fffffff</content>\n  \
+             </entry>\n"
+        )
+    };
+    let feed = [
+        entry("2026-12-29T08:59:03Z", "nightly-2026-12-29.383581f"),
+        entry("2026-12-30T09:06:51Z", &format!("nightly-{VERSION}")),
+        entry("2026-12-30T10:00:00Z", "2026-12-29.fedcba9"),
+        entry("2026-12-31T10:00:00Z", "nightly-2026-12-28.18e7a27"),
+    ];
+    let feed = format!(
+        "<feed>\n  <updated>2026-12-31T05:05:21Z</updated>\n{}</feed>\n",
+        feed.concat()
+    );
+    std::fs::write(release.env.root.join("served/releases.atom"), feed).unwrap();
+    let (done, said) = release.get_with(&["--channel", "nightly"]);
+    assert!(done, "{said}");
+    let took = format!("Downloading reims-ctl {VERSION}, the newest nightly release");
+    assert!(said.contains(&took), "{said}");
 }
 
 /// On a system as new as the release needs it is kept, and reims-ctl's own check runs; on an older
