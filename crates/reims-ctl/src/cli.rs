@@ -187,6 +187,9 @@ pub enum Cmd {
         /// Power off at once
         #[arg(long)]
         force: bool,
+        /// Return an error if macOS cannot shut down. Never cut power to the VM.
+        #[arg(long, env = "REIMS_CTL_NO_POWER_OFF", conflicts_with = "force")]
+        no_power_off: bool,
         /// Seconds to wait for the guest before powering it off; 0 for no limit, waiting until
         /// the guest shuts down (the VM's own setting by default)
         #[arg(long)]
@@ -764,6 +767,10 @@ the button, as Setup Assistant does. At the timeout stop powers the VM off. With
 asks nothing of the drivers, and waits for the guest; where the guest stands still, as on a full \
 disk, it powers nothing off and says why. A VM that this computer's hypervisor could not go on with \
 can't run on, so stop powers it off at once, whatever the timeout.
+
+With --no-power-off the timeout still bounds the wait for macOS. Stop still asks the drivers \
+to shut it down, which skips save prompts. If the guest cannot shut down, stop returns an \
+error and leaves QEMU alone. This option refuses to interrupt a suspend or a first boot.
 
 Stop exits with 0 once macOS has shut down, and with 3 where it powered the VM off instead, unless \
 --force asked for that.
@@ -1903,11 +1910,17 @@ pub fn main(cli: Cli) -> Result<i32> {
         Cmd::Stop {
             name,
             force,
+            no_power_off,
             timeout,
         } => {
             let vm = Registry::load()?.open(&name)?;
             let t = timeout.map_or(vm.config.stop_timeout(), vm::stop_timeout);
-            let off = runtime::stop(&vm, force, t, |s| println!("{name}: {s}"))?;
+            let progress = |s: &str| println!("{name}: {s}");
+            let off = if no_power_off {
+                runtime::stop_without_power_off(&vm, t, progress)?
+            } else {
+                runtime::stop(&vm, force, t, progress)?
+            };
             return Ok(stop_status(off, force));
         }
         Cmd::Resume { name } => println!("{}", runtime::resume(&Registry::load()?.open(&name)?)?),
@@ -5148,6 +5161,21 @@ mod settings_tests;
 mod tests {
     use super::*;
     use crate::testenv::Env;
+
+    #[test]
+    fn a_stop_without_power_off_cannot_also_force_it() {
+        let args = ["ctl", "stop", "mac", "--timeout", "60", "--no-power-off"];
+        assert!(matches!(
+            Cli::try_parse_from(args).unwrap().command,
+            Some(Cmd::Stop {
+                force: false,
+                no_power_off: true,
+                timeout: Some(60),
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from(args.into_iter().chain(["--force"])).is_err());
+    }
 
     /// A script tells a stop that cut the VM's power, unasked, from one macOS shut down for.
     #[test]

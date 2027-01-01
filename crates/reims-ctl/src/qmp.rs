@@ -29,6 +29,10 @@ pub struct Qmp {
     line: String,
     /// The reason of the SHUTDOWN event it read, kept as other events are skipped.
     shutdown: Option<String>,
+    /// Sticky only for the bounded, protected stop reader.
+    stop_interrupted: bool,
+    /// True only after an explicit rejection of the latest command.
+    refused: bool,
     /// Whether it read a RESUME event ([`Qmp::resumed`]).
     resumed: bool,
 }
@@ -116,6 +120,8 @@ impl Qmp {
             sent: 0,
             line: String::new(),
             shutdown: None,
+            stop_interrupted: false,
+            refused: false,
             resumed: false,
         };
         let greeting = q.read()?;
@@ -163,6 +169,10 @@ impl Qmp {
             let reason = v["data"]["reason"].as_str().unwrap_or_default();
             self.shutdown = Some(reason.to_string());
         }
+        self.stop_interrupted |= matches!(
+            v["event"].as_str(),
+            Some("RESET" | "GUEST_PANICKED" | "STOP" | "SUSPEND")
+        );
         self.resumed |= v["event"] == "RESUME";
         Ok(Some(v))
     }
@@ -217,6 +227,47 @@ impl Qmp {
         self.answers_within(self.timeout)
     }
 
+    /// Events and replies share this connection. A reset, panic, or stopped
+    /// guest ends a protected request stream, even if a later RESUME arrives.
+    pub(crate) fn wait_for_guest_stop(&mut self, time: Duration) -> Result<bool> {
+        let start = Instant::now();
+        loop {
+            if self.stop_interrupted {
+                bail!("the guest reset, panicked, or stopped during shutdown");
+            }
+            if let Some(reason) = self.shutdown.as_deref() {
+                if reason == "guest-shutdown" {
+                    return Ok(true);
+                }
+                bail!("QEMU ended without confirming a guest shutdown");
+            }
+            let left = time.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                self.answers_within(self.timeout)?;
+                // A timeout may have split an event across reads. Finish
+                // that line before authorizing any subsequent command.
+                if self.line.is_empty() {
+                    return Ok(false);
+                }
+                self.read()?;
+                continue;
+            }
+            unless_closed(self.reader.get_ref().set_read_timeout(Some(left)))?;
+            match self.next_line() {
+                Ok(Some(_)) => {}
+                Ok(None) => bail!("QMP closed before confirming guest shutdown"),
+                Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
+                Err(e) => return Err(self.failed(e)),
+            }
+        }
+    }
+
+    /// Only a matching error reply permits the usual next step on a
+    /// protected stop. A transport error leaves command delivery unknown.
+    pub(crate) fn command_refused(&self) -> bool {
+        self.refused
+    }
+
     /// The reason of QEMU's SHUTDOWN event, where this client read it while it waited for an
     /// answer or for time to pass.
     pub fn shut_down(&mut self) -> Option<String> {
@@ -259,6 +310,7 @@ impl Qmp {
     /// Runs `command`: its answer, by the `id` QEMU gives back with it. One that comes after its
     /// own command's timeout is the next command's no more, and is left out.
     pub fn execute(&mut self, command: &str, arguments: Option<Value>) -> Result<Value> {
+        self.refused = false;
         steps::step("QMP", command)?;
         self.sent += 1;
         let mut msg = json!({ "execute": command, "id": self.sent });
@@ -288,6 +340,7 @@ impl Qmp {
                 return Ok(r.clone());
             }
             if let Some(e) = v.get("error") {
+                self.refused = true;
                 let desc = e.get("desc").and_then(Value::as_str).unwrap_or("error");
                 bail!("QMP {command}: {desc}");
             }
