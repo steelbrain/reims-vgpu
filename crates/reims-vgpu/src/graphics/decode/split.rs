@@ -484,6 +484,41 @@ pub(crate) const LONG_PART_GPU: Duration = Duration::from_millis(8);
 /// The count of the long buffers ("Long buffers"), each once.
 pub(crate) const LONG_BUFFERS: &str = "long-buffers";
 
+/// Start with a bounded amount of direct dispatch work even on an idle
+/// queue. Small grids retain the walk's usual policy. No cut divides an
+/// encoder or makes a command eligible to split.
+const FIRST_THREADS: u64 = 1 << 24;
+const MIN_THREADS: u64 = FIRST_THREADS / 8;
+const MAX_THREADS: u64 = FIRST_THREADS * 16;
+
+/// Allow two parts on the device without queuing a refresh's worth of
+/// work in front of another producer. One encoder may run longer.
+const DISPATCH_SLICE: Duration = Duration::from_micros(750);
+
+/// A peer waits for the last host commit, so the walk cannot wait for
+/// a slot. Spend a slot only on at least its share of the work left.
+/// The command buffer in hand holds the final part, even with no room.
+pub(crate) fn fits_share(left: u64, threads: u64, room: usize) -> bool {
+    let slots = u64::try_from(room).unwrap_or(u64::MAX).saturating_add(1);
+    room != 0 && threads >= left.div_ceil(slots)
+}
+
+/// The extra boundaries actually accepted by the platform.
+pub(crate) const DISPATCH_CUTS: &str = "dispatch-thread-cuts";
+
+/// Whether the direct dispatches at an encoder boundary suffice for a
+/// part, whoever ran last on the device. Skip the lock for small work.
+pub(crate) fn early_grid(part: Part, parts: Option<&Parts>) -> bool {
+    let Some(n) = part.threads.filter(|&n| n >= MIN_THREADS) else {
+        return false;
+    };
+    let limit = match parts {
+        None => Some(FIRST_THREADS),
+        Some(parts) => parts.ahead.lock().thread_limit(),
+    };
+    limit.is_some_and(|limit| n >= limit)
+}
+
 /// The walk of a buffer's parts committed and not seen complete above which the walk waits,
 /// where nothing estimates their GPU time yet (no part of the buffer is seen complete, and no
 /// buffer of its queue was measured): on the UHD Graphics 630 of a Mac mini 2018 host, a part of
@@ -1052,6 +1087,8 @@ struct Seen {
 /// with their walk's time ([`Parts::part_handler`]).
 #[derive(Default)]
 struct Ahead {
+    /// Direct threads for the next part as measured on this buffer.
+    dispatch_limit: Option<u64>,
     /// Those committed and not seen complete, and when each was committed, the oldest first: a
     /// queue's parts are seen complete in their commit order.
     out: VecDeque<(Part, MonoTime)>,
@@ -1072,6 +1109,49 @@ struct Ahead {
 }
 
 impl Ahead {
+    /// A program can change the cost of a thread in the middle of
+    /// a command buffer. Fit a part to the most recent completed part,
+    /// shrinking at once but growing at most twofold. A long run of
+    /// cheap dispatches cannot hide an expensive one, and the first
+    /// short sample cannot release an entire buffer.
+    fn timed_dispatch(&mut self, n: u64, gpu: Duration) {
+        let target = DISPATCH_SLICE.as_nanos() * u128::from(n);
+        let estimate = target / gpu.max(THREADS_GPU_SHORTEST).as_nanos();
+        let previous = self.dispatch_limit.unwrap_or(FIRST_THREADS);
+        self.dispatch_limit = Some(
+            u64::try_from(estimate)
+                .unwrap_or(u64::MAX)
+                .clamp(MIN_THREADS, MAX_THREADS.min(previous * 2)),
+        );
+    }
+
+    /// Until a part answers use the first limit. For an untimed part
+    /// the walk's own pacing remains in charge.
+    fn thread_limit(&self) -> Option<u64> {
+        if self.seen {
+            self.dispatch_limit
+        } else {
+            Some(FIRST_THREADS)
+        }
+    }
+
+    /// Never wait for the only part out. The ordinary cancellation and
+    /// progress checks apply to this wait just as to a wait by walk time.
+    fn dispatches_in_flight(&self) -> bool {
+        if self.out.len() < 2 {
+            return false;
+        }
+        let Some(limit) = self.thread_limit() else {
+            return false;
+        };
+        let mut pending = 0_u64;
+        for (part, _) in &self.out {
+            let Some(n) = part.threads else { return false };
+            pending = pending.saturating_add(n);
+        }
+        pending > limit
+    }
+
     /// The walk's estimate by its walk: its parts' own rate, else, where none was seen complete,
     /// its queue's.
     fn estimate(&self, queue: &QueueRate) -> Estimate {
@@ -1140,6 +1220,7 @@ impl Parts {
                     let gpu = Duration::from_nanos(end.saturating_sub(start));
                     if let Some(threads) = part.threads {
                         parts.rate.threads.note(threads, gpu);
+                        ahead.timed_dispatch(threads, gpu);
                         let (ran, encoders) = &mut ahead.dispatched;
                         *ran = ran.saturating_add(gpu);
                         *encoders = encoders.saturating_add(part.encoders);
@@ -1193,7 +1274,9 @@ impl Parts {
                 now().saturating_duration_since(at)
             });
             let pace = ahead.pace(&self.rate);
-            if !pace.waits(ahead.out.iter().map(|&(part, _)| part), oldest) {
+            if !ahead.dispatches_in_flight()
+                && !pace.waits(ahead.out.iter().map(|&(part, _)| part), oldest)
+            {
                 return true;
             }
             if over(ahead.completed) {
@@ -1253,6 +1336,85 @@ mod tests {
 
     /// When the tests' parts are committed, and when they wait, unless they say otherwise.
     const AT: MonoTime = MonoTime::from_nanos(1_000_000_000);
+
+    /// Later cuts do not run the queue out of slots and leave one long tail.
+    #[test]
+    fn a_peer_leaves_room_for_the_last_part() {
+        assert!(!fits_share(100, 100, 0));
+        assert!(!fits_share(101, 50, 1));
+        assert!(fits_share(101, 51, 1));
+        assert!(fits_share(u64::MAX, 1 << 63, 1));
+        let mut slots = 7;
+        let mut left = 101;
+        let mut size = 0;
+        let mut parts = Vec::new();
+        for _ in 0..101 {
+            size += 1;
+            if fits_share(left, size, slots) {
+                left -= size;
+                slots -= 1;
+                parts.push(size);
+                size = 0;
+            }
+        }
+        parts.push(size);
+        assert_eq!(parts, [13, 13, 13, 13, 13, 12, 12, 12]);
+    }
+
+    /// Very small or unknown grids do not bound a walk. The budget belongs
+    /// to one command buffer and is bounded in both directions.
+    #[test]
+    fn an_early_grid_cut_tracks_completed_dispatches_only() {
+        let walk = Duration::from_micros(10);
+        let part = |n| of_threads(walk, n);
+        assert!(!early_grid(by_walk(walk), None));
+        assert!(!early_grid(part(FIRST_THREADS - 1), None));
+        assert!(early_grid(part(FIRST_THREADS), None));
+
+        let parts = Arc::new(Parts::default());
+        let a = parts.part_handler((), Some((part(FIRST_THREADS), AT)));
+        assert!(!parts.ahead.lock().dispatches_in_flight());
+        let b = parts.part_handler((), Some((part(FIRST_THREADS), AT)));
+        assert!(parts.ahead.lock().dispatches_in_flight());
+        a(completed(Some(Duration::from_millis(12))));
+        assert!(!parts.ahead.lock().dispatches_in_flight());
+        assert_eq!(parts.ahead.lock().thread_limit(), Some(MIN_THREADS));
+        b(completed(Some(Duration::from_micros(1))));
+        assert!(!early_grid(part(MIN_THREADS - 1), Some(&parts)));
+
+        let quick = Arc::new(Parts::default());
+        quick.part_handler((), Some((part(FIRST_THREADS), AT)))(completed(Some(walk)));
+        assert_eq!(quick.ahead.lock().thread_limit(), Some(2 * FIRST_THREADS));
+        for n in [2, 4, 8, 16] {
+            let item = (part(n * FIRST_THREADS), AT);
+            quick.part_handler((), Some(item))(completed(Some(walk)));
+        }
+        assert_eq!(quick.ahead.lock().thread_limit(), Some(MAX_THREADS));
+        assert!(early_grid(part(u64::MAX), Some(&quick)));
+        let untimed = Arc::new(Parts::default());
+        untimed.part_handler((), Some((part(FIRST_THREADS), AT)))(completed(None));
+        assert!(!early_grid(part(u64::MAX), Some(&untimed)));
+    }
+
+    #[test]
+    fn a_new_dispatch_cost_replaces_the_run_before_it() {
+        let mut ahead = Ahead {
+            seen: true,
+            ..Ahead::default()
+        };
+        for _ in 0..48 {
+            ahead.timed_dispatch(FIRST_THREADS, Duration::from_micros(10));
+        }
+        assert_eq!(ahead.thread_limit(), Some(MAX_THREADS));
+        ahead.timed_dispatch(MAX_THREADS, DISPATCH_SLICE * 32);
+        assert_eq!(ahead.thread_limit(), Some(MAX_THREADS / 32));
+        ahead.timed_dispatch(MAX_THREADS / 32, Duration::from_micros(5));
+        assert_eq!(ahead.thread_limit(), Some(MAX_THREADS / 16));
+        ahead.timed_dispatch(u64::MAX, Duration::MAX);
+        assert_eq!(ahead.thread_limit(), Some(MIN_THREADS));
+        ahead.timed_dispatch(u64::MAX, Duration::ZERO);
+        assert_eq!(ahead.thread_limit(), Some(2 * MIN_THREADS));
+    }
 
     /// A part estimated by its walk alone.
     fn by_walk(walk: Duration) -> Part {

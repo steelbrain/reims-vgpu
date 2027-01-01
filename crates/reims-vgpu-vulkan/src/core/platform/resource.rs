@@ -524,6 +524,13 @@ pub trait SamplerState: Handle {
 
 /// `MTLComputePipelineState` (with `MTLComputePipelineStateSPI`).
 pub trait ComputePipeline<P: Platform>: Handle {
+    /// Whether every dispatch of this state is known to access memory only
+    /// through bound buffers. An indirect address, argument buffer or
+    /// resource ID rules it out, even for a read.
+    fn bound_buffers_only(&self) -> bool {
+        false
+    }
+
     /// sel: gpuResourceID
     /// `MTLResourceID._impl` (runtime `{MTLResourceID=Q}`).
     fn gpu_resource_id(&self) -> u64;

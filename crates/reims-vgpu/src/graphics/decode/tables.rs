@@ -219,6 +219,9 @@ pub(crate) struct Entry<P: Platform> {
     /// picked (the host places it): it is let go of on the surface worker
     /// ([`super::surface_pages`]).
     pub(crate) over_view: bool,
+    /// Made as a Private texture of the device, over no heap, buffer,
+    /// surface or view. A dispatch reaching only buffers cannot touch it.
+    pub(crate) own_image: bool,
     /// An indirect command buffer's commands whose draws and dispatches are dropped
     /// ([`super::icb::Dropped`]); `None` for any other object.
     pub(crate) icb_dropped: Option<Box<super::icb::Dropped>>,
@@ -296,6 +299,7 @@ impl<P: Platform> Entry<P> {
             bytes: None,
             in_view_at: None,
             over_view: false,
+            own_image: false,
             icb_dropped: None,
             dispatched: AtomicBool::new(false),
             shape: None,

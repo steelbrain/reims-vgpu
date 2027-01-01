@@ -5911,7 +5911,16 @@ impl<P: Platform> GraphicsDecoder<P> {
                     made
                 };
                 match made {
-                    Ok(texture) => self.insert_over(m.obj_id, ObjHandle::Texture(texture), span),
+                    Ok(texture) => {
+                        let mut entry = Entry::of(ObjHandle::Texture(texture)).over(span);
+                        entry.own_image = m.heap_obj_id == 0
+                            && desc.resource_options.is_some_and(|options| {
+                                options & surface_cache::STORAGE_MASK
+                                    == surface_cache::STORAGE_PRIVATE
+                            });
+                        self.store(m.obj_id, entry);
+                        Ok(())
+                    }
                     Err(cause) => Err(DecodeError::refused_for(cause).into()),
                 }
             }

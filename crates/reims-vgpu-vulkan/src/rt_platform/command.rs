@@ -155,7 +155,11 @@
 //! - **Parts.** A part is an ordinary rt command buffer of the same queue, committed on it: `split`
 //!   commits the work so far and answers the next part, `part` makes one uncommitted, and
 //!   `commit_part` commits the command buffer as a part, raising where it may not be cut. rt's
-//!   submit thread groups the queue's submissions itself. A command buffer may be cut but while an
+//!   submit thread groups the queue's submissions itself. A group held for room may be passed
+//!   by another queue. Send through the last part before any commit that may use its
+//!   results. For parts confined to bound buffers, a whole render confined to independent
+//!   Private images needs no such hint ([`Dispatches`]). Event waits still hold.
+//!   A command buffer may be cut but while an
 //!   encoder is open, and once committed. rt's indirect command buffers are read by the GPU as an
 //!   execution runs, whichever part holds it (`super::icb`), and rt builds no rate map, residency
 //!   or command predication, so nothing else keeps one whole. The guest buffer's status, error,
@@ -207,7 +211,7 @@ use metal2vulkan_runtime as rt;
 use crate::core::collections::KeyBuild;
 use crate::core::platform::command::{
     CommandBuffer, CompletedHandler, CompletedInfo, EscapedCopies, PassMoved, PassWhole,
-    ScheduledHandler, WorkNames, run_completed,
+    ScheduledHandler, SplitAccess, WorkNames, run_completed,
 };
 use crate::core::platform::event::EventRef;
 use crate::core::platform::os::Clock as _;
@@ -655,6 +659,57 @@ fn finished(cb: &rt::CommandBuffer) -> bool {
     )
 }
 
+/// At most one committed buffer prefix which rt may hold for room on
+/// this device. Until something can read or overwrite its bytes, let rt
+/// choose another queue's ready group. The next possible consumer sends
+/// the whole prefix before its own commit, as does installing a new one.
+///
+/// No wait on a queue, submission, or completion is made under this
+/// lock. Only rt's send hint, which sets a FIFO position and wakes its
+/// submit thread. No handler takes this lock. Drop the old handles outside.
+#[derive(Default)]
+pub(super) struct Dispatches {
+    pending: AtomicBool,
+    tail: Mutex<Option<(rt::CommandQueue, rt::CommandBuffer)>>,
+}
+
+impl Dispatches {
+    fn pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
+    fn before(&self, access: Option<SplitAccess>) {
+        if !self.pending() {
+            return;
+        }
+        let mut tail = self.tail.lock();
+        if let Some((queue, buffer)) = &*tail {
+            if access == Some(SplitAccess::Images) && !finished(buffer) {
+                crate::answer::count_measure("renders-with-queued-dispatches");
+                return;
+            }
+            queue.send_now(buffer);
+        }
+        let old = tail.take();
+        self.pending.store(false, Ordering::Release);
+        drop(tail);
+        drop(old);
+    }
+
+    fn remember(&self, queue: &rt::CommandQueue, buffer: &rt::CommandBuffer) {
+        let mut tail = self.tail.lock();
+        let prior = tail.replace((queue.clone(), buffer.clone()));
+        // Another context may have finished a split since our first part.
+        if let Some((queue, buffer)) = &prior {
+            queue.send_now(buffer);
+        }
+        self.pending.store(true, Ordering::Release);
+        drop(tail);
+        drop(prior);
+        crate::answer::count_measure("queued-buffer-dispatches");
+    }
+}
+
 /// `id<MTLCommandBuffer>` on metal2vulkan-runtime.
 pub struct RtCommandBuffer {
     /// rt's command buffer.
@@ -1006,6 +1061,10 @@ fn say_lost(line: &str) {
 struct Held {
     /// Whether the command buffer was committed: a handler added since is refused.
     committed: bool,
+    /// What the complete buffer can reach, where the decoder proved it.
+    access: Option<SplitAccess>,
+    /// The preceding queued part's private progress point, if any.
+    progress: Option<(rt::Event, u64)>,
     /// The event signals rt took for it, each with its value, for where rt never runs it
     /// ([`signal_unrun`]).
     signals: Vec<(rt::Event, u64)>,
@@ -1572,6 +1631,63 @@ fn rt_event<'a>(
 }
 
 impl RtObj<RtCommandBuffer> {
+    /// A peer needs this buffer committed, so the decoder cannot wait
+    /// between parts. Keep the queued parts from joining one large GPU
+    /// submission. In rt an event signal ends the group at a progress
+    /// value on the device's existing timeline. No semaphore or GPU wait
+    /// is added. When the previous point has passed, let rt group again.
+    fn mark_progress(&self, next: &RtCommandBuffer) {
+        let previous = self.held.lock().progress.take();
+        let (event, value) = match previous {
+            Some((event, n)) => {
+                if event.signaled_value() >= n {
+                    return;
+                }
+                (event, n + 1)
+            }
+            None => match self.queue.device().new_event() {
+                Ok(event) => (event, 1),
+                Err(error) => {
+                    rt_refused("newEvent", &error);
+                    return;
+                }
+            },
+        };
+        if let Err(error) = self.rt.encode_signal_event(&event, value) {
+            rt_refused("encodeSignalEvent:value:", &error);
+            return;
+        }
+        // No command ever waits for this private event. A withdrawn
+        // signal can only make the next part take another point.
+        next.held.lock().progress = Some((event, value));
+        crate::answer::count_measure("dispatch-progress-points");
+    }
+
+    /// Cut after a closed encoder. A queued part may also need a
+    /// separate progress value, once a peer stopped the walk's pacing.
+    fn cut_after(
+        &self,
+        peer: bool,
+    ) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+        recorded!(
+            ("m2v.split", self),
+            || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+                if self.uncuttable(0).is_some() {
+                    return Ok(None);
+                }
+                let Some(next) = self.next_part() else {
+                    return Ok(None);
+                };
+                if peer && !crate::recorder::on() {
+                    self.mark_progress(&next);
+                }
+                self.cut.store(true, Ordering::Relaxed);
+                self.commit()?;
+                Ok(Some(next))
+            }
+        )
+    }
+
     /// Hands rt the held handlers (the module's docs), then commits, declaring its process's
     /// escaped copies to rt first when its commands may reach unbound memory, refining writes
     /// against `rt.wrote_block`, copying in the copies of host pages it used and any synced
@@ -1604,6 +1720,7 @@ impl RtObj<RtCommandBuffer> {
                 owes,
                 recorder,
                 signals,
+                access,
             ) = {
                 let mut held = self.held.lock();
                 if held.committed {
@@ -1622,8 +1739,10 @@ impl RtObj<RtCommandBuffer> {
                     std::mem::take(&mut held.owes),
                     held.recorder.take(),
                     std::mem::take(&mut held.signals),
+                    held.access,
                 )
             };
+            self.device.dispatches.before(access);
             submission.extend(scheduled);
             // Core's own stay with `handed` where a refusal is to run them.
             let mut handlers = Vec::new();
@@ -1782,10 +1901,12 @@ impl RtObj<RtCommandBuffer> {
                 // Not complete until its first completed handler runs, which a refusal never runs.
                 let loss = &self.failure.loss;
                 let work = self.failure.work.get();
+                let last = !self.cut.load(Ordering::Relaxed);
                 let part = super::fault::PartOf {
-                    at: self.parts.committed(!self.cut.load(Ordering::Relaxed)),
+                    at: self.parts.committed(last),
                     parts: Arc::clone(&self.parts),
                 };
+                let split_end = last && part.at > 1;
                 let number = loss.flights.add(super::fault::Flight {
                     cb: work.map(|work| work.cb()),
                     part: Some(part),
@@ -1831,6 +1952,12 @@ impl RtObj<RtCommandBuffer> {
                     let flight = self.failure.flight.swap(0, Ordering::SeqCst);
                     loss.flights.remove(flight);
                     settle.settled();
+                } else if split_end && access == Some(SplitAccess::Buffers) {
+                    self.device.dispatches.remember(&self.queue, &self.rt);
+                } else if split_end {
+                    // A reader on another queue could otherwise see only the first parts.
+                    // One hint covers the whole prefix and waits for no GPU work.
+                    self.queue.send_now(&self.rt);
                 }
                 committed
             };
@@ -1903,6 +2030,14 @@ fn keeps_opengl_s_depths(says: bool, takes: bool) -> bool {
 }
 
 impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+    fn check_images(&self) -> bool {
+        self.device.dispatches.pending() && !self.rt.reads_unbound() && !self.rt.writes_unbound()
+    }
+
+    fn split_access(&self, access: SplitAccess) {
+        self.held.lock().access = Some(access);
+    }
+
     /// Held until the commit, behind the completion-seen handlers (the module's docs).
     fn add_completed_handler(&self, block: CompletedHandler) {
         let handler = completed(block, Arc::clone(&self.failure), self.kept.0.failed.clone());
@@ -2203,20 +2338,11 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
     /// module's docs); `None` otherwise, or where rt refuses the next part, counted, when it is
     /// kept whole.
     fn split(&self) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
-        recorded!(
-            ("m2v.split", self),
-            || -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
-                if self.uncuttable(0).is_some() {
-                    return Ok(None);
-                }
-                let Some(next) = self.next_part() else {
-                    return Ok(None);
-                };
-                self.cut.store(true, Ordering::Relaxed);
-                self.commit()?;
-                Ok(Some(next))
-            }
-        )
+        self.cut_after(false)
+    }
+
+    fn split_for_peer(&self) -> RaiseResult<Option<<RtPlatform as Platform>::CommandBuffer>> {
+        self.cut_after(true)
     }
 
     /// Whole under the recorder, whose player knows no cut of a pass; else as the command buffer
@@ -3903,6 +4029,113 @@ mod tests {
         let recent = device.rt().recent_command_buffers();
         let tagged = recent.iter().filter(|recent| recent.tag == id).count();
         assert_eq!(tagged, 2, "{recent:?}");
+    }
+
+    /// A guest makes one writer, then commits a reader on a second queue.
+    /// Give the host enough earlier parts to fill the first queue. The
+    /// reader must see the last fill, even before a CPU wait on the writer.
+    #[test]
+    fn the_last_part_precedes_a_reader_on_another_queue_on_vulkan() {
+        split_reader(false);
+    }
+
+    /// A reader whose buffers could overlap the earlier split sends
+    /// even the parts known to touch only buffers.
+    #[test]
+    fn a_buffer_reader_sends_the_last_dispatch_part_on_vulkan() {
+        split_reader(true);
+    }
+
+    fn split_reader(only_buffers: bool) {
+        use crate::core::num::ToUsize as _;
+
+        const HALF: u64 = 32 << 20;
+        const CHECK: u64 = 4096;
+        let platform = RtPlatform::new();
+        let device = platform.system_default_device().expect("a GPU device");
+        let work = device.new_command_queue().expect("writer");
+        let display = device.new_command_queue().expect("reader");
+        let scratch = device.new_buffer_of_length(2 * HALF, 0x20).unwrap();
+        let source = device.new_buffer_of_length(CHECK, 0).unwrap();
+        let observed = device.new_buffer_of_length(CHECK, 0).unwrap();
+        let reader = display.command_buffer().unwrap();
+        let read = reader.blit_encoder().unwrap();
+        let recorded = crate::core::platform::Encoded::RECORDED;
+        assert_eq!(
+            read.encode(BlitCmd::CopyBufferToBuffer {
+                source_buffer: Some(&source),
+                source_offset: 0,
+                destination_buffer: Some(&observed),
+                destination_offset: 0,
+                size: CHECK,
+            }),
+            recorded
+        );
+        assert_eq!(read.encode(BlitCmd::EndEncoding), recorded);
+        let mut writer = work.command_buffer().unwrap();
+        let mut first = None;
+        for part in 1..=5 {
+            let blit = writer.blit_encoder().unwrap();
+            if part < 5 {
+                for i in 0..12_u64 {
+                    assert_eq!(
+                        blit.encode(BlitCmd::CopyBufferToBuffer {
+                            source_buffer: Some(&scratch),
+                            source_offset: (i % 2) * HALF,
+                            destination_buffer: Some(&scratch),
+                            destination_offset: ((i + 1) % 2) * HALF,
+                            size: HALF,
+                        }),
+                        recorded
+                    );
+                }
+            }
+            assert_eq!(
+                blit.encode(BlitCmd::FillBuffer {
+                    buffer: &source,
+                    range: NsRange::new(0, CHECK),
+                    value: part,
+                }),
+                recorded
+            );
+            assert_eq!(blit.encode(BlitCmd::EndEncoding), recorded);
+            if part < 5 {
+                let next = if only_buffers {
+                    writer.split_for_peer()
+                } else {
+                    writer.split()
+                };
+                writer = next.expect("cut").expect("another part");
+                if part == 1 {
+                    first = writer.held.lock().progress.clone();
+                    assert_eq!(first.is_some(), only_buffers);
+                }
+            }
+        }
+        if only_buffers {
+            writer.split_access(SplitAccess::Buffers);
+        }
+        writer.commit().unwrap();
+        assert_eq!(device.dispatches.pending(), only_buffers);
+        reader.commit().unwrap();
+        assert!(!device.dispatches.pending());
+        reader.wait_until_completed();
+        writer.wait_until_completed();
+        assert_eq!(writer.parts.read(), (5, true));
+        if let Some((event, value)) = first {
+            assert!(event.signaled_value() >= value);
+        }
+        for buffer in [&writer, &reader] {
+            assert_eq!(buffer.status(), CommandBufferStatus::COMPLETED);
+        }
+        for buffer in [&source, &observed] {
+            // SAFETY: both Shared buffers hold CHECK bytes. All commands
+            // accessing them have completed, and no more are recorded.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(buffer.contents().as_ptr::<u8>(), CHECK.to_usize())
+            };
+            assert_eq!(bytes.iter().copied().find(|&byte| byte != 5), None);
+        }
     }
 
     /// On the GPU the test holds, work committed on any command queue once a command buffer was
