@@ -1,5 +1,5 @@
-//! An NVENC encode session: raw 4:2:0 frames in, H.264 or HEVC access
-//! units out, in decode order.
+//! An NVENC encode session: raw 4:2:0 frames in, or 4:4:4 ones of HEVC's
+//! range extensions, H.264 or HEVC access units out, in decode order.
 //!
 //! NVENC decides each picture's type (`enablePTD`), writes its own
 //! parameter sets and slice headers, and keeps its own references; this
@@ -61,7 +61,9 @@ use std::sync::Arc;
 use super::ffi::{self, GUID, Zeroed};
 use super::{Buffer, PicturePlan, Session, Submission};
 use crate::codec::encode::gop::CodingOrder;
-use crate::codec::encode::{Codec, FrameRate, FrameType, Profile, RateControl, level_holds};
+use crate::codec::encode::{
+    Codec, FrameRate, FrameType, InputFormat, Profile, RateControl, level_holds,
+};
 use crate::nvidia::cuda::Gpu;
 use crate::nvidia::error::Error;
 use crate::nvidia::external::ImportedBuffer;
@@ -83,6 +85,7 @@ fn profile_guid(profile: Profile) -> Option<GUID> {
         Profile::H264High => ffi::NV_ENC_H264_PROFILE_HIGH_GUID,
         Profile::HevcMain => ffi::NV_ENC_HEVC_PROFILE_MAIN_GUID,
         Profile::HevcMain10 => ffi::NV_ENC_HEVC_PROFILE_MAIN10_GUID,
+        Profile::HevcMain444 | Profile::HevcMain44410 => ffi::NV_ENC_HEVC_PROFILE_FREXT_GUID,
         Profile::HevcMain42210 => return None,
     })
 }
@@ -96,10 +99,11 @@ fn has_b_pictures(profile: Profile) -> bool {
 
 /// The format of an input frame of `profile`.
 fn buffer_format(profile: Profile) -> ffi::NV_ENC_BUFFER_FORMAT {
-    if profile.bit_depth() > 8 {
-        ffi::NV_ENC_BUFFER_FORMAT_YUV420_10BIT
-    } else {
-        ffi::NV_ENC_BUFFER_FORMAT_NV12
+    match profile.input_format() {
+        InputFormat::Nv24 => ffi::NV_ENC_BUFFER_FORMAT_YUV444,
+        InputFormat::P410 => ffi::NV_ENC_BUFFER_FORMAT_YUV444_10BIT,
+        _ if profile.bit_depth() > 8 => ffi::NV_ENC_BUFFER_FORMAT_YUV420_10BIT,
+        _ => ffi::NV_ENC_BUFFER_FORMAT_NV12,
     }
 }
 
@@ -212,8 +216,9 @@ pub struct Packet {
     pub average_qp: u32,
 }
 
-/// One raw frame: a luma plane and an interleaved chroma plane half as
-/// tall, at the profile's bit depth (16-bit samples, high bits, for 10).
+/// One raw frame: a luma plane and an interleaved chroma plane, half as
+/// tall in 4:2:0, or as tall with rows twice as long in 4:4:4, at the
+/// profile's bit depth (16-bit samples, high bits, for 10).
 #[derive(Clone, Copy, Debug)]
 pub struct RawFrame<'a> {
     /// The luma plane and its bytes per row.
@@ -229,8 +234,9 @@ pub struct RawFrame<'a> {
 
 /// One raw frame in device memory another API's GPU wrote, imported on the
 /// encoder's GPU ([`NvencEncoder::encode_device`]): its luma's rows from
-/// the import's first byte, `pitch` apart, then its chroma's rows, half as
-/// many (rounded up), at the same pitch, at the profile's bit depth.
+/// the import's first byte, `pitch` apart, then its chroma's at the same
+/// pitch, half as many (rounded up) in 4:2:0, or in 4:4:4 as many of Cb and
+/// then of Cr, at the profile's bit depth.
 #[derive(Clone, Copy, Debug)]
 pub struct DeviceFrame<'a> {
     /// The memory the frame lies in.
@@ -638,8 +644,13 @@ impl NvencEncoder {
             ));
         }
         let rows = self.rows();
+        let chroma_rows = if self.params.profile.input_format().is_444() {
+            2 * rows
+        } else {
+            rows.div_ceil(2)
+        };
         let wide = usize::try_from(pitch).unwrap_or(0);
-        let needed = wide.checked_mul(rows + rows.div_ceil(2));
+        let needed = wide.checked_mul(rows + chroma_rows);
         if pitch % 4 != 0 || wide < self.row_bytes() || needed.is_none_or(|n| n > import.length()) {
             return Err(Error::Unsupported(format!(
                 "device memory of {} bytes for {}x{} frames at a pitch of {pitch}",
@@ -842,15 +853,44 @@ fn listed(session: &Session, codec: GUID, profile: Profile) -> Result<Option<GUI
     Ok(profile_guid(profile).filter(|guid| listed.contains(guid)))
 }
 
+/// What `profile` takes that the caps of `codec` say NVENC does not encode,
+/// if anything.
+fn lacking(
+    session: &Session,
+    codec: GUID,
+    profile: Profile,
+) -> Result<Option<&'static str>, Error> {
+    for (takes, cap, what) in [
+        (
+            profile.bit_depth() > 8,
+            ffi::caps::SUPPORT_10BIT_ENCODE,
+            "10 bits",
+        ),
+        (
+            profile.input_format().is_444(),
+            ffi::caps::SUPPORT_YUV444_ENCODE,
+            "4:4:4",
+        ),
+    ] {
+        if takes && session.capability(codec, cap)? == 0 {
+            return Ok(Some(what));
+        }
+    }
+    Ok(None)
+}
+
 /// The profiles NVENC on `gpu` encodes, as its session lists them: each
-/// codec's profile GUIDs, with 10 bits only where the codec's caps say so.
+/// codec's profile GUIDs, with 10 bits and 4:4:4 only where the codec's caps
+/// say so.
 pub fn encode_profiles(gpu: Arc<Gpu>) -> Result<Vec<EncodeProfileSupport>, Error> {
-    const ALL: [Profile; 5] = [
+    const ALL: [Profile; 7] = [
         Profile::H264ConstrainedBaseline,
         Profile::H264Main,
         Profile::H264High,
         Profile::HevcMain,
         Profile::HevcMain10,
+        Profile::HevcMain444,
+        Profile::HevcMain44410,
     ];
     let session = Session::open(gpu)?;
     let codecs = session.codec_guids()?;
@@ -863,7 +903,7 @@ pub fn encode_profiles(gpu: Arc<Gpu>) -> Result<Vec<EncodeProfileSupport>, Error
         let cap = |capability| -> Result<u32, Error> {
             Ok(u32::try_from(session.capability(codec, capability)?).unwrap_or(0))
         };
-        if profile.bit_depth() > 8 && cap(ffi::caps::SUPPORT_10BIT_ENCODE)? == 0 {
+        if lacking(&session, codec, profile)?.is_some() {
             continue;
         }
         // The modes' own values, bits past CONSTQP's 0, ORed.
@@ -980,10 +1020,8 @@ fn check_params(session: &Session, params: &EncodeParams, codec: GUID) -> Result
             params.profile, params.width, params.height
         )));
     }
-    if params.profile.bit_depth() > 8 && cap(ffi::caps::SUPPORT_10BIT_ENCODE)? == 0 {
-        return Err(Error::Unsupported(
-            "NVENC does not encode 10 bits".to_owned(),
-        ));
+    if let Some(what) = lacking(session, codec, params.profile)? {
+        return Err(Error::Unsupported(format!("NVENC does not encode {what}")));
     }
     if params.cabac == Some(true) && cap(ffi::caps::SUPPORT_CABAC)? == 0 {
         return Err(Error::Unsupported("NVENC has no CABAC".to_owned()));
@@ -1110,7 +1148,8 @@ fn configure(config: &mut ffi::NV_ENC_CONFIG, params: &EncodeParams, bidirection
         hevc.tier = 0;
         hevc.idrPeriod = gop;
         hevc.flags = ffi::bits::hevc::repeatSPSPPS.put(hevc.flags, 1);
-        hevc.flags = ffi::bits::hevc::chromaFormatIDC.put(hevc.flags, 1);
+        let chroma_format_idc = params.profile.chroma_format_idc().into();
+        hevc.flags = ffi::bits::hevc::chromaFormatIDC.put(hevc.flags, chroma_format_idc);
         hevc.useBFramesAsRef = ffi::NV_ENC_BFRAME_REF_MODE_DISABLED;
         if params.one_reference {
             hevc.numRefL0 = 1; // NV_ENC_NUM_REF_FRAMES_1
@@ -1267,7 +1306,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn baseline_is_cavlc_and_hevc_main_10_is_ten_bits() {
+    fn baseline_is_cavlc_and_hevcs_depth_and_chroma_are_its_profiles() {
         let mut config = ffi::NV_ENC_CONFIG::zeroed();
         let mut baseline = params(Profile::H264ConstrainedBaseline);
         baseline.cabac = Some(true);
@@ -1278,12 +1317,19 @@ pub(crate) mod tests {
             h264.entropyCodingMode,
             ffi::NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC
         );
-        let mut config = ffi::NV_ENC_CONFIG::zeroed();
-        configure(&mut config, &params(Profile::HevcMain10), false);
-        // SAFETY: an HEVC config was made.
-        let hevc = unsafe { config.encodeCodecConfig.hevcConfig };
-        assert_eq!(hevc.outputBitDepth, ffi::NV_ENC_BIT_DEPTH_10);
-        assert_eq!(hevc.flags & ffi::bits::hevc::chromaFormatIDC.mask(), 1 << 9);
+        for (profile, depth, chroma_format_idc) in [
+            (Profile::HevcMain10, ffi::NV_ENC_BIT_DEPTH_10, 1),
+            (Profile::HevcMain444, ffi::NV_ENC_BIT_DEPTH_8, 3),
+            (Profile::HevcMain44410, ffi::NV_ENC_BIT_DEPTH_10, 3),
+        ] {
+            let mut config = ffi::NV_ENC_CONFIG::zeroed();
+            configure(&mut config, &params(profile), false);
+            // SAFETY: an HEVC config was made.
+            let hevc = unsafe { config.encodeCodecConfig.hevcConfig };
+            assert_eq!((hevc.inputBitDepth, hevc.outputBitDepth), (depth, depth));
+            let chroma = hevc.flags & ffi::bits::hevc::chromaFormatIDC.mask();
+            assert_eq!(chroma, chroma_format_idc << 9, "{profile:?}");
+        }
     }
 
     /// NVENC's rate control of each of the encoders': QPs held to 51, a rate

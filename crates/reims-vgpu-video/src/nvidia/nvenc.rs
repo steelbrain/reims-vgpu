@@ -637,11 +637,12 @@ impl Session {
         }
     }
 
-    /// Copies a 4:2:0 frame into `input`, one of the session's input
-    /// buffers, not locked: `rows` luma rows of `row_bytes` from `luma`,
-    /// then half as many chroma rows (rounded up) from `chroma`, each
-    /// plane's bytes with its bytes from one row to the next, at NVENC's
-    /// pitch, under the buffer's lock. Returns the pitch.
+    /// Copies a frame into `input`, one of the session's input buffers, not
+    /// locked: `rows` luma rows of `row_bytes` from `luma`, then from
+    /// `chroma` half as many rows (rounded up) in 4:2:0, or in 4:4:4 as many
+    /// of Cb and then of Cr, which its rows interleave, each plane's bytes
+    /// with its bytes from one row to the next, at NVENC's pitch, under the
+    /// buffer's lock. Returns the pitch.
     pub(crate) fn upload(
         &self,
         input: Buffer,
@@ -652,7 +653,7 @@ impl Session {
     ) -> Result<u32, Error> {
         let lock = entry!(self.nvenc, nvEncLockInputBuffer)?;
         let unlock = entry!(self.nvenc, nvEncUnlockInputBuffer)?;
-        let (input, ..) = self.input(input)?;
+        let (input, _, _, format) = self.input(input)?;
         self.check_not_stalled()?;
         let mut locked = ffi::NV_ENC_LOCK_INPUT_BUFFER::zeroed();
         locked.version = ffi::NV_ENC_LOCK_INPUT_BUFFER_VER;
@@ -665,7 +666,12 @@ impl Session {
         })?;
         let guard = Locked::new(self, input, unlock, "nvEncUnlockInputBuffer");
         let pitch = usize::try_from(locked.pitch).unwrap_or(0);
-        let chroma_rows = rows.div_ceil(2);
+        let chroma_rows = match format {
+            ffi::NV_ENC_BUFFER_FORMAT_YUV444 | ffi::NV_ENC_BUFFER_FORMAT_YUV444_10BIT => {
+                rows.saturating_mul(2)
+            }
+            _ => rows.div_ceil(2),
+        };
         let bytes = (pitch >= row_bytes && !locked.bufferDataPtr.is_null())
             .then(|| pitch.checked_mul(rows.checked_add(chroma_rows)?))
             .flatten()
@@ -674,11 +680,12 @@ impl Session {
             });
         let copied = bytes.and_then(|bytes| {
             // SAFETY: while locked, NVENC's buffer holds the luma's `rows`
-            // rows at `pitch`, then the chroma's half as many: the buffer
-            // it made for this size and a 4:2:0 format, whose chroma
-            // follows the luma at `pitch * rows`, as the SDK's samples and
-            // ffmpeg lay it out. Its bytes may be uninitialised, so they
-            // are lent as `MaybeUninit` and only written.
+            // rows at `pitch`, then the chroma's `chroma_rows`: the buffer
+            // it made for this size and format, whose chroma follows the
+            // luma at `pitch * rows`, in 4:4:4 Cb's rows and then Cr's, as
+            // the SDK's samples and ffmpeg lay it out. Its bytes may be
+            // uninitialised, so they are lent as `MaybeUninit` and only
+            // written.
             let buffer = unsafe {
                 std::slice::from_raw_parts_mut(
                     locked.bufferDataPtr.cast::<MaybeUninit<u8>>(),
@@ -687,14 +694,22 @@ impl Session {
             };
             let (luma_rows, chroma_plane) = buffer.split_at_mut(pitch * rows);
             copy_rows(luma_rows, pitch, luma, row_bytes, rows, "luma")?;
-            copy_rows(
-                chroma_plane,
-                pitch,
-                chroma,
-                row_bytes,
-                chroma_rows,
-                "chroma",
-            )
+            match format {
+                ffi::NV_ENC_BUFFER_FORMAT_YUV444 => {
+                    split_rows::<1>(chroma_plane, pitch, chroma, row_bytes, rows)
+                }
+                ffi::NV_ENC_BUFFER_FORMAT_YUV444_10BIT => {
+                    split_rows::<2>(chroma_plane, pitch, chroma, row_bytes, rows)
+                }
+                _ => copy_rows(
+                    chroma_plane,
+                    pitch,
+                    chroma,
+                    row_bytes,
+                    chroma_rows,
+                    "chroma",
+                ),
+            }
         });
         let unlocked = guard.unlock();
         copied.and(unlocked)?;
@@ -1233,19 +1248,55 @@ fn copy_rows(
     if rows == 0 {
         return Ok(());
     }
-    let holds = |len: usize, stride: usize| {
-        stride >= row_bytes
-            && (rows - 1)
-                .checked_mul(stride)
-                .and_then(|n| n.checked_add(row_bytes))
-                .is_some_and(|needed| len >= needed)
-    };
-    if !holds(source.len(), stride) || !holds(destination.len(), pitch) {
+    if !holds(source.len(), stride, row_bytes, rows)
+        || !holds(destination.len(), pitch, row_bytes, rows)
+    {
         return Err(Error::PlaneTooSmall(plane));
     }
     for row in 0..rows {
         let from = &source[row * stride..][..row_bytes];
         destination[row * pitch..][..row_bytes].write_copy_of_slice(from);
+    }
+    Ok(())
+}
+
+/// Whether `length` bytes hold `rows` rows, one or more, of `row_bytes`, each
+/// `stride` after the last.
+fn holds(length: usize, stride: usize, row_bytes: usize, rows: usize) -> bool {
+    stride >= row_bytes
+        && (rows - 1)
+            .checked_mul(stride)
+            .and_then(|n| n.checked_add(row_bytes))
+            .is_some_and(|needed| length >= needed)
+}
+
+/// Splits `rows` rows of interleaved Cb and Cr samples of `SAMPLE` bytes from
+/// `source`, its rows its stride apart, into `destination` at `pitch`: Cb's
+/// rows, of `row_bytes`, and then Cr's; `PlaneTooSmall` as [`copy_rows`].
+fn split_rows<const SAMPLE: usize>(
+    destination: &mut [MaybeUninit<u8>],
+    pitch: usize,
+    (source, stride): (&[u8], usize),
+    row_bytes: usize,
+    rows: usize,
+) -> Result<(), Error> {
+    if rows == 0 {
+        return Ok(());
+    }
+    if !holds(source.len(), stride, 2 * row_bytes, rows)
+        || !holds(destination.len(), pitch, row_bytes, 2 * rows)
+    {
+        return Err(Error::PlaneTooSmall("chroma"));
+    }
+    let (cb, cr) = destination.split_at_mut(pitch * rows);
+    for row in 0..rows {
+        let (samples, _) = source[row * stride..][..2 * row_bytes].as_chunks::<SAMPLE>();
+        let (cb, _) = cb[row * pitch..][..row_bytes].as_chunks_mut::<SAMPLE>();
+        let (cr, _) = cr[row * pitch..][..row_bytes].as_chunks_mut::<SAMPLE>();
+        for (([its_cb, its_cr], cb), cr) in samples.as_chunks().0.iter().zip(cb).zip(cr) {
+            *cb = its_cb.map(MaybeUninit::new);
+            *cr = its_cr.map(MaybeUninit::new);
+        }
     }
     Ok(())
 }
@@ -1282,6 +1333,26 @@ mod tests {
             copy_rows(&mut destination, 8, (&source, 3), 4, 2, "chroma"),
             Err(Error::PlaneTooSmall("chroma"))
         );
+    }
+
+    /// A 4:4:4 frame's chroma goes into Cb's rows and then Cr's, at either
+    /// depth, and nothing past a row; a plane short of its rows is refused.
+    #[test]
+    fn interleaved_chroma_splits_into_a_plane_of_each() {
+        fn check<const SAMPLE: usize>(planes: [[u8; 4]; 2]) {
+            let source: Vec<u8> = (0..20).collect();
+            let mut destination = [MaybeUninit::new(99u8); 24];
+            let mut split =
+                |source: &[u8]| split_rows::<SAMPLE>(&mut destination, 6, (source, 10), 4, 2);
+            assert_eq!(split(&source[..17]), Err(Error::PlaneTooSmall("chroma")));
+            assert_eq!(split(&source), Ok(()));
+            for (row, bytes) in written(&destination).chunks(6).enumerate() {
+                let want = planes[row / 2].map(|byte| byte + 10 * (row % 2) as u8);
+                assert_eq!(bytes, [&want[..], &[99, 99]].concat(), "row {row}");
+            }
+        }
+        check::<1>([[0, 2, 4, 6], [1, 3, 5, 7]]);
+        check::<2>([[0, 1, 4, 5], [2, 3, 6, 7]]);
     }
 
     #[test]

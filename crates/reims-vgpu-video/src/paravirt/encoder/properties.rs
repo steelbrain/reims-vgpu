@@ -8,7 +8,9 @@
 //!
 //! - `ProfileLevel`: each profile the encoder lists, at each level H.264 names and at
 //!   `AutoLevel`, which leaves the level to the encoder; none set is the encoder's highest 8-bit
-//!   profile, at `AutoLevel`.
+//!   4:2:0 profile, at `AutoLevel`. HEVC's profiles but Main 4:2:2 10 are taken at a level too, and
+//!   not listed so, as an M2 Max's encoder does (macOS 27.4, measured): High Performance Screen
+//!   Sharing sets `HEVC_Main444_5_0`.
 //! - `Quality` with no `DataRateLimits`: every picture at one QP, the M3's for that `Quality`
 //!   ([`QUALITY_QPS`]), an `AverageBitRate` left out, as the M3's encoder leaves it.
 //! - Else `AverageBitRate` and `DataRateLimits` (pairs of bytes and seconds): a variable bitrate
@@ -175,6 +177,23 @@ const H264_LEVELS: &[(&str, u8)] = &[
     ("5_2", 52),
 ];
 
+/// HEVC's levels, as `ProfileLevel` spells them, and `general_level_idc`.
+const HEVC_LEVELS: &[(&str, u8)] = &[
+    ("1_0", 30),
+    ("2_0", 60),
+    ("2_1", 63),
+    ("3_0", 90),
+    ("3_1", 93),
+    ("4_0", 120),
+    ("4_1", 123),
+    ("5_0", 150),
+    ("5_1", 153),
+    ("5_2", 156),
+    ("6_0", 180),
+    ("6_1", 183),
+    ("6_2", 186),
+];
+
 /// A profile as `kVTProfileLevel_*` names it.
 fn profile_name(profile: Profile) -> &'static str {
     match profile {
@@ -184,38 +203,40 @@ fn profile_name(profile: Profile) -> &'static str {
         Profile::HevcMain => "HEVC_Main",
         Profile::HevcMain10 => "HEVC_Main10",
         Profile::HevcMain42210 => "HEVC_Main42210",
+        Profile::HevcMain444 => "HEVC_Main444",
+        Profile::HevcMain44410 => "HEVC_Main44410",
     }
 }
 
-/// The `ProfileLevel` values of `profiles`: each at H.264's levels, then at `AutoLevel`.
+/// The levels `ProfileLevel` names of `profile` (module doc).
+fn levels(profile: Profile) -> &'static [(&'static str, u8)] {
+    match profile {
+        Profile::H264ConstrainedBaseline | Profile::H264Main | Profile::H264High => H264_LEVELS,
+        Profile::HevcMain42210 => &[],
+        _ => HEVC_LEVELS,
+    }
+}
+
+/// The `ProfileLevel` values of `profiles`: each at its levels, then at `AutoLevel`.
 fn profile_levels(profiles: &[Profile]) -> Vec<(String, Profile, Option<u8>)> {
     let mut values = Vec::new();
     for &profile in profiles {
         let name = profile_name(profile);
-        if profile.codec() == crate::codec::encode::Codec::H264 {
-            for &(level, number) in H264_LEVELS {
-                values.push((format!("{name}_{level}"), profile, Some(number)));
-            }
+        for &(level, number) in levels(profile) {
+            values.push((format!("{name}_{level}"), profile, Some(number)));
         }
         values.push((format!("{name}_AutoLevel"), profile, None));
     }
     values
 }
 
-/// `profile` at `level` as `ProfileLevel` names it ([`profile_levels`]): at H.264's level where
-/// the name has one, else at `AutoLevel`, for a host's own VideoToolbox to be asked what the guest
+/// `profile` at `level` as `ProfileLevel` names it ([`profile_levels`]): at the level where
+/// it names one, else at `AutoLevel`, for a host's own VideoToolbox to be asked what the guest
 /// asked (`crate::videotoolbox`'s encoder).
 #[cfg(target_os = "macos")]
 pub(crate) fn profile_level_name(profile: Profile, level: Option<u8>) -> String {
     let name = profile_name(profile);
-    let level = (profile.codec() == crate::codec::encode::Codec::H264)
-        .then(|| {
-            H264_LEVELS
-                .iter()
-                .find(|&&(_, number)| Some(number) == level)
-        })
-        .flatten();
-    match level {
+    match (levels(profile).iter()).find(|&&(_, number)| Some(number) == level) {
         Some((spelt, _)) => format!("{name}_{spelt}"),
         None => format!("{name}_AutoLevel"),
     }
@@ -232,6 +253,8 @@ pub(crate) fn auto_level_profile(name: &str) -> Option<Profile> {
         Profile::HevcMain,
         Profile::HevcMain10,
         Profile::HevcMain42210,
+        Profile::HevcMain444,
+        Profile::HevcMain44410,
     ]
     .into_iter()
     .find(|&profile| name.strip_suffix("_AutoLevel") == Some(profile_name(profile)))
@@ -296,7 +319,7 @@ impl Properties {
             .map(|(_, value)| value)
     }
 
-    /// The values an enumeration takes.
+    /// The values an enumeration lists.
     fn enumeration(&self, key: &str) -> Vec<String> {
         let names = |table: &[(&str, u8)]| table.iter().map(|(n, _)| (*n).to_owned()).collect();
         match key {
@@ -305,20 +328,29 @@ impl Properties {
             YCBCR_MATRIX => names(MATRICES),
             ENTROPY_MODE => ENTROPY_MODES.iter().map(|(n, _)| (*n).to_owned()).collect(),
             PROFILE_LEVEL => (profile_levels(&self.profiles).into_iter())
+                .filter(|(_, _, level)| self.codec == Codec::H264 || level.is_none())
                 .map(|(name, _, _)| name)
                 .collect(),
             _ => Vec::new(),
         }
     }
 
-    /// The profile a session with no `ProfileLevel` set writes: the highest 8-bit one listed.
+    /// The profile and level of the `ProfileLevel` value `name`, where the encoder writes it.
+    fn profile_level(&self, name: &str) -> Option<(Profile, Option<u8>)> {
+        (profile_levels(&self.profiles).into_iter())
+            .find(|(known, _, _)| known == name)
+            .map(|(_, profile, level)| (profile, level))
+    }
+
+    /// The profile a session with no `ProfileLevel` set writes: the highest 8-bit 4:2:0 one
+    /// listed.
     fn default_profile(&self) -> Option<Profile> {
         let rank = |p: &Profile| match p {
             Profile::H264High => 3,
             Profile::H264Main => 2,
             Profile::H264ConstrainedBaseline => 1,
             Profile::HevcMain => 1,
-            Profile::HevcMain10 | Profile::HevcMain42210 => 0,
+            _ => 0,
         };
         self.profiles.iter().copied().max_by_key(rank)
     }
@@ -403,8 +435,10 @@ impl Properties {
                 if values.iter().all(|v| number(v).is_some())),
             Kind::Spacings => spacings(&value).is_some(),
             Kind::Other => matches!(&value, Value::Data(_) | Value::Array(_)),
-            Kind::Enumeration => (value.as_str())
-                .is_some_and(|name| self.enumeration(key).iter().any(|known| known == name)),
+            Kind::Enumeration => (value.as_str()).is_some_and(|name| match key {
+                PROFILE_LEVEL => self.profile_level(name).is_some(),
+                _ => self.enumeration(key).iter().any(|known| known == name),
+            }),
         };
         if !fits || !in_range(key, &value) {
             return status::PROPERTY_NOT_SUPPORTED;
@@ -516,13 +550,13 @@ impl Properties {
     /// `None` where the encoder lists no profile.
     pub(super) fn config(&self, width: u32, height: u32) -> Option<EncoderConfig> {
         let (profile, level) = match self.value(PROFILE_LEVEL).and_then(Value::as_str) {
-            Some(name) => (profile_levels(&self.profiles).into_iter())
-                .find(|(known, _, _)| known == name)
-                .map(|(_, profile, level)| (profile, level))?,
+            Some(name) => self.profile_level(name)?,
             None => (self.default_profile()?, None),
         };
         let mut settings = EncoderSettings::new(profile, width, height);
         settings.level = level;
+        // As its source frames are asked for (`super::source_format`).
+        settings.full_range = settings.input_format().is_444();
         settings.timescale = TICKS_PER_SECOND;
         settings.colour = self.colour();
         settings.sample_aspect_ratio = self.aspect_ratio();
@@ -948,6 +982,39 @@ mod tests {
             (0, Some(Value::Integer(0)))
         );
         assert_eq!(properties.copy(COLOR_PRIMARIES), (0, None));
+    }
+
+    /// HEVC's profiles are listed at `AutoLevel` alone and taken at each level too, but for Main
+    /// 4:2:2 10's. A 4:4:4 stream says full range, as its source frames are asked for.
+    #[test]
+    fn hevcs_levels_are_taken_and_not_listed() {
+        let profiles = [
+            Profile::HevcMain,
+            Profile::HevcMain42210,
+            Profile::HevcMain444,
+        ];
+        let mut hevc = Properties::new(Codec::Hevc, profiles.to_vec(), false);
+        let listed = profiles.map(|profile| format!("{}_AutoLevel", profile_name(profile)));
+        assert_eq!(hevc.enumeration(PROFILE_LEVEL), listed);
+        for (name, profile, level) in [
+            ("HEVC_Main444_5_0", Profile::HevcMain444, Some(150)),
+            ("HEVC_Main444_AutoLevel", Profile::HevcMain444, None),
+            ("HEVC_Main_4_1", Profile::HevcMain, Some(123)),
+        ] {
+            let set = hevc.set(PROFILE_LEVEL, Some(Value::string(name)));
+            assert_eq!(set, status::NO_ERROR, "{name}");
+            let settings = hevc.config(1920, 1080).expect("a config").settings;
+            assert_eq!((settings.profile, settings.level), (profile, level));
+            assert_eq!(settings.full_range, profile == Profile::HevcMain444);
+        }
+        for name in [
+            "HEVC_Main42210_5_0",
+            "HEVC_Main444_9_9",
+            "HEVC_Main10_AutoLevel",
+        ] {
+            let set = hevc.set(PROFILE_LEVEL, Some(Value::string(name)));
+            assert_eq!(set, status::PROPERTY_NOT_SUPPORTED, "{name}");
+        }
     }
 
     /// An unknown key, another type and a number out of range are refused, and the property

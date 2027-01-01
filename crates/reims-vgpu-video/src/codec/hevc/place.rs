@@ -148,17 +148,13 @@ impl Sets {
     fn slice(&self, nal: NalUnit<'_>, place: &Place) -> Result<Vec<u8>, Error> {
         let (sps, pps) = (|_| Some(self.sps.clone()), |_| Some(self.pps.clone()));
         let header = SliceHeader::parse(nal, pps, sps, None)?;
-        // List 0 of a P slice is the set's one picture in use. An I slice has none, in a picture
-        // that was planned to predict from another too.
-        let fits = match header.slice_type {
-            SliceType::I => true,
-            SliceType::P => {
-                place.reference.is_some()
-                    && header.num_pic_total_curr == 1
-                    && header.num_ref_idx_l0_active_minus1 == 0
-            }
-            SliceType::B => false,
-        };
+        // Each list of a P or B slice is the set's one picture in use. An I slice has none, in a
+        // picture that was planned to predict from another too.
+        let fits = header.slice_type == SliceType::I
+            || place.reference.is_some()
+                && header.num_pic_total_curr == 1
+                && header.num_ref_idx_l0_active_minus1 == 0
+                && header.num_ref_idx_l1_active_minus1 == 0;
         if !fits {
             return Err(Error::Unsupported("a slice of another shape to place"));
         }
@@ -269,14 +265,15 @@ pub(crate) mod tests {
     /// The slice our encoder gives a driver `order` pictures after its IDR picture, predicted
     /// from the picture before, with `data` after its header.
     pub(crate) fn slice(order: u32, data: &[u8]) -> Vec<u8> {
+        slice_as(encode::SliceType::P, order, data)
+    }
+
+    /// [`slice`], of `predicted`'s type where it is no IDR picture's.
+    fn slice_as(predicted: encode::SliceType, order: u32, data: &[u8]) -> Vec<u8> {
         let idr = order == 0;
         let header = encode::SliceHeader {
             nal_unit_type: if idr { 19 } else { 1 },
-            slice_type: if idr {
-                encode::SliceType::I
-            } else {
-                encode::SliceType::P
-            },
+            slice_type: if idr { encode::SliceType::I } else { predicted },
             pic_order_cnt_lsb: order % 256,
             references: if idr { vec![] } else { vec![-1] },
             slice_qp_delta: 4,
@@ -325,21 +322,27 @@ pub(crate) mod tests {
         decoded: impl Fn(&[u8], &[Vec<u8>]) -> Vec<Vec<u8>>,
     ) {
         const ENCODERS: usize = 3;
-        let row = settings.width as usize * settings.input_format().bytes_per_sample();
+        let format = settings.input_format();
+        let (width, height) = (settings.width, settings.height);
+        let rows = [
+            (width, height),
+            (format.chroma_samples(width), format.chroma_rows(height)),
+        ]
+        .map(|(samples, rows)| (samples as usize * format.bytes_per_sample(), rows));
         let mut own = [(); ENCODERS].map(|()| (Vec::new(), Vec::new()));
         let (mut placed, mut sets) = (Vec::new(), None);
         for order in 0..24usize {
             let turn = order % ENCODERS;
-            let plane = |rows: u32, step: usize| -> Vec<u8> {
-                let byte = |i: usize| (i % row + 2 * order) * (turn + step) + i / row * 3;
+            let planes = [0, 1].map(|plane| -> Vec<u8> {
+                let (row, rows) = rows[plane];
+                let byte = |i: usize| (i % row + 2 * order) * (turn + plane + 1) + i / row * 3;
                 let bytes = row * rows as usize;
                 (0..bytes).map(|i| (byte(i) / 5) as u8).collect()
-            };
-            let planes = [plane(settings.height, 1), plane(settings.height / 2, 2)];
+            });
             let frame = InputFrame {
-                planes: planes.each_ref().map(|data| Plane {
-                    data,
-                    bytes_per_row: row,
+                planes: [0, 1].map(|plane| Plane {
+                    data: &planes[plane],
+                    bytes_per_row: rows[plane].0,
                 }),
                 pts: 3000 * order as i64,
                 duration: 3000,
@@ -402,14 +405,17 @@ pub(crate) mod tests {
 
     /// Intra pictures and P pictures of an encoder's, each at another place than its own: the
     /// header says the place, and the slice data stays, a first byte of 1 included. A picture
-    /// planned to predict that the encoder coded as intra says the same.
+    /// planned to predict that the encoder coded as intra says the same, and so does one that
+    /// names its reference in both lists.
     #[test]
     fn a_picture_says_its_place_and_keeps_its_data() {
         let data = [1, 0, 0, 3, 1, 0xab, 0x80];
         let [intra, predicted] = [0, 7].map(|own| slice(own, &data));
+        let from_both = slice_as(encode::SliceType::B, 7, &data);
         let [nvencs_intra, nvencs_predicted] = [IDR, P].map(hex);
         for (profile, record, intra, predicted) in [
-            (Profile::HevcMain10, record(), intra, predicted),
+            (Profile::HevcMain10, record(), intra.clone(), predicted),
+            (Profile::HevcMain10, record(), intra, from_both),
             (
                 Profile::HevcMain,
                 nvencs_record(),

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use reims_vgpu_video::codec::encode::nal::{self, START_CODE};
 use reims_vgpu_video::codec::encode::{
-    ColourDescription, EncoderSettings, FrameRate, Profile, RateControl,
+    ColourDescription, EncoderSettings, FrameRate, InputFormat, Profile, RateControl,
 };
 use reims_vgpu_video::core::device_memory::MemoryLife;
 use reims_vgpu_video::core::fourcc::FourCc;
@@ -248,33 +248,56 @@ fn luma(x: usize, y: usize, n: usize) -> u8 {
     u8::try_from((x / 2 + y + n * 6) % 200 + 28).expect("a sample")
 }
 
-/// A 642x362 `420v` surface laid out as CoreVideo lays out a pool's buffer, rows 704 bytes apart
-/// and chroma on the next 4 KiB, holding frame `n` of a moving picture.
-fn guest_surface(n: usize) -> (SurfaceLayout, HostSurface) {
-    let (w, h, pitch) = (642usize, 362usize, 704usize);
-    let chroma_at = (pitch * h).next_multiple_of(0x1000);
-    let mut bytes = vec![0u8; chroma_at + pitch * h / 2].into_boxed_slice();
+/// Cb (`c` 0) or Cr (`c` 1) of the pair `x` of any row of frame `n`: a ramp of its own range.
+fn chroma(c: usize, x: usize, n: usize) -> u8 {
+    u8::try_from(96 + 48 * c + (x / 4 + n) % 32).expect("a sample")
+}
+
+/// A 642x362 surface in `format` laid out as CoreVideo lays out a pool's buffer, rows 64-byte
+/// aligned and chroma on the next 4 KiB, holding frame `n` of a moving picture, a sample past 8 bits
+/// its 8 in the top ones.
+fn guest_surface(format: InputFormat, n: usize) -> (SurfaceLayout, HostSurface) {
+    let (w, h) = (642usize, 362usize);
+    let sample = format.bytes_per_sample();
+    let of = |luma: usize| u32::try_from(luma).expect("a side");
+    let (wide, chroma_rows) = (
+        format.chroma_samples(of(w)) as usize,
+        format.chroma_rows(of(h)) as usize,
+    );
+    let pitches = [w, wide].map(|samples| (samples * sample).next_multiple_of(64));
+    let chroma_at = (pitches[0] * h).next_multiple_of(0x1000);
+    let mut bytes = vec![0u8; chroma_at + pitches[1] * chroma_rows].into_boxed_slice();
     for y in 0..h {
         for x in 0..w {
-            bytes[y * pitch + x] = luma(x, y, n);
+            bytes[y * pitches[0] + x * sample + sample - 1] = luma(x, y, n);
         }
     }
-    for y in 0..h / 2 {
-        for x in 0..w {
-            bytes[chroma_at + y * pitch + x] = 128 + u8::try_from((x / 8 + n) % 32).expect("a");
+    for y in 0..chroma_rows {
+        for x in 0..wide {
+            let at = chroma_at + y * pitches[1] + x * sample + sample - 1;
+            bytes[at] = chroma(x % 2, x / 2, n);
         }
     }
-    let plane = |offset, width: usize, height: usize| PlaneLayout {
+    let plane = |offset, bytes_per_row, width: usize, height: usize| PlaneLayout {
         offset,
-        bytes_per_row: pitch,
-        width: u32::try_from(width).expect("a width"),
-        height: u32::try_from(height).expect("a height"),
+        bytes_per_row,
+        width: of(width),
+        height: of(height),
     };
     let layout = SurfaceLayout {
-        pixel_format: FourCc::new(*b"420v"),
-        width: u32::try_from(w).expect("a width"),
-        height: u32::try_from(h).expect("a height"),
-        planes: vec![plane(0, w, h), plane(chroma_at, w / 2, h / 2)],
+        pixel_format: FourCc::new(match format {
+            InputFormat::Nv12 => *b"420v",
+            InputFormat::P010 => *b"x420",
+            InputFormat::P210 => *b"x422",
+            InputFormat::Nv24 => *b"444f",
+            InputFormat::P410 => *b"xf44",
+        }),
+        width: of(w),
+        height: of(h),
+        planes: vec![
+            plane(0, pitches[0], w, h),
+            plane(chroma_at, pitches[1], wide / 2, chroma_rows),
+        ],
         bytes_per_row: 0,
     };
     let life = MemoryLife::new();
@@ -301,16 +324,16 @@ fn access_unit(codec: Codec, record: Option<&[u8]>, sample: &[u8]) -> Vec<u8> {
     annex_b(&sets)
 }
 
-/// On the NVIDIA host, each guest encoder the arm answers, at each of its 8-bit profiles, at a
-/// constant QP: 12 frames of a 640x360 stream read from `420v` surfaces wider and taller than it,
-/// with a forced key frame (frame 5) and a key-frame interval of 8, and after the first frame a
-/// change of the QPs, one of the profile (to the next the encoder lists, HEVC's Main10 from
+/// On the NVIDIA host, each guest encoder the arm answers, at each of its profiles, at a constant
+/// QP: 12 frames of a 640x360 stream read from surfaces of the profile's format wider and taller
+/// than it, with a forced key frame (frame 5) and a key-frame interval of 8, and after the first
+/// frame a change of the QPs, one of the profile (to the next the encoder lists, HEVC's Main10 from
 /// Main) and one of the colour (to BT.2020's primaries), each taken and left out. Read by the
 /// CPU from the surfaces' host bytes, and copied by the GPU from a Shared buffer of the device's
 /// that holds them, every frame the GPU's way, they come out as the same samples byte for byte:
 /// one a frame, in order, at its times, sync samples at frames 0 and 5 alone, the record on the
-/// first alone. Each decodes back on NVDEC to a 640x360 picture whose luma is the frame's top
-/// left.
+/// first alone. Each decodes back on NVDEC to a 640x360 picture whose luma, Cb and Cr are the
+/// frame's top left.
 #[test]
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn a_guest_encoders_frames_code_alike_from_the_cpu_and_the_gpu_and_decode_back() {
@@ -342,7 +365,7 @@ fn a_guest_encoders_frames_code_alike_from_the_cpu_and_the_gpu_and_decode_back()
         let (width, height) = STREAM;
         let mut checked = 0;
         for encoder in &encoders {
-            for &profile in encoder.profiles.iter().filter(|p| p.bit_depth() == 8) {
+            for &profile in &encoder.profiles {
                 let mut settings = EncoderSettings::new(
                     profile,
                     u32::try_from(width).expect("a width"),
@@ -386,7 +409,7 @@ fn a_guest_encoders_frames_code_alike_from_the_cpu_and_the_gpu_and_decode_back()
                 let (mut read, mut filled) = (Vec::new(), Vec::new());
                 let mut sources = Vec::new();
                 for n in 0..12usize {
-                    let (layout, memory) = guest_surface(n);
+                    let (layout, memory) = guest_surface(profile.input_format(), n);
                     let length = u64::try_from(memory.bytes.len()).expect("a length");
                     let buffer = device.new_buffer_of_length(length, 0).expect("a buffer");
                     // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
@@ -460,25 +483,47 @@ fn a_guest_encoders_frames_code_alike_from_the_cpu_and_the_gpu_and_decode_back()
                     },
                     &runtime,
                 );
+                decoder.lands_range_extensions();
                 for (n, sample) in read.iter().enumerate() {
                     let sets = sample.configuration.as_deref();
                     let au = access_unit(encoder.codec, sets, &sample.data);
                     let picture = (decoder.decode(&au)).expect("a decode").expect("a picture");
                     let back = (picture.read_back((640, 360))).expect("a read back");
+                    let format = profile.input_format();
+                    let sample = format.bytes_per_sample();
+                    // Luma's plane, then Cb's and Cr's, or in 4:2:0 one of both.
                     let planes = back.planes();
-                    let y = &planes[0];
-                    assert_eq!(y.rows, 360, "{profile:?}: frame {n}");
-                    let mut squared = 0f64;
-                    for row in 0..height {
-                        for x in 0..width {
-                            let got = f64::from(y.bytes[row * y.bytes_per_row + x]);
-                            let want = f64::from(luma(x, row, n));
-                            squared += (got - want) * (got - want);
+                    assert_eq!(planes.len(), if format.is_444() { 3 } else { 2 });
+                    for (at, plane) in planes.iter().enumerate() {
+                        let rows = if at == 0 || format.is_444() { 360 } else { 180 };
+                        assert_eq!(plane.rows, rows, "{profile:?}: frame {n}");
+                        let want = |x: usize, y: usize| match at {
+                            0 => luma(x, y, n),
+                            _ if format.is_444() => chroma(at - 1, x, n),
+                            _ => chroma(x % 2, x / 2, n),
+                        };
+                        let mut squared = 0f64;
+                        for row in 0..rows as usize {
+                            for x in 0..width {
+                                let from = row * plane.bytes_per_row + x * sample;
+                                // At 8 bits: a deeper sample's, and the next two as its fraction.
+                                let got = match sample {
+                                    1 => f64::from(plane.bytes[from]),
+                                    _ => {
+                                        let word = &plane.bytes[from..from + 2];
+                                        f64::from(u16::from_le_bytes([word[0], word[1]])) / 256.0
+                                    }
+                                };
+                                squared += (got - f64::from(want(x, row))).powi(2);
+                            }
                         }
+                        let mse = squared / (width * rows as usize) as f64;
+                        let psnr = 10.0 * (255.0 * 255.0 / mse.max(1e-9)).log10();
+                        assert!(
+                            psnr >= 35.0,
+                            "{profile:?}: frame {n}: plane {at} at {psnr:.1} dB"
+                        );
                     }
-                    let mse = squared / f64::from(u32::try_from(width * height).expect("samples"));
-                    let psnr = 10.0 * (255.0 * 255.0 / mse.max(1e-9)).log10();
-                    assert!(psnr >= 35.0, "{profile:?}: frame {n}: luma at {psnr:.1} dB");
                 }
                 drop(sources);
                 checked += 1;
@@ -539,7 +584,7 @@ fn a_guest_encoder_starts_again_after_a_late_frame_and_holds_its_memory() {
                 4 => delays.delay_next(Point::EncodeWait, Duration::from_secs(7)),
                 _ => {}
             }
-            let (layout, memory) = guest_surface(n);
+            let (layout, memory) = guest_surface(InputFormat::Nv12, n);
             let length = u64::try_from(memory.bytes.len()).expect("a length");
             let buffer = device.new_buffer_of_length(length, 0).expect("a buffer");
             // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.

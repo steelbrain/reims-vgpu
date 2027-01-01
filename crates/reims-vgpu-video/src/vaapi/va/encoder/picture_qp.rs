@@ -99,11 +99,11 @@ pub(in super::super) fn learn(display: &Display, profile: Profile) -> PictureQp 
 
 /// The check on `display`'s driver, run now and logged; `None` where it did not run to its end.
 fn checked(display: &Display, profile: Profile) -> Option<PictureQp> {
-    // A 4:2:2 encoder takes no upload.
-    let profile = if profile.input_format() == InputFormat::P210 {
-        Profile::HevcMain
-    } else {
+    // A 4:2:2 or 4:4:4 encoder takes no upload.
+    let profile = if profile.input_format().is_420() {
         profile
+    } else {
+        Profile::HevcMain
     };
     let clock = display.runtime();
     let from = clock.now();

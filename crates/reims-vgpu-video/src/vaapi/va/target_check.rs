@@ -418,8 +418,8 @@ pub(super) fn write_samples(
         match format {
             TargetFormat::Nv12 => out[0] = u8::try_from(value).unwrap_or(u8::MAX),
             // P010: the sample in the high ten bits of a little-endian word. No decode's target
-            // is of Y210, an encoder's input alone.
-            TargetFormat::P010 | TargetFormat::Y210 => {
+            // is of packed pixels, an encoder's input alone.
+            _ => {
                 out.copy_from_slice(&(value << 6).to_le_bytes());
             }
         }
@@ -509,9 +509,7 @@ fn check_kind(display: &Display, codec: TargetCodec, format: TargetFormat) -> Re
         (TargetCodec::H264, TargetFormat::Nv12) => Profile::H264_CONSTRAINED_BASELINE,
         (TargetCodec::Hevc, TargetFormat::Nv12) => Profile::HEVC_MAIN,
         (TargetCodec::Hevc, TargetFormat::P010) => Profile::HEVC_MAIN10,
-        (TargetCodec::H264, TargetFormat::P010) | (_, TargetFormat::Y210) => {
-            return Err("no such decode".to_owned());
-        }
+        _ => return Err("no such decode".to_owned()),
     };
     let decodes = [profile, Profile::H264_MAIN, Profile::H264_HIGH]
         .iter()
@@ -527,7 +525,7 @@ fn check_kind(display: &Display, codec: TargetCodec, format: TargetFormat) -> Re
             HEVC_SIZE.1,
             match format {
                 TargetFormat::Nv12 => 8,
-                TargetFormat::P010 | TargetFormat::Y210 => 10,
+                _ => 10,
             },
         ),
     };

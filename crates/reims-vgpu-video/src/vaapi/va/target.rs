@@ -37,9 +37,9 @@
 //! - **An encoder's input** is imported the same way (`VideoEncoder::import_input`, of the
 //!   encoder's input shape): another device writes a frame into its memory, its margin to the
 //!   coded size filled, and the encoder codes the picture from it (`VideoEncoder::encode_target`).
-//!   It may be laid out in Intel's Y tiles or Tile4 instead (`Target::import_as`). A 4:2:2
-//!   encoder's input is of one plane ([`TargetFormat::Y210`]): its rows at the luma plane's
-//!   offset and pitch, and no chroma plane.
+//!   It may be laid out in Intel's Y tiles or Tile4 instead (`Target::import_as`). A 4:2:2 or
+//!   4:4:4 encoder's input is of one plane of packed pixels ([`TargetFormat::Y210`], `Xyuv` and
+//!   `Y410`): its rows at the luma plane's offset and pitch, and no chroma plane.
 //! - **Intel's Y tiles** ([`TargetTiling::IntelY`]): both planes at one pitch, a multiple of 128
 //!   bytes, the luma plane from a tile's first byte and the chroma plane a whole number of rows
 //!   of tiles after it, the surface declared as tall as the luma plane's rows to the chroma
@@ -61,8 +61,8 @@ use super::surface::SurfaceFormat;
 use crate::codec::PictureRole;
 
 /// The format of a decode's picture, which its target is imported as: 8-bit 4:2:0 in NV12, 10-bit
-/// in P010 (the samples in the high bits of each 16-bit word); and of a 4:2:2 encoder's input,
-/// 10-bit in Y210.
+/// in P010 (the samples in the high bits of each 16-bit word); and of an encoder's input of
+/// another chroma format, four bytes a pixel in one plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetFormat {
     /// NV12: H.264's pictures and HEVC Main's.
@@ -73,31 +73,37 @@ pub enum TargetFormat {
     /// sample, or its Cr sample at an odd pixel (Y0 Cb Y1 Cr), each in the high 10 bits of a
     /// little-endian 16-bit word.
     Y210,
+    /// XYUV, HEVC Main 4:4:4's encoder input: a pixel's Cr, Cb and luma samples, and a byte that
+    /// holds nothing.
+    Xyuv,
+    /// Y410, HEVC Main 4:4:4 10's: a little-endian 32-bit word a pixel, Cb in its bits 0 to 9,
+    /// luma in 10 to 19 and Cr in 20 to 29.
+    Y410,
 }
 
 impl TargetFormat {
-    /// The bytes of a sample of a plane.
+    /// The bytes of a sample in a picture's two planes, luma and chroma: one at 8 bits, two at 10.
     pub fn bytes_per_sample(self) -> u64 {
         match self {
-            TargetFormat::Nv12 => 1,
-            TargetFormat::P010 | TargetFormat::Y210 => 2,
+            TargetFormat::Nv12 | TargetFormat::Xyuv => 1,
+            TargetFormat::P010 | TargetFormat::Y210 | TargetFormat::Y410 => 2,
         }
     }
 
-    /// The bytes of a pixel in the first plane: its luma sample in NV12 and P010, its luma
-    /// sample and a chroma sample in Y210.
+    /// The bytes of a pixel in the first plane: its luma sample, or a packed pixel's four.
     pub fn bytes_per_pixel(self) -> u64 {
-        match self {
-            TargetFormat::Nv12 | TargetFormat::P010 => self.bytes_per_sample(),
-            TargetFormat::Y210 => 2 * self.bytes_per_sample(),
+        if self.planes() == 1 {
+            4
+        } else {
+            self.bytes_per_sample()
         }
     }
 
-    /// Its planes: a luma plane and an interleaved chroma plane, or Y210's one.
+    /// Its planes: a luma plane and an interleaved chroma plane, or one of packed pixels.
     pub fn planes(self) -> usize {
         match self {
             TargetFormat::Nv12 | TargetFormat::P010 => 2,
-            TargetFormat::Y210 => 1,
+            TargetFormat::Y210 | TargetFormat::Xyuv | TargetFormat::Y410 => 1,
         }
     }
 
@@ -115,6 +121,8 @@ impl TargetFormat {
             TargetFormat::Nv12 => SurfaceFormat::Nv12,
             TargetFormat::P010 => SurfaceFormat::P010,
             TargetFormat::Y210 => SurfaceFormat::Y210,
+            TargetFormat::Xyuv => SurfaceFormat::Xyuv,
+            TargetFormat::Y410 => SurfaceFormat::Y410,
         }
     }
 }
@@ -510,6 +518,8 @@ fn create(
             TargetFormat::Nv12 => ffi::DRM_FORMAT_NV12,
             TargetFormat::P010 => ffi::DRM_FORMAT_P010,
             TargetFormat::Y210 => ffi::DRM_FORMAT_Y210,
+            TargetFormat::Xyuv => ffi::DRM_FORMAT_XYUV8888,
+            TargetFormat::Y410 => ffi::DRM_FORMAT_Y410,
         },
         size: (shape.coded.0, laid.rows),
         fd: dma_buf.as_raw_fd(),

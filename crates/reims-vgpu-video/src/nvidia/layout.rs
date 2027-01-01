@@ -761,8 +761,16 @@ fn nvenc_checks(checks: &mut Checks) {
         ("NV_ENC_DEVICE_TYPE_CUDA", enc::NV_ENC_DEVICE_TYPE_CUDA),
         ("NV_ENC_BUFFER_FORMAT_NV12", enc::NV_ENC_BUFFER_FORMAT_NV12),
         (
+            "NV_ENC_BUFFER_FORMAT_YUV444",
+            enc::NV_ENC_BUFFER_FORMAT_YUV444,
+        ),
+        (
             "NV_ENC_BUFFER_FORMAT_YUV420_10BIT",
             enc::NV_ENC_BUFFER_FORMAT_YUV420_10BIT,
+        ),
+        (
+            "NV_ENC_BUFFER_FORMAT_YUV444_10BIT",
+            enc::NV_ENC_BUFFER_FORMAT_YUV444_10BIT,
         ),
         (
             "NV_ENC_MEMORY_HEAP_AUTOSELECT",
@@ -816,6 +824,10 @@ fn nvenc_checks(checks: &mut Checks) {
         ("NV_ENC_CAPS_SUPPORT_CABAC", enc::caps::SUPPORT_CABAC),
         ("NV_ENC_CAPS_WIDTH_MAX", enc::caps::WIDTH_MAX),
         ("NV_ENC_CAPS_HEIGHT_MAX", enc::caps::HEIGHT_MAX),
+        (
+            "NV_ENC_CAPS_SUPPORT_YUV444_ENCODE",
+            enc::caps::SUPPORT_YUV444_ENCODE,
+        ),
         (
             "NV_ENC_CAPS_SUPPORT_10BIT_ENCODE",
             enc::caps::SUPPORT_10BIT_ENCODE,

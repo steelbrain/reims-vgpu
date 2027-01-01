@@ -32,21 +32,22 @@
 //!   upload fills it: each row past the frame's repeats its last, and each byte past a row's bytes
 //!   repeats the row's last sample, or Cb/Cr pair. So the encoder codes the same bytes either way.
 //!
-//!   A 4:2:2 frame (HEVC Main 4:2:2 10's) is repacked instead, by `videoEncodeFillY210`, into
-//!   the encoder's input of one plane of Y210 (the VA crate's `TargetFormat::Y210`), as no input
-//!   of the driver's takes the guest's two planes: a thread a pixel, each a 32-bit word of the
-//!   input, its luma sample's 16 bits and then its pair's Cb (at an even pixel) or Cr (at an odd
-//!   one), read by 32-bit loads from the frame's two planes; the margin repeats the last column's
-//!   sample and pair and the last row. The repack is a 4:2:2 frame's one copy, as the plain fill
-//!   is a 4:2:0 frame's, but no upload stands behind it: no 4:2:2 frame is uploaded, so one this
-//!   way declines fails.
+//!   A 4:2:2 frame (HEVC Main 4:2:2 10's) or a 4:4:4 one (Main 4:4:4's and Main 4:4:4 10's) is
+//!   repacked instead, by `videoEncodeFillPacked`, into the encoder's input of one plane of Y210,
+//!   XYUV or Y410 (the VA crate's `TargetFormat`), as no input of the driver's takes the guest's two
+//!   planes: a thread a pixel, each a 32-bit word of the input, its luma sample and its own Cb and
+//!   Cr, or in Y210 its pair's Cb (at an even pixel) or Cr (at an odd one), read by 32-bit loads
+//!   from the frame's two planes; the margin repeats the last column's sample and pair and the last
+//!   row. The repack is such a frame's one copy, as the plain fill is a 4:2:0 frame's, but no upload
+//!   stands behind it: none of these frames is uploaded, so one this way declines fails.
 //!
 //!   An encode's source read from its plane images, its cache's surface's (`OutputPlane::image`;
 //!   `surface_cache::exported`'s "Encodes"), is read from them, as the cache's buffer then lacks
 //!   the guest's writes: by `videoEncodeFillTexture` a plane, or `videoEncodeFillTextureY210`,
 //!   which write the input's words as the kernels above write them, from unsigned views of the
 //!   images (`MTLPixelFormatR8Uint`, `RG8Uint`, `R16Uint` or `RG16Uint`), each texel a sample or
-//!   a Cb/Cr pair, the bytes a row's margin repeats. Each such frame is counted as
+//!   a Cb/Cr pair, the bytes a row's margin repeats. A 4:4:4 frame, which only VideoToolbox's
+//!   encoders take, comes from no image. Each such frame is counted as
 //!   `video-encode-fills-from-plane`. A frame they decline is uploaded from the images
 //!   (`video_host`'s staging copy).
 //!   The fill's command buffer hands the input to the driver as it completes (on the rt platform,
@@ -55,7 +56,7 @@
 //!   writes the input, and nothing reads it through the device, so the next frame's fill writes it
 //!   anew.
 //! - **Refusals** ([`Filled::Declined`]) come before anything is submitted, and the frame is
-//!   uploaded instead (a 4:2:2 frame fails, above). The device or the driver may refuse to make
+//!   uploaded instead (a repacked one fails, above). The device or the driver may refuse to make
 //!   an input, or the device the kernel's pipeline; neither is tried again in the session. The
 //!   platform may refuse a command of the fill's pass, or its end (on the rt platform,
 //!   metal2vulkan-runtime's refusal, counted under its kind), which records nothing: that frame is
@@ -95,8 +96,9 @@ use super::{Filled, GpuCopier, GpuCopies, GpuFiller, NAME, dma_buf_buffer};
 /// The platform library's kernel that writes a plane of the encoder's input (`shaders.metal`).
 const FILL_KERNEL: &str = "videoEncodeFill";
 
-/// The platform library's kernel that repacks a 4:2:2 frame into a Y210 input (`shaders.metal`).
-const REPACK_KERNEL: &str = "videoEncodeFillY210";
+/// The platform library's kernel that repacks a 4:2:2 or 4:4:4 frame into an input of packed
+/// pixels (`shaders.metal`).
+const REPACK_KERNEL: &str = "videoEncodeFillPacked";
 
 /// The platform library's kernel that writes a plane of the encoder's input from the plane's
 /// image (`shaders.metal`).
@@ -284,11 +286,15 @@ fn unsigned_view<P: Platform>(image: &P::Texture) -> Result<P::Texture, String> 
 
 /// Whether the images `images`, the luma plane's and the chroma's, hold a frame of `pass` as its
 /// texture kernel reads them: each texel the bytes its margin repeats, a sample or a pair, and a
-/// Y210 repack's 16-bit luma samples and Cb/Cr pairs. `Err` says why not.
+/// Y210 repack's 16-bit luma samples and Cb/Cr pairs; no kernel repacks a 4:4:4 frame from images.
+/// `Err` says why not.
 fn images_hold<P: Platform>(images: [&P::Texture; 2], pass: &Pass) -> Result<(), String> {
     let texels = images.map(|image| plane_texel_bytes(image.pixel_format()));
     let wanted = match pass {
         Pass::Planes(fills) => fills.map(|fill| u64::from(fill.plane.unit)),
+        Pass::Repack(repack) if repack.args.format != PACKED_Y210 => {
+            return Err("a 4:4:4 frame's plane images".to_owned());
+        }
         Pass::Repack(_) => [2, 4],
     };
     if texels != wanted.map(Some) {
@@ -439,15 +445,16 @@ fn plane_fills(
     ])
 }
 
-/// What `videoEncodeFillY210` takes (`shaders.metal`'s `VideoRepackY210`, 40 bytes): the first
+/// What `videoEncodeFillPacked` takes (`shaders.metal`'s `VideoRepack`, 44 bytes): the first
 /// byte of the frame's luma plane in its source as bound, and the bytes from one of its rows to
 /// the next; the same of its chroma plane, as many rows; the frame's pixels a row (even) and its
 /// rows; the input's pixels a row, a word each, and its rows; its words from one row to the next,
 /// and how it lays its words out ([`TILING_LINEAR`], [`TILING_INTEL_Y`] or
-/// [`TILING_INTEL_TILE4`]).
+/// [`TILING_INTEL_TILE4`]); and what a word holds ([`PACKED_Y210`], [`PACKED_XYUV`] or
+/// [`PACKED_Y410`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, IntoBytes, Immutable)]
 #[repr(C)]
-pub(super) struct RepackY210 {
+pub(super) struct RepackFrame {
     pub(super) luma_first: u32,
     pub(super) luma_pitch: u32,
     pub(super) chroma_first: u32,
@@ -458,9 +465,17 @@ pub(super) struct RepackY210 {
     pub(super) coded_rows: u32,
     pub(super) pitch_words: u32,
     pub(super) tiling: u32,
+    pub(super) format: u32,
 }
 
-impl RepackY210 {
+/// `VideoRepack`'s `format` of a Y210 input, of a 4:2:2 frame.
+const PACKED_Y210: u32 = 0;
+/// `VideoRepack`'s `format` of an XYUV input, of a 4:4:4 frame at 8 bits.
+const PACKED_XYUV: u32 = 1;
+/// `VideoRepack`'s `format` of a Y410 input, of a 4:4:4 frame at 10 bits.
+const PACKED_Y410: u32 = 2;
+
+impl RepackFrame {
     /// The threadgroups of its dispatch: a thread a pixel, a word, of the input.
     fn threadgroups(&self) -> MtlSize {
         let across = u64::from(self.coded_width).div_ceil(GROUP_WIDTH);
@@ -468,18 +483,18 @@ impl RepackY210 {
     }
 }
 
-/// A 4:2:2 frame's repack into a Y210 input: its luma plane's source bound from byte `bounds[0]`
-/// and its chroma plane's from `bounds[1]`, and what the kernel takes.
+/// A frame's repack into an input of packed pixels: its luma plane's source bound from byte
+/// `bounds[0]` and its chroma plane's from `bounds[1]`, and what the kernel takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Repack {
     pub(super) bounds: [u64; 2],
-    pub(super) args: RepackY210,
+    pub(super) args: RepackFrame,
 }
 
-/// The repack of a 4:2:2 frame of `size` (luma samples, an even width) from `sources`, its luma
-/// and chroma planes of 16-bit samples, as many rows each, into a Y210 input of `shape` laid out
-/// as `layout` (module doc): `Err` says why none can. Each plane's rows and pitch are on 16-bit
-/// words, as the kernel reads its samples.
+/// The repack of a 4:2:2 or 4:4:4 frame of `size` (luma samples, an even width) from `sources`, its
+/// luma and chroma planes, as many rows each, into an input of packed pixels of `shape` laid out as
+/// `layout` (module doc): `Err` says why none can. Each plane's rows and pitch are on 16-bit words,
+/// as the kernel reads its samples.
 fn repack_fill(
     sources: [Source; 2],
     (width, height): (u32, u32),
@@ -487,15 +502,21 @@ fn repack_fill(
     layout: InputLayout,
 ) -> Result<Repack, String> {
     let (coded_width, coded_height) = shape.coded;
-    if shape.format != TargetFormat::Y210
-        || width < 2
+    // What a word holds, and the chroma samples the frame has for each of its luma's.
+    let (format, chroma_samples) = match shape.format {
+        TargetFormat::Y210 => (PACKED_Y210, 1),
+        TargetFormat::Xyuv => (PACKED_XYUV, 2),
+        TargetFormat::Y410 => (PACKED_Y410, 2),
+        planes => return Err(format!("a repack into {planes:?}")),
+    };
+    if width < 2
         || !width.is_multiple_of(2)
         || height < 1
         || coded_width < width
         || coded_height < height
     {
         return Err(format!(
-            "a 4:2:2 frame of {width}x{height} for an input of {:?} at {coded_width}x{coded_height}",
+            "a frame of {width}x{height} for an input of {:?} at {coded_width}x{coded_height}",
             shape.format
         ));
     }
@@ -505,17 +526,17 @@ fn repack_fill(
     let span = pitch * u64::from(coded_height).next_multiple_of(rows_of);
     if pitch < coded_bytes || !pitch.is_multiple_of(pitch_of) || span > layout.length {
         return Err(format!(
-            "a Y210 input of {coded_bytes} bytes a row at a pitch of {pitch}, {span} bytes in its \
-             {} as {:?}",
-            layout.length, layout.tiling
+            "an input of {:?}, {coded_bytes} bytes a row at a pitch of {pitch}, {span} bytes in \
+             its {} as {:?}",
+            shape.format, layout.length, layout.tiling
         ));
     }
     let narrow = |v: u64, what: &str| u32::try_from(v).map_err(|_| format!("{what} of {v}"));
-    let row_bytes = 2 * u64::from(width);
+    let luma_bytes = u64::from(width) * shape.format.bytes_per_sample();
     let rows = u64::from(height);
-    // A plane's binding and first byte: its rows of `row_bytes` of 16-bit samples within its
-    // buffer, read by whole words.
-    let plane = |source: Source, which: &str| {
+    // A plane's binding and first byte: its rows of `row_bytes` within its buffer, read by whole
+    // words.
+    let plane = |source: Source, row_bytes: u64, which: &str| {
         let bound = source.offset - source.offset % BINDING_ALIGNMENT;
         let first = source.offset - bound;
         let reach = (first + (rows - 1) * source.bytes_per_row + row_bytes).next_multiple_of(4);
@@ -527,8 +548,8 @@ fn repack_fill(
             || bound + reach > source.length
         {
             return Err(format!(
-                "a {which} plane of {} rows of {} bytes, {} apart from byte {} of {}, for a 4:2:2 \
-                 frame of {rows} of {row_bytes}",
+                "a {which} plane of {} rows of {} bytes, {} apart from byte {} of {}, for a frame \
+                 of {rows} of {row_bytes}",
                 source.height, source.row_bytes, source.bytes_per_row, source.offset, source.length
             ));
         }
@@ -538,12 +559,13 @@ fn repack_fill(
             narrow(source.bytes_per_row, "a pitch")?,
         ))
     };
-    let (luma_bound, luma_first, luma_pitch) = plane(sources[0], "luma")?;
-    let (chroma_bound, chroma_first, chroma_pitch) = plane(sources[1], "chroma")?;
+    let (luma_bound, luma_first, luma_pitch) = plane(sources[0], luma_bytes, "luma")?;
+    let (chroma_bound, chroma_first, chroma_pitch) =
+        plane(sources[1], chroma_samples * luma_bytes, "chroma")?;
     narrow(span / 4, "an input's words")?;
     Ok(Repack {
         bounds: [luma_bound, chroma_bound],
-        args: RepackY210 {
+        args: RepackFrame {
             luma_first,
             luma_pitch,
             chroma_first,
@@ -554,6 +576,7 @@ fn repack_fill(
             coded_rows: coded_height,
             pitch_words: narrow(pitch / 4, "a pitch's words")?,
             tiling,
+            format,
         },
     })
 }
@@ -569,7 +592,7 @@ pub(super) fn fill_pipeline<P: Platform>(device: &P::Device) -> Arc<Pipeline<P>>
 /// video processing declined to write them there in place (`gpu_copy`).
 pub(super) struct DeviceFills<P: Platform> {
     pipeline: Arc<Pipeline<P>>,
-    /// The repack of 4:2:2 frames' (module doc).
+    /// The repack of 4:2:2 and 4:4:4 frames' (module doc).
     repack: Arc<Pipeline<P>>,
     /// The fill's and the repack's from plane images (module doc).
     textures: [Arc<Pipeline<P>>; 2],
@@ -639,7 +662,7 @@ struct Input<P: Platform> {
 /// One encode session's fills of its frames into its encoder's inputs (module doc).
 struct DeviceFiller<P: Platform> {
     pipeline: Arc<Pipeline<P>>,
-    /// The repack of 4:2:2 frames' (module doc).
+    /// The repack of 4:2:2 and 4:4:4 frames' (module doc).
     repack: Arc<Pipeline<P>>,
     /// The fill's and the repack's from plane images (module doc).
     textures: [Arc<Pipeline<P>>; 2],
@@ -689,7 +712,7 @@ impl<P: Platform> GpuFiller<P> for DeviceFiller<P> {
             Some([Err(why), _] | [_, Err(why)]) => return Ok(Filled::Declined(why)),
             None => [Source::of(luma), Source::of(chroma)],
         };
-        let pass = if shape.format == TargetFormat::Y210 {
+        let pass = if shape.format.planes() == 1 {
             repack_fill(sources, size, shape, layout).map(Pass::Repack)
         } else {
             plane_fills(sources, size, shape, layout).map(Pass::Planes)
@@ -866,7 +889,8 @@ impl<P: Platform> DeviceFiller<P> {
     }
 }
 
-/// A frame's pass into its input: a dispatch a plane, or a 4:2:2 frame's repack (module doc).
+/// A frame's pass into its input: a dispatch a plane, or a 4:2:2 or 4:4:4 frame's repack (module
+/// doc).
 pub(super) enum Pass {
     Planes([PlaneFill; 2]),
     Repack(Repack),

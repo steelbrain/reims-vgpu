@@ -932,6 +932,8 @@ fn pictures_placed_in_one_stream_decode_as_in_their_own() {
         (Profile::HevcMain, 4, (640, 360)),
         (Profile::HevcMain, 7, (640, 360)),
         (Profile::HevcMain10, 4, (640, 360)),
+        (Profile::HevcMain444, 1, (640, 360)),
+        (Profile::HevcMain44410, 1, (640, 360)),
         // Where the GPU has two NVENCs, each codes a slice of such a picture.
         (Profile::HevcMain, 1, (3840, 2160)),
     ] {
@@ -972,6 +974,7 @@ fn pictures_placed_in_one_stream_decode_as_in_their_own() {
                     .collect()
             };
             let mut decoder = AnnexBDecoder::new(&gpu, AnnexBCodec::Hevc, &runtime);
+            decoder.lands_range_extensions();
             let sets = DecoderConfiguration::parse(record).expect("a record");
             (decoder.parameter_sets(&annex_b(&sets.nal_units))).expect("the parameter sets");
             let picture = |sample: &Vec<u8>| {

@@ -513,8 +513,10 @@ DPB names it follows NVIDIA's parser, measured on 2026-10-24:
 ## The encoder
 
 `NvencEncoder` (`src/nvidia/nvenc/encoder.rs`) is an NVENC session in NVENC's
-synchronous mode, the only one on Linux: raw 4:2:0 frames in, NV12 or P010,
-H.264 or HEVC access units out, each frame's before the next frame goes in.
+synchronous mode, the only one on Linux: raw frames in, 4:2:0 in NV12 or P010,
+and HEVC's 4:4:4, where NVENC takes it (`NV_ENC_CAPS_SUPPORT_YUV444_ENCODE`),
+in a plane each of luma, Cb and Cr; H.264 or HEVC access units out, each
+frame's before the next frame goes in.
 
 - **Pictures in and out.** Each frame is copied into the session's one NVENC
   input buffer (`encode`), or read where another API's GPU wrote it, in
@@ -525,6 +527,8 @@ H.264 or HEVC access units out, each frame's before the next frame goes in.
   session holds the import, and the import the exporter's buffer
   (`ImportedBuffer::holding`), until it is destroyed: a late session's once
   NVENC is done with it, however long ago its encoder went.
+  A 4:4:4 frame comes with its Cb and Cr interleaved, as macOS has them, and
+  the copy, or the other API's GPU, parts them.
   Each is encoded with `frameIdx` counting from 0 in submission order, and
   its one bitstream buffer is locked, and read, before the next. Nothing
   here has NVENC hold a frame back (no B pictures of its own, no lookahead),

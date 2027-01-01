@@ -60,6 +60,10 @@ pub enum Profile {
     /// extensions) with Main 4:2:2 10's constraint flags (A.3.5, Table
     /// A.2): 10-bit 4:2:2.
     HevcMain42210,
+    /// HEVC Main 4:4:4, likewise: 8-bit 4:4:4.
+    HevcMain444,
+    /// HEVC Main 4:4:4 10, likewise: 10-bit 4:4:4.
+    HevcMain44410,
 }
 
 impl Profile {
@@ -67,7 +71,7 @@ impl Profile {
     pub const fn codec(self) -> Codec {
         match self {
             Self::H264ConstrainedBaseline | Self::H264Main | Self::H264High => Codec::H264,
-            Self::HevcMain | Self::HevcMain10 | Self::HevcMain42210 => Codec::Hevc,
+            _ => Codec::Hevc,
         }
     }
 
@@ -80,22 +84,23 @@ impl Profile {
             Self::H264High => 100,
             Self::HevcMain => 1,
             Self::HevcMain10 => 2,
-            Self::HevcMain42210 => 4,
+            Self::HevcMain42210 | Self::HevcMain444 | Self::HevcMain44410 => 4,
         }
     }
 
     /// Bits a sample.
     pub const fn bit_depth(self) -> u8 {
         match self {
-            Self::HevcMain10 | Self::HevcMain42210 => 10,
+            Self::HevcMain10 | Self::HevcMain42210 | Self::HevcMain44410 => 10,
             _ => 8,
         }
     }
 
-    /// `chroma_format_idc`: 1 for 4:2:0, 2 for 4:2:2.
+    /// `chroma_format_idc`: 1 for 4:2:0, 2 for 4:2:2, 3 for 4:4:4.
     pub const fn chroma_format_idc(self) -> u8 {
         match self {
             Self::HevcMain42210 => 2,
+            Self::HevcMain444 | Self::HevcMain44410 => 3,
             _ => 1,
         }
     }
@@ -105,6 +110,8 @@ impl Profile {
         match self {
             Self::HevcMain10 => InputFormat::P010,
             Self::HevcMain42210 => InputFormat::P210,
+            Self::HevcMain444 => InputFormat::Nv24,
+            Self::HevcMain44410 => InputFormat::P410,
             _ => InputFormat::Nv12,
         }
     }
@@ -116,7 +123,8 @@ impl Profile {
 }
 
 /// How the frames handed to an encoder are laid out: a luma plane and an
-/// interleaved Cb/Cr plane, half as tall in 4:2:0 and as tall in 4:2:2.
+/// interleaved Cb/Cr plane, half as tall in 4:2:0, as tall in 4:2:2, and as
+/// tall with rows twice as long in 4:4:4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InputFormat {
     /// 4:2:0, 8-bit samples, one byte each (CoreVideo's `420v` and `420f`).
@@ -127,24 +135,47 @@ pub enum InputFormat {
     /// 4:2:2, 10-bit samples in the high bits of little-endian 16-bit
     /// words (CoreVideo's `x422` and `xf22`).
     P210,
+    /// 4:4:4, 8-bit samples, one byte each (CoreVideo's `444f`).
+    Nv24,
+    /// 4:4:4, 10-bit samples in the high bits of little-endian 16-bit
+    /// words (CoreVideo's `xf44`).
+    P410,
 }
 
 impl InputFormat {
     /// The bytes one sample takes.
     pub const fn bytes_per_sample(self) -> usize {
         match self {
-            Self::Nv12 => 1,
-            Self::P010 | Self::P210 => 2,
+            Self::Nv12 | Self::Nv24 => 1,
+            Self::P010 | Self::P210 | Self::P410 => 2,
         }
     }
 
     /// The chroma plane's rows of a picture of `rows` luma rows: half of
-    /// them, rounded down, in 4:2:0, and all of them in 4:2:2.
+    /// them, rounded down, in 4:2:0, and all of them in 4:2:2 and 4:4:4.
     pub const fn chroma_rows(self, rows: u32) -> u32 {
-        match self {
-            Self::Nv12 | Self::P010 => rows / 2,
-            Self::P210 => rows,
+        if self.is_420() { rows / 2 } else { rows }
+    }
+
+    /// The samples of a row of the chroma plane of a picture `width` luma
+    /// samples wide, even: a Cb and a Cr for each two of them, or for each
+    /// in 4:4:4.
+    pub const fn chroma_samples(self, width: u32) -> u32 {
+        if self.is_444() {
+            width.saturating_mul(2)
+        } else {
+            width
         }
+    }
+
+    /// Whether it is 4:2:0.
+    pub const fn is_420(self) -> bool {
+        matches!(self, Self::Nv12 | Self::P010)
+    }
+
+    /// Whether it is 4:4:4.
+    pub const fn is_444(self) -> bool {
+        matches!(self, Self::Nv24 | Self::P410)
     }
 }
 

@@ -42,9 +42,10 @@
 //! driver's own pitch and offsets, in every H.264 picture at 1280x720 and
 //! smaller; at a pitch not a multiple of 64, even in intra pictures. P010
 //! samples are in the upper 10 bits: in the lower, the pictures came out
-//! near blank.) A 4:2:2 encoder's input is one plane of Y210, laid out as
-//! the driver lays out its own Y210 input surface where that is in Y tiles,
-//! from its first byte, and linear otherwise; no frame of it is uploaded
+//! near blank.) A 4:2:2 encoder's input is one plane of Y210, and a 4:4:4
+//! one's of XYUV or, at 10 bits, Y410, laid out as the driver lays out its
+//! own input surface of the format where that is in Y tiles, from its first
+//! byte, and linear otherwise; no frame of it is uploaded
 //! (`surfaces`). radeonsi's own inputs are in AMD's 64 KiB swizzle, which no
 //! import here declares; a linear import at rows 256 bytes apart codes as
 //! its upload does there (a Radeon 780M, Mesa 26.2.6).
@@ -114,6 +115,8 @@ fn va_profiles(profile: encode::Profile) -> &'static [Profile] {
         encode::Profile::HevcMain => &[HEVC_MAIN],
         encode::Profile::HevcMain10 => &[HEVC_MAIN10],
         encode::Profile::HevcMain42210 => &[HEVC_MAIN422_10],
+        encode::Profile::HevcMain444 => &[Profile::HEVC_MAIN444],
+        encode::Profile::HevcMain44410 => &[Profile::HEVC_MAIN444_10],
     }
 }
 
@@ -159,7 +162,7 @@ fn find(display: &Display, profile: encode::Profile) -> Result<Option<EncoderCap
     Ok(None)
 }
 
-/// The profiles the driver encodes, of the six the encoders write. HEVC Main 4:2:2 10's frames
+/// The profiles the driver encodes, of those the encoders write. 4:2:2's and 4:4:4's frames
 /// reach the encoder through an imported input alone (`encode_target`), never uploaded.
 pub fn encoder_support(display: &Display) -> Vec<EncoderSupport> {
     [
@@ -169,6 +172,8 @@ pub fn encoder_support(display: &Display) -> Vec<EncoderSupport> {
         encode::Profile::HevcMain,
         encode::Profile::HevcMain10,
         encode::Profile::HevcMain42210,
+        encode::Profile::HevcMain444,
+        encode::Profile::HevcMain44410,
     ]
     .into_iter()
     .filter_map(|profile| {
@@ -242,6 +247,8 @@ fn limits(
         quality_variable_bit_rate: rc & enc::VA_RC_QVBR != 0,
         max_l0,
         max_l1,
+        // Intel's, which hangs the GPU at a P slice (docs/video/bugs.md, U48).
+        both_lists: caps.entrypoint == Entrypoint(enc::VAEntrypointEncSliceLP),
         min_width: surfaces.min_width.unwrap_or(1),
         min_height: surfaces.min_height.unwrap_or(1),
         max_width: caps.max_width.or(surfaces.max_width).unwrap_or(u32::MAX),
@@ -261,7 +268,7 @@ fn limits(
 /// An H.264 or HEVC encoder on a VA display.
 ///
 /// Frames go in in display order, as host-memory NV12 or P010 planes, or
-/// written into an imported input (NV12, P010 or Y210);
+/// written into an imported input (NV12, P010, Y210, XYUV or Y410);
 /// samples come out in decode order, as length-prefixed NAL units with
 /// their time stamps and sync flags, and the configuration record with the
 /// first.
@@ -408,14 +415,17 @@ impl VideoEncoder {
         self.inner.accelerator().quality_level()
     }
 
-    /// The shape of the encoder's input: its format, NV12, P010 or Y210 (of a P210 stream's), and
-    /// its coded size, which an imported input holds (`import_input`, on Unix).
+    /// The shape of the encoder's input: its format, NV12, P010, or one of packed pixels for a
+    /// stream that is not 4:2:0, and its coded size, which an imported input holds
+    /// (`import_input`, on Unix).
     pub fn input_shape(&self) -> TargetShape {
         TargetShape {
             format: match self.settings().input_format() {
                 InputFormat::Nv12 => TargetFormat::Nv12,
                 InputFormat::P010 => TargetFormat::P010,
                 InputFormat::P210 => TargetFormat::Y210,
+                InputFormat::Nv24 => TargetFormat::Xyuv,
+                InputFormat::P410 => TargetFormat::Y410,
             },
             coded: self.coded_size(),
         }
@@ -524,8 +534,8 @@ pub struct InputLayout {
     pub tiling: TargetTiling,
     /// The bytes from one row of either plane to the next.
     pub pitch: u64,
-    /// The chroma plane's first byte, from the luma plane's; for an input of one plane (Y210),
-    /// the end of its plane's rows.
+    /// The chroma plane's first byte, from the luma plane's; for an input of one plane, of
+    /// packed pixels, the end of its plane's rows.
     pub chroma_at: u64,
     /// The bytes the input's memory holds, from the luma plane's first byte: the planes' span,
     /// or the driver's own surface's where its planes are laid out as it lays them out.
@@ -573,9 +583,9 @@ fn driver_layout(
 /// modifier, as an import in them is laid out (`Target::import_as`): both planes in one dma-buf at one pitch, the
 /// luma plane from its first byte, the chroma plane a whole number of rows of tiles after it, at
 /// least the coded height, and the dma-buf's bytes, taken as the layout's length, holding the
-/// chroma plane's rows of tiles. An input of one plane (Y210) is laid out so where its one plane
-/// is in tiles from its dma-buf's first byte, the dma-buf holding its coded rows of tiles. `None`
-/// for any other surface.
+/// chroma plane's rows of tiles. An input of one plane, of packed pixels, is laid out so where
+/// that plane is in tiles from its dma-buf's first byte, the dma-buf holding its coded rows of
+/// tiles. `None` for any other surface.
 #[cfg(unix)]
 fn import_layout(
     shape: TargetShape,
@@ -624,11 +634,11 @@ mod tests {
     use crate::codec::encode::{EncodedSample, Plane};
     use crate::vaapi::va::gated::GatedRuntime;
 
-    /// The profiles the driver encodes whose frames are uploaded: all but 4:2:2's (`surfaces`).
+    /// The profiles the driver encodes whose frames are uploaded: 4:2:0's (`surfaces`).
     fn uploaded_profiles(display: &Display) -> Vec<encode::Profile> {
         (encoder_support(display).into_iter())
             .map(|s| s.profile)
-            .filter(|p| p.input_format() != InputFormat::P210)
+            .filter(|p| p.input_format().is_420())
             .collect()
     }
 
@@ -1032,26 +1042,36 @@ mod tests {
         }
     }
 
-    /// On a driver that encodes HEVC Main 4:2:2 10, 6 frames of a moving 330x202 4:2:2 picture
-    /// at 10 bits, written by the CPU into a Y210 input imported over host memory, laid out as
-    /// `input_layout` says, as the GPU's repack writes it (reims-vgpu's `videoEncodeFillY210`):
-    /// each pixel's luma sample and its pair's Cb or Cr, the margin to the coded size its last
-    /// column's sample and pair, and its last row. The stream says Main 4:2:2 10, and the
-    /// driver's own decoder gives back each frame within 40 dB of its source, luma and chroma.
-    /// Passes with a note where the driver encodes no 4:2:2.
+    /// On a driver that encodes HEVC Main 4:2:2 10, Main 4:4:4 or Main 4:4:4 10, 6 frames of a moving
+    /// 330x202 picture of each, written by the CPU into an input of packed pixels imported over host
+    /// memory, laid out as `input_layout` says, as the GPU's repack writes it (reims-vgpu's
+    /// `videoEncodeFillPacked`): each pixel's luma sample with its own Cb and Cr, or in Y210 its
+    /// pair's Cb or Cr, the margin to the coded size its last column's and its last row. The stream
+    /// says its profile, chroma format and depth, and the driver's own decoder gives back each frame
+    /// within 40 dB of its source, luma and chroma. Passes with a note for each the driver does not
+    /// encode.
     #[test]
     #[ignore = "needs a VA-API GPU: run on the VA-API host"]
-    fn a_422_frame_in_a_y210_input_codes_a_main_422_10_stream_that_decodes_back() {
+    fn a_frame_in_an_input_of_packed_pixels_codes_a_stream_that_decodes_back() {
+        let node = crate::vaapi::tested_node::render_node();
+        let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
+        for profile in [
+            encode::Profile::HevcMain42210,
+            encode::Profile::HevcMain444,
+            encode::Profile::HevcMain44410,
+        ] {
+            if (encoder_support(&display).iter()).any(|s| s.profile == profile) {
+                packed_frames_decode_back(&display, profile);
+            } else {
+                eprintln!("{node}: the driver encodes no {profile:?}");
+            }
+        }
+    }
+
+    fn packed_frames_decode_back(display: &Display, profile: encode::Profile) {
         use super::super::host_memory::HostMemory;
         use super::super::{HevcDecoder, PlaneRows};
 
-        let node = crate::vaapi::tested_node::render_node();
-        let display = Display::open(&node, Arc::new(GatedRuntime)).expect("a VA display");
-        let profile = encode::Profile::HevcMain42210;
-        if !(encoder_support(&display).iter()).any(|s| s.profile == profile) {
-            eprintln!("{node}: the driver encodes no HEVC Main 4:2:2 10");
-            return;
-        }
         let (width, height) = (330usize, 202usize);
         let mut settings = EncoderSettings::new(profile, width as u32, height as u32);
         settings.rate_control = RateControl::ConstantQp {
@@ -1060,13 +1080,12 @@ mod tests {
             bidirectional: 22,
         };
         settings.allow_frame_reordering = false;
-        let mut encoder =
-            VideoEncoder::new(&display, settings).unwrap_or_else(|e| panic!("an encoder: {e}"));
-        assert_eq!(encoder.input_shape().format, TargetFormat::Y210);
-        let (coded_width, coded_height) = encoder.coded_size();
-        let (coded_width, coded_height) = (coded_width as usize, coded_height as usize);
+        let mut encoder = VideoEncoder::new(display, settings)
+            .unwrap_or_else(|e| panic!("{profile:?}: an encoder: {e}"));
+        let shape = encoder.input_shape();
+        let (coded_width, coded_height) = (shape.coded.0 as usize, shape.coded.1 as usize);
         let layout = encoder.input_layout();
-        eprintln!("the Y210 input laid out as {layout:?}");
+        eprintln!("the {:?} input laid out as {layout:?}", shape.format);
         let mut memory =
             HostMemory::new(layout.length as usize).unwrap_or_else(|e| panic!("host memory: {e}"));
         let plane = TargetPlane {
@@ -1080,47 +1099,46 @@ mod tests {
             layout.tiling,
             Box::new(()),
         ))
-        .unwrap_or_else(|e| panic!("the import: {e}"));
-        // A frame's samples, 10 bits each: luma at (x, y), and Cb (c 0) or Cr (c 1) of the pair
-        // at (x / 2, y).
-        let luma = |id: usize, x: usize, y: usize| ((x * 3 + y * 2 + id * 8) % 800 + 64) as u16;
-        let chroma = |id: usize, c: usize, x: usize, y: usize| {
-            ((x * 5 + y + id * 4 + c * 300) % 600 + 200) as u16
+        .unwrap_or_else(|e| panic!("{profile:?}: the import: {e}"));
+        // A frame's samples: luma at (x, y), and Cb (c 0) or Cr (c 1) of a pair of row y.
+        let depth = u32::from(profile.bit_depth());
+        let luma = |id: usize, x: usize, y: usize| {
+            ((x * 3 + y * 2 + id * 8) % 800 + 64) as u32 >> (10 - depth)
+        };
+        let chroma = |id: usize, c: usize, pair: usize, y: usize| {
+            ((pair * 5 + y + id * 4 + c * 300) % 600 + 200) as u32 >> (10 - depth)
+        };
+        // The input's word at (x, y) of its coded size.
+        let word = |id: usize, x: usize, y: usize| {
+            let (column, y) = (x.min(width - 1), y.min(height - 1));
+            let (luma, chroma) = (luma(id, column, y), |c, pair| chroma(id, c, pair, y));
+            match shape.format {
+                // The margin repeats the last pair, each pixel of it its own Cb or Cr.
+                TargetFormat::Y210 => {
+                    let at = if x < width { x } else { width - 2 + x % 2 };
+                    luma << 6 | chroma(at % 2, at / 2) << 22
+                }
+                TargetFormat::Xyuv => chroma(1, column) | chroma(0, column) << 8 | luma << 16,
+                _ => chroma(0, column) | luma << 10 | chroma(1, column) << 20,
+            }
         };
         let mut coded = Vec::new();
         for id in 0..6usize {
             let bytes = memory.bytes_mut();
             for row in 0..coded_height {
-                let y = row.min(height - 1);
                 for column in 0..coded_width {
-                    let x = column.min(width - 1);
-                    // The margin repeats the last pair, each pixel of it its own Cb or Cr.
-                    let pair = if column < width {
-                        column
-                    } else {
-                        width - 2 + column % 2
-                    } / 2;
-                    let words = [luma(id, x, y), chroma(id, column % 2, pair, y)];
-                    for (i, word) in words.into_iter().enumerate() {
-                        for (b, byte) in (word << 6).to_le_bytes().into_iter().enumerate() {
-                            let at = (column * 4 + i * 2 + b) as u64;
-                            bytes[layout.tiling.byte_at(layout.pitch, at, row as u64) as usize] =
-                                byte;
-                        }
+                    for (b, byte) in word(id, column, row).to_le_bytes().into_iter().enumerate() {
+                        let at = (column * 4 + b) as u64;
+                        bytes[layout.tiling.byte_at(layout.pitch, at, row as u64) as usize] = byte;
                     }
                 }
             }
+            let none = Plane {
+                data: &[],
+                bytes_per_row: 0,
+            };
             let frame = InputFrame {
-                planes: [
-                    Plane {
-                        data: &[],
-                        bytes_per_row: 0,
-                    },
-                    Plane {
-                        data: &[],
-                        bytes_per_row: 0,
-                    },
-                ],
+                planes: [none, none],
                 pts: 3000 * id as i64,
                 duration: 3000,
                 force_key_frame: false,
@@ -1128,21 +1146,22 @@ mod tests {
             };
             coded.extend(
                 (encoder.encode_target(&input, &frame))
-                    .unwrap_or_else(|e| panic!("frame {id}: {e}")),
+                    .unwrap_or_else(|e| panic!("{profile:?}: frame {id}: {e}")),
             );
         }
         coded.extend(encoder.flush());
         let samples: Vec<_> = (coded.into_iter())
             .map(|c| c.unwrap_or_else(|f| panic!("frame {}: {:?}", f.id, f.error)))
             .collect();
-        assert_eq!(samples.len(), 6, "samples");
+        assert_eq!(samples.len(), 6, "{profile:?}: samples");
         let record = encoder.configuration();
         assert_eq!(record[1] & 0x1f, 4, "general_profile_idc");
-        assert_eq!(record[16] & 3, 2, "chromaFormat 4:2:2");
-        assert_eq!((record[17] & 7, record[18] & 7), (2, 2), "10-bit");
-        let mut decoder = HevcDecoder::new(&display, &record[..])
+        assert_eq!(record[16] & 3, profile.chroma_format_idc(), "chromaFormat");
+        let deeper = profile.bit_depth() - 8;
+        assert_eq!((record[17] & 7, record[18] & 7), (deeper, deeper), "depth");
+        let mut decoder = HevcDecoder::new(display, &record[..])
             .unwrap_or_else(|e| panic!("the driver's decoder of the stream: {e}"));
-        // A Main 4:2:2 10 stream is of the range extensions, whose packed pictures this reads back.
+        // A stream of the range extensions, whose packed pictures this reads back.
         decoder.lands_range_extensions();
         let mut frames = Vec::new();
         for sample in &samples {
@@ -1156,58 +1175,64 @@ mod tests {
                 .flush()
                 .unwrap_or_else(|e| panic!("the decode's flush: {e}")),
         );
-        assert_eq!(frames.len(), 6, "frames decoded");
+        assert_eq!(frames.len(), 6, "{profile:?}: frames decoded");
+        let format = profile.input_format();
+        let (sample, wide) = (
+            format.bytes_per_sample(),
+            format.chroma_samples(width as u32) as usize,
+        );
         for (id, frame) in frames.iter().enumerate() {
             assert!(
-                frame.is_packed() && frame.bit_depth() == 10,
-                "frame {id}: not 4:2:2 10"
+                frame.is_packed() && frame.bit_depth() == depth,
+                "{profile:?}: frame {id} in another format"
             );
             assert_eq!(
                 (frame.width(), frame.height()),
                 (width as u32, height as u32)
             );
-            let row = width * 2;
-            let (mut y, mut cbcr) = (vec![0u8; row * height], vec![0u8; row * height]);
+            let (mut y, mut cbcr) = (
+                vec![0u8; width * sample * height],
+                vec![0u8; wide * sample * height],
+            );
+            let rows = |bytes, row_bytes| PlaneRows {
+                bytes,
+                bytes_per_row: row_bytes,
+                rows: height,
+                row_bytes,
+            };
             (frame.read_back())
                 .and_then(|read| {
                     read.copy_packed_into(
-                        PlaneRows {
-                            bytes: &mut y,
-                            bytes_per_row: row,
-                            rows: height,
-                            row_bytes: row,
-                        },
-                        PlaneRows {
-                            bytes: &mut cbcr,
-                            bytes_per_row: row,
-                            rows: height,
-                            row_bytes: row,
-                        },
+                        rows(&mut y, width * sample),
+                        rows(&mut cbcr, wide * sample),
                     )
                 })
                 .unwrap_or_else(|e| panic!("frame {id}'s read: {e}"));
-            let word =
-                |plane: &[u8], i: usize| u16::from_le_bytes([plane[2 * i], plane[2 * i + 1]]) >> 6;
-            // PSNR at 10 bits over each plane's samples.
-            let psnr = |pairs: &mut dyn Iterator<Item = (u16, u16)>| {
+            let value = |plane: &[u8], i: usize| match sample {
+                1 => u32::from(plane[i]),
+                _ => u32::from(u16::from_le_bytes([plane[2 * i], plane[2 * i + 1]]) >> 6),
+            };
+            // PSNR at the stream's depth over each plane's samples.
+            let psnr = |pairs: &mut dyn Iterator<Item = (u32, u32)>| {
                 let (mut sum, mut n) = (0f64, 0f64);
                 for (a, b) in pairs {
                     sum += (f64::from(a) - f64::from(b)).powi(2);
                     n += 1.0;
                 }
-                10.0 * (1023f64.powi(2) / (sum / n).max(1e-9)).log10()
+                let peak = f64::from((1u32 << depth) - 1);
+                10.0 * (peak.powi(2) / (sum / n).max(1e-9)).log10()
             };
             let luma_db = psnr(
-                &mut (0..width * height).map(|i| (word(&y, i), luma(id, i % width, i / width))),
+                &mut (0..width * height).map(|i| (value(&y, i), luma(id, i % width, i / width))),
             );
-            let chroma_db = psnr(&mut (0..width * height).map(|i| {
-                let (x, row_y) = (i % width, i / width);
-                (word(&cbcr, i), chroma(id, x % 2, x / 2, row_y))
+            let chroma_db = psnr(&mut (0..wide * height).map(|i| {
+                let (x, row) = (i % wide, i / wide);
+                (value(&cbcr, i), chroma(id, x % 2, x / 2, row))
             }));
-            eprintln!("frame {id}: luma {luma_db:.1} dB, chroma {chroma_db:.1} dB");
+            eprintln!("{profile:?}: frame {id}: luma {luma_db:.1} dB, chroma {chroma_db:.1} dB");
             assert!(
                 luma_db > 40.0 && chroma_db > 40.0,
-                "frame {id}: {luma_db} {chroma_db}"
+                "{profile:?}: frame {id}: {luma_db} {chroma_db}"
             );
         }
     }

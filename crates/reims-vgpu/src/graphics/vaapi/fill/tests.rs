@@ -610,9 +610,10 @@ fn on_rt_a_row_with_no_margin_keeps_the_bytes_past_it_in_its_last_word() {
     });
 }
 
-/// A Y210 input's layout in iHD's Y tiles as `y_tiled` lays out a two-plane one: the coded row's
-/// 4 bytes a pixel rounded up to 128, the coded rows rounded up to 32, and no chroma plane.
-fn y210_tiled(coded: (u32, u32)) -> InputLayout {
+/// The layout of an input of packed pixels in iHD's Y tiles as `y_tiled` lays out a two-plane one:
+/// the coded row's 4 bytes a pixel rounded up to 128, the coded rows rounded up to 32, and no chroma
+/// plane.
+fn packed_tiled(coded: (u32, u32)) -> InputLayout {
     let pitch = (u64::from(coded.0) * 4).next_multiple_of(128);
     let rows = u64::from(coded.1).next_multiple_of(32);
     InputLayout {
@@ -637,15 +638,19 @@ fn a_422_frames_repack_reads_both_planes_into_the_y210_input() {
     for (layout, tiling, pitch_words) in [
         // The linear input's rows on the target's 256-byte alignment: 1344 bytes to 1536.
         (InputLayout::linear(y210), TILING_LINEAR, 1536 / 4),
-        (y210_tiled((336, 208)), TILING_INTEL_Y, 1408 / 4),
-        (tile4(y210_tiled((336, 208))), TILING_INTEL_TILE4, 1408 / 4),
+        (packed_tiled((336, 208)), TILING_INTEL_Y, 1408 / 4),
+        (
+            tile4(packed_tiled((336, 208))),
+            TILING_INTEL_TILE4,
+            1408 / 4,
+        ),
     ] {
         let repack = repack_fill(sources, (330, 202), y210, layout).expect("the repack");
         assert_eq!(
             repack,
             Repack {
                 bounds: [0, chroma_at - chroma_at % 256],
-                args: RepackY210 {
+                args: RepackFrame {
                     luma_first: 64,
                     luma_pitch: 704,
                     chroma_first: (chroma_at % 256) as u32,
@@ -656,6 +661,7 @@ fn a_422_frames_repack_reads_both_planes_into_the_y210_input() {
                     coded_rows: 208,
                     pitch_words,
                     tiling,
+                    format: PACKED_Y210,
                 },
             },
             "{layout:?}"
@@ -664,6 +670,36 @@ fn a_422_frames_repack_reads_both_planes_into_the_y210_input() {
         let bytes = repack.args.as_bytes();
         assert_eq!(&bytes[16..20], &330u32.to_le_bytes());
         assert_eq!(&bytes[36..40], &tiling.to_le_bytes());
+    }
+}
+
+/// A 4:4:4 frame's repack takes a chroma plane of rows twice the luma's, and declines one of rows
+/// as long, a 4:2:2 frame's; an image of its planes, which no kernel reads, it declines too.
+#[test]
+fn a_444_frames_repack_takes_chroma_rows_twice_as_long() {
+    for (format, packed, sample) in [
+        (TargetFormat::Xyuv, PACKED_XYUV, 1),
+        (TargetFormat::Y410, PACKED_Y410, 2),
+    ] {
+        let input = shape(format, (336, 208));
+        let row = 330 * sample;
+        let repacked = |chroma_row| {
+            let plane = |offset, row| source(1 << 20, offset, 1408, row, 202);
+            let sources = [plane(0, row), plane(1 << 19, chroma_row)];
+            repack_fill(sources, (330, 202), input, InputLayout::linear(input))
+        };
+        let repack = repacked(2 * row).expect("the repack");
+        let args = repack.args;
+        assert_eq!(
+            (args.format, args.width, args.coded_width),
+            (packed, 330, 336)
+        );
+        assert!(repacked(row).is_err(), "{format:?}: 4:2:2's chroma");
+        let p = FakePlatform::new();
+        let image = p.texture_descriptor(&Default::default());
+        let image = p.device().new_texture(&image).expect("an image");
+        let held = images_hold::<FakePlatform>([&image, &image], &Pass::Repack(repack));
+        assert!(held.is_err(), "{format:?}: from images");
     }
 }
 
@@ -730,13 +766,14 @@ fn a_422_frame_the_repack_cannot_take_is_declined() {
     );
 }
 
-/// On the host's GPU, the repack writes a 4:2:2 frame into a Y210 input, each word where the
-/// input's layout puts it: each pixel's luma sample and then its pair's Cb or Cr, the margin past
-/// the frame's pixels its last pixel's luma and its last pair, each pixel its own Cb or Cr, and
-/// past its rows the last row; and nothing else of the input. Frames with a margin and with none,
-/// from planes on 256 bytes and off them, into linear inputs and inputs in iHD's Y tiles and Tile4.
+/// On the host's GPU, the repack writes a 4:2:2 frame into a Y210 input and a 4:4:4 one into an XYUV
+/// or Y410 input, each word where the input's layout puts it: each pixel's luma sample with its own
+/// Cb and Cr, or in Y210 its pair's Cb or Cr, the margin past the frame's pixels its last pixel, or
+/// in Y210 its last pixel's luma and its last pair, each pixel its own Cb or Cr, and past its rows
+/// the last row; and nothing else of the input. Frames with a margin and with none, from planes on
+/// 256 bytes and off them, into linear inputs and inputs in iHD's Y tiles and Tile4.
 #[test]
-fn on_rt_the_repack_writes_a_422_frame_into_a_y210_input() {
+fn on_rt_the_repack_writes_a_frame_into_an_input_of_packed_pixels() {
     use reims_vgpu_vulkan::RtPlatform;
 
     const UNTOUCHED: u8 = 0xa5;
@@ -748,31 +785,39 @@ fn on_rt_the_repack_writes_a_422_frame_into_a_y210_input() {
         let queue = device.new_command_queue().expect("a queue");
         let shared = |length: u64| device.new_buffer_of_length(length, 0).expect("a buffer");
         let arguments = shared(2 * ARGUMENTS_APART);
-        // (the frame's size, the input's coded size, the luma plane's first byte, the planes'
-        // pitch).
-        let cases = [
-            ((330, 202), (336, 208), 64, 704),
-            ((320, 192), (320, 192), 0, 640),
-            ((330, 202), (352, 224), 2, 662),
-            ((64, 48), (64, 64), 258, 192),
+        // (the frame's size, the input's coded size, the luma plane's first byte, the bytes each
+        // plane's rows are apart past their own).
+        let sizes = [
+            ((330, 202), (336, 208), 64, 44),
+            ((320, 192), (320, 192), 0, 0),
+            ((330, 202), (352, 224), 2, 2),
+            ((64, 48), (64, 64), 258, 64),
         ];
         let laid_out = |coded| {
             [
                 InputLayout::linear(shape(TargetFormat::Y210, coded)),
-                y210_tiled(coded),
-                tile4(y210_tiled(coded)),
+                packed_tiled(coded),
+                tile4(packed_tiled(coded)),
             ]
         };
-        let cases = cases
-            .into_iter()
-            .flat_map(|case| laid_out(case.1).map(|l| (case, l)));
-        for (((width, height), coded, first, pitch), layout) in cases {
-            let what =
-                format!("{width}x{height} in {coded:?} from {first} at {pitch}, into {layout:?}");
-            let y210 = shape(TargetFormat::Y210, coded);
-            let row_bytes = u64::from(width) * 2;
+        let formats = [TargetFormat::Y210, TargetFormat::Xyuv, TargetFormat::Y410];
+        let cases = (formats.into_iter())
+            .flat_map(|format| sizes.map(|size| (format, size)))
+            .flat_map(|(format, size)| laid_out(size.1).map(|layout| (format, size, layout)));
+        for (format, ((width, height), coded, first, apart), layout) in cases {
+            let what = format!(
+                "{format:?} {width}x{height} in {coded:?} from {first}, {apart} apart, into \
+                 {layout:?}"
+            );
+            let packed = shape(format, coded);
+            let row_bytes = u64::from(width) * format.bytes_per_sample();
+            let chroma_bytes = match format {
+                TargetFormat::Y210 => row_bytes,
+                _ => 2 * row_bytes,
+            };
+            let (pitch, chroma_pitch) = (row_bytes + apart, chroma_bytes + apart);
             let chroma_first = first + pitch * u64::from(height) + 6;
-            let length = (chroma_first + pitch * u64::from(height) + 64).next_multiple_of(4);
+            let length = (chroma_first + chroma_pitch * u64::from(height) + 64).next_multiple_of(4);
             let bytes = pattern(length as usize);
             let source_buffer = shared(length);
             // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
@@ -783,11 +828,12 @@ fn on_rt_the_repack_writes_a_422_frame_into_a_y210_input() {
                     bytes.len(),
                 );
             }
+            let plane = |first, pitch, row| source(length, first, pitch, row, u64::from(height));
             let sources = [
-                source(length, first, pitch, row_bytes, u64::from(height)),
-                source(length, chroma_first, pitch, row_bytes, u64::from(height)),
+                plane(first, pitch, row_bytes),
+                plane(chroma_first, chroma_pitch, chroma_bytes),
             ];
-            let repack = repack_fill(sources, (width, height), y210, layout).expect(&what);
+            let repack = repack_fill(sources, (width, height), packed, layout).expect(&what);
             let input = shared(layout.length);
             // SAFETY: the input's host bytes, which no GPU work reaches yet.
             unsafe {
@@ -816,16 +862,39 @@ fn on_rt_the_repack_writes_a_422_frame_into_a_y210_input() {
             let written = unsafe {
                 std::slice::from_raw_parts(input.contents().as_ptr::<u8>(), layout.length as usize)
             };
-            let half = |at: u64| [bytes[at as usize], bytes[at as usize + 1]];
+            let half = |at: u64| {
+                u32::from(u16::from_le_bytes([
+                    bytes[at as usize],
+                    bytes[at as usize + 1],
+                ]))
+            };
             let mut want = vec![UNTOUCHED; layout.length as usize];
             for row in 0..u64::from(coded.1) {
                 let y = row.min(u64::from(height) - 1);
                 for x in 0..u64::from(coded.0) {
                     let (w, column) = (u64::from(width), x.min(u64::from(width) - 1));
-                    let c = if x < w { x } else { w - 2 + x % 2 };
-                    let luma = half(first + y * pitch + column * 2);
-                    let pair = half(chroma_first + y * pitch + c * 2);
-                    for (i, byte) in luma.into_iter().chain(pair).enumerate() {
+                    let (luma, chroma) = (first + y * pitch, chroma_first + y * chroma_pitch);
+                    let word = match format {
+                        TargetFormat::Y210 => {
+                            let c = if x < w { x } else { w - 2 + x % 2 };
+                            half(luma + column * 2) | half(chroma + c * 2) << 16
+                        }
+                        // Cr, Cb, luma.
+                        TargetFormat::Xyuv => u32::from_le_bytes([
+                            bytes[(chroma + column * 2 + 1) as usize],
+                            bytes[(chroma + column * 2) as usize],
+                            bytes[(luma + column) as usize],
+                            0,
+                        ]),
+                        // Cb, luma, Cr, the top 10 bits of each.
+                        _ => {
+                            let pair = chroma + column * 4;
+                            half(pair) >> 6
+                                | half(luma + column * 2) >> 6 << 10
+                                | half(pair + 2) >> 6 << 20
+                        }
+                    };
+                    for (i, byte) in word.to_le_bytes().into_iter().enumerate() {
                         let at = layout.tiling.byte_at(layout.pitch, x * 4 + i as u64, row);
                         want[at as usize] = byte;
                     }
@@ -1001,7 +1070,7 @@ fn on_rt_the_texture_kernels_write_a_frame_as_the_buffer_kernels_write_it() {
         let laid_out = |format, coded| {
             let laid = InputLayout::linear(shape(format, coded));
             let tiled = match format {
-                TargetFormat::Y210 => y210_tiled(coded),
+                TargetFormat::Y210 => packed_tiled(coded),
                 _ => y_tiled(shape(format, coded)),
             };
             [laid, tiled, tile4(tiled)]

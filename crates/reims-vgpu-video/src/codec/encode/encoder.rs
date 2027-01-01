@@ -62,6 +62,9 @@ pub struct DriverLimits {
     pub max_l0: u32,
     /// References list 1 takes: 0 where the driver has no B pictures.
     pub max_l1: u32,
+    /// Whether it takes no HEVC slice with references in one list alone: a
+    /// P picture's is then a B slice with its one reference in both.
+    pub both_lists: bool,
     /// The surface sizes the encoder takes.
     pub min_width: u32,
     /// The shortest surface it encodes.
@@ -201,7 +204,8 @@ pub struct PictureParams<'a> {
     pub reference: Option<u64>,
     /// The reference list 0 predicts from, for a P or B picture.
     pub list0: Option<ReferencePicture>,
-    /// The reference list 1 predicts from, for a B picture.
+    /// The reference list 1 predicts from, for a B picture, or a P picture
+    /// that takes its own in both ([`DriverLimits::both_lists`]).
     pub list1: Option<ReferencePicture>,
     /// The references held before it, oldest first.
     pub dpb: &'a [ReferencePicture],
@@ -290,6 +294,7 @@ pub struct Encoder<A: Accelerator> {
     coded_size: (u32, u32),
     b_frames: u32,
     max_references: usize,
+    both_lists: bool,
     /// The configuration record, as the hardware's parameter sets make it.
     record: Record,
     planner: GopPlanner<Pending<A::Input>>,
@@ -656,6 +661,7 @@ impl<A: Accelerator> Encoder<A> {
                 bidirectional,
             )
         });
+        let both_lists = limits.both_lists && settings.profile.codec() == Codec::Hevc;
         let mut encoder = Self {
             accelerator,
             settings,
@@ -664,6 +670,7 @@ impl<A: Accelerator> Encoder<A> {
             coded_size,
             b_frames,
             max_references: max_references.to_usize(),
+            both_lists,
             record,
             planner,
             coding,
@@ -1201,14 +1208,15 @@ impl<A: Accelerator> Encoder<A> {
                     } else {
                         hevc::nal_type::TRAIL_R
                     },
-                    slice_type: match frame_type {
-                        FrameType::Idr => hevc::SliceType::I,
-                        FrameType::P => hevc::SliceType::P,
-                        FrameType::B => hevc::SliceType::B,
+                    slice_type: match (frame_type, list1) {
+                        (FrameType::Idr, _) => hevc::SliceType::I,
+                        (FrameType::P, None) => hevc::SliceType::P,
+                        // A P picture's too, from both lists.
+                        _ => hevc::SliceType::B,
                     },
                     pic_order_cnt_lsb: poc.cast_unsigned()
                         & ((1 << (hevc::LOG2_MAX_PIC_ORDER_CNT_LSB_MINUS4 + 4)) - 1),
-                    references: [list0, list1]
+                    references: [list0, list1.filter(|_| frame_type == FrameType::B)]
                         .iter()
                         .flatten()
                         .map(|r| r.poc.checked_sub(poc))
@@ -1255,7 +1263,10 @@ impl<A: Accelerator> Encoder<A> {
             self.since_key = 0;
         }
         let list0 = self.reference(forward)?;
-        let list1 = self.reference(backward)?;
+        let list1 = match frame_type {
+            FrameType::P if self.both_lists => list0,
+            _ => self.reference(backward)?,
+        };
         let dts = self.times.peek();
         let mut qp = match &self.limit_rate {
             Some(rate) => rate.plan(frame_type, self.remaining(), dts),
@@ -1565,6 +1576,7 @@ pub mod tests {
             quality_variable_bit_rate: false,
             max_l0: 2,
             max_l1: 1,
+            both_lists: false,
             min_width: 128,
             min_height: 128,
             max_width: 4096,
@@ -2197,6 +2209,42 @@ pub mod tests {
         assert_eq!(fake.pictures[3].2, Some(2));
         assert_eq!(fake.pictures[4].0, FrameType::Idr);
         assert_eq!(fake.pictures[5].2, Some(0));
+        Ok(())
+    }
+
+    /// Where the driver takes no HEVC slice with references in one list
+    /// alone, a P picture's is a B slice that names its one reference in
+    /// both, as a decoder reads it. H.264's P pictures stay as they are.
+    #[test]
+    fn a_p_picture_names_its_reference_in_both_lists_where_the_driver_asks_it()
+    -> Result<(), Unsupported> {
+        use crate::codec::hevc::{place::tests::read, slice::SliceType};
+        let limits = DriverLimits {
+            both_lists: true,
+            ..limits()
+        };
+        for (profile, list1) in [(Profile::HevcMain, Some(0)), (Profile::H264Main, None)] {
+            let mut settings = EncoderSettings::new(profile, 640, 360);
+            settings.allow_frame_reordering = false;
+            let mut encoder = Encoder::new(Fake::default(), settings, &limits)?;
+            let mut coded = encoder.encode(&frame(0, false))?;
+            coded.extend(encoder.encode(&frame(1, false))?);
+            coded.extend(encoder.flush());
+            let samples = samples(coded)?;
+            assert_eq!(samples[1].frame_type, FrameType::P);
+            let (_, _, first, second, ..) = encoder.accelerator.pictures[1];
+            assert_eq!((first, second), (Some(0), list1), "{profile:?}");
+            if list1.is_some() {
+                let header = read(&encoder.configuration(), &samples[1].data[4..]);
+                assert_eq!(header.slice_type, SliceType::B);
+                assert_eq!(header.short_term_rps.negative(), [(-1, true)]);
+                let most = (
+                    header.num_ref_idx_l0_active_minus1,
+                    header.num_ref_idx_l1_active_minus1,
+                );
+                assert_eq!((header.num_pic_total_curr, most), (1, (0, 0)));
+            }
+        }
         Ok(())
     }
 

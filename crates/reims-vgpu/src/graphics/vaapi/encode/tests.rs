@@ -4,7 +4,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN_10,
 };
 
-use reims_vgpu_video::codec::encode::FrameRate;
+use reims_vgpu_video::codec::encode::{FrameRate, InputFormat};
 use reims_vgpu_video::core::device_memory::MemoryLife;
 use reims_vgpu_video::core::runtime::StdRuntime;
 use reims_vgpu_video::core::surfaces::SurfaceLayout;
@@ -1243,8 +1243,8 @@ fn a_guest_encoder_encodes_the_frames_of_the_surfaces_it_is_lent() {
 }
 
 /// On the driver of the rt device's GPU, which the arm runs on
-/// (`video_choice::tested_gpu::check_rt`), each guest encoder it answers, at each 8-bit profile
-/// it encodes, at a constant QP: 6 frames of a 64x48 stream read from guest surfaces wider and
+/// (`video_choice::tested_gpu::check_rt`), each guest encoder it answers, at each profile of 8-bit
+/// 4:2:0 it encodes, at a constant QP: 6 frames of a 64x48 stream read from guest surfaces wider and
 /// taller than it, written by the GPU (`fill`'s filler) from a buffer of the device's that holds
 /// the surface's bytes, code as the same frames read by the CPU from the surface's host bytes,
 /// sample for sample and byte for byte; and each of the six went by the GPU.
@@ -1279,7 +1279,7 @@ fn a_guest_encoders_frames_filled_by_the_gpu_code_as_read_by_the_cpu() {
         let mut frames = 0;
         for encoder in &encoders {
             for &profile in &encoder.profiles {
-                if profile.bit_depth() != 8 {
+                if profile.input_format() != InputFormat::Nv12 {
                     continue;
                 }
                 let mut settings = EncoderSettings::new(profile, 64, 48);
@@ -1449,43 +1449,57 @@ fn a_frame_whose_fill_fails_fails_and_the_session_uploads_its_later_frames() {
     });
 }
 
-/// A 330x202 `x422` surface laid out as CoreVideo lays out a pool's buffer of the size the
-/// paravirtual encoder asks for (rows 704 bytes apart, 64-byte aligned, chroma from the luma
-/// plane's end on a 64-byte line), holding frame `index` of a moving 4:2:2 picture at 10 bits:
-/// luma `luma(index, x, y)`, Cb and Cr `chroma(index, 0 or 1, pair, y)`.
-fn guest_surface_422(index: usize) -> (SurfaceLayout, HostSurface) {
-    let (w, h, pitch) = (330usize, 202usize, 704usize);
-    let chroma_at = pitch * h;
-    let mut bytes = vec![0u8; chroma_at + pitch * h].into_boxed_slice();
-    let mut put = |at: usize, value: u16| {
-        bytes[at..at + 2].copy_from_slice(&(value << 6).to_le_bytes());
+/// The stream of HEVC's range extensions the hardware test encodes: 330x202.
+const PACKED_STREAM: (usize, usize) = (330, 202);
+
+/// A 330x202 surface of the source format of `profile`, of HEVC's range extensions, laid out as
+/// CoreVideo lays out a pool's buffer of the size the paravirtual encoder asks for (each plane's
+/// rows 64-byte aligned, chroma from the luma plane's end), holding frame `index` of a moving
+/// picture ([`packed_luma`], [`packed_chroma`]).
+fn range_extensions_surface(profile: Profile, index: usize) -> (SurfaceLayout, HostSurface) {
+    let (w, h) = PACKED_STREAM;
+    let format = profile.input_format();
+    let (sample, wide) = (
+        format.bytes_per_sample(),
+        format.chroma_samples(w as u32) as usize,
+    );
+    let pitches = [w, wide].map(|samples| (samples * sample).next_multiple_of(64));
+    let chroma_at = pitches[0] * h;
+    let mut bytes = vec![0u8; chroma_at + pitches[1] * h].into_boxed_slice();
+    let mut put = |at: usize, value: u32| match sample {
+        1 => bytes[at] = value as u8,
+        _ => bytes[at..at + 2].copy_from_slice(&((value as u16) << 6).to_le_bytes()),
     };
     for y in 0..h {
         for x in 0..w {
-            put(y * pitch + 2 * x, luma_422(index, x, y));
+            put(
+                y * pitches[0] + sample * x,
+                packed_luma(profile, index, x, y),
+            );
         }
-        for pair in 0..w / 2 {
-            for c in 0..2 {
-                put(
-                    chroma_at + y * pitch + 4 * pair + 2 * c,
-                    chroma_422(index, c, pair, y),
-                );
-            }
+        for x in 0..wide {
+            let at = chroma_at + y * pitches[1] + sample * x;
+            put(at, packed_chroma(profile, index, x, y));
         }
     }
-    let plane = |offset, width, height| PlaneLayout {
+    let plane = |offset, bytes_per_row, width: usize| PlaneLayout {
         offset,
-        bytes_per_row: pitch,
-        width,
-        height,
+        bytes_per_row,
+        width: width as u32,
+        height: h as u32,
+    };
+    let pixel_format = match profile {
+        Profile::HevcMain42210 => *b"x422",
+        Profile::HevcMain444 => *b"444f",
+        _ => *b"xf44",
     };
     let layout = SurfaceLayout {
-        pixel_format: reims_vgpu_video::core::fourcc::FourCc::new(*b"x422"),
+        pixel_format: reims_vgpu_video::core::fourcc::FourCc::new(pixel_format),
         width: w as u32,
         height: h as u32,
         planes: vec![
-            plane(0, w as u32, h as u32),
-            plane(chroma_at, w as u32 / 2, h as u32),
+            plane(0, pitches[0], w),
+            plane(chroma_at, pitches[1], wide / 2),
         ],
         bytes_per_row: 0,
     };
@@ -1493,26 +1507,28 @@ fn guest_surface_422(index: usize) -> (SurfaceLayout, HostSurface) {
     (layout, HostSurface { life, bytes })
 }
 
-/// Frame `index`'s luma sample at (`x`, `y`) in [`guest_surface_422`], 10 bits.
-fn luma_422(index: usize, x: usize, y: usize) -> u16 {
-    ((x * 3 + y * 2 + index * 8) % 800 + 64) as u16
+/// Frame `index`'s luma sample at (`x`, `y`) in [`range_extensions_surface`].
+fn packed_luma(profile: Profile, index: usize, x: usize, y: usize) -> u32 {
+    ((x * 3 + y * 2 + index * 8) % 800 + 64) as u32 >> (10 - profile.bit_depth())
 }
 
-/// Frame `index`'s Cb (`c` 0) or Cr (`c` 1) of the pair `pair` in row `y` in
-/// [`guest_surface_422`], 10 bits.
-fn chroma_422(index: usize, c: usize, pair: usize, y: usize) -> u16 {
-    ((pair * 5 + y + index * 4 + c * 300) % 600 + 200) as u16
+/// Frame `index`'s chroma sample `x`, a Cb where it is even and a Cr where odd, of row `y` in
+/// [`range_extensions_surface`].
+fn packed_chroma(profile: Profile, index: usize, x: usize, y: usize) -> u32 {
+    let (c, pair) = (x % 2, x / 2);
+    ((pair * 5 + y + index * 4 + c * 300) % 600 + 200) as u32 >> (10 - profile.bit_depth())
 }
 
-/// On the driver of the rt device's GPU, where its guest encoders list HEVC Main 4:2:2 10 (the
-/// Iris Xe's iHD): 6 frames of a 330x202 stream read from `x422` guest surfaces, repacked by the
-/// GPU into the encoder's Y210 input (`fill`'s `videoEncodeFillY210`), each of the six that way
-/// and none uploaded, come out as 6 samples of a Main 4:2:2 10 stream (`hvcC`: profile 4, 4:2:2,
-/// 10 bits), which the driver's own decoder gives back frame for frame within 40 dB of the
-/// source, luma and chroma. Passes with a note where the driver lists no such encoder.
+/// On the driver of the rt device's GPU, where its guest encoders list HEVC Main 4:2:2 10, Main
+/// 4:4:4 or Main 4:4:4 10 (the Iris Xe's iHD): 6 frames of a 330x202 stream of each read from guest
+/// surfaces, repacked by the GPU into the encoder's input of packed pixels (`fill`'s
+/// `videoEncodeFillPacked`), each of the six that way and none uploaded, come out as 6 samples of a
+/// stream of the profile (`hvcC`: profile 4, its chroma format and depth), which the driver's own
+/// decoder gives back frame for frame within 40 dB of the source, luma and chroma. Passes with a
+/// note for each the driver lists no encoder of.
 #[test]
 #[ignore = "needs a VA-API GPU: run on the VA-API host"]
-fn a_guest_422_frame_repacked_by_the_gpu_codes_a_main_422_10_stream_that_decodes_back() {
+fn a_guest_frame_repacked_by_the_gpu_codes_a_range_extensions_stream_that_decodes_back() {
     use reims_vgpu_video::vaapi::PlaneRows;
     use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
     use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
@@ -1533,125 +1549,147 @@ fn a_guest_422_frame_repacked_by_the_gpu_codes_a_main_422_10_stream_that_decodes
         };
         crate::graphics::video_choice::tested_gpu::check_rt(&device, Arm::VaApi);
         let copies = fill::DeviceFills::<RtPlatform>::new(&device, &runtime);
-        let profile = Profile::HevcMain42210;
-        let listed = guest_encoders(&supports)
-            .iter()
-            .any(|e| e.profiles.contains(&profile));
-        if !listed {
-            eprintln!("the driver encodes no HEVC Main 4:2:2 10");
-            return;
-        }
-        let (width, height) = (330usize, 202usize);
-        let mut settings = EncoderSettings::new(profile, width as u32, height as u32);
-        settings.timescale = 90_000;
-        settings.rate_control = RateControl::ConstantQp {
-            intra: 18,
-            predicted: 20,
-            bidirectional: 22,
-        };
-        settings.allow_frame_reordering = false;
-        let config = EncoderConfig {
-            settings,
-            quality: Some(0.5),
-        };
-        let mut encoder =
-            VaGuestEncoder::<RtPlatform>::new(&display, &supports, &config, copies.filler())
-                .expect("a guest encoder");
-        let mut coded = Vec::new();
-        for index in 0..6 {
-            let (layout, memory) = guest_surface_422(index);
-            let length = memory.bytes.len() as u64;
-            let buffer = device.new_buffer_of_length(length, 0).expect("a buffer");
-            // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    memory.bytes.as_ptr(),
-                    buffer.contents().as_ptr::<u8>(),
-                    memory.bytes.len(),
+        for profile in [
+            Profile::HevcMain42210,
+            Profile::HevcMain444,
+            Profile::HevcMain44410,
+        ] {
+            let listed = guest_encoders(&supports)
+                .iter()
+                .any(|e| e.profiles.contains(&profile));
+            if !listed {
+                eprintln!("the driver encodes no {profile:?}");
+                continue;
+            }
+            let (width, height) = PACKED_STREAM;
+            let mut settings = EncoderSettings::new(profile, width as u32, height as u32);
+            settings.timescale = 90_000;
+            settings.rate_control = RateControl::ConstantQp {
+                intra: 18,
+                predicted: 20,
+                bidirectional: 22,
+            };
+            settings.allow_frame_reordering = false;
+            let config = EncoderConfig {
+                settings,
+                quality: Some(0.5),
+            };
+            let mut encoder =
+                VaGuestEncoder::<RtPlatform>::new(&display, &supports, &config, copies.filler())
+                    .expect("a guest encoder");
+            let mut coded = Vec::new();
+            for index in 0..6 {
+                let (layout, memory) = range_extensions_surface(profile, index);
+                let length = memory.bytes.len() as u64;
+                let buffer = device.new_buffer_of_length(length, 0).expect("a buffer");
+                // SAFETY: the buffer's `length` host bytes, which no GPU work reaches yet.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        memory.bytes.as_ptr(),
+                        buffer.contents().as_ptr::<u8>(),
+                        memory.bytes.len(),
+                    );
+                }
+                let frame = SourceFrame {
+                    id: index as u64,
+                    pts: index as i64 * 3000,
+                    duration: 3000,
+                    force_key_frame: false,
+                };
+                let source = GuestSource {
+                    layout,
+                    memory: &memory,
+                    buffer: Some(&buffer),
+                };
+                coded.extend(encoder.encode(&source, &frame).expect("the frame taken"));
+            }
+            coded.extend(encoder.flush().expect("the flush"));
+            assert_eq!(
+                (encoder.fills.filled, encoder.fills.uploaded),
+                (6, 0),
+                "{profile:?}"
+            );
+            let samples: Vec<_> = (coded.into_iter()).map(|c| c.expect("a sample")).collect();
+            assert_eq!(samples.len(), 6, "{profile:?}: samples");
+            let record = (samples[0].configuration.clone()).expect("the first sample's record");
+            assert_eq!(record[1] & 0x1f, 4, "general_profile_idc");
+            assert_eq!(record[16] & 3, profile.chroma_format_idc(), "chromaFormat");
+            let deeper = profile.bit_depth() - 8;
+            assert_eq!((record[17] & 7, record[18] & 7), (deeper, deeper), "depth");
+            let mut decoder =
+                HevcDecoder::new(&display, &record[..]).expect("the driver's decoder");
+            // A stream of the range extensions, whose packed pictures this reads back.
+            decoder.lands_range_extensions();
+            let mut frames = Vec::new();
+            for sample in &samples {
+                frames.extend((decoder.decode(&sample.data, sample.id)).expect("a decode"));
+            }
+            frames.extend(decoder.flush().expect("the decode's flush"));
+            assert_eq!(frames.len(), 6, "{profile:?}: frames decoded");
+            let format = profile.input_format();
+            let (sample, wide) = (
+                format.bytes_per_sample(),
+                format.chroma_samples(width as u32) as usize,
+            );
+            for (index, frame) in frames.iter().enumerate() {
+                assert!(
+                    frame.is_packed() && frame.bit_depth() == u32::from(profile.bit_depth()),
+                    "{profile:?}: frame {index} in another format"
+                );
+                let (mut y, mut cbcr) = (
+                    vec![0u8; width * sample * height],
+                    vec![0u8; wide * sample * height],
+                );
+                let rows = |bytes, row_bytes| PlaneRows {
+                    bytes,
+                    bytes_per_row: row_bytes,
+                    rows: height,
+                    row_bytes,
+                };
+                (frame.read_back())
+                    .and_then(|read| {
+                        read.copy_packed_into(
+                            rows(&mut y, width * sample),
+                            rows(&mut cbcr, wide * sample),
+                        )
+                    })
+                    .expect("the frame's read");
+                let value = |plane: &[u8], i: usize| match sample {
+                    1 => u32::from(plane[i]),
+                    _ => u32::from(u16::from_le_bytes([plane[2 * i], plane[2 * i + 1]]) >> 6),
+                };
+                let psnr = |pairs: Vec<(u32, u32)>| {
+                    let n = pairs.len() as f64;
+                    let sum: f64 = (pairs.iter())
+                        .map(|&(a, b)| (f64::from(a) - f64::from(b)).powi(2))
+                        .sum();
+                    let peak = f64::from((1u32 << profile.bit_depth()) - 1);
+                    10.0 * (peak.powi(2) / (sum / n).max(1e-9)).log10()
+                };
+                let luma_db = psnr(
+                    (0..width * height)
+                        .map(|i| {
+                            let want = packed_luma(profile, index, i % width, i / width);
+                            (value(&y, i), want)
+                        })
+                        .collect(),
+                );
+                let chroma_db = psnr(
+                    (0..wide * height)
+                        .map(|i| {
+                            let want = packed_chroma(profile, index, i % wide, i / wide);
+                            (value(&cbcr, i), want)
+                        })
+                        .collect(),
+                );
+                eprintln!(
+                    "{profile:?}: frame {index}: luma {luma_db:.1} dB, chroma {chroma_db:.1} dB"
+                );
+                assert!(
+                    luma_db > 40.0 && chroma_db > 40.0,
+                    "{profile:?}: frame {index}: luma {luma_db} dB, chroma {chroma_db} dB"
                 );
             }
-            let frame = SourceFrame {
-                id: index as u64,
-                pts: index as i64 * 3000,
-                duration: 3000,
-                force_key_frame: false,
-            };
-            let source = GuestSource {
-                layout,
-                memory: &memory,
-                buffer: Some(&buffer),
-            };
-            coded.extend(encoder.encode(&source, &frame).expect("the frame taken"));
-        }
-        coded.extend(encoder.flush().expect("the flush"));
-        assert_eq!((encoder.fills.filled, encoder.fills.uploaded), (6, 0));
-        let samples: Vec<_> = (coded.into_iter()).map(|c| c.expect("a sample")).collect();
-        assert_eq!(samples.len(), 6, "samples");
-        let record = (samples[0].configuration.clone()).expect("the first sample's record");
-        assert_eq!(record[1] & 0x1f, 4, "general_profile_idc");
-        assert_eq!(record[16] & 3, 2, "chromaFormat 4:2:2");
-        assert_eq!((record[17] & 7, record[18] & 7), (2, 2), "10-bit");
-        let mut decoder = HevcDecoder::new(&display, &record[..]).expect("the driver's decoder");
-        // A Main 4:2:2 10 stream is of the range extensions, whose packed pictures this reads back.
-        decoder.lands_range_extensions();
-        let mut frames = Vec::new();
-        for sample in &samples {
-            frames.extend((decoder.decode(&sample.data, sample.id)).expect("a decode"));
-        }
-        frames.extend(decoder.flush().expect("the decode's flush"));
-        assert_eq!(frames.len(), 6, "frames decoded");
-        for (index, frame) in frames.iter().enumerate() {
-            assert!(
-                frame.is_packed() && frame.bit_depth() == 10,
-                "frame {index}: not 4:2:2 10"
-            );
-            let row = width * 2;
-            let (mut y, mut cbcr) = (vec![0u8; row * height], vec![0u8; row * height]);
-            (frame.read_back())
-                .and_then(|read| {
-                    read.copy_packed_into(
-                        PlaneRows {
-                            bytes: &mut y,
-                            bytes_per_row: row,
-                            rows: height,
-                            row_bytes: row,
-                        },
-                        PlaneRows {
-                            bytes: &mut cbcr,
-                            bytes_per_row: row,
-                            rows: height,
-                            row_bytes: row,
-                        },
-                    )
-                })
-                .expect("the frame's read");
-            let word =
-                |plane: &[u8], i: usize| u16::from_le_bytes([plane[2 * i], plane[2 * i + 1]]) >> 6;
-            let psnr = |pairs: Vec<(u16, u16)>| {
-                let n = pairs.len() as f64;
-                let sum: f64 = (pairs.iter())
-                    .map(|&(a, b)| (f64::from(a) - f64::from(b)).powi(2))
-                    .sum();
-                10.0 * (1023f64.powi(2) / (sum / n).max(1e-9)).log10()
-            };
-            let luma_db = psnr(
-                (0..width * height)
-                    .map(|i| (word(&y, i), luma_422(index, i % width, i / width)))
-                    .collect(),
-            );
-            let chroma_db = psnr(
-                (0..width * height)
-                    .map(|i| {
-                        let (x, row_y) = (i % width, i / width);
-                        (word(&cbcr, i), chroma_422(index, x % 2, x / 2, row_y))
-                    })
-                    .collect(),
-            );
-            eprintln!("frame {index}: luma {luma_db:.1} dB, chroma {chroma_db:.1} dB");
-            assert!(
-                luma_db > 40.0 && chroma_db > 40.0,
-                "frame {index}: luma {luma_db} dB, chroma {chroma_db} dB"
-            );
         }
     });
 }
@@ -1680,12 +1718,12 @@ fn support(profile: Profile, max_width: u32, max_height: u32) -> EncoderSupport 
     }
 }
 
-/// HEVC Main 4:2:2 10 is among the encoders the guest is listed where the driver encodes it and
-/// the runtime device's GPU makes an encode session's filler, which repacks its frames
+/// HEVC's 4:2:2 and 4:4:4 are among the encoders the guest is listed where the driver encodes them
+/// and the runtime device's GPU makes an encode session's filler, which repacks their frames
 /// (`repacked_profiles`), and left out where the device makes none; the driver's other profiles
 /// are listed either way.
 #[test]
-fn hevc_main_422_10_is_listed_where_the_gpu_repacks_its_frames() {
+fn hevcs_422_and_444_are_listed_where_the_gpu_repacks_their_frames() {
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
 
     use super::super::{DisplayAt, GpuCopier, GpuCopies, GpuFiller, fill, repacked_profiles};
@@ -1709,6 +1747,7 @@ fn hevc_main_422_10_is_listed_where_the_gpu_repacks_its_frames() {
     let encoders: Arc<[EncoderSupport]> = vec![
         support(Profile::HevcMain, 4096, 4096),
         support(Profile::HevcMain42210, 4096, 4096),
+        support(Profile::HevcMain444, 4096, 4096),
         support(Profile::HevcMain10, 4096, 4096),
     ]
     .into();
@@ -1720,6 +1759,7 @@ fn hevc_main_422_10_is_listed_where_the_gpu_repacks_its_frames() {
         [
             Profile::HevcMain,
             Profile::HevcMain42210,
+            Profile::HevcMain444,
             Profile::HevcMain10
         ]
     );
