@@ -95,6 +95,7 @@ impl BlockSource for Blocks {
             opaque_memory_address: 0,
             imported: false,
             buffers_only: false,
+            host_mapped: false,
         })
     }
 
@@ -120,6 +121,7 @@ impl BlockSource for Blocks {
             opaque_memory_address: 0,
             imported: false,
             buffers_only: false,
+            host_mapped: false,
         }))
     }
 

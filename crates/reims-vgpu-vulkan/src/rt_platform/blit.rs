@@ -338,8 +338,9 @@ impl Stop {
     /// (`Encoded`'s callers), rather than completing without the work. [`Encoded::REFUSED`]
     /// otherwise: for Metal's refusals; on a device quiesced, whose command buffers end so; and for
     /// what names nothing there is, and so leaves no work out: a buffer offset set on an empty
-    /// slot, a copy of a level, slice or region past the texture's, and an indirect dispatch whose
-    /// arguments run past their buffer.
+    /// slot, a copy of a level, slice or region past the texture's (but a copy between two textures
+    /// that starts inside the destination and ends past its edge, which lands the texels inside it,
+    /// as plain Metal does), and an indirect dispatch whose arguments run past their buffer.
     pub(super) fn answer(&self) -> Encoded {
         use rt::{Error, Refusal, RefusalBasis};
         let dropped = match self {
@@ -2185,5 +2186,64 @@ mod tests {
         assert_eq!(blit(&queue, first_levels(false, &down, &from)), done);
         let moved = [[0x11; 64], [0x11; 64], [0x22; 64]].concat();
         assert_eq!(read(&down, 3 * 64), moved);
+    }
+
+    /// A copy between two textures that starts inside the destination and ends past its edge lands
+    /// the texels inside it and changes no other, as plain Metal does; macOS's viewer of High
+    /// Performance Screen Sharing lays its last strip so. One past the source's edge is refused, and
+    /// copies nothing.
+    #[test]
+    fn a_copy_past_the_destination_s_edge_lands_the_texels_inside_on_vulkan() {
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let texture = || {
+            let made = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+                width: 4,
+                height: 4,
+                resource_options: Some(0x20),
+                ..TextureDesc::default()
+            }));
+            made.expect("a texture")
+        };
+        let (from, into) = (texture(), texture());
+        let buffer = || device.new_buffer_of_length(64, 0).expect("a buffer");
+        let (up, down) = (buffer(), buffer());
+        let done = CommandBufferStatus::COMPLETED;
+        let rows = |rows: [u8; 4]| rows.map(|row| [row; 16]).concat();
+        write(&up, &rows([1, 2, 3, 4]));
+        assert_eq!(
+            blit(&queue, vec![copy(true, (&up, 0), (&from, 0, 0), 4)]),
+            done
+        );
+        write(&up, &rows([0x77; 4]));
+        assert_eq!(
+            blit(&queue, vec![copy(true, (&up, 0), (&into, 0, 0), 4)]),
+            done
+        );
+
+        // Three rows from row `at` of the one to row `to` of the other.
+        let strip = |at: u64, to: u64| BlitCmd::CopyTextureRegion {
+            source_texture: &from,
+            source_slice: 0,
+            source_level: 0,
+            source_origin: MtlOrigin::new(0, at, 0),
+            source_size: MtlSize::new(4, 3, 1),
+            destination_texture: &into,
+            destination_slice: 0,
+            destination_level: 0,
+            destination_origin: MtlOrigin::new(0, to, 0),
+        };
+        let refused = counted(RtRefusal::Ours.code());
+        for (at, to, counts, left) in [(0, 2, 0, [0x77, 0x77, 1, 2]), (2, 0, 1, [0x77, 0x77, 1, 2])]
+        {
+            assert_eq!(blit(&queue, vec![strip(at, to)]), done);
+            assert_eq!(counted(RtRefusal::Ours.code()), refused + counts);
+            assert_eq!(
+                blit(&queue, vec![copy(false, (&down, 0), (&into, 0, 0), 4)]),
+                done
+            );
+            assert_eq!(read(&down, 64), rows(left), "from row {at} to row {to}");
+        }
     }
 }

@@ -305,6 +305,13 @@ fn outside(cmd: &BlitCmd<'_, FakePlatform>) -> bool {
             destination_origin,
         } => {
             let size = [source_size.width, source_size.height, source_size.depth];
+            let origin = [
+                destination_origin.x,
+                destination_origin.y,
+                destination_origin.z,
+            ];
+            let size = (destination_texture.modelled_desc())
+                .map_or(size, |d| landing(&d, destination_level, origin, size));
             let off = |t: &Fk<kind::Texture>, slice: u64, level: u64, origin: MtlOrigin| {
                 let origin = [origin.x, origin.y, origin.z];
                 (t.modelled_desc()).is_some_and(|d| place(&d, slice, level, origin, size).is_err())
@@ -559,6 +566,24 @@ fn bound(root: &AnyHandle) -> Option<Bound> {
             })
         }
     }
+}
+
+/// What a copy between two textures of `size` texels to `origin` of level `level` of a texture of
+/// `d` copies, as the runtime's: along each axis, whole blocks that start inside the level and end
+/// past its edge stop at the edge, the last block whole; `size` along any other.
+fn landing(d: &TexDesc, level: u64, origin: [u64; 3], mut size: [u64; 3]) -> [u64; 3] {
+    if level >= d.mipmap_level_count {
+        return size;
+    }
+    let [bw, bh] = texel_unit(d.pixel_format).map_or([1, 1], |(_, block, _)| block);
+    let edges = level_extent(d, level).into_iter().zip([bw, bh, 1]);
+    for ((length, at), (edge, grid)) in size.iter_mut().zip(origin).zip(edges) {
+        let inside = edge.next_multiple_of(grid).saturating_sub(at);
+        if inside > 0 && length.is_multiple_of(grid) {
+            *length = (*length).min(inside);
+        }
+    }
+    size
 }
 
 /// Where a region of `size` texels at `origin` of level `level` and slice `slice` lies in a

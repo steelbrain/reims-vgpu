@@ -1196,6 +1196,7 @@ mod tests {
                 opaque_memory_address: 0,
                 imported: false,
                 buffers_only: false,
+                host_mapped: false,
             }),
         };
         let snap = PrivateBlocksSnapshot {
@@ -1791,6 +1792,7 @@ mod tests {
                         opaque_memory_address: 0,
                         imported: false,
                         buffers_only: !mixes,
+                        host_mapped: false,
                     }),
                 }],
             };

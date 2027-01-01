@@ -602,6 +602,9 @@ mod tests {
             let again = next.take_block_replayed(capture, &identity.bytes).unwrap();
             assert_eq!(again.gpu_address, old.gpu_address);
             assert_eq!(refuses(&next, &again), word, "{again:?}");
+            // The memory the host can map that the saver's block lay in, or did not.
+            let its = next.capture_block(again.id).expect("a capture");
+            assert_eq!(its.host_mapped, capture.host_mapped, "{again:?}");
         }
     }
 
@@ -699,6 +702,7 @@ mod tests {
                 opaque_memory_address: 1,
                 imported: false,
                 buffers_only: false,
+                host_mapped: false,
             };
             let replayed = first.take_block_replayed(capture, &[]);
             assert_eq!(replayed.err(), Some(BlockError::Replay));

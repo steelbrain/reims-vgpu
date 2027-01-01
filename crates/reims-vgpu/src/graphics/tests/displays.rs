@@ -1542,6 +1542,7 @@ fn a_load_takes_the_guest_s_blocks_before_the_device_takes_anything() {
                     opaque_memory_address: 0,
                     imported: false,
                     buffers_only: false,
+                    host_mapped: false,
                 }),
             }
         })

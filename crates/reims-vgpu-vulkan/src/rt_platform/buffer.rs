@@ -3436,10 +3436,10 @@ pub use rt::RestoreFence;
 /// the kind of memory the buffer's bytes lie in: each holds for every buffer of that kind at every
 /// place, so a caller may keep it per descriptor and kind of memory and import no further buffer
 /// to ask (rt's `Buffer::texture_copy_cause`). Its pitch cause holds for every buffer of the kind
-/// at every place too, at the pitch it was asked of ([`holds_at_its_pitch`]). Its other causes
-/// (spilled, alignment, render-reach, image-memory, plane-layout) depend on the buffer and its
-/// place, and allocations on the device's allocations and textures' own imports of dma-bufs live
-/// when it is asked, and on the process's spare fds.
+/// at every place too, at the pitch it was asked of, but over a dma-buf ([`holds_at_its_pitch`]).
+/// Its other causes (spilled, alignment, render-reach, image-memory, plane-layout) depend on the
+/// buffer and its place, and allocations on the device's allocations and textures' own imports of
+/// dma-bufs live when it is asked, and on the process's spare fds.
 const KIND_ONLY_WHYS: [&str; 7] = [
     "host-memory",
     "dma-buf",
@@ -3461,6 +3461,11 @@ const PITCH_WHY: &str = "pitch";
 /// linear image of the descriptor, before it reads the buffer's place or length. Where the device
 /// lays the image at another pitch without a usage rt adds of its own than with it, another place
 /// could still take it: such a texture is then copied where it need not be, never misread.
+///
+/// Over a dma-buf it does not hold so: rt then asks for an image of the rows' own place and pitch,
+/// so its answer depends on those, on the dma-buf's length and on the imports and fds live when it
+/// is asked. No such answer is kept, as the platform names no kind of memory where the host's
+/// pages may be imported as dma-bufs ([`pages_memory_kind`], [`RtObj::<RtBuffer>::kept_memory`]).
 pub fn holds_at_its_pitch(why: &str) -> bool {
     why == PITCH_WHY
 }

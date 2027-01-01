@@ -51,7 +51,7 @@ pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"RVGSNAP1";
 /// Moves with every change of the header's layout and of what a record of it means. metal2vulkan's
 /// replay identity tells only whether a captured block or import means the same to it, not whether
 /// another build of this library wrote the save.
-pub(crate) const SNAPSHOT_VERSION: u32 = 23;
+pub(crate) const SNAPSHOT_VERSION: u32 = 24;
 
 /// The snapshot's last bytes, behind its blocks'.
 pub(crate) const SNAPSHOT_END: [u8; 8] = *b"RVGSNEND";
@@ -254,6 +254,7 @@ impl Enc {
                 self.u64(c.opaque_buffer_address);
                 self.u64(c.opaque_memory_address);
                 self.u8(u8::from(c.buffers_only));
+                self.u8(u8::from(c.host_mapped));
             }
         }
     }
@@ -385,6 +386,7 @@ impl<'a> Dec<'a> {
                     opaque_memory_address: self.u64()?,
                     imported: false,
                     buffers_only: self.flag()?,
+                    host_mapped: self.flag()?,
                 }))
             }
             _ => None,
@@ -1015,7 +1017,7 @@ impl VgpuSnapshot {
             };
             Some((of, info))
         })?;
-        let object_blocks = d.read_vec(59, |d| {
+        let object_blocks = d.read_vec(60, |d| {
             Some(SavedObjectBlock {
                 obj_id: d.u64()?,
                 capture: d.capture()??,
@@ -1466,13 +1468,19 @@ mod tests {
             opaque_memory_address: 6,
             imported: false,
             buffers_only: false,
+            host_mapped: false,
         };
         let class = MemoryClass::Shared;
         let buffers = BlockCapture {
             buffers_only: true,
             ..capture
         };
-        snap.object_blocks = [capture, buffers, BlockCapture { class, ..capture }]
+        let mapped = BlockCapture {
+            host_mapped: true,
+            ..capture
+        };
+        let shared = BlockCapture { class, ..capture };
+        snap.object_blocks = [capture, buffers, mapped, shared]
             .map(|capture| SavedObjectBlock { obj_id: 9, capture })
             .to_vec();
         snap.command_zeros = Some(capture);

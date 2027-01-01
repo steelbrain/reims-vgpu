@@ -44,5 +44,6 @@ pub(super) fn of(again: &ImportCapture) -> rt::BlockCaptureInfo {
         opaque_memory_address: again.opaque_memory_address,
         imported: again.imported,
         buffers_only: false,
+        host_mapped: false,
     }
 }
