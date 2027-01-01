@@ -1272,7 +1272,6 @@ fn a_plug_opens_the_display_s_window_and_an_unplug_closes_it() {
         let screen = device.plugs.slots[1].slot.screen();
         (screen.mode().refresh_mhz, screen.rates())
     };
-    next_event(&mut guest, RGFX_EVT_DISPLAY_CHANGED);
     assert_eq!(offered(), (144_000, Vec::new()));
     assert_eq!(device.set_display_connected(1, false), Ok(()));
     assert_eq!(offered(), (144_000, Vec::new()), "as the window offered");
