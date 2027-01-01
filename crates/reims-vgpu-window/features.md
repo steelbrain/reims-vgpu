@@ -17,6 +17,22 @@ The sections up to "On Linux" are the macOS window's, AppKit's. "On Linux"
 is the window on Linux, SDL3's on Wayland or X11, entry by entry against
 them; its `manual` checks are on a Linux host's guest boot.
 
+## Shared clipboard
+
+All windows of a VM share keyboard focus for clipboard purposes. Moving
+between its displays keeps the session. Moving to another VM lets the
+first send a final copy through the host clipboard. A newer host copy
+takes precedence. `test: clipboard::displays_share_focus_and_a_switch_samples_once`,
+`test: reims-vgpu::graphics::clipboard::final_copy_can_follow_an_earlier_publication`,
+`test: reims-vgpu::graphics::clipboard::host_copy_supersedes_guest_and_final_push`
+
+Copy text, URLs, HTML, RTF and images in both directions. Keep the
+highest-priority representations that fit within 64 MiB. A clear is
+shared, private markers and unsupported formats alone leave the other
+clipboard untouched. `test: clipboard::oversized_or_invalid_parts_leave_prior_formats_intact`,
+`test: native::linux::clipboard::x11::selection::paste_immediately_after_claiming_selection`,
+`manual`
+
 ## Switches
 
 | variable | effect |
