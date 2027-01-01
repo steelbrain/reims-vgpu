@@ -656,6 +656,22 @@ first 50 ms and every millisecond after (`src/nvidia/wait.rs`):
   call thread and its answer waited for (`src/nvidia/nvenc/locks.rs`, which says
   why `doNotWait` does not serve).
 
+On Windows a short HEVC copy can finish before the first poll wakes.
+For NV12 or P010 through the area of a padded 1080p picture, the decoder
+asks CUDA to wake it after the copies with [`cuLaunchHostFunc`](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__EXEC.html).
+The callback only signals a waiter. It makes no CUDA calls. The driver
+can omit it on a context error, so the waiter allows one millisecond
+within the same frame deadline, then goes on polling. The stream query
+still decides completion. The decoder polls directly where the driver
+lacks the entry point, the enqueue fails, or the copies are pageable.
+
+On an RTX 5080 the first sleep for 100 µs typically took 520 µs. In eight
+pairs of hardware VideoToolbox runs, the median change at 1920×1080 HEVC
+Main was 70% more frames per second and 13% fewer host process cycles per
+frame. That test hashes the first pass and reads back the last timed
+frame as well. The 4K results varied, and a short H.264 stream used more
+cycles per frame, so both keep the original poll.
+
 Past the deadline, that picture fails as a malfunction
 (`Error::Stalled`), and each later call on the decoder or encoder fails at
 once the same way. NVDEC's and NVENC's handles are kept until the GPU is

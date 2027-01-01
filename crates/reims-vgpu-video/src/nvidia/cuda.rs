@@ -14,6 +14,8 @@
 //! on, so that their end is asked after rather than waited for.
 
 pub(crate) mod ffi;
+#[cfg(windows)]
+mod tail;
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
@@ -38,6 +40,9 @@ thread_local! {
 /// libcuda, loaded and initialised once per process.
 pub(crate) struct Cuda {
     pub(crate) f: CudaFunctions,
+    /// The optional stream wake for copies on Windows.
+    #[cfg(windows)]
+    notify: Option<ffi::CudaNotify>,
     /// Its registration of host memory, where it has it.
     pub(crate) registration: Option<CudaRegistration>,
     /// Its import of other APIs' memory, where it has it.
@@ -85,6 +90,8 @@ impl Cuda {
             registration,
             external,
             luid,
+            #[cfg(windows)]
+            notify: ffi::CudaNotify::load(&library).ok(),
             driver_version: 0,
             library,
         };

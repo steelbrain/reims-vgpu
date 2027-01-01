@@ -144,6 +144,17 @@ functions! {
     }
 }
 
+// cuLaunchHostFunc and CUhostFn as declared by the CUDA driver API on Windows.
+// Older drivers need only cuStreamQuery.
+#[cfg(windows)]
+functions! {
+    /// An optional notification after the work already queued on a stream.
+    pub(crate) struct CudaNotify {
+        cuLaunchHostFunc: fn(CUstream, extern "system" fn(*mut c_void), *mut c_void) -> CUresult
+            = c"cuLaunchHostFunc";
+    }
+}
+
 functions! {
     /// libcuda's Windows LUID query (`cuDeviceGetLuid`), loaded separately so drivers without it
     /// keep working via PCI bus IDs.
