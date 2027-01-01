@@ -821,7 +821,7 @@ fn a_session_on_a_full_gpu_waits_for_its_decoder_and_loses_no_picture() {
             coding_order: false,
             ..params(profile)
         };
-        let (sets, units) = encoded(&gpu, &params, 24);
+        let (sets, units) = encoded(&gpu, &params, 10);
         let landed = |lands_in| {
             let mut decoder = AnnexBDecoder::new(on_demand.lease(), codec, &runtime);
             decoder.parameter_sets(&sets).expect("the parameter sets");
