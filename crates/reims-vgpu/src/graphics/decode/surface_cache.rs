@@ -10784,8 +10784,10 @@ impl<P: Platform> Caches<P> {
             (source, pages)
         };
         let made = (block, ask.generation, pages.as_ref());
-        let (image, import) = match self.make_in_place(maker, device, made, source, &narrowed, &key)
-        {
+        let own = (narrowed.usage != ask.usage).then_some(ask.usage);
+        let asked = (&narrowed, own);
+        let made = self.make_in_place(maker, device, made, source, asked, &key);
+        let (image, import, usage) = match made {
             Ok(made) => made,
             Err(why) => {
                 let mut st = self.lock();
@@ -10828,7 +10830,7 @@ impl<P: Platform> Caches<P> {
             return Some(Err(why));
         }
         st.keep_import(block, import);
-        let (shape, gone) = st.add_shape(block, key, image, (false, Some(narrowed.usage)));
+        let (shape, gone) = st.add_shape(block, key, image, (false, Some(usage)));
         drop(st);
         let_go_of_shapes(block, gone);
         Some(Ok(shape))
@@ -10836,8 +10838,10 @@ impl<P: Platform> Caches<P> {
 
     /// The usage the image in place of a new shape `key` of the block at `block`'s cache is made
     /// of, for a texture that declares `usage` ([`shapes`]' "In place"): that and the usage of
-    /// `desc`, the shape's kind's, together, where the platform tells before any import that it
-    /// makes such an image ([`InPlaceRefusedAhead`]); else `usage` alone.
+    /// `desc`, the shape's kind's, together, where the platform does not refuse such an image
+    /// before any import ([`InPlaceRefusedAhead`]); else `usage` alone. One that cannot tell
+    /// then may still refuse it over the import, which [`Self::make_in_place`] meets with `usage`
+    /// alone.
     fn in_place_make_usage(
         &self,
         device: &P::Device,
@@ -10892,19 +10896,22 @@ impl<P: Platform> Caches<P> {
     /// it would are not imported, nor are those of one the block's hold refuses, which the import
     /// is made under ([`Self::import_under_hold`]). The import of an image refused only once asked
     /// for is let go of, but kept for the shape's move where the hold refused it for a why that
-    /// passes ([`SurfaceCaches::keep_refused_import`]). A make that copies
-    /// the pages' bytes out and back does so under the block's hold ([`HoldFence`]), the
-    /// surface's CPU generation `generation` and the block's `pages` ([`InPlace::unmade`]) as the
-    /// make was decided at, and is refused for the fence's why where it refuses.
+    /// passes ([`SurfaceCaches::keep_refused_import`]). An image the platform refuses over the
+    /// import, but for the hold's whys, is asked for once more of the usage `own` alone, where
+    /// given, as a platform that cannot tell of the usage before the import refuses it only
+    /// there. With both, the usage the image was made of. A make that copies the pages' bytes out
+    /// and back does so under the block's hold ([`HoldFence`]), the surface's CPU generation
+    /// `generation` and the block's `pages` ([`InPlace::unmade`]) as the make was decided at, and
+    /// is refused for the fence's why where it refuses.
     fn make_in_place(
         &self,
         maker: &InPlaceMaker<P>,
         device: &P::Device,
         (block, generation, pages): (u64, Option<u64>, Option<&Arc<Unmade<P>>>),
         source: Result<P::Buffer, Arc<Unmade<P>>>,
-        desc: &TextureDesc,
+        (desc, own): (&TextureDesc, Option<u64>),
         key: &ShapeKey,
-    ) -> Result<(P::Texture, P::Buffer), &'static str> {
+    ) -> Result<(P::Texture, P::Buffer, u64), &'static str> {
         let rows = (key.offset, key.bytes_per_row);
         let now = self.lock().shape_now.clone();
         let mut fence = HoldFence {
@@ -10932,7 +10939,16 @@ impl<P: Platform> Caches<P> {
             }
         };
         let start = now.as_ref().map(|now| now());
-        let made = maker(device, &import, desc, rows, &mut fence);
+        let mut asked = *desc;
+        let mut made = maker(device, &import, &asked, rows, &mut fence);
+        if let (Err(refused), Some(usage)) = (&made, own)
+            && !HOLD_PASSING.contains(&refused.why)
+            && refused.why != NO_LOCK_HOLD
+        {
+            self.lock().keep_refusal(&asked, *refused);
+            asked.usage = usage;
+            made = maker(device, &import, &asked, rows, &mut fence);
+        }
         let ns = match (now, start) {
             (Some(now), Some(start)) => now().saturating_duration_since(start).as_nanos(),
             _ => 0,
@@ -10940,9 +10956,9 @@ impl<P: Platform> Caches<P> {
         let mut st = self.lock();
         st.count_in_place_make(u64::try_from(ns).unwrap_or(u64::MAX), made.is_ok());
         match made {
-            Ok(image) => Ok((image, import)),
+            Ok(image) => Ok((image, import, asked.usage)),
             Err(refused) => {
-                st.keep_refusal(desc, refused);
+                st.keep_refusal(&asked, refused);
                 match HOLD_PASSING.contains(&refused.why) {
                     true => st.keep_refused_import(block, import, pages),
                     false => st.let_go.push(import),
@@ -11050,10 +11066,11 @@ impl<P: Platform> Caches<P> {
             };
             let pages = (state.by_block.get(&block)).and_then(|c| c.in_place.unmade.clone());
             let at = (block, Some(u.cpu_gen), pages.as_ref());
-            let made = state
-                .unlocked(|| self.make_in_place(maker, device, at, source, &desc, &moving.key));
+            let made = state.unlocked(|| {
+                self.make_in_place(maker, device, at, source, (&desc, None), &moving.key)
+            });
             let image = match made {
-                Ok((image, import)) => {
+                Ok((image, import, _)) => {
                     match state.same_pages(block, pages.as_ref()) {
                         true => state.keep_import(block, import),
                         false => state.let_go.push(import),

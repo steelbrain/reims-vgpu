@@ -9424,6 +9424,34 @@ mod tests {
         }
     }
 
+    /// A platform that cannot tell before the import whether it makes an image of the shape's
+    /// kind's usage (rt on Linux), and refuses it over the import, is asked for one of the
+    /// texture's usage alone over the same import, so the shape lies in place all the same; a why
+    /// of the hold's, which no usage changes, is not asked about twice (`shapes`, "In place")
+    #[test]
+    fn a_usage_refused_over_the_import_falls_back_to_the_texture_s_own() {
+        let mut r = shaped_staged();
+        let made = in_place_of(&r, None, |_, desc| {
+            (desc.usage == 0x5).then(|| InPlaceRefused::of("linear-features"))
+        });
+        refused_ahead(&r, |_, _| None);
+        let mark = r.p.call_log().mark();
+        texture_as_image(&mut r, 25, 80, (32, 8), 0x1);
+        assert_eq!(*made.lock(), [(0x5, 0, 128), (0x1, 0, 128)]);
+        assert_eq!(imports(&r.p.call_log().since(mark)), 1, "one import");
+        let shapes = r.dec.caches().counts().shapes;
+        assert_eq!((shapes.in_place, shapes.in_place_refused), (1, 0));
+        texture_as_image(&mut r, 26, 80, (32, 8), 0x5);
+        let widened = r.dec.caches().counts().shapes.moved_widened;
+        assert_eq!(widened, 1, "its image is of the texture's usage");
+
+        let mut r = shaped_staged();
+        let made = in_place(&r, |_| Some("busy"));
+        refused_ahead(&r, |_, _| None);
+        texture_as_image(&mut r, 25, 80, (32, 8), 0x1);
+        assert_eq!(*made.lock(), [(0x5, 0, 128)], "asked once");
+    }
+
     /// A shape in place of a surface a display holds is not moved for a texture its image does
     /// not take, which lies over the buffer instead, counted (`shapes`, "A surface the display
     /// holds")

@@ -231,9 +231,9 @@
 //! bytes, read and written there by every use with no copy. The block's import is made at its first
 //! such ask, from the pages' runs in the guest's RAM, and kept while one of its shapes lies in
 //! place ([`Shape::in_place`]). The image is made of its kind's usage and the usage the texture
-//! that makes the shape declares, together, where the platform tells before the import that it
-//! takes them (`ApiPlatform::shape_image_refused`), so later textures of the shape lie in it too;
-//! else of the texture's alone, as a linear image over memory takes fewer usages than an image of
+//! that makes the shape declares, together, so later textures of the shape lie in it too; where the
+//! platform refuses that, before the import (`ApiPlatform::shape_image_refused`) or, where it
+//! cannot tell then (rt on Linux), over it, of the texture's alone, as a linear image over memory takes fewer usages than an image of
 //! the platform's own (on KosmicKrisp, no render target). A later texture of the shape whose
 //! usage, or format outside the image's own and its sRGB sibling, the image does not take moves
 //! the shape to an image of its kind's usage, the platform's own, its views moved there as at a
