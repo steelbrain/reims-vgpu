@@ -91,8 +91,8 @@ from the nightly of 30 December 2026 or the weekly release of 4 January 2027 on,
 [install.md](install.md) says more, and `reims-ctl show mac` says what runs a VM.
 
 On Windows, Rootstock needs the Windows Hypervisor Platform. A prebuilt release has it there from the
-weekly release of 4 January 2027 on, and a nightly from 31 December 2026 on, or from 1 January 2027 on
-for a PC with an AMD processor.
+weekly release of 4 January 2027 on. Of the nightlies, those published from 31 December 2026 on have it
+for a PC with an Intel processor, and those from 2 January 2027 on for one with an AMD processor too.
 `reims-ctl doctor` says whether that is on and whether Rootstock runs on your CPU. If it doesn't, the VM
 is emulated, and a start says why. A VM on Rootstock takes more memory there than its RAM: one with 6 GB
 took 12.4 GB, its graphics included, on a PC with Intel graphics. A start warns you when Windows has
