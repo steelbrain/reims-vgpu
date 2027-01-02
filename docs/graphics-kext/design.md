@@ -593,6 +593,20 @@ It was built in stages, which the sections are named after:
       back to the pages, with no lock of the surface, at the completion of
       each command buffer that writes it. The block's header holds the seed
       every holder agrees on (`guest/bundle/src/RgfxIOSurface.h`).
+    - **A surface with no CPU address** is one macOS lets no CPU see. In an
+      arm64 macOS 27.3 guest, WindowServer draws the whole screen into one while
+      a protected video is on it (measured with TV's trailers, 2027-01-02), and
+      ends itself where the device answers no texture over it. The device
+      protects nothing it shows, so it takes such a surface and shows none of it
+      (`RgfxHiddenSurfaceTexture`, `guest/bundle/src/RgfxIOSurface.h`). Each
+      texture over it lies over a Private buffer that the process's textures
+      over the surface share, in no surface's name (`iosurface_id` 0). A render
+      pass draws to a texture of its own instead, which nothing else reads. The
+      host knows the surface's id by a third texture, black and never written,
+      so the display, a screenshot of the VM and its suspend picture show black
+      until macOS presents another surface. The video driver decodes into no
+      such surface and encodes from none, and the processes share nothing
+      through one.
     - **CPU locks** wait for the GPU's pending writes, as Metal's do on the
       x86-64 Macs (measured on a MacBook Pro's AMD Radeon Pro 5300M and Intel
       UHD 630 under macOS 26.7, `guest/bundle/tools/lock_probe.m`). Where the

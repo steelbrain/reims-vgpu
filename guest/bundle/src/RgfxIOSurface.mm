@@ -1921,6 +1921,294 @@ void rgfxIOSurfaceNoteSurfaceSeeds(bool on)
 	gSurfaceSeeds.store(on ? 1 : 0, std::memory_order_relaxed);
 }
 
+// --- surfaces with no CPU address ----------------------------------------------
+
+bool rgfxIOSurfaceHidden(IOSurfaceRef surface)
+{
+	const size_t planes = std::max<size_t>(IOSurfaceGetPlaneCount(surface), 1);
+	for (size_t k = 0; k < planes; k++)
+		if (planeBase(surface, k) == nullptr)
+			return true;
+	return false;
+}
+
+namespace {
+
+/// What this process's textures over a surface with no CPU address share: memory of the GPU's
+/// alone, laid out as a copy of the surface is (shadowFor), and the black texture the display
+/// shows for the surface.
+struct HiddenSurface {
+	IOSurfaceRef surface = nullptr; // held, so its id names it while this lives
+	std::vector<ShadowPlane> planes;
+	uint64_t length = 0;
+	RgfxBuffer *bytes = nil; // what reads of the textures see
+	RgfxBuffer *zeros = nil; // what `shown` lies over, which nothing writes
+	RgfxTexture *shown = nil;
+	std::mutex lock;         // `drawn`
+	RgfxBuffer *drawn = nil; // what passes draw in a format no texture of its own memory takes
+
+	~HiddenSurface()
+	{
+		if (surface != nullptr)
+			CFRelease(surface);
+	}
+
+	RgfxSurfaceFacts facts() const
+	{
+		RgfxSurfaceFacts f = {};
+		f.surface_pixel_format = IOSurfaceGetPixelFormat(surface);
+		f.plane_count = static_cast<uint32_t>(IOSurfaceGetPlaneCount(surface));
+		f.width = static_cast<uint32_t>(IOSurfaceGetWidth(surface));
+		f.height = static_cast<uint32_t>(IOSurfaceGetHeight(surface));
+		if (planes.size() >= 2) {
+			f.chroma_offset = planes[1].offset;
+			f.chroma_bytes_per_row = planes[1].pitch;
+			f.ycbcr_matrix = ycbcrMatrix(surface);
+		}
+		return f;
+	}
+};
+
+/// The surface id of a texture that shows no surface: a present names it for the scanout, never
+/// for a surface.
+constexpr uint32_t kShowsNoSurface = 0;
+
+/// The process's hidden surfaces by IOSurfaceID.
+struct HiddenSurfaces {
+	std::mutex lock;
+	std::map<uint32_t, std::weak_ptr<HiddenSurface>> held;
+};
+
+HiddenSurfaces &hiddenSurfaces()
+{
+	static HiddenSurfaces *h = new HiddenSurfaces(); // never destroyed: textures die at any time
+	return *h;
+}
+
+/// A new buffer of `length` bytes of the GPU's alone, which reads zeros (design.md, "Every new
+/// buffer reads zeros").
+RgfxBuffer *privateBytes(uint64_t length, id<MTLDevice> device, RgfxSerializer *serializer)
+{
+	return [RgfxBuffer bufferWithLength:length
+	                            options:MTLResourceStorageModePrivate
+	                             device:device
+	                         serializer:serializer];
+}
+
+/// `desc` as the host makes it over memory of the GPU's alone.
+RgfxTextureDescriptor privateDescriptor(RgfxTextureDescriptor desc)
+{
+	desc.options = (desc.options & ~static_cast<uint32_t>(MTLResourceStorageModeMask)) |
+	               static_cast<uint32_t>(MTLResourceStorageModePrivate);
+	return desc;
+}
+
+/// The black texture the display shows for `surface`, of its size, over `*zeros`, which it makes.
+RgfxTexture *shownBlack(IOSurfaceRef surface, id<MTLDevice> device, RgfxSerializer *serializer,
+                        RgfxBuffer *__strong *zeros)
+{
+	RgfxTextureDescriptor desc = rgfxTextureDescriptorFromMTL([MTLTextureDescriptor
+	    texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+	                                 width:IOSurfaceGetWidth(surface)
+	                                height:IOSurfaceGetHeight(surface)
+	                             mipmapped:NO]);
+	desc = privateDescriptor(desc);
+	const uint64_t pitch = alignUp(uint64_t{4} * desc.width, kShadowRowAlign);
+	*zeros = privateBytes(pitch * desc.height, device, serializer);
+	if (*zeros == nil)
+		return nil;
+	RgfxSurfaceFacts facts = {};
+	facts.surface_pixel_format = 'BGRA';
+	facts.width = desc.width;
+	facts.height = desc.height;
+	RgfxCreated created = serializer->createTextureFromIOSurface(
+	    [*zeros rgfxObjId], 0, pitch, IOSurfaceGetID(surface), 0, desc, RGFX_SURFACE_NO_WRITERS,
+	    facts);
+	if (created.resource_id == 0 || serializer->refused(created))
+		return nil;
+	return [[RgfxTexture alloc] initWithObjId:created.obj_id
+	                               gpuAddress:0
+	                               resourceId:created.resource_id
+	                               descriptor:desc
+	                                   device:device
+	                               serializer:serializer];
+}
+
+/// What the process's textures over the hidden `surface` share, made with the first of them; null
+/// where the device made none of it.
+std::shared_ptr<HiddenSurface> hiddenSurface(IOSurfaceRef surface, id<MTLDevice> device,
+                                             RgfxSerializer *serializer)
+{
+	HiddenSurfaces &all = hiddenSurfaces();
+	const uint32_t id = IOSurfaceGetID(surface);
+	// Held through the makes, so another thread's texture over the surface finds them: they send
+	// and wait for no answer, and a let-go takes no lock.
+	std::lock_guard<std::mutex> g(all.lock);
+	for (auto it = all.held.begin(); it != all.held.end();)
+		it = it->second.expired() ? all.held.erase(it) : std::next(it);
+	if (auto it = all.held.find(id); it != all.held.end())
+		if (auto held = it->second.lock())
+			return held;
+	auto h = std::make_shared<HiddenSurface>();
+	h->surface = (IOSurfaceRef)CFRetain(surface);
+	h->planes.resize(std::max<size_t>(IOSurfaceGetPlaneCount(surface), 1));
+	for (size_t k = 0; k < h->planes.size(); k++) {
+		ShadowPlane &p = h->planes[k];
+		if (!planeShape(surface, k, &p.shape))
+			return nullptr;
+		p.pitch = alignUp(p.shape.rowBytes, kShadowRowAlign);
+		p.offset = alignUp(h->length, kShadowRowAlign);
+		h->length = p.offset + p.pitch * p.shape.rows;
+	}
+	h->bytes = privateBytes(h->length, device, serializer);
+	h->shown = h->bytes != nil ? shownBlack(surface, device, serializer, &h->zeros) : nil;
+	if (h->shown == nil)
+		return nullptr;
+	all.held[id] = h;
+	return h;
+}
+
+} // namespace
+
+@implementation RgfxHiddenSurfaceTexture {
+	std::shared_ptr<HiddenSurface> _hidden;
+	NSUInteger _plane;
+}
+
++ (instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
+                            iosurface:(IOSurfaceRef)surface
+                                plane:(NSUInteger)plane
+                               device:(id<MTLDevice>)device
+                           serializer:(RgfxSerializer *)serializer
+{
+	std::shared_ptr<HiddenSurface> hidden = hiddenSurface(surface, device, serializer);
+	if (hidden == nullptr) {
+		logNoTexture(surface, "hidden", "the device made no memory for a surface the CPU can't see");
+		return nil;
+	}
+	if (plane >= hidden->planes.size()) {
+		logNoTexture(surface, "plane", format("plane %lu, past its planes", (unsigned long)plane));
+		return nil;
+	}
+	const RgfxTextureDescriptor desc = rgfxTextureDescriptorFromMTL(descriptor);
+	const RgfxTextureDescriptor hostDesc = privateDescriptor(desc);
+	const ShadowPlane &p = hidden->planes[plane];
+	const RgfxSurfaceFacts facts = hidden->facts();
+	auto over = [&](RgfxBuffer *bytes) {
+		return serializer->createTextureFromIOSurface(
+		    [bytes rgfxObjId], p.offset, p.pitch, kShowsNoSurface, static_cast<uint32_t>(plane),
+		    hostDesc, RGFX_SURFACE_NO_WRITERS, facts);
+	};
+	auto made = [&](RgfxCreated created) {
+		if (created.resource_id != 0 && !serializer->refused(created))
+			return true;
+		logNoTexture(surface, "create", "no texture resource id is left, or the device never got "
+		                                "its create");
+		return false;
+	};
+	RgfxCreated created = over(hidden->bytes);
+	if (!made(created))
+		return nil;
+	RgfxHiddenSurfaceTexture *t =
+	    [[RgfxHiddenSurfaceTexture alloc] initWithObjId:created.obj_id
+	                                         gpuAddress:0
+	                                         resourceId:created.resource_id
+	                                         descriptor:desc
+	                                             device:device
+	                                         serializer:serializer];
+	t->_hidden = hidden;
+	t->_plane = plane;
+	[t rgfxTakeSurfaceFacts:facts];
+	[t rgfxTakeDescriptor:descriptor];
+	// What a pass draws goes elsewhere: into a texture of its own memory, which for a format such
+	// a texture can't have (rgfxPixelFormatBlock) lies over bytes of the surface's shape.
+	if (descriptor.usage == MTLTextureUsageUnknown ||
+	    (descriptor.usage & MTLTextureUsageRenderTarget) != 0) {
+		RgfxFormatBlock block = {};
+		if (rgfxPixelFormatBlock(desc.pixel_format, &block)) {
+			MTLTextureDescriptor *own = [descriptor copy];
+			own.storageMode = MTLStorageModePrivate;
+			t->_rgfxDrawnTo = [RgfxTexture textureWithDescriptor:own
+			                                                heap:RGFX_OBJ_NONE
+			                                          heapOffset:0
+			                                              device:device
+			                                          serializer:serializer];
+		} else {
+			std::lock_guard<std::mutex> g(hidden->lock);
+			if (hidden->drawn == nil)
+				hidden->drawn = privateBytes(hidden->length, device, serializer);
+			RgfxCreated drawn = {};
+			if (hidden->drawn != nil && made(drawn = over(hidden->drawn)))
+				t->_rgfxDrawnTo = [[RgfxTexture alloc] initWithObjId:drawn.obj_id
+				                                          gpuAddress:0
+				                                          resourceId:drawn.resource_id
+				                                          descriptor:hostDesc
+				                                              device:device
+				                                          serializer:serializer];
+		}
+		if (t->_rgfxDrawnTo == nil) {
+			logNoTexture(surface, "drawn", "the device made no texture for passes to draw to");
+			return nil;
+		}
+	}
+	static char site;
+	if (rgfxLogFirst(&site))
+		rgfxLogLine(@"RGFX: %s has no CPU address, so its picture is macOS's to hide: textures over "
+		            @"it take draws, read none of them, and the display shows it black",
+		            describe(surface).c_str());
+	return t;
+}
+
+RGFX_ANSWERS(IOSurfaceRef, iosurface, _hidden->surface)
+RGFX_ANSWERS(NSUInteger, iosurfacePlane, _plane)
+
+// Zeros for the region asked, as far as it lies in the plane.
+- (void)getBytes:(void *)pixelBytes
+      bytesPerRow:(NSUInteger)bytesPerRow
+    bytesPerImage:(NSUInteger)bytesPerImage
+       fromRegion:(MTLRegion)region
+      mipmapLevel:(NSUInteger)level
+            slice:(NSUInteger)slice
+{
+	RgfxSurfaceCpuSpan span = {};
+	if (level != 0 || slice != 0 ||
+	    !cpuSpan(self.pixelFormat, _hidden->planes[_plane].shape, region, &span))
+		return;
+	for (uint64_t r = 0; r < span.rows; r++)
+		std::memset(static_cast<uint8_t *>(pixelBytes) + r * bytesPerRow, 0, span.bytes);
+}
+
+- (void)getBytes:(void *)pixelBytes
+     bytesPerRow:(NSUInteger)bytesPerRow
+      fromRegion:(MTLRegion)region
+     mipmapLevel:(NSUInteger)level
+{
+	[self getBytes:pixelBytes
+	      bytesPerRow:bytesPerRow
+	    bytesPerImage:0
+	       fromRegion:region
+	      mipmapLevel:level
+	            slice:0];
+}
+
+- (void)replaceRegion:(MTLRegion)region
+          mipmapLevel:(NSUInteger)level
+                slice:(NSUInteger)slice
+            withBytes:(const void *)pixelBytes
+          bytesPerRow:(NSUInteger)bytesPerRow
+        bytesPerImage:(NSUInteger)bytesPerImage
+{
+}
+
+- (void)replaceRegion:(MTLRegion)region
+          mipmapLevel:(NSUInteger)level
+            withBytes:(const void *)pixelBytes
+          bytesPerRow:(NSUInteger)bytesPerRow
+{
+}
+
+@end
+
 @interface RgfxIOSurfaceTexture ()
 - (std::shared_ptr<RgfxSurfaceShadow>)rgfxShadow;
 - (uint64_t)rgfxOffsetInPlane;
@@ -1935,13 +2223,20 @@ void rgfxIOSurfaceNoteSurfaceSeeds(bool on)
 	uint64_t _offset;
 }
 
-+ (instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
-                            iosurface:(IOSurfaceRef)surface
-                                plane:(NSUInteger)plane
-                               region:(RgfxRegion *)region
-                               device:(id<MTLDevice>)device
-                           serializer:(RgfxSerializer *)serializer
++ (__kindof RgfxTexture *)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
+                                       iosurface:(IOSurfaceRef)surface
+                                           plane:(NSUInteger)plane
+                                          region:(RgfxRegion *)region
+                                          device:(id<MTLDevice>)device
+                                      serializer:(RgfxSerializer *)serializer
 {
+	if (descriptor != nil && surface != nullptr && serializer != nullptr &&
+	    rgfxIOSurfaceHidden(surface))
+		return [RgfxHiddenSurfaceTexture textureWithDescriptor:descriptor
+		                                             iosurface:surface
+		                                                 plane:plane
+		                                                device:device
+		                                            serializer:serializer];
 	return [self textureWithDescriptor:descriptor
 	                         iosurface:surface
 	                             plane:plane

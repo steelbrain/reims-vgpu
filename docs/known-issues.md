@@ -1053,6 +1053,23 @@ If the picture doesn't come back within a few minutes, run `reims-ctl report` wi
 before you stop the VM, and send us the zip it makes. Tell us whether sound went on, whether the
 pointer moved, and whether the VM was in full screen.
 
+## The whole screen of an Apple silicon guest turns black while a protected video plays
+
+Copy-protected video, such as the films and trailers in Apple's TV app, doesn't play in the VM: our
+virtual display protects nothing, so the VM shows none of the picture. On an Apple silicon guest the
+whole screen is black meanwhile, not only the video. macOS itself still runs.
+
+Opening TV is enough, as its home page starts trailers by itself, about half a minute after you open
+it. The screen comes back for a moment between them. Press **Command+Q** to quit TV, which works
+without seeing it, or close its window with **Command+W**: the screen is back within seconds and
+stays. We tried both on macOS 27.3. On an Intel Mac guest with macOS 26.7.2 only the trailer stayed
+dark, and the rest of the screen showed as ever.
+
+In builds up to 2 January 2027, TV logs you out instead, about 15 seconds after it opens, and again
+after each login, because macOS reopens the apps you had open. To get out of that, type your
+password at the login window, hold **Shift**, press Return, and keep Shift down until the Dock is
+there: macOS then opens none of them. Update with `reims-ctl update` before you open TV again.
+
 ## An Apple silicon guest looks frozen while its display sleeps
 
 When macOS turns the display off in an Apple silicon guest, after its idle time or for the power

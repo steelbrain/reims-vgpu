@@ -66,6 +66,10 @@ NS_ASSUME_NONNULL_BEGIN
 	// The texture over an IOSurface the object is, or views through any views (a view holds
 	// its texture, so this outlives it); nil for every other.
 	__unsafe_unretained id _Nullable _rgfxSurfaceRoot;
+	// The texture a render pass draws to where the object is its attachment, nil where that is
+	// the object itself, as for all but a texture over an IOSurface with no CPU address and its
+	// views (RgfxHiddenSurfaceTexture). Set before any other thread sees the object.
+	RgfxResource *_Nullable _rgfxDrawnTo;
 	// Whether the note that the object's identity left the process with no wire message is yet
 	// to go (RgfxEscapes): set as it is made for a no-copy buffer the note covers (RgfxBuffer.mm)
 	// and for a texture or view over one whose note is yet to go, cleared once the buffer's note

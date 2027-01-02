@@ -337,6 +337,13 @@ storageMode implemented
 type implemented
 usedSize implemented
 
+[RgfxHiddenSurfaceTexture]
+getBytes:bytesPerRow:bytesPerImage:fromRegion:mipmapLevel:slice: gap gives zeros: macOS hides the surface's picture from the CPU, and the device shows none of it
+getBytes:bytesPerRow:fromRegion:mipmapLevel: gap gives zeros: macOS hides the surface's picture from the CPU, and the device shows none of it
+iosurface implemented
+iosurfacePlane implemented
+replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage: gap writes nothing: the surface has no address for the CPU to write at
+replaceRegion:mipmapLevel:withBytes:bytesPerRow: gap writes nothing: the surface has no address for the CPU to write at
 [RgfxIOSurfaceTexture]
 allocatedSize implemented
 getBytes:bytesPerRow:bytesPerImage:fromRegion:mipmapLevel:slice: implemented
@@ -1638,6 +1645,13 @@ newAccelerationStructureWithSize:offset:resourceIndex: unsupported  ray tracing
 newAccelerationStructureWithSize:resourceIndex: unsupported  ray tracing
 replaceBackingWithRanges:readOnly: metal raises an unrecognized selector, as Metal's base heap does: it sends itself doesNotRecognizeSelector: (unmeasured: _MTLHeap, macOS 27.0.1)
 unfilteredResourceOptions implemented
+[RgfxHiddenSurfaceTexture]
+@x86_64 canGenerateMipmapLevels absent %spi-neither
+compressionMetadata absent %spi-neither (asked, tools/oracle/oracle_spi_members.m ask)
+generateMipmapLevel:slice: absent %spi-neither
+newCompressedTextureViewWithPixelFormat:textureType:level:slice: absent %spi-neither
+sparseSurfaceDefaultValue absent %spi-neither
+writeAccessPattern absent %spi-neither
 [RgfxIOSurfaceTexture]
 @x86_64 canGenerateMipmapLevels absent %spi-neither
 compressionMetadata absent %spi-neither (asked, tools/oracle/oracle_spi_members.m ask)

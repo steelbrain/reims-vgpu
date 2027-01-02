@@ -736,6 +736,16 @@ struct RgfxPassTextures {
 	Attachment stencil;
 };
 
+/// The texture a pass draws to where its descriptor attaches `t`: `t`, but for a texture over an
+/// IOSurface with no CPU address and its views (RgfxHiddenSurfaceTexture).
+id<MTLTexture> rgfxDrawnTo(id<MTLTexture> t)
+{
+	if (!RgfxIsResource(t))
+		return t;
+	RgfxResource *other = ((RgfxResource *)t)->_rgfxDrawnTo;
+	return other != nil ? (id<MTLTexture>)other : t;
+}
+
 /// Fills a colour attachment record from a Metal descriptor, whose textures are `t`.
 void fillColor(RgfxRenderPassColorAttachment *c, const RgfxPassTextures::Color &t)
 {
@@ -911,8 +921,8 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
 			continue;
 		auto &color = textures->colors[i].emplace();
 		color.descriptor = attachment;
-		color.texture = attachment.texture;
-		color.resolve = attachment.resolveTexture;
+		color.texture = rgfxDrawnTo(attachment.texture);
+		color.resolve = rgfxDrawnTo(attachment.resolveTexture);
 		color.textureId = rgfxId(color.texture);
 		if (color.textureId != 0)
 			count = i + 1;
@@ -944,8 +954,8 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
 	desc->flags = flags;
 
 	MTLRenderPassDepthAttachmentDescriptor *dep = d.depthAttachment;
-	textures->depth.texture = dep.texture;
-	textures->depth.resolve = dep.resolveTexture;
+	textures->depth.texture = rgfxDrawnTo(dep.texture);
+	textures->depth.resolve = rgfxDrawnTo(dep.resolveTexture);
 	if (const uint64_t texture = rgfxId(textures->depth.texture); texture != 0) {
 		desc->depth.texture_obj_id = texture;
 		desc->depth.resolve_texture_obj_id = rgfxId(textures->depth.resolve);
@@ -963,8 +973,8 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
 	}
 
 	MTLRenderPassStencilAttachmentDescriptor *st = d.stencilAttachment;
-	textures->stencil.texture = st.texture;
-	textures->stencil.resolve = st.resolveTexture;
+	textures->stencil.texture = rgfxDrawnTo(st.texture);
+	textures->stencil.resolve = rgfxDrawnTo(st.resolveTexture);
 	if (const uint64_t texture = rgfxId(textures->stencil.texture); texture != 0) {
 		desc->stencil.texture_obj_id = texture;
 		desc->stencil.resolve_texture_obj_id = rgfxId(textures->stencil.resolve);

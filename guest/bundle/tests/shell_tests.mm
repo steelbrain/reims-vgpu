@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <dlfcn.h>
 #include <map>
 #include <mach/mach.h>
 #include <memory>
@@ -24469,6 +24470,221 @@ void test_iosurface_copy_waits_for_the_cpu_unlock()
 	}
 }
 
+// The surface with no CPU address (test_hidden_surface), or null: macOS makes one where it hides a
+// picture from the CPU, by no public property. The bundle's objects in this binary bind to these two
+// in place of IOSurface's, which every other surface still asks.
+static IOSurfaceRef g_hiddenSurface = nullptr;
+// Its first plane with no address.
+static size_t g_hiddenFrom = 0;
+
+void *IOSurfaceGetBaseAddress(IOSurfaceRef s)
+{
+	static auto real = reinterpret_cast<void *(*)(IOSurfaceRef)>(
+	    dlsym(RTLD_NEXT, "IOSurfaceGetBaseAddress"));
+	return s == g_hiddenSurface && g_hiddenFrom == 0 ? nullptr : real(s);
+}
+
+void *IOSurfaceGetBaseAddressOfPlane(IOSurfaceRef s, size_t plane)
+{
+	static auto real = reinterpret_cast<void *(*)(IOSurfaceRef, size_t)>(
+	    dlsym(RTLD_NEXT, "IOSurfaceGetBaseAddressOfPlane"));
+	return s == g_hiddenSurface && plane >= g_hiddenFrom ? nullptr : real(s, plane);
+}
+
+// A surface with no CPU address gets a texture in every format and over every plane, as WindowServer
+// needs for the screen it draws while a protected video is on it, and nothing drawn there leaves:
+// - the host knows the surface's id by one texture alone, over a buffer no message names else;
+// - a pass draws to a texture of its own, a view's to a view of that one, and a shader's or a
+//   blit's read names another;
+// - two textures over the surface share the bytes their reads see;
+// - getBytes gives zeros, and no message carries a CPU address or a region block.
+// The textures let go of it all, and a surface with an address is made as ever.
+void test_hidden_surface()
+{
+	struct Case {
+		OSType type;
+		struct Plane {
+			MTLPixelFormat format;
+			size_t width, height, element;
+		};
+		std::vector<Plane> planes;
+	};
+	const Case cases[] = {
+	    {'RGhA', {{MTLPixelFormatRGBA16Float, 64, 48, 8}}},
+	    {'BGRA', {{MTLPixelFormatBGRA8Unorm, 64, 48, 4}}},
+	    {'420v', {{MTLPixelFormatR8Unorm, 64, 48, 1}, {MTLPixelFormatRG8Unorm, 32, 24, 2}}},
+	    {'x420', {{MTLPixelFormatR16Unorm, 64, 48, 2}, {MTLPixelFormatRG16Unorm, 32, 24, 4}}},
+	    // A two-plane format, which reads both planes through a texture over plane 0.
+	    {'420v', {{static_cast<MTLPixelFormat>(500), 64, 48, 1}}},
+	};
+	for (const Case &c : cases) {
+		const bool twoPlane = c.type == '420v' || c.type == 'x420';
+		NSMutableDictionary *props = [@{
+			(id)kIOSurfaceWidth : @64,
+			(id)kIOSurfaceHeight : @48,
+			(id)kIOSurfacePixelFormat : @(c.type),
+		} mutableCopy];
+		if (twoPlane) {
+			const size_t element = c.type == 'x420' ? 2 : 1;
+			props[(id)kIOSurfacePlaneInfo] = @[
+				@{
+					(id)kIOSurfacePlaneWidth : @64,
+					(id)kIOSurfacePlaneHeight : @48,
+					(id)kIOSurfacePlaneBytesPerElement : @(element),
+				},
+				@{
+					(id)kIOSurfacePlaneWidth : @32,
+					(id)kIOSurfacePlaneHeight : @24,
+					(id)kIOSurfacePlaneBytesPerElement : @(2 * element),
+				},
+			];
+		} else {
+			props[(id)kIOSurfaceBytesPerElement] = @(c.planes[0].element);
+		}
+		IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+		CHECK(surface != nullptr);
+		CHECK(!rgfxIOSurfaceHidden(surface));
+		g_hiddenSurface = surface;
+		g_hiddenFrom = 1;
+		CHECK(rgfxIOSurfaceHidden(surface) == twoPlane); // one plane without an address is enough
+		g_hiddenFrom = 0;
+		CHECK(rgfxIOSurfaceHidden(surface));
+		const uint32_t surfaceId = IOSurfaceGetID(surface);
+		const CFIndex held = CFGetRetainCount(surface);
+		PartsRig *rig = new PartsRig(false, false);
+		drainRing(rig->f->control);
+		// What the makes sent: each buffer's length, and each texture's message.
+		std::map<uint64_t, uint64_t> buffers;
+		std::vector<RgfxSurfaceTextureMessage> overSurface;
+		auto takeMakes = [&]() {
+			RgfxMsgHeader h = {};
+			std::vector<uint8_t> bytes;
+			size_t plain = 0;
+			while (rig->f->control.next(&h, &bytes)) {
+				if (h.type == RGFX_CMD_BUFFER_CREATE) {
+					RgfxBufferCreate b = {};
+					std::memcpy(&b, bytes.data(), sizeof(b));
+					CHECK((b.options & MTLResourceStorageModeMask) == MTLResourceStorageModePrivate);
+					buffers[b.obj_id] = b.length;
+				} else if (h.type == RGFX_CMD_TEXTURE_FROM_IOSURFACE) {
+					RgfxSurfaceTextureMessage m = {};
+					CHECK(bytes.size() == sizeof(m));
+					std::memcpy(&m, bytes.data(), sizeof(m));
+					CHECK(m.texture.writers_offset == RGFX_SURFACE_NO_WRITERS);
+					CHECK((m.texture.desc.options & MTLResourceStorageModeMask) ==
+					      MTLResourceStorageModePrivate);
+					overSurface.push_back(m);
+				} else if (h.type != RGFX_CMD_OBJECT_DESTROY) { // another plane's textures go
+					CHECK(h.type == RGFX_CMD_TEXTURE_CREATE || h.type == RGFX_CMD_TEXTURE_VIEW);
+					plain++;
+				}
+			}
+			return plain;
+		};
+		@autoreleasepool {
+			auto texture = [&](size_t plane, MTLTextureUsage usage) -> RgfxTexture * {
+				const Case::Plane &p = c.planes[plane];
+				MTLTextureDescriptor *td =
+				    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:p.format
+				                                                       width:p.width
+				                                                      height:p.height
+				                                                   mipmapped:NO];
+				td.usage = usage;
+				return [RgfxIOSurfaceTexture textureWithDescriptor:td
+				                                         iosurface:surface
+				                                             plane:plane
+				                                            region:&rig->region
+				                                            device:nil
+				                                        serializer:&rig->f->ser];
+			};
+			NSMutableArray *kept = [NSMutableArray array]; // so the planes' textures share one view
+			for (size_t plane = 0; plane < c.planes.size(); plane++) {
+				overSurface.clear();
+				RgfxTexture *t =
+				    texture(plane, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+				CHECK(t != nil && t.iosurface == surface && t.iosurfacePlane == plane);
+				[kept addObject:t];
+				CHECK(rig->blocks.allocated.empty());
+				const size_t plain = takeMakes();
+				// The id names one texture, the black one, made with the surface's first.
+				std::vector<RgfxSurfaceTextureMessage> named, unnamed;
+				for (const RgfxSurfaceTextureMessage &m : overSurface)
+					(m.texture.iosurface_id != 0 ? named : unnamed).push_back(m);
+				CHECK(named.size() == (plane == 0 ? 1 : 0));
+				const bool drawnOverBytes = c.planes[plane].format == 500;
+				CHECK(unnamed.size() == (drawnOverBytes ? 2 : 1) && plain == (drawnOverBytes ? 0 : 1));
+				const RgfxSurfaceTextureMessage read = unnamed[0];
+				CHECK(read.texture.obj_id == t.rgfxObjId && read.texture.plane == plane);
+				for (const RgfxSurfaceTextureMessage &m : named) {
+					CHECK(m.texture.iosurface_id == surfaceId && m.texture.plane == 0 &&
+					      m.texture.desc.width == 64 && m.texture.desc.height == 48);
+					CHECK(m.texture.obj_id != t.rgfxObjId &&
+					      m.texture.buffer_obj_id != read.texture.buffer_obj_id);
+					CHECK(buffers.at(m.texture.buffer_obj_id) >=
+					      m.texture.bytes_per_row * m.texture.desc.height);
+				}
+				// It fits the bytes it lies over.
+				CHECK(read.texture.offset + read.texture.bytes_per_row * c.planes[plane].height <=
+				      buffers.at(read.texture.buffer_obj_id));
+
+				// A pass draws to another texture, and a view's to a view of that one.
+				RgfxTexture *view =
+				    (RgfxTexture *)[t newTextureViewWithPixelFormat:c.planes[plane].format];
+				CHECK(view != nil && view.iosurface == surface && takeMakes() == 2);
+				uint64_t drawn[2] = {};
+				for (int i = 0; i < 2; i++) {
+					RgfxTexture *target = i == 0 ? t : view;
+					id<MTLCommandBuffer> cb = [rig->f->queue commandBuffer];
+					id<MTLRenderCommandEncoder> e = PartsRig::pass(cb, target, false);
+					[e setFragmentTexture:target atIndex:0];
+					[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+					[e endEncoding];
+					[cb commit];
+					const std::vector<PartsRig::Sent> sent = rig->take();
+					CHECK(sent.size() == 1);
+					drawn[i] = PartsRig::color(sent[0]).texture_obj_id;
+					CHECK(drawn[i] != 0 && drawn[i] != t.rgfxObjId && drawn[i] != view.rgfxObjId);
+					for (const RgfxSurfaceTextureMessage &m : named)
+						CHECK(drawn[i] != m.texture.obj_id);
+					RgfxOpSetTexture bound = {};
+					std::memcpy(&bound, sent[0].first(RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE).body.data(),
+					            sizeof(bound));
+					CHECK(bound.texture_obj_id == target.rgfxObjId);
+					rig->complete(sent[0]);
+				}
+				CHECK(drawn[0] != drawn[1]);
+
+				// A second texture reads the first's bytes; one no pass draws to has one texture.
+				overSurface.clear();
+				RgfxTexture *second = texture(plane, MTLTextureUsageShaderRead);
+				CHECK(second != nil && takeMakes() == 0 && overSurface.size() == 1);
+				CHECK(overSurface[0].texture.buffer_obj_id == read.texture.buffer_obj_id &&
+				      overSurface[0].texture.offset == read.texture.offset &&
+				      overSurface[0].texture.iosurface_id == 0);
+
+				// The CPU reads zeros, where the texture's format has blocks.
+				uint64_t texel = ~0ull;
+				[second replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+				          mipmapLevel:0
+				            withBytes:&texel
+				          bytesPerRow:8];
+				[second getBytes:&texel
+				     bytesPerRow:8
+				      fromRegion:MTLRegionMake2D(0, 0, 1, 1)
+				     mipmapLevel:0];
+				if (!drawnOverBytes)
+					CHECK(std::memcmp(&texel, "\0\0\0\0\0\0\0\0",
+					                  c.planes[plane].element) == 0);
+			}
+		}
+		CHECK(rig->blocks.allocated.empty());
+		drainRing(rig->f->control);
+		CHECK(CFGetRetainCount(surface) == held);
+		g_hiddenSurface = nullptr;
+		CFRelease(surface);
+	}
+}
+
 // A surface with planes has one copy holding every plane (RgfxIOSurface.h): each plane's rows in
 // plane order, 256 bytes apart, then the header and the writers, one shared block found by plane
 // 0's pages. A texture over any plane lies in that copy's one buffer at its plane's offset, and its
@@ -30786,6 +31002,7 @@ int main(int argc, char **argv)
 		test_iosurface_shared_block();
 		test_iosurface_copy_waits_for_the_cpu_unlock();
 		test_iosurface_planes();
+		test_hidden_surface();
 		test_iosurface_texture_over_a_view_not_of_its_surface();
 		test_iosurface_texture_waits_for_a_view_being_made();
 		test_iosurface_texture_made_during_another_view_s_ask();

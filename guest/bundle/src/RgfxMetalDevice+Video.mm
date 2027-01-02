@@ -288,6 +288,9 @@ uint64_t outputKey(IOSurfaceRef surface, uint32_t x, uint32_t y)
 id<MTLTexture> planeTexture(RgfxMetalDevice *device, IOSurfaceRef surface, size_t plane,
                             MTLPixelFormat format, MTLOrigin origin, size_t width, size_t height)
 {
+	// None over a surface macOS hides from the CPU: no picture of ours lands in it.
+	if (rgfxIOSurfaceHidden(surface))
+		return nil;
 	const size_t w = width ? width : IOSurfaceGetWidthOfPlane(surface, plane);
 	const size_t h = width ? height : IOSurfaceGetHeightOfPlane(surface, plane);
 	MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
@@ -489,7 +492,7 @@ bool sourceTextures(rgfx::video::Session *session, IOSurfaceRef source,
                     id<MTLTexture> __strong *chroma)
 {
 	const bool deep = settings.format == RGFX_VIDEO_FORMAT_P010;
-	if (!rgfxVideoSourceTaken(source, deep))
+	if (!rgfxVideoSourceTaken(source, deep) || rgfxIOSurfaceHidden(source))
 		return false;
 	const uint64_t key = IOSurfaceGetID(source);
 	auto it = session->sources.find(key);

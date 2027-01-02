@@ -2213,6 +2213,19 @@ RGFX_ANSWERS(MTLTextureUsage, usage, static_cast<MTLTextureUsage>(rgfxAnsweredUs
 		view->_rgfxEscape = __atomic_load_n(&_rgfxEscape, __ATOMIC_RELAXED);
 		// A view of a texture over an IOSurface writes and reads the surface's texels.
 		view->_rgfxSurfaceRoot = _rgfxSurfaceRoot;
+		// A view of a texture passes draw to another in place of (RgfxHiddenSurfaceTexture) is
+		// drawn to as the same view of that one; none is made where that view is not.
+		if (_rgfxDrawnTo != nil) {
+			RgfxTexture *drawn = (RgfxTexture *)_rgfxDrawnTo;
+			view->_rgfxDrawnTo = (RgfxResource *)[drawn rgfxViewInFormat:format
+			                                                        type:type
+			                                                      levels:levels
+			                                                      slices:slices
+			                                                     swizzle:swizzle
+			                                                       flags:flags];
+			if (view->_rgfxDrawnTo == nil)
+				return nil;
+		}
 		view->_parentLevel = static_cast<NSUInteger>(base);
 		view->_parentSlice = subrange ? slices.location : 0;
 		// The view's storage is its texture's, and so are its layout's choices.

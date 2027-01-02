@@ -166,16 +166,16 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// A texture of shape `descriptor` over plane `plane` of `surface`, over the plane's GPU
 /// view, taken on first use: the surface's pages in place, else a copy in its shared block or a
-/// block of this process's own in `region`, synced from the surface's pages. Nil when the
-/// surface has no such plane, its plane has no CPU mapping, the region has no room, or no
-/// texture resource id is left. The device's creator first ends the process where Metal does
-/// (rgfxEndAtInvalidSurfaceTexture). A block-compressed texture is made as any other, its row j
-/// of blocks at the plane's row j, as the AMD 5300M and the Intel 630 make one wherever its rows
-/// fit (oracle_surftex, Q20).
-+ (nullable instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
-                                     iosurface:(IOSurfaceRef)surface
-                                         plane:(NSUInteger)plane
-                                        region:(RgfxRegion *)region
+/// block of this process's own in `region`, synced from the surface's pages; an
+/// RgfxHiddenSurfaceTexture where the surface has no CPU address. Nil when the surface has no such
+/// plane, the region has no room, or no texture resource id is left. The device's creator first
+/// ends the process where Metal does (rgfxEndAtInvalidSurfaceTexture). A block-compressed texture
+/// is made as any other, its row j of blocks at the plane's row j, as the AMD 5300M and the Intel
+/// 630 make one wherever its rows fit (oracle_surftex, Q20).
++ (nullable __kindof RgfxTexture *)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
+                                               iosurface:(IOSurfaceRef)surface
+                                                   plane:(NSUInteger)plane
+                                                  region:(RgfxRegion *)region
                                         device:(nullable id<MTLDevice>)device
                                     serializer:(RgfxSerializer *)serializer;
 
@@ -190,6 +190,35 @@ NS_ASSUME_NONNULL_BEGIN
                                          plane:(NSUInteger)plane
                                         origin:(MTLOrigin)origin
                                         region:(RgfxRegion *)region
+                                        device:(nullable id<MTLDevice>)device
+                                    serializer:(RgfxSerializer *)serializer;
+
+@end
+
+/// Whether `surface` has a plane with no CPU address in this process: a texture over any plane of it
+/// is an RgfxHiddenSurfaceTexture, and the video driver neither decodes into it nor encodes from it.
+bool rgfxIOSurfaceHidden(IOSurfaceRef surface);
+
+/// A texture over an IOSurface that has no CPU address in this process
+/// (rgfxIOSurfaceHidden). macOS makes one where it lets no CPU see the picture: WindowServer draws
+/// the whole screen into one while a protected video is on it (TV's trailers), and ends its
+/// process where the device answers no texture.
+///
+/// The device protects nothing it shows, so nothing drawn into such a surface leaves the texture:
+/// - a render pass draws to a texture of the texture's own (`_rgfxDrawnTo`), which nothing reads
+///   but the passes themselves;
+/// - a read of the texture, a shader's, a blit's or getBytes', does not see what a pass drew. It
+///   gives zeros, or what this process's own shaders and blits wrote there, in GPU memory of the
+///   process's that its textures over the surface share;
+/// - the display shows the surface black: the host knows it by a black texture of its own, which
+///   nothing writes, so a screenshot of the VM and its suspend picture are black too.
+/// Another process's texture over the surface has memory of its own. replaceRegion writes nothing.
+@interface RgfxHiddenSurfaceTexture : RgfxTexture
+
+/// Nil where no texture resource id is left or the device never got a create.
++ (nullable instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
+                                     iosurface:(IOSurfaceRef)surface
+                                         plane:(NSUInteger)plane
                                         device:(nullable id<MTLDevice>)device
                                     serializer:(RgfxSerializer *)serializer;
 
