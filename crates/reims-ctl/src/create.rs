@@ -1026,6 +1026,7 @@ fn create_until(
     match &spec.opencore {
         Some(oc) => {
             own_firmware(oc)?;
+            check_opencore_format(oc, profile)?;
         }
         // reims-util makes one, after the disk's copy.
         None => {
@@ -2020,6 +2021,30 @@ pub fn check_disk_format(path: &Path, profile: Profile, then: &str) -> Result<()
         paths::tilde(path),
         convert_by_hand(&img, path)
     )
+}
+
+/// Refuses the OpenCore image at `path`, given to a create, where QEMU's probe reads it as neither
+/// qcow2 nor raw: VMware's disk among them, whose `.vmdk` can be a few lines of text that name
+/// the image in a file beside it. The VM would get those bytes as its OpenCore disk, and start
+/// into nothing. Says how to convert it. Where qemu-img isn't there or doesn't open it, the
+/// create goes on, as it does with a disk ([`check_disk_format`]).
+fn check_opencore_format(path: &Path, profile: Profile) -> Result<()> {
+    if !steps::is_file(path) || ImageFormat::detect(path)? == ImageFormat::Qcow2 {
+        return Ok(());
+    }
+    let Ok(img) = install::qemu_img(profile) else {
+        return Ok(());
+    };
+    match probe(&img, path)? {
+        Some(p) if p.format != "raw" => bail!(
+            "the OpenCore image {} is a {} image, and a VM takes a qcow2 or raw one. Convert it, \
+             {}, and give the copy, with OVMF_CODE.fd and OVMF_VARS.fd beside it",
+            paths::tilde(path),
+            p.format,
+            convert_by_hand(&img, path)
+        ),
+        _ => Ok(()),
+    }
 }
 
 /// The command that converts the image at `path` to qcow2 with the qemu-img at `img`, as a person
@@ -4982,6 +5007,44 @@ esac
         assert_eq!((downloading, converting), (Some(false), Some(true)));
         assert!(!handled());
         assert!(!dir.exists());
+    }
+
+    /// A create refuses an OpenCore image QEMU's probe reads as neither qcow2 nor raw, such as
+    /// VMware's descriptor of one, before anything is made, saying how to convert it; it takes a
+    /// raw one.
+    #[cfg(unix)]
+    #[test]
+    fn an_opencore_image_of_another_format_is_refused_by_its_format() {
+        let env = crate::testenv::Env::new("create-opencore-format");
+        let q = fake_qemu_img(&env);
+        let oc = given_opencore(&env).with_file_name("OpenCore.vmdk");
+        std::fs::write(&oc, b"# Disk DescriptorFile\nversion=1\n").unwrap();
+        let installer = env.root.join("installer.img");
+        std::fs::write(&installer, vec![0u8; 4096]).unwrap();
+        let dir = env.root.join("vms/t");
+        std::fs::write(&q.info, info("vmdk")).unwrap();
+        let spec = Spec {
+            dir: Some(dir.clone()),
+            profile: Some(Profile::Q35X86_64),
+            disk: Some(DiskSource::New { size_mib: 65536 }),
+            installer: Some(installer),
+            opencore: Some(oc.clone()),
+            ..Spec::new("t")
+        };
+        let e = format!(
+            "{:#}",
+            create(spec, linux_x86_64(), &mut |_| {}).unwrap_err()
+        );
+        let begins = format!(
+            "the OpenCore image {} is a vmdk image, and a VM takes a qcow2 or raw one. Convert it, \
+             `{} convert -O qcow2 ",
+            paths::tilde(&oc),
+            crate::qemu::quote(&q.img.to_string_lossy())
+        );
+        assert!(e.starts_with(&begins), "{e}");
+        assert!(!dir.exists());
+        std::fs::write(&q.info, info("raw")).unwrap();
+        check_opencore_format(&oc, Profile::Q35X86_64).unwrap();
     }
 
     /// A start refuses a VM whose disk QEMU's probe reads as neither qcow2 nor raw, as a VM made
