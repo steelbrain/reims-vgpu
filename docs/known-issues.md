@@ -1517,8 +1517,9 @@ macOS's push service refuses the serial number of a VM that a reims-ctl from bef
 made (seen on macOS 14.6.1 and 27.3), and takes that of a newer one. An update changes no VM's number.
 `reims-ctl set NAME --serial new` does, for a VM that you then shut down and start again, and prints
 the old number and how to set it back. macOS and the apps in it then take the VM for another Mac, so
-an app whose licence is tied to the serial number may ask for it again. We don't know yet whether
-Messages and FaceTime work with the new one.
+an app whose licence is tied to the serial number may ask for it again. macOS 27.3 itself asked for
+nothing when we tried it, and kept its settings and its keychain. We don't know yet whether Messages
+and FaceTime work with the new number, or what happens to an account that is signed in already.
 
 ## An Apple silicon VM can't update macOS from inside
 

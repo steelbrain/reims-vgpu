@@ -4588,9 +4588,12 @@ the old one back. The ECID, which the VM's macOS is bound to, is another value,
 and a new serial number leaves it as it is.
 
 An installed macOS given 12 characters in place of 15 kept its hardware UUID,
-its automatic login, the items in its login keychain and preferences set
-before, per host ones too. It showed no setup screens, and its push service had
-its certificate at that start (**measured**, macOS 27.3, under HVF).
+its automatic login and preferences set before, per host ones too. Its login
+keychain opened at the login, as it did at a start with the number unchanged,
+and held its items. It showed no setup screens, and its push service had its
+certificate at that start (**measured**, macOS 27.3, under HVF and under
+Rootstock). The identity that `akd` got with the old number stayed good: it
+asked for no new one, at either start (**measured**, under Rootstock).
 
 ### arm64 guests: signing in to an Apple Account
 
