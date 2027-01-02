@@ -90,8 +90,8 @@ macOS 27 runs on Apple silicon alone. macOS 27.0, 27.0.1, 27.2, 27.2.1 and the 2
 in a VM: our driver starts only on the macOS 27 releases whose Wi-Fi system it knows, 27.3 and 27.3.1.
 To get Wi-Fi in an older macOS 27, shut the VM down and run `reims-ctl upgrade mac`, which takes it to
 27.3.1: Software Update in the VM [can't do
-that](known-issues.md#an-apple-silicon-vm-cant-update-macos-from-inside). We've done that
-once, from 27.2.1, and the VM then had Wi-Fi.
+that](known-issues.md#an-apple-silicon-vm-cant-update-macos-from-inside). We've
+upgraded one VM this way, from 27.2.1, and it then had Wi-Fi.
 
 In any other macOS, the VM shows no Wi-Fi and stays online over its wired network, and an Intel Mac
 VM on a Linux host still has Bluetooth. So if a VM has Bluetooth but no Wi-Fi, look up its macOS in
