@@ -499,12 +499,17 @@ pub fn note(vm: &Vm, host: Host) -> Option<String> {
 /// accelerator of the QEMU's own ([`monitor_line`]).
 const MONITOR: &str = "reims-ctl: this start's monitor has the SHA-256 ";
 
-/// The SHA-256 of the monitor that the accelerator `name` of `qemu` runs in a VM: NAME.bin among the
-/// data files of its build. None where there is none.
-fn monitor(qemu: &Path, name: &str) -> Option<String> {
+/// The file of the monitor that the accelerator `name` of `qemu` runs in a VM: NAME.bin among the data
+/// files of its build, which can lack it.
+pub fn monitor_file(qemu: &Path, name: &str) -> Option<PathBuf> {
     let build = std::fs::canonicalize(qemu).ok()?;
     let share = build.parent()?.parent()?.join("share/qemu");
-    crate::release::sha256_of(&share.join(format!("{name}.bin"))).ok()
+    Some(share.join(format!("{name}.bin")))
+}
+
+/// The SHA-256 of [`monitor_file`]. None where there is none.
+fn monitor(qemu: &Path, name: &str) -> Option<String> {
+    crate::release::sha256_of(&monitor_file(qemu, name)?).ok()
 }
 
 /// The line on the monitor in the head of the QEMU log of a start that runs `args` with `qemu`, as an
@@ -518,6 +523,35 @@ fn monitor_in(log: impl BufRead) -> Option<String> {
     let lines = log.lines().map_while(Result::ok);
     (lines.take_while(|l| l.trim() != "----"))
         .find_map(|l| l.strip_prefix(MONITOR).map(String::from))
+}
+
+/// The SHA-256 of the monitor that `vm`'s last start ran with, where its log names one.
+fn last_monitor(vm: &Vm) -> Option<String> {
+    let log = std::fs::File::open(vm.qemu_log()).ok()?;
+    monitor_in(std::io::BufReader::new(log.take(1 << 20)))
+}
+
+/// What the user of `vm` is told while it runs on another monitor than the installed one, as after an
+/// update, and what brings it to that: where it can be suspended, a suspend and a resume too
+/// ([`crate::suspend`]), but not where it came back from one on the monitor it has.
+pub fn old_monitor(vm: &Vm, host: Host) -> Option<String> {
+    crate::runtime::pid(vm)?;
+    let name = of(vm, host)?;
+    let installed = crate::install::qemu_binary(vm.config.profile).ok()?;
+    if last_monitor(vm)? == monitor(&installed, &name)? {
+        return None;
+    }
+    let resumes =
+        crate::suspend::offered(vm.config.profile, host) && !crate::suspend::came_back(vm);
+    let way = match resumes {
+        true => "Suspend and resume it, or shut it down and start it, to use the new one.",
+        false => "Shut macOS down and start the VM again to use the new one.",
+    };
+    Some(format!(
+        "{} still uses the older {} it was started with. {way}",
+        vm.name(),
+        called(&name)
+    ))
 }
 
 /// What a report says of what runs `vm`, where the host's own CPU doesn't: which does now, what
@@ -539,8 +573,7 @@ pub fn report(vm: &Vm, host: Host) -> Option<String> {
     }
     if asks(profile, host) {
         use crate::rootstock::{ABI, SHA256, URL};
-        let log = std::fs::File::open(vm.qemu_log()).ok();
-        let ran = log.and_then(|f| monitor_in(std::io::BufReader::new(f.take(1 << 20))));
+        let ran = last_monitor(vm);
         let qemu = crate::install::qemu_binary(profile).ok();
         let names = (found.name.iter()).chain(found.refused.iter().map(|(name, _)| name));
         let now = qemu.and_then(|q| names.into_iter().find_map(|name| monitor(&q, name)));
@@ -669,7 +702,7 @@ fn why(said: &str, name: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testenv::{Env, program};
 
@@ -1151,6 +1184,69 @@ mod tests {
         let newer = monitor(&qemu, "swift").unwrap();
         assert_ne!(newer, abc);
         says(&format!("the installed one: {newer}"));
+    }
+
+    /// A VM in `env` that runs on the monitor `holds`, which is installed: the VM, what stands for its
+    /// QEMU, and the installed monitor's file.
+    #[cfg(unix)]
+    pub(crate) fn started_on(env: &Env, holds: &str) -> (Vm, std::process::Child, PathBuf) {
+        let qemu = stand_in(env, "bin", "rootstock\\n", CAN);
+        env.set("REIMS_CTL_QEMU", &qemu);
+        let share = env.root.join("share/qemu");
+        std::fs::create_dir_all(&share).unwrap();
+        let installed = share.join("rootstock.bin");
+        std::fs::write(&installed, holds).unwrap();
+        let vm = vm_with(env, "27.3");
+        let line = monitor_line(&qemu, &args(ARM, LINUX, Some("rootstock"), None)).unwrap();
+        std::fs::write(vm.qemu_log(), format!("a start\n{line}\n----\n")).unwrap();
+        let mut sh = Command::new("sh");
+        sh.args(["-c", "echo $$ > \"$0\"; read _; :"]);
+        sh.arg(vm.pidfile()).args(["-accel", "rootstock"]);
+        let runs = crate::runtime::writes_its_pid(&mut sh, &vm.pidfile());
+        (vm, runs, installed)
+    }
+
+    /// A VM that runs on another monitor than the installed one says so, with what brings it to that:
+    /// not one that is off, runs on the installed one, or whose log names none
+    #[cfg(unix)]
+    #[test]
+    fn a_vm_that_runs_on_an_older_monitor_says_so() {
+        let env = Env::new("engine-old-monitor");
+        let (vm, mut runs, installed) = started_on(&env, "one");
+        assert_eq!(old_monitor(&vm, LINUX), None);
+        std::fs::write(&installed, "another").unwrap();
+        let first = format!(
+            "{} still uses the older Rootstock it was started with. ",
+            vm.name()
+        );
+        let told = |host, way: &str| {
+            let said = old_monitor(&vm, host).unwrap();
+            assert_eq!(said, format!("{first}{way}"));
+        };
+        let shut_down = "Shut macOS down and start the VM again to use the new one.";
+        told(
+            LINUX,
+            "Suspend and resume it, or shut it down and start it, to use the new one.",
+        );
+        told(WINDOWS, shut_down);
+        assert!(
+            crate::runtime::problems(&vm, LINUX)
+                .iter()
+                .any(|p| p.starts_with(&first))
+        );
+        // It came back from a suspend on the one it has.
+        let kept = vm.dir.join("suspended-qemu/build/bin");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join(ARM.qemu_binary()), "").unwrap();
+        told(LINUX, shut_down);
+
+        let log = std::fs::read(vm.qemu_log()).unwrap();
+        std::fs::write(vm.qemu_log(), "a start\n----\n").unwrap();
+        assert_eq!(old_monitor(&vm, LINUX), None);
+        std::fs::write(vm.qemu_log(), log).unwrap();
+        runs.kill().unwrap();
+        runs.wait().unwrap();
+        assert_eq!(old_monitor(&vm, LINUX), None);
     }
 
     /// What is drawn before the QEMU was asked takes no VM for an emulated one: only its answer, that

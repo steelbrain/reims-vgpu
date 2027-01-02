@@ -222,7 +222,15 @@ pub fn update(channel: Option<Channel>, go_on: impl FnOnce(&str) -> bool) -> Res
     if done == Outcome::Updated {
         let vms = crate::vm::Registry::load().unwrap_or_default().vms;
         let vms = vms.iter().filter_map(|e| crate::vm::Vm::load(&e.dir).ok());
-        for old in vms.filter_map(|vm| crate::suspend::left_by_an_update(&vm)) {
+        // The new reims-ctl of a prebuilt release says the rest (__fetch-ambrosia): this one finds
+        // the QEMU of its own version.
+        let monitor = |vm: &crate::vm::Vm| match prebuilt {
+            true => None,
+            false => crate::engine::old_monitor(vm, Host::current()),
+        };
+        for old in
+            vms.filter_map(|vm| crate::suspend::left_by_an_update(&vm).or_else(|| monitor(&vm)))
+        {
             println!("{old}");
         }
     }

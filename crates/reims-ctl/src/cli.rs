@@ -5139,9 +5139,15 @@ fn fetch_ambrosia(vms: &[Vm]) -> Option<String> {
 }
 
 /// What the new reims-ctl does as an update of a prebuilt release ends, on a host with `vms`, and
-/// tells `out`: [`fetch_ambrosia`], then the renewal of older `services`.
+/// tells `out`: [`fetch_ambrosia`], which VMs run on with an older monitor
+/// ([`crate::engine::old_monitor`]) but for those the old reims-ctl named already
+/// ([`crate::suspend::left_by_an_update`]), then the renewal of older `services`.
 fn after_an_update(vms: &[Vm], services: &Services, out: &mut dyn FnMut(String)) {
     fetch_ambrosia(vms).into_iter().for_each(&mut *out);
+    (vms.iter())
+        .filter(|vm| crate::suspend::left_by_an_update(vm).is_none())
+        .filter_map(|vm| crate::engine::old_monitor(vm, Host::current()))
+        .for_each(&mut *out);
     services.renew(out);
 }
 
@@ -7822,6 +7828,37 @@ mod tests {
         let (_, lines) = tells(&[vm], true, false, true);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(lines[1], named);
+    }
+
+    /// As an update ends, a VM that runs on with the monitor it was started with is named, where the
+    /// installed one is another: once, so not where the old reims-ctl named it as one that runs on the
+    /// QEMU kept for its state
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_update_names_the_vms_that_run_on_with_an_older_monitor() {
+        let env = Env::new("update-old-monitor");
+        let (vm, mut runs, installed) = crate::engine::tests::started_on(&env, "one");
+        let services = Services {
+            older: &|| None,
+            begins: &|| None,
+            renewed: &|| Ok(String::new()),
+            terminal: false,
+        };
+        let told = || {
+            let mut lines = Vec::new();
+            after_an_update(std::slice::from_ref(&vm), &services, &mut |l| lines.push(l));
+            lines.retain(|l| l.contains("still uses the older Rootstock"));
+            lines.len()
+        };
+        assert_eq!(told(), 0);
+        std::fs::write(&installed, "another").unwrap();
+        assert_eq!(told(), 1);
+        let kept = vm.dir.join("suspended-qemu/build/bin");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join(vm.config.profile.qemu_binary()), "").unwrap();
+        assert_eq!(told(), 0);
+        runs.kill().unwrap();
+        runs.wait().unwrap();
     }
 
     /// doctor fails on /dev/kvm only where a VM this host runs needs KVM: on x86-64 Linux an

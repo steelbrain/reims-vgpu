@@ -12,12 +12,14 @@
 //!   no log or report takes any, and all go once the VM is back.
 //! - `suspended-qemu/`: the QEMU the VM ran on, its build's whole directory (hard links where the
 //!   file system makes them, else copies), its device's option ROM, and an arm64 VM's firmware and
-//!   that firmware's configuration. Another build of the library refuses the state, so an update of
-//!   reims-ctl, which replaces QEMU, leaves the way back whole. A VM brought back runs on it, and
-//!   the VM's next boot removes it. One that is only ever suspended so stays on it, which reims-ctl
-//!   says once another is installed ([`old_build`]). Where a script beside QEMU started it, as a
-//!   package may put one in QEMU's place, the way back runs that script ([`note_program`]), and
-//!   QEMU itself where the script does not run it as it ran ([`Saved::runs`]).
+//!   that firmware's configuration. Another build of the library refuses the state, so an update
+//!   of reims-ctl, which replaces QEMU, leaves the way back whole. A VM brought back runs on it,
+//!   and the VM's next boot removes it. One that is only ever suspended so stays on it, which
+//!   reims-ctl says once another is installed ([`old_build`]). Of that an arm64 VM's monitor alone
+//!   is taken from the installed build, where it takes the state ([`monitor`]). Where a script
+//!   beside QEMU started it, as a package may put one in QEMU's place, the way back runs that
+//!   script ([`note_program`]), and QEMU itself where the script does not run it as it ran
+//!   ([`Saved::runs`]).
 //!
 //! A suspend builds `suspended.part/` and renames it into place last, once the state and the
 //! record are on the disk; QEMU quits after that. Any failure before the rename removes it and
@@ -63,7 +65,10 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+mod monitor;
 mod packed;
+
+pub use monitor::come_back;
 
 /// A suspended VM's state and its record, in the VM's directory.
 const DIR: &str = "suspended";
@@ -385,6 +390,11 @@ pub fn old_build(vm: &Vm) -> Option<String> {
 /// finds the older version's ([`crate::install::packed_qemu`]).
 pub fn left_by_an_update(vm: &Vm) -> Option<String> {
     kept_build(vm).map(|_| old_build_line(vm))
+}
+
+/// Whether `vm` runs on since it was brought back, on the QEMU kept for that.
+pub fn came_back(vm: &Vm) -> bool {
+    !saved(vm) && kept_build(vm).is_some()
 }
 
 /// The kept QEMU ([`keep_qemu`]) that `vm` is suspended on, or that it runs on since it was brought
@@ -1850,18 +1860,19 @@ fn file_named(arg: &str, key: &str) -> Option<PathBuf> {
     path.has_root().then_some(path)
 }
 
-/// Keeps the QEMU at `exe`, whose command has `args`, in [`QEMU`] of the VM's directory `dir`,
-/// and gives the program and the arguments that run it from there, as `args` run it now
-/// ([`cleaned`]). `exe` is in the `bin` of its build's directory, all of which is kept; one
-/// that is not, a QEMU the user named, is run where it is. What a VM that was brought back runs
-/// on is kept already, and stays as it is through every suspend until the VM has ended
-/// ([`tidy`]). What is copied is on the disk before the suspend's record is, as nothing else
-/// brings the VM back.
+/// Keeps the QEMU at `exe`, whose command has `args`, in [`QEMU`] of the VM's directory `dir`, and
+/// gives the program and the arguments that run it from there, as `args` run it now ([`cleaned`]).
+/// `exe` is in the `bin` of its build's directory, all of which is kept; one that is not, a QEMU
+/// the user named, is run where it is. What a VM that was brought back runs on is kept already,
+/// and stays as it is through every suspend until the VM has ended ([`tidy`]), but for the monitor
+/// it came back without ([`monitor`]), which goes. What is copied is on the disk before the
+/// suspend's record is, as nothing else brings the VM back.
 fn keep_qemu(dir: &Path, exe: &Path, args: Vec<String>) -> Result<(PathBuf, Vec<String>)> {
     // As /proc names `exe`, which may be there already.
     let kept = steps::canonicalize(dir)?.join(QEMU);
     let mut args = cleaned(args);
     if runs_on(&kept, exe, &args) {
+        monitor::forget(&kept)?;
         return Ok((exe.to_path_buf(), args));
     }
     let _ = steps::remove_dir_all(&kept);

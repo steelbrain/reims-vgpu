@@ -1569,13 +1569,13 @@ fn sata_disk(vm: &Vm, q: &Q35, installer: &Path) -> String {
 
 /// What is known to be wrong with `vm` on this host, as the interface's view of it and
 /// `reims-ctl show` list it: the host's kernel, which keeps it from starting, that it is still on
-/// an older build of reims-vgpu, what in its settings its guest does not work with, then what
-/// starting it warns of.
+/// an older build of reims-vgpu or an older Rootstock, what in its settings its guest does not work
+/// with, then what starting it warns of.
 pub fn problems(vm: &Vm, host: Host) -> Vec<String> {
     let graphics = vm.config.graphics();
     crate::create::old_kernel_note(vm.name(), host, graphics, host_kernel())
         .into_iter()
-        .chain(crate::suspend::old_build(vm))
+        .chain(crate::suspend::old_build(vm).or_else(|| crate::engine::old_monitor(vm, host)))
         .chain(vm.config.incompatibilities())
         .chain(warnings(vm, host))
         .chain(crate::usb::problems(vm))
@@ -3643,10 +3643,11 @@ pub fn start_after(
 }
 
 /// [`start_after`] of a suspended VM ([`crate::suspend`]): its QEMU runs again on the command it ran
-/// on, loads the VM's state and lets the guest run on. A state that does not load is kept, and the
-/// QEMU, which never ran the guest, is ended. `headless` and `extras`, which are for a boot, are
-/// not taken: the VM comes back on the command it ran on, in the environment its settings give.
-/// `asked` is its GPU's driver. `held` is let go of once the state is loaded.
+/// on, loads the VM's state and lets the guest run on, with the installed monitor where it can
+/// ([`crate::suspend::come_back`]). A state that does not load is kept, and the QEMU, which never
+/// ran the guest, is ended. `headless` and `extras`, which are for a boot, are not taken: the VM
+/// comes back on the command it ran on, in the environment its settings give. `asked` is its GPU's
+/// driver. `held` is let go of once the state is loaded.
 fn bring_back(
     vm: &Vm,
     host: Host,
@@ -3686,17 +3687,26 @@ fn bring_back(
     };
     let loading = crate::suspend::LOADING.one();
     let back = Runs::Back(&saved);
-    let (pid, launch_note, mut notes) = run_qemu(vm, host, &ctx, &inv, back, extras, progress)
-        .map_err(|e| match e.is::<CalledOff>() {
-            true => e,
-            false => anyhow!("{}", crate::suspend::kept(vm, &e)),
-        })?;
     let cancel = [crate::suspend::cancel_flag(), &*extras.called_off];
-    if let Err(e) = saved.load(vm, progress, &cancel) {
-        let _ = power_off(vm, pid, &mut |_: &str| {});
-        extras.go()?;
-        bail!("{}", crate::suspend::kept(vm, &e));
-    }
+    let may = || !cancel.iter().any(|c| c.load(Ordering::SeqCst));
+    let mut come = |progress: &mut dyn FnMut(&str)| -> Result<_> {
+        let ran =
+            run_qemu(vm, host, &ctx, &inv, back, extras, progress).map_err(|e| match e
+                .is::<CalledOff>()
+            {
+                true => e,
+                false => anyhow!("{}", crate::suspend::kept(vm, &e)),
+            })?;
+        if let Err(e) = saved.load(vm, progress, &cancel) {
+            let _ = power_off(vm, ran.0, &mut |_: &str| {});
+            extras.go()?;
+            bail!("{}", crate::suspend::kept(vm, &e));
+        }
+        Ok(ran)
+    };
+    let (pid, launch_note, mut notes) =
+        crate::suspend::come_back(vm, &saved, &may, progress, &mut come)?;
+    notes.extend(crate::engine::old_monitor(vm, host));
     drop(loading);
     drop(held);
     let window = start_window(vm, &ctx, progress);
@@ -4267,11 +4277,11 @@ fn came_up(
 
 /// What a start says as it runs QEMU once more, after a try that ended, in the line it writes to
 /// QEMU's log ([`log_again`]).
-const AGAIN: &str = "starting it once more";
+pub(crate) const AGAIN: &str = "starting it once more";
 
 /// Writes `line`, which holds [`AGAIN`], into `vm`'s QEMU log after the try that ended, so that
 /// what reads the log sees one start that goes on, not a QEMU that crashed ([`stopped`]).
-fn log_again(vm: &Vm, line: &str) {
+pub(crate) fn log_again(vm: &Vm, line: &str) {
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

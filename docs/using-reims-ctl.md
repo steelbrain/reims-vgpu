@@ -112,6 +112,10 @@ so leave it out. You can delete it while the VM is shut down, not suspended; the
 start then translates everything again. So does the first start after an update that brings a new
 Rootstock, and it takes longer for that once.
 
+A VM that runs while an update brings a new Rootstock keeps the older one. To use the new one, shut
+macOS down and start the VM again, or on Linux suspend and resume it. `reims-ctl update` names the VMs
+this holds for, and `reims-ctl show` says it too.
+
 ### From a VM you have in UTM
 
 A VM that UTM or another app runs on Apple's Virtualization framework becomes an Apple silicon VM
@@ -268,7 +272,9 @@ gives the save up. The saved state comes back only on the same graphics and driv
 again before you update this computer's graphics driver. If it's too late for that, `reims-ctl start
 mac --discard-suspended` boots the VM fresh, and what was unsaved in its open apps is lost. An
 update of reims-vgpu alone doesn't matter: the VM keeps the version it was suspended with until its
-next boot. On Reims OS, `reims-ctl update` updates the graphics driver too, so it names the suspended
+next boot. An arm64 VM takes the installed Rootstock as it comes back, though. Where that can't go
+on with the saved state, the VM comes back on the Rootstock it was suspended with, and the start
+says so. On Reims OS, `reims-ctl update` updates the graphics driver too, so it names the suspended
 VMs and asks before it goes on.
 
 ### Make a VM's disk larger
