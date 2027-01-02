@@ -187,7 +187,10 @@ mod tests {
             env.root.join("other"),
         );
         let _ = std::fs::remove_file(&other);
-        std::fs::hard_link(&place, &other).unwrap();
+        // A FAT disk, where a VM may be kept, has no links.
+        if std::fs::hard_link(&place, &other).is_err() {
+            std::fs::copy(&place, &other).unwrap();
+        }
         let saved = super::super::open(&vm).unwrap();
         (vm, saved, place, other)
     }
