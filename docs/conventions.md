@@ -306,23 +306,21 @@ where core may use `unsafe` and which lints it denies.
     refreshes past the guest's pace, to the nearest, those of the stage
     **guest** and those of all the others; then the eight worst, each in the
     words above, and how many more there were. With none so late, 10 late
-    frames or more that are 2 % or more of those shown bring the line too,
-    as far as its counts; fewer don't, as a few are late in nearly every
-    minute a guest draws in. So a guest that draws unevenly is told from a
-    picture that stood. On Linux with an Intel CPU such a line also has how
-    long the CPU was throttled for heat, where it was: `..., with the CPU
-    throttled for heat for 12300 ms, late by ...`. It is the kernel's count,
-    which takes in a spell of throttling as the spell ends. On Linux it also
-    has how long the guest's CPUs waited for one of the host's in that
-    minute, all of them together: `..., the guest's CPUs waited 5300 ms in
-    all for one of the host's, late by ...`. Where other programs keep the
-    host's CPUs busy, or the guest has more CPUs than the host can give it,
-    that is high. Where the kernel tells the CPUs' clock, it also has `the
-    host's CPUs under them at 46% of their top clock at the guest's late
-    frames and at 62% at those in time`: clearly lower at the late ones is a
-    clock held down, and alike is a guest whose work takes longer than a
-    refresh. A CPU can have its top clock on one core alone, so 62% may be
-    all it gives.
+    frames or more bring the line too, as far as its counts. So a guest that
+    draws unevenly is told from a picture that stood. On Linux with an Intel
+    CPU such a line also has how long the CPU was throttled for heat, where
+    it was: `..., with the CPU throttled for heat for 12300 ms, late by
+    ...`. It is the kernel's count, which takes in a spell of throttling as
+    the spell ends. On Linux it also has how long the guest's CPUs waited
+    for one of the host's in that minute, all of them together: `..., the
+    guest's CPUs waited 5300 ms in all for one of the host's, late by ...`.
+    Where other programs keep the host's CPUs busy, or the guest has more
+    CPUs than the host can give it, that is high. Where the kernel tells the
+    CPUs' clock, it also has `the host's CPUs under them at 46% of their top
+    clock at the guest's late frames and at 62% at those in time`: clearly
+    lower at the late ones is a clock held down, and alike is a guest whose
+    work takes longer than a refresh. A CPU can have its top clock on one
+    core alone, so 62% may be all it gives.
 
     The rate a display refreshes at has a line of its own at info as the
     guest first sets it, and at each change of it or of its screen's, ten

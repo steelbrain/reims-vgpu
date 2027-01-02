@@ -71,11 +71,9 @@
 //! worst of them, and how many there were. Before them it has how many frames the display showed,
 //! and all the late ones among them by how late: by one refresh past the pace, by two and by more,
 //! to the nearest, one at the least, each split into the guest's stage and the others ([`Minute`]).
-//! A display with none so long has the line for those counts alone where the late frames are
-//! [`SMALL_LEAST`] or more and one in [`SMALL_SHARE`] or more of those shown, which a person may
-//! see as an uneven picture: a few are in nearly every minute a guest draws in, and bring no line.
-//! So has one that showed [`DRAWN_LEAST`] frames or more with a gap each, whatever was late: a guest
-//! that draws at an even 30 frames a second has nothing late, and a person may call it slow. Every
+//! A display with none so long has the line too where [`SMALL_LEAST`] or more were late, or where it
+//! showed [`DRAWN_LEAST`] frames or more with a gap each, whatever was late: a guest that draws at
+//! an even 30 frames a second has nothing late, and a person may call it slow. Every
 //! such line has the frames' middle gap ([`gaps`]), which tells an even 30 a second from half a
 //! minute at 60, and leaves the late frames out where there were none.
 //! It has the rates of the guest's display and of the window's screen too. The counts line has all the
@@ -152,11 +150,9 @@ const HITCH: u64 = 100_000_000;
 /// three refreshes at 60 Hz, which a person sees as a stop.
 const LONG: u64 = 50_000_000;
 
-/// The fewest late frames of a look that have its line where none was [`LONG`] late, and the least
-/// share of the frames shown they are, one in so many: 10, and 2 %. A choice, not a measured limit
-/// of what a person sees.
+/// The fewest late frames of a look that have its line where none was [`LONG`] late: 10. A choice,
+/// not a measured limit of what a person sees.
 const SMALL_LEAST: u64 = 10;
-const SMALL_SHARE: u64 = 50;
 
 /// The fewest gaps of a look that bring its line with nothing late: 300, five a second in a minute. A
 /// choice: a caret that blinks, a clock and a window that is not visible give fewer.
@@ -363,13 +359,8 @@ impl Minute {
 
     /// Whether there is a line with no frame [`LONG`] late.
     fn has_line(&self) -> bool {
-        self.uneven() || self.gaps >= DRAWN_LEAST
-    }
-
-    /// Whether the late frames bring one.
-    fn uneven(&self) -> bool {
         let late = (self.late.iter().flatten().sum::<u64>()).saturating_sub(self.held);
-        late >= SMALL_LEAST && late * SMALL_SHARE >= self.shown
+        late >= SMALL_LEAST || self.gaps >= DRAWN_LEAST
     }
 
     /// The late frames' words on the line, after the others'; none where there was none.
@@ -606,8 +597,7 @@ impl Record {
 
     /// The line of a look at `now`, for display `display` (the module doc): the late frames since
     /// the look before by how late, and those [`LONG`] or more late; `None` where there was none so
-    /// late, of the others none or few (fewer than [`SMALL_LEAST`], or than one in [`SMALL_SHARE`]
-    /// of the frames shown), and fewer than [`DRAWN_LEAST`] gaps.
+    /// late, of the others fewer than [`SMALL_LEAST`], and fewer than [`DRAWN_LEAST`] gaps.
     fn minute_line(&mut self, display: usize, now: u64) -> Option<String> {
         let skip = self.looked.saturating_sub(self.dropped).to_usize();
         self.looked = self.dropped + self.kept.len().to_u64();
@@ -1503,30 +1493,21 @@ mod tests {
         assert_eq!(classes, [0, 0, 0, 1, 1, 2, 2]);
     }
 
-    /// A minute with no late frame has no line, and nor has one with fewer than [`SMALL_LEAST`]
-    /// small ones, or with fewer than one in [`SMALL_SHARE`] of its frames; none of them comes on
-    /// the next minute's
+    /// A minute of few frames has no line where none or fewer than [`SMALL_LEAST`] of them were a
+    /// little late, and has one with as many; none of them comes on the next minute's
     #[test]
-    fn a_look_has_no_line_for_none_or_few() {
+    fn a_look_has_no_line_for_few_frames_with_none_or_few_late() {
         let mut record = record(HZ60, HZ60);
-        let mut at = steady(&mut record, HZ60, HZ60, 3_600);
-        assert_eq!(record.minute_line(0, at), None, "none");
-        let late = |record: &mut Record, mut at: u64, count: u64| {
+        let mut at = steady(&mut record, HZ60, HZ60, DRAWN_LEAST);
+        assert_eq!(record.minute_line(0, at), None, "none late");
+        for (count, line) in [(SMALL_LEAST - 1, false), (SMALL_LEAST, true)] {
             for _ in 0..count {
-                at = late_by(record, at, HZ60, true);
+                at = late_by(&mut record, at, HZ60, true);
             }
-            at
-        };
-        at = late(&mut record, at, SMALL_LEAST - 1);
-        assert_eq!(record.minute_line(0, at), None, "few");
-        at = late(&mut record, at, 20);
-        at = steady(&mut record, at, HZ60, 20 * SMALL_SHARE - 39);
-        assert_eq!(record.minute_line(0, at), None, "20 of 1001");
-        at = late(&mut record, at, 20);
-        at = steady(&mut record, at, HZ60, 20 * SMALL_SHARE - 40);
-        let line = record.minute_line(0, at).expect("20 of 1000");
-        assert!(line.contains(" showed 1000 frames "), "{line}");
-        assert!(line.contains(" one refresh: guest 20, other 0;"), "{line}");
+            at = steady(&mut record, at, HZ60, 200);
+            assert_eq!(record.minute_line(0, at).is_some(), line, "{count} late");
+        }
+        assert_eq!(record.minute_line(0, at), None, "none since");
     }
 
     /// A guest that rests, a window that was hidden and one whose window system holds up its
