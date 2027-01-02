@@ -154,6 +154,26 @@ fn check_thread_locals() -> Res<bool> {
     Ok(show("thread-locals", &lint::thread_locals(&sources)))
 }
 
+/// The pipes and socket pairs of the crates that a host in C links ([`lint::pairs`]).
+fn check_pairs() -> Res<bool> {
+    let root = repo_root();
+    let mut sources = Vec::new();
+    for of in [
+        "",
+        "-c",
+        "-graphics",
+        "-video",
+        "-vulkan",
+        "-window",
+        "-wireless",
+    ] {
+        for p in util::walk(&root.join(format!("crates/reims-vgpu{of}/src")), &[".rs"]) {
+            sources.push((util::rel(&p, &root).replace('\\', "/"), read(&p)?));
+        }
+    }
+    Ok(show("pairs", &lint::pairs(&sources)))
+}
+
 /// README.md's check ([`lint::readme`]).
 fn check_readme() -> Res<bool> {
     let root = repo_root();
@@ -440,6 +460,7 @@ fn cmd_check(args: &[String]) -> Res<bool> {
         ok &= check_paths()?;
         ok &= check_testkit()?;
         ok &= check_thread_locals()?;
+        ok &= check_pairs()?;
         ok &= check_readme()?;
         ok &= check_eager()?;
         ok &= header::cmd_header(&["--check".to_owned()])?;

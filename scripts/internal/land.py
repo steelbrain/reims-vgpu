@@ -243,6 +243,10 @@ LEGS = {
     "videotoolbox": Leg("mac", [Step("crates/reims-vgpu-video/tools/vt-check.sh", 40, 12, gpu=True)]),
 }
 DEVICE_LEGS = ("tests-mac", "tests-gpus")
+# What a Mac alone runs, in the crates that the C harness links: a file under a macos or videotoolbox module's name,
+# or one that names the system.
+OF_A_MAC = (re.compile(r"^crates/reims-vgpu(-c|-graphics|-video|-vulkan|-window|-wireless)?/.*\.rs$"),
+            re.compile(r"/(macos|videotoolbox)(/|\.rs$)"), 'target_os = "macos"')
 # What runs behind the push: its name in a landing's directory, and in what is said.
 WINDOWS, AT_REST = "windows", "tests-at-rest"
 BEHIND = {WINDOWS: "the Windows host's tests", AT_REST: "the tests from the clock at rest"}
@@ -321,6 +325,12 @@ class Plan:
             legs.update(leg for _, names in asked for leg in names)
         if unknown:
             legs.update(("lints", "docs", "lints-mac", *DEVICE_LEGS, AT_REST))
+        linked, named, system = OF_A_MAC
+        linked = [path for path in self.paths if linked.search(path)]
+        says = git("grep", "-lF", system, tip, "--", *linked, cwd=repo, check=False).stdout if linked else ""
+        self.of_a_mac = [p for p in linked if named.search(p) or f"{tip}:{p}" in says.splitlines()]
+        if self.of_a_mac:
+            legs.add("tests-mac")
         # A file the tests read by its path, wherever it is.
         read_by_library = self.read(repo, tip, ["*.rs", *(f":!{w}" for w in CTL)])
         self.ctl = ctl_tests([*self.paths, *self.readers(repo, tip, [f"{w}/*.rs" for w in CTL])])
@@ -1756,6 +1766,8 @@ def leave_out(plan, skips):
     for leg in ALWAYS:
         if leg in (x.partition("=")[0] for x in skips):
             stop(f"--skip {leg}: it is never left out, as any change to a source of reims-ctl's can turn it red")
+    if plan.of_a_mac and any(x.startswith("tests-mac=") for x in skips):
+        stop(f"--skip tests-mac: it is not left out by hand where a Mac's own code changed: {plan.of_a_mac[0]}")
     for leg, _, why in (x.partition("=") for x in skips):
         if leg in (*plan.legs, *plan.behind):
             say(f"{leg}: skipped: {why}")

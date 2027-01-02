@@ -5,6 +5,8 @@
 //!   name it, and has none of the video crate's test-only delays (`video_delay`);
 //! - the paths' check ([`windows_paths`]): every path git tracks checks out on Windows;
 //! - the thread-local variables' ([`thread_locals`]): none of the library's has a destructor;
+//! - the library's pipes' and socket pairs' ([`pairs`]): each is one that a write cannot end the
+//!   host by;
 //! - README.md's ([`readme`]): it stays a short introduction, and its links lead somewhere.
 
 /// A check's result: errors fail the command.
@@ -127,6 +129,67 @@ pub fn thread_locals(sources: &[(String, String)]) -> Report {
             if !line.starts_with("//") {
                 tests_own = line.starts_with("#[cfg(") && line.contains("test");
             }
+        }
+    }
+    rep
+}
+
+/// The library's files that make a pipe or a socket pair, each with what keeps a write to it from
+/// ending a host that does not ignore `SIGPIPE`, as a program in C.
+const PAIRS: [(&str, &str); 4] = [
+    (
+        "reims-vgpu/src/battery/sleep.rs",
+        "the waker holds both ends",
+    ),
+    (
+        "reims-vgpu-graphics/src/wake/unix.rs",
+        "`Wake` holds both ends",
+    ),
+    (
+        "reims-vgpu-window/src/native/linux/wayland_dnd.rs",
+        "the other program writes to it, and the library reads",
+    ),
+    (
+        "reims-vgpu-wireless/src/bluetooth/device.rs",
+        "nothing is written: one end's close is the word",
+    ),
+];
+
+/// Checks that the library's `sources` (path, text) make no pipe and no socket pair but those of
+/// [`PAIRS`], its tests' left out. A write to one whose other end is closed ends the process by
+/// `SIGPIPE` where the host does not ignore it: on macOS a write to either, on Linux one to a pipe,
+/// as Rust's own socket writes ask for no signal there.
+pub fn pairs(sources: &[(String, String)]) -> Report {
+    let mut rep = Report::default();
+    for (path, text) in sources {
+        if path.contains("/tests") || PAIRS.iter().any(|(file, _)| path.ends_with(file)) {
+            continue;
+        }
+        let mut tests_own = false;
+        let mut tests_module = false;
+        for (at, line) in text.lines().enumerate() {
+            if tests_module {
+                tests_module = line != "}";
+                continue;
+            }
+            if tests_own && line.contains("mod ") && line.ends_with('{') {
+                (tests_module, tests_own) = (true, false);
+                continue;
+            }
+            let line = line.trim();
+            if line.starts_with("//") {
+                continue;
+            }
+            let makes = ["UnixStream::pair(", "pipe(", "pipe2(", "socketpair("];
+            if !tests_own && makes.iter().any(|make| line.contains(make)) {
+                rep.errors.push(format!(
+                    "{path}:{}: a write to a pipe or socket whose other end is closed ends a host \
+                     that does not ignore SIGPIPE: let the writer hold both ends, as the battery's \
+                     waker does, and name the file in xtask's lint::PAIRS",
+                    at + 1
+                ));
+            }
+            tests_own = line.starts_with("#[cfg(") && line.contains("test");
         }
     }
     rep
@@ -283,6 +346,24 @@ mod tests {
         let kept = block("static KEPT: Kept = const { Kept(Cell::new(0)) };");
         assert_eq!(checked("crates/a/src/os/linux/thread_times.rs", &kept), 0);
         assert_eq!(checked("crates/a/src/os/linux/threads.rs", &kept), 1);
+    }
+
+    /// A pipe or a socket pair in a file that is not named is refused, but in the tests.
+    #[test]
+    fn a_pair_that_no_one_looked_at_is_refused() {
+        let checked = |path: &str, text: &str| pairs(&[(path.to_owned(), text.to_owned())]);
+        let pair = "let (a, b) = UnixStream::pair()?;\n";
+        let pipe = "if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {\n";
+        for made in [pair, pipe] {
+            assert_eq!(checked("crates/a/src/a.rs", made).errors.len(), 1, "{made}");
+            assert!(checked("crates/a/src/a/tests.rs", made).errors.is_empty());
+            let own = format!("#[cfg(test)]\nmod tests {{\n    {made}}}\n");
+            assert!(checked("crates/a/src/a.rs", &own).errors.is_empty());
+        }
+        for (file, _) in PAIRS {
+            assert!(checked(&format!("crates/{file}"), pair).errors.is_empty());
+        }
+        assert!(checked("a.rs", "// UnixStream::pair()\n").errors.is_empty());
     }
 
     /// This tree's README.md passes; one that grew past the limit, or links to a file that moved,

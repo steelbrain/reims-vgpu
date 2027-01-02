@@ -579,6 +579,20 @@ class Ctl(Origin):
             self.assertIn(f"{words[0]} ctl-sources: ", said.getvalue())
             self.assertEqual(self.runs, [])
 
+    def test_a_macs_own_code_runs_the_macs_suite_and_no_hand_leaves_it_out(self):
+        """The reader of a Mac's battery landed with the suite left out, and ended the C harness there (01-02)."""
+        macs = "crates/reims-vgpu/src/battery/macos.rs"
+        self.commit("code of two systems", {macs: "// a\n", LIBRARY: '#[cfg(target_os = "macos")]\nmod macos;\n',
+                                            WINDOW: "// none of a Mac's\n"})
+        self.assertEqual(land.Plan(self.main, "HEAD~1", "HEAD").of_a_mac, [macs, LIBRARY])
+        self.assertIn("tests-mac", self.plan("crates/reims-vgpu-window/src/native/macos.rs").legs)
+        self.assertNotIn("tests-mac", self.plan(WINDOW).legs)
+        said = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(said):
+            self.land("--skip", "tests-mac=its author ran the reader there", "change")
+        self.assertIn("not left out by hand where a Mac's own code changed", said.getvalue())
+        self.assertEqual(self.runs, [])
+
     def test_none_where_no_module_changed(self):
         self.assertEqual(self.plan("crates/reims-ctl/Cargo.lock", "scripts/b.sh").legs, ["ctl-lints"])
 
