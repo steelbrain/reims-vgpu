@@ -8,7 +8,11 @@
 //!   not 0. Where none is, as on a laptop that takes its power over USB-C and names its other charger
 //!   alone, the host is powered where a battery says that it charges, is full or is kept from
 //!   charging, and none discharges. One whose kernel names none runs on power where no battery
-//!   discharges.
+//!   discharges. `supplies.txt` beside this has the cases, which reims-ctl's report goes by too.
+//! - A battery that says `Not charging` or `Full` while power is drawn, with no charger in use,
+//!   discharges. The firmware of some laptops, ASUS' Vivobooks among them, leaves that out every
+//!   second or so while they are unplugged. Linux mends it itself from its commit d5a44e41ef07 on,
+//!   which 7.3 doesn't have.
 //! - Energies are in microwatt-hours and charges in microampere-hours: each battery's are brought to
 //!   the first by its voltage, as two batteries of a laptop can have different ones.
 //!
@@ -124,6 +128,8 @@ struct Sum {
     batteries: u32,
     charging: bool,
     discharging: bool,
+    /// One says that it neither charges nor discharges, and power is drawn.
+    drawn: bool,
     /// One says what it does only while the host is powered: it charges, is full or is kept from it.
     powered: bool,
     /// Each says that it is full.
@@ -142,6 +148,7 @@ impl Sum {
         for supply in std::fs::read_dir(supplies).into_iter().flatten().flatten() {
             sum.add(&supply.path());
         }
+        sum.discharging |= sum.drawn && sum.online != Some(true);
         sum
     }
 
@@ -197,6 +204,9 @@ impl Sum {
         self.charging |= status == "Charging";
         self.discharging |= status == "Discharging";
         self.powered |= matches!(&*status, "Charging" | "Full" | "Not charging");
+        let draws = (number("power_now").or_else(|| number("current_now")))
+            .is_some_and(|power| power != 0.0);
+        self.drawn |= draws && matches!(&*status, "Full" | "Not charging");
         self.all_full &= status == "Full";
         // Some drivers give it below 0 while the battery discharges.
         let power = energy("power_now", "current_now").map(f64::abs);
@@ -433,6 +443,47 @@ mod tests {
         assert_eq!(host.read(), Some(battery(false, false, 50, None)));
     }
 
+    /// A laptop whose firmware leaves out now and then that its battery discharges stays in use, with
+    /// its time left, full or not
+    #[test]
+    fn a_battery_that_gives_power_is_in_use_whatever_it_says() {
+        let host = Supplies::new("drawn");
+        host.has("AC", "type=Mains online=0");
+        host.has("BAT0", HALF);
+        for status in ["Discharging", "Not_charging", "Full"] {
+            host.has("BAT0", &format!("status={status} power_now=10000000"));
+            let in_use = battery(false, false, 50, Some(180));
+            assert_eq!(host.read(), Some(in_use), "{status}");
+        }
+    }
+
+    /// Whether the host runs on its battery is told as reims-ctl's report tells it, in every case
+    /// that its test reads too
+    #[test]
+    fn whether_it_runs_on_its_battery_is_as_a_report_says() {
+        let mut read = 0;
+        for case in include_str!("supplies.txt").lines() {
+            if case.is_empty() || case.starts_with('#') {
+                continue;
+            }
+            let host = Supplies::new("cases");
+            let mut parts = case.split('|').map(str::trim);
+            let want = match parts.next().unwrap() {
+                "power" => Some(true),
+                "battery" => Some(false),
+                "none" => None,
+                _ => panic!("{case}"),
+            };
+            for supply in parts {
+                let (name, files) = supply.split_once(' ').unwrap();
+                host.has(name, files);
+            }
+            assert_eq!(host.read().map(|battery| battery.on_power), want, "{case}");
+            read += 1;
+        }
+        assert!(read >= 25, "{read}");
+    }
+
     /// Charges in ampere-hours are as energies, a current below 0 is as one above it, and a battery
     /// that discharges where no charger is named is in use
     #[test]
@@ -444,7 +495,7 @@ mod tests {
              current_now=-1000000 voltage_min_design=11400000 voltage_now=12000000 capacity=50",
         );
         assert_eq!(host.read(), Some(battery(false, false, 50, Some(120))));
-        host.has("BAT1", "status=Not_charging");
+        host.has("BAT1", "status=Not_charging current_now=0");
         assert_eq!(host.read(), Some(battery(true, false, 50, None)));
     }
 

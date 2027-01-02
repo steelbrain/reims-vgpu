@@ -1,0 +1,50 @@
+# Whether a Linux host runs on its battery, by the power supplies its kernel names: the library's test
+# (battery/linux.rs), which decides what macOS's menu bar shows, and reims-ctl's (logs/facts.rs),
+# which decides what a report says, both read these cases, so the two keep one rule.
+#
+# The rule: a supply of scope Device is a mouse's or another device's, and a UPS's is none of the
+# host's, and neither counts. A charger that is online powers the host. Where none is, a battery that
+# discharges says that the host runs on it, and so does one that says "Not charging" or "Full" while
+# power is drawn: some laptops' firmware leaves out that it discharges, and Linux up to 7.3
+# passes that on. Else the host is powered where a battery charges, is full or is kept from charging,
+# as a laptop on USB-C can name another charger alone, and where no charger is named at all.
+#
+# A case: what it says (power, battery, or none for a host without a battery), then each supply, its
+# name and its files. A `_` in a value is a space.
+
+# Plugged in, and unplugged.
+power   | AC type=Mains online=1 | BAT0 type=Battery capacity=50 status=Charging power_now=60000000
+power   | AC type=Mains online=1 | BAT0 type=Battery capacity=100 status=Full power_now=0
+power   | AC type=Mains online=1 | BAT0 type=Battery capacity=80 status=Not_charging power_now=0
+battery | AC type=Mains online=0 | BAT0 type=Battery capacity=50 status=Discharging power_now=9000000
+# A charger too weak for the host: the battery gives the rest.
+power   | AC type=Mains online=1 | BAT0 type=Battery capacity=50 status=Discharging power_now=9000000
+# On USB-C, with the other charger alone named, and with the port named too.
+power   | AC type=Mains online=0 | BAT0 type=Battery capacity=50 status=Charging power_now=60000000
+power   | AC type=Mains online=0 | BAT0 type=Battery capacity=100 status=Full power_now=0
+power   | AC type=Mains online=0 | BAT0 type=Battery capacity=80 status=Not_charging current_now=0
+power   | AC type=Mains online=0 | BAT0 type=Battery capacity=80 status=Not_charging
+power   | AC type=Mains online=0 | ucsi type=USB scope=System online=1 | BAT0 type=Battery capacity=50 status=Discharging
+# Unplugged, and the firmware leaves out that the battery discharges.
+battery | AC type=Mains online=0 | BAT0 type=Battery capacity=80 status=Not_charging power_now=9000000
+battery | AC type=Mains online=0 | BAT0 type=Battery capacity=100 status=Full power_now=9000000
+battery | AC type=Mains online=0 | BAT0 type=Battery capacity=80 status=Not_charging current_now=-700000
+# Two batteries, of which one rests.
+battery | AC type=Mains online=0 | BAT0 type=Battery capacity=80 status=Not_charging power_now=0 | BAT1 type=Battery capacity=40 status=Discharging power_now=9000000
+battery | AC type=Mains online=0 | BAT0 type=Battery capacity=100 status=Full power_now=0 | BAT1 type=Battery capacity=40 status=Discharging power_now=9000000
+power   | AC type=Mains online=0 | BAT0 type=Battery capacity=80 status=Not_charging power_now=0 | BAT1 type=Battery capacity=40 status=Charging power_now=9000000
+# No charger named.
+power   | BAT0 type=Battery capacity=80 status=Not_charging power_now=0
+battery | BAT0 type=Battery capacity=80 status=Discharging power_now=9000000
+battery | BAT0 type=Battery capacity=80 status=Full power_now=9000000
+power   | BAT0 type=Battery capacity=80 status=Unknown
+# A battery that doesn't say what it does.
+battery | AC type=Mains online=0 | BAT0 type=Battery capacity=80 status=Unknown
+power   | AC type=Mains online=1 | BAT0 type=Battery capacity=80 status=Unknown
+# A mouse's and a UPS's battery, and one that is out, say nothing of the host.
+power   | AC type=Mains online=0 | BAT0 type=Battery capacity=50 status=Charging | mouse type=Battery scope=Device capacity=7 status=Discharging power_now=5
+battery | AC type=Mains online=0 | BAT0 type=Battery capacity=50 status=Discharging | phone type=USB scope=Device online=1
+power   | AC type=Mains online=0 | BAT0 type=Battery capacity=50 status=Charging | BAT1 type=Battery present=0 status=Discharging
+none    | mouse type=Battery scope=Device capacity=7 status=Discharging
+none    | AC type=Mains online=0 | ups type=UPS capacity=7 status=Discharging
+none    | AC type=Mains online=1

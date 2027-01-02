@@ -466,39 +466,47 @@ fn power(root: &Path) -> String {
     told + "\npower: " + supplied(root)
 }
 
-/// Whether the host runs on its battery, by the kernel under `root`, in words. Its battery says so
-/// where it has one: a laptop that takes its power over USB-C can have a supply of type `Mains`
-/// that is not in use. Where no battery says, a supply that is online does. A battery or a supply
-/// of scope `Device` is a mouse's or another device's, and not the host's.
+/// Whether the host runs on its battery, by the kernel under `root`, in words: as the library tells
+/// macOS for its menu bar, by the same rule (crates/reims-vgpu/src/battery/supplies.txt, whose cases
+/// both tests read). Without a battery a charger that is online says it, and else nothing does.
 fn supplied(root: &Path) -> &'static str {
     let supplies = std::fs::read_dir(root.join("sys/class/power_supply"));
-    let (mut discharging, mut powered, mut online) = (false, false, false);
+    let (mut batteries, mut discharging, mut drawn, mut powered) = (false, false, false, false);
+    let mut online: Option<bool> = None;
     for supply in supplies.into_iter().flatten().flatten() {
         let read = |file: &str| {
             let said = std::fs::read_to_string(supply.path().join(file)).unwrap_or_default();
             said.trim().to_owned()
         };
+        let number = |file: &str| read(file).parse::<f64>().ok();
         if read("scope") == "Device" {
             continue;
         }
         match read("type").as_str() {
-            "Battery" => match read("status").as_str() {
-                "Discharging" => discharging = true,
-                "Charging" | "Full" | "Not charging" => powered = true,
-                _ => {}
-            },
-            kind if kind == "Mains" || kind.starts_with("USB") => {
-                online |= !matches!(read("online").as_str(), "" | "0");
+            "Battery" if number("present") != Some(0.0) => {
+                let status = read("status");
+                let draws = (number("power_now").or_else(|| number("current_now")))
+                    .is_some_and(|power| power != 0.0);
+                batteries = true;
+                discharging |= status == "Discharging";
+                drawn |= draws && matches!(&*status, "Full" | "Not charging");
+                powered |= matches!(&*status, "Charging" | "Full" | "Not charging");
             }
-            _ => {}
+            "" | "Battery" | "UPS" => {}
+            _ => {
+                if let Some(is) = number("online") {
+                    *online.get_or_insert(false) |= is != 0.0;
+                }
+            }
         }
     }
-    if discharging {
-        "on battery"
-    } else if powered || online {
-        "plugged in"
-    } else {
-        "not said"
+    let on_battery = discharging || drawn;
+    match online {
+        Some(true) => "plugged in",
+        _ if !batteries => "not said",
+        Some(false) if on_battery || !powered => "on battery",
+        None if on_battery => "on battery",
+        _ => "plugged in",
     }
 }
 
@@ -871,62 +879,41 @@ mod tests {
         assert_eq!(power(&env.root), differ);
     }
 
-    /// The host's battery says whether the host runs on it, before a supply that is online or not:
-    /// a laptop charged over USB-C has power, though its supply of type `Mains` is not in use. A
-    /// mouse's battery says nothing of the host, and without a battery's word an online supply does.
+    /// Whether the host runs on its battery is said as the library tells macOS, in every case that its
+    /// test reads too. A host without a battery is never said to run on one.
     #[test]
-    fn a_laptop_charged_over_usb_c_is_plugged_in_and_a_mouse_s_battery_is_not_its_own() {
+    fn whether_the_host_runs_on_its_battery_is_as_macos_is_told() {
         let env = crate::testenv::Env::new("facts-supplies");
-        let told = |supplies: &[(&str, &[(&str, &str)])]| {
-            let all = env.root.join("sys/class/power_supply");
+        let all = env.root.join("sys/class/power_supply");
+        let mut read = 0;
+        for case in include_str!("../../../reims-vgpu/src/battery/supplies.txt").lines() {
+            if case.is_empty() || case.starts_with('#') {
+                continue;
+            }
             let _ = std::fs::remove_dir_all(&all);
-            for (name, files) in supplies {
-                std::fs::create_dir_all(all.join(name)).unwrap();
-                for (file, text) in *files {
-                    std::fs::write(all.join(name).join(file), format!("{text}\n")).unwrap();
+            let mut parts = case.split('|').map(str::trim);
+            let want = parts.next().unwrap();
+            for supply in parts {
+                let mut words = supply.split_whitespace();
+                let supply = all.join(words.next().unwrap());
+                std::fs::create_dir_all(&supply).unwrap();
+                for (file, value) in words.map(|word| word.split_once('=').unwrap()) {
+                    let value = value.replace('_', " ");
+                    std::fs::write(supply.join(file), format!("{value}\n")).unwrap();
                 }
             }
-            supplied(&env.root)
-        };
-        let battery = |status| [("type", "Battery"), ("scope", "System"), ("status", status)];
-        let plain = |status| [("type", "Battery"), ("status", status)];
-        let mouse = [
-            ("type", "Battery"),
-            ("scope", "Device"),
-            ("status", "Discharging"),
-            ("online", "1"),
-        ];
-        let (unused, used) = (
-            [("type", "Mains"), ("online", "0")],
-            [("type", "Mains"), ("online", "1")],
-        );
-        let usb_c = [("type", "USB"), ("scope", "System"), ("online", "1")];
-        for (status, want) in [
-            ("Charging", "plugged in"),
-            ("Full", "plugged in"),
-            ("Not charging", "plugged in"),
-            ("Discharging", "on battery"),
-        ] {
-            assert_eq!(told(&[("AC", &unused), ("BAT0", &battery(status))]), want);
-            assert_eq!(told(&[("AC", &used), ("BAT0", &plain(status))]), want);
+            let said = supplied(&env.root);
+            match want {
+                "power" => assert_eq!(said, "plugged in", "{case}"),
+                "battery" => assert_eq!(said, "on battery", "{case}"),
+                "none" => assert_ne!(said, "on battery", "{case}"),
+                _ => panic!("{case}"),
+            }
+            read += 1;
         }
-        let (idle, in_use) = (battery("Not charging"), plain("Discharging"));
-        assert_eq!(told(&[("BAT0", &idle), ("BAT1", &in_use)]), "on battery");
-        let port = ("ucsi-source-psy-1", &usb_c[..]);
-        assert_eq!(told(&[("AC", &unused), port]), "plugged in");
-        assert_eq!(told(&[port, ("BAT0", &plain("Unknown"))]), "plugged in");
-        assert_eq!(
-            told(&[("AC", &used), ("hidpp_battery_0", &mouse)]),
-            "plugged in"
-        );
-        for none in [
-            &[("hidpp_battery_0", &mouse[..])][..],
-            &[("AC", &unused[..])],
-            &[("BAT0", &plain("Unknown")[..])],
-            &[],
-        ] {
-            assert_eq!(told(none), "not said");
-        }
+        assert!(read >= 25, "{read}");
+        let _ = std::fs::remove_dir_all(&all);
+        assert_eq!(supplied(&env.root), "not said");
     }
 
     /// A guest that freezes as its memory is read back from the drive shows it in the report: what
