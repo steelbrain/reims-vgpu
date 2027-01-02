@@ -4179,7 +4179,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
 /// its offset and pitch, and elsewhere rt's counted copy (`rt-over-copies` and its cause's
 /// `rt-over-copies-<cause>`, `super::device`): on the RTX 2080 and 3090 (NVIDIA 620.70.06),
 /// whose linear images render neither plane's format, both planes of a render target are copied
-/// (metal2vulkan's README, measured). rt refuses shader-write usage, Metal's unknown usage among
+/// (metal2vulkan's docs, measured). rt refuses shader-write usage, Metal's unknown usage among
 /// it, as its gap `TextureOverBuffer` (`rt-refused-gap`), and a view of the texture in another
 /// pixel format that shaders read or a pass renders as its gap `TextureView` of `SecondPlane`; a
 /// view in its own format takes both planes (metal2vulkan 37fb6b7e91). Its sRGB twin,
@@ -10910,7 +10910,7 @@ mod tests {
     /// Shared memory a command buffer binds (a fill of a Shared buffer shows it), it flushes the
     /// read declarations' blocks before the submission and invalidates none at the completion,
     /// and flushes the write declarations' before the submission and flushes then invalidates
-    /// them before the completion (rt's README, "Shared memory's coherence"), with no call
+    /// them before the completion (rt's docs, "Shared memory's coherence"), with no call
     /// failing; where it does not, its counts stay as they were. rt reads a host-coherent type as
     /// not coherent only in its own tests, which check `declare_read_block`'s flush, so on a device
     /// whose Shared memory is host-coherent the flush arms here do not run.

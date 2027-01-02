@@ -498,7 +498,7 @@ pub(crate) const CACHED_BYTES: u64 = 1 << 30;
 /// the device's memory allocations, which metal2vulkan-runtime counts against the device's
 /// `maxMemoryAllocationCount` with every other it holds: 4,096, Vulkan's minimum, on Mesa's Mac
 /// driver, against about 4.29 billion on RADV, NVIDIA's Linux driver and ANV
-/// (metal2vulkan-runtime's README). On a device that lists every live import in every submission
+/// (metal2vulkan-runtime's docs). On a device that lists every live import in every submission
 /// (RADV) each costs every submission while it lives (the module doc, "One import a view").
 /// **Measured** 2026-12-07, a compute benchmark's OpenCL pass in an x86-64 macOS 26.7.2 guest,
 /// two runs a count, keeping 96 against none (each unheld view dropping its import at once):

@@ -4648,9 +4648,9 @@ impl<P: Platform> DrawnPresents<P> {
     /// `queue`) as the guest's and the caches' transfer queue's, to its device's one `VkQueue`
     /// in commit order, from one thread, each command buffer's segments ending with a global
     /// memory barrier that runs every later command after its own (metal2vulkan-runtime's
-    /// README, "Queues, command buffers and events"); and the draw, which presents the window's
+    /// docs, "Queues, command buffers and events"); and the draw, which presents the window's
     /// drawable (`rt_window`), is never held in a group, and is scheduled only once its
-    /// submission has passed `vkQueueSubmit2` (the README, "Presenting"), so a command buffer
+    /// submission has passed `vkQueueSubmit2` (the docs, "Presenting"), so a command buffer
     /// committed after it goes in a later submission. The swapchain's presents go on the device's
     /// one `VkQueue` too, under the lock every submission of rt's takes. `reims-vgpu-vulkan`'s
     /// `rt_platform::command` test `work_committed_after_a_scheduling_runs_after_it_on_vulkan`

@@ -187,7 +187,7 @@ driver then. On NVIDIA's proprietary driver an exit with a device live can end w
 the driver's own exit handler, which tears its SPIR-V compiler down while a worker thread of the
 driver's still runs in it: on an RTX 3090, 6 of 80 exits right after the device's check of textures
 over host pages, none with the device let go of first. metal2vulkan-runtime supports an `exit` with
-a device live on no device (its README, "Quiesce and exit"). So the release of the process's last
+a device live on no device (its docs, "Quiesce and exit"). So the release of the process's last
 graphics device lets go of the GPU device, and a host's last call before it exits is
 `rvg_quiesce_for_exit`, which answers whether it may call `exit` or ends with `_exit`; the header's
 comments of the two say what each waits for. What QEMU does with them is [qemu.md](qemu.md),

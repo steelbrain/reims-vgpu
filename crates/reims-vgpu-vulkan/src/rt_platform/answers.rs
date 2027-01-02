@@ -312,7 +312,7 @@ pub(super) struct SrgbFormat {
 
 /// Whether rt stores a kernel's writes of every one of `formats` that it makes a texture of: Metal
 /// writes an 8-bit sRGB texture, and rt stores the write through a view in the UNORM twin (its
-/// README, "Textures"), where the driver makes the image for one. A format the driver makes no
+/// docs, "Textures"), where the driver makes the image for one. A format the driver makes no
 /// texture of is written by no kernel, and says nothing.
 pub(super) fn stores_srgb(formats: &[SrgbFormat]) -> bool {
     let mut made = (formats.iter()).filter(|format| format.made).peekable();

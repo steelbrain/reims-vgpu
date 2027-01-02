@@ -1,5 +1,5 @@
 //! In test builds, a process that would exit with a device of rt's live fails its test instead. rt
-//! supports no `exit` with one live (metal2vulkan-runtime's README, "Quiesce and exit"): its own
+//! supports no `exit` with one live (metal2vulkan-runtime's docs, "Quiesce and exit"): its own
 //! threads and the driver's still run then, beside the driver's exit handlers, whatever this
 //! library's threads do. A test that left one printed ok and its process then died of `SIGSEGV`, or
 //! did not, by chance: on an RTX 2080 a test that had skipped itself took 5.51 s, as long as its

@@ -98,7 +98,7 @@
 //!   and itself before every later one, and every resource is resident). On a device whose Shared
 //!   memory type is not host-coherent, rt flushes the Shared memory of every heap a command buffer
 //!   uses before its submission, and flushes then invalidates it before the host can see the
-//!   command buffer's progress (rt's README, "Shared memory's coherence"), so the host's writes to
+//!   command buffer's progress (rt's docs, "Shared memory's coherence"), so the host's writes to
 //!   the heap's resources reach a draw that reaches them only through an argument buffer or a
 //!   resource ID, and the draw's writes reach the host: rt flushes only what the consumer
 //!   declares. On a device whose Shared type is host-coherent rt makes neither call.
@@ -5926,7 +5926,7 @@ mod tests {
     /// format of no twin): where the twin's optimal tiling holds the storage image and its writes
     /// without a format, the texture "takes the storage usage for those views
     /// (`VK_IMAGE_CREATE_EXTENDED_USAGE_BIT`), where the device's image format query makes that
-    /// image with every usage, flag and sample count it makes the plain one with" (rt's README,
+    /// image with every usage, flag and sample count it makes the plain one with" (rt's docs,
     /// Textures). Its plain usage: the transfers, sampling, and the colour attachment rt gives a
     /// one-sample colour texture for resolves.
     fn twin_stores(device: &RtObj<RtDevice>, format: u64) -> Option<bool> {

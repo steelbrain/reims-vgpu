@@ -4,7 +4,7 @@
 //!
 //! **Counted as rt names them.** Each note of an object the platform made is counted under rt's
 //! stable code of it, `metal2vulkan-degrade-<note>` (`PrecisionNote::code`, the name
-//! metal2vulkan's `docs/API.md` catalogue of degrade notices gives it), in the process's
+//! metal2vulkan's `docs/PRECISION-NOTES.md` gives it), in the process's
 //! degradation counts ([`crate::answer::count_kind`], which the `reims-vgpu: degradation counts:`
 //! line gives, docs/conventions.md): one for each make that carries it. The first of each code in
 //! the process writes one line on stderr naming the call and the code ([`note_line`]). rt's code

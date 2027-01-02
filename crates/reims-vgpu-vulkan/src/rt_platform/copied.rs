@@ -140,7 +140,7 @@
 //! - **Declared to rt at the commits that sync it once it escaped** ([`declare`], from
 //!   `super::command`'s commit, before rt is handed the command buffer): rt flushes and
 //!   invalidates only the Shared memory a command buffer's bindings and declarations name (rt's
-//!   README, "Shared memory's coherence"), and no binding or declaration of the guest's names an
+//!   docs, "Shared memory's coherence"), and no binding or declaration of the guest's names an
 //!   escaped copy. So each commit that syncs escaped copies declares each one's block to rt: when
 //!   `writes_unbound` holds, through rt's `use_heap` in a serial compute encoder with no dispatch
 //!   (which records nothing and moves no heap texture, rt keeping the block as reached and
@@ -184,7 +184,7 @@
 //!   the device's Shared memory type is host-coherent, the GPU reads the bytes written with no
 //!   flush; where it is not, rt flushes the Shared memory the command buffer keeps before it
 //!   submits it, and flushes then invalidates what it may write before its completed handlers run
-//!   (rt's README, "Shared memory's coherence"), which covers a copy the command buffer binds or
+//!   (rt's docs, "Shared memory's coherence"), which covers a copy the command buffer binds or
 //!   declares, an escaped copy among them ("Declared to rt"). A copy of pages whose GPU writes
 //!   are dropped has no base: the chunks its uses reach are written from the pages as they are
 //!   instead, or the whole of it ("Writes dropped").

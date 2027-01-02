@@ -1,5 +1,5 @@
 //! A unit test's rt devices go as the test's thread ends, before its process exits. rt supports
-//! no `exit` with a device of its live (its README, "Quiesce and exit"), and the process's
+//! no `exit` with a device of its live (its docs, "Quiesce and exit"), and the process's
 //! platform ([`crate::singleton::platform`]) keeps its device until a host's release of its
 //! last graphics device lets go of it, which a test does not do. A test process that exits so
 //! races rt's threads, still freeing the device's memory, against the drivers' exit handlers: on
@@ -134,8 +134,8 @@ mod end {
                 std::io::stderr(),
                 "reims-vgpu: the test's end left an rt device live: {why}"
             );
-            // SAFETY: `_exit` ends the process at once, running no exit handler, as rt's README
-            // asks of a process that ends with a device live.
+            // SAFETY: `_exit` ends the process at once, running no exit handler, as rt's docs
+            // ask of a process that ends with a device live.
             unsafe { libc::_exit(FAILED) }
         }
     }

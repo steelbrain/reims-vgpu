@@ -3104,7 +3104,7 @@ reset cut (`graphics/completion.rs`, held by `decode/cmdbuf.rs`'s
 answers a completed buffer's (`rgfxNoteGPUTimes:`). Which of a buffer's other work lands once it
 ends with `InvalidResource` is not emulated: the Vulkan platform's runtime records nothing for
 the refused command and runs every other command of the buffer, its event signals included, as
-it runs a buffer that completes (metal2vulkan's `docs/API.md`, its accepted differences).
+it runs a buffer that completes (metal2vulkan's `docs/ACCEPTED-DIFFERENCES.md`).
 
 ## Q55: a wait for a shared event whose value is already reached
 

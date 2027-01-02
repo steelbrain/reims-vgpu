@@ -4143,12 +4143,12 @@ mod tests {
     /// when a window's draw gives the guest its surfaces back at its scheduling
     /// (`DrawnPresents::after`): rt submits every command queue's work to the device's one
     /// `VkQueue` from one thread in commit order, and ends each segment with a global memory
-    /// barrier (rt's README, "Queues, command buffers and events"). A command buffer of one queue,
+    /// barrier (rt's docs, "Queues, command buffers and events"). A command buffer of one queue,
     /// as the window sink's, copies a Shared buffer out behind 2 GiB of copies within a Private
     /// one. Once its scheduled handler has run, the test's thread commits fills of that Shared
     /// buffer on two others. The copy reads none of them. The command buffer presents nothing, so
-    /// it is scheduled as it goes to the driver only while its queue has nothing in flight (that
-    /// README section), as here; a window's draw presents a drawable, and is never held.
+    /// it is scheduled as it goes to the driver only while its queue has nothing in flight (the same
+    /// section), as here; a window's draw presents a drawable, and is never held.
     #[test]
     fn work_committed_after_a_scheduling_runs_after_it_on_vulkan() {
         use crate::core::num::ToUsize as _;

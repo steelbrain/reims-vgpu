@@ -235,7 +235,7 @@ pub const POLL: Duration = Duration::from_millis(1);
 /// **Its device goes before the exit.** The release of the last graphics device lets go of the
 /// device ([`RtPlatform::let_go_of_device`]), which rt then tears down, as metal2vulkan-runtime's
 /// contract asks of a process that exits: it drops the device's last handle first, and a process
-/// that cannot quiesces and ends with `_exit` (its README, "Quiesce and exit"; on NVIDIA's driver
+/// that cannot quiesces and ends with `_exit` (its docs, "Quiesce and exit"; on NVIDIA's driver
 /// an exit with a device live that ran work can end in `SIGSEGV` inside the driver's exit
 /// handler). The quiesce ahead of the exit ([`Platform::quiesce`]) answers false while a device
 /// lives, so that the host ends with `_exit`.
@@ -284,7 +284,7 @@ struct Unended {
     /// would wait with no deadline for the threads and the GPU work the quiesce did not see end.
     device: Option<RtObj<RtDevice>>,
     /// The let-go's handle of the instance it was made on, where the let-go's wait for its
-    /// teardown ran out: kept to the exit, since rt's README (Teardown) has the consumer wait for
+    /// teardown ran out: kept to the exit, since rt's docs (Teardown) have the consumer wait for
     /// the teardown before it drops its instance.
     instance: Option<rt::Instance>,
 }
@@ -314,7 +314,7 @@ const DROP_LET_GO: Duration = Duration::from_secs(5);
 const DROP_LET_GO: Duration = live_at_exit::BOUND;
 
 /// A platform that drops lets go of its device first ([`RtPlatform::let_go_of_device`]), so that
-/// rt's teardown of it has ended when the drop returns. metal2vulkan-runtime's README (Teardown):
+/// rt's teardown of it has ended when the drop returns. metal2vulkan-runtime's docs (Teardown):
 /// "Every gauge reads zero only once the `VkDevice` is destroyed, so a consumer whose last handle
 /// dropped in a handler waits for that before it drops its instance or exits." Where the
 /// device's last handle goes in a shared event's notification or a command buffer's handler, on
@@ -443,8 +443,8 @@ impl RtPlatform {
     ///   (`Instance::wait_until_devices_torn_down` of the instance the device was made on): its
     ///   `VkDevice` destroyed, every object of it freed and the thread that tore it down joined,
     ///   where a handle of rt's that this platform does not count (an rt object's, a thread's)
-    ///   was the last; then the drop of the let-go's handle of that instance, which rt's README
-    ///   (Teardown) puts after that wait. Where the teardown outlives the wait, `Err` gives rt's
+    ///   was the last; then the drop of the let-go's handle of that instance, which rt's docs
+    ///   (Teardown) put after that wait. Where the teardown outlives the wait, `Err` gives rt's
     ///   gauges of the device, and the instance's handle is kept to the exit.
     ///
     /// A device taken and not torn down makes the exit's quiesce answer false while it lives,
@@ -648,7 +648,7 @@ impl Platform for RtPlatform {
     /// end. Nothing is freed. True where the steps ended in time and no device of rt's lives:
     /// none was made, or the release of the last graphics device let go of it
     /// ([`RtPlatform::let_go_of_device`]). False where one lives, quiesced or not, since rt
-    /// supports no `exit()` with a device live (metal2vulkan-runtime's README, "Quiesce and exit"),
+    /// supports no `exit()` with a device live (metal2vulkan-runtime's docs, "Quiesce and exit"),
     /// or where a let-go on another thread is still tearing one down, and where a step outlasted
     /// the wait, which it warns of.
     fn quiesce(&self, bound: Duration) -> bool {

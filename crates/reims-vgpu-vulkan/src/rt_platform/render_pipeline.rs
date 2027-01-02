@@ -318,7 +318,7 @@ pub(super) struct StageMasks {
 
 /// Whether rt makes mesh states on `device`: where its device creation enabled the mesh extension,
 /// which it does with the task and mesh stages and multi-draw indirect all there, and with none of
-/// them otherwise (its README, "Mesh stages").
+/// them otherwise (its docs, "Mesh stages").
 pub(super) fn makes_mesh_states(device: &rt::Device) -> bool {
     (device.extensions().iter()).any(|name| name.as_c_str() == ash::ext::mesh_shader::NAME)
 }

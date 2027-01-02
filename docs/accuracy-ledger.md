@@ -33,8 +33,8 @@ texture's and a pass's. The platform counts each note at each make that carries 
 code of the note, `metal2vulkan-degrade-<note>`, and logs each code's first
 (`rt_platform::precision`, docs/conventions.md), so a boot's counts line names every note its
 objects carried. rt's notes of commands (a draw's lines, depth bias and visibility counts, a blit's
-mipmaps, an upload of float depth) are not counted. metal2vulkan's `docs/API.md` describes each
-code.
+mipmaps, an upload of float depth) are not counted. metal2vulkan's `docs/PRECISION-NOTES.md`
+describes each code.
 
 | The device's answer | Bound against Metal's |
 |---|---|
@@ -63,7 +63,7 @@ code.
 | A fragment function's read of its own colour attachment past the device's input attachments, on a device without the attachment feedback loop that takes fewer than 8 (`[[color(7)]]` where they take 7, as Intel's Windows driver reports) | reads a copy of the attachment made before the draw, so where triangles of one draw overlap it reads what the attachment held before the draw, and Metal what the triangle under it left. A device with the loop, or with 8, has none of it (metal2vulkan's runtime README, read) |
 | The device's copy of 32-bit float depth values into a `Depth32Float` texture or `Depth32Float_Stencil8`'s depth (`replaceRegion:`, a Managed texture's upload, a blit copy from a buffer), rt's static note `PrecisionNote::RestrictedDepthUpload` | within [0, 1] exact, but a device may store a denormal or -0.0 as +0.0; outside [0, 1] the device's: RADV and ANV (Mesa 26.2.6, the 780M and Iris Xe) clamp to [0, 1] and store a NaN as +0.0, NVIDIA (620.70.06, the RTX 3090) keeps every bit, and a comparison reads what was stored; Metal keeps all 16 probe values bit for bit and compares them unclamped (M3 Max, Radeon Pro 5300M, UHD 630); measured on rt by metal2vulkan at 64be1d50ae |
 | The device's copy between a buffer and a 16-bit float colour texture the driver keeps compressed (a blit copy) | RADV copies an image it compresses (DCC, from a size on) as values of its format, not as bits (read in Mesa 26.3.2's source by metal2vulkan), so a signalling NaN of an `RGBA16Float` texture comes back as 0xfe00 after a copy in and a copy out, and every other value bit for bit (measured on the 780M: at 1920 x 1080 and 3840 x 2160; 500 x 301 keeps every bit, as does the RTX 2080 at 3840 x 2160); Metal's copy keeps every bit (not measured) |
-| A value a kernel computes just before it leaves a loop, where Mesa's Intel driver keeps the value in scratch memory, as it does in a kernel whose values fill the registers | the thread can go on with what the scratch memory held before: on an Iris Xe (Mesa 26.1.8 to 26.3.2) two kernels written to do this gave wrong words in 1 to 7 of 262,144 threads in most runs (metal2vulkan's measurement, in its runtime's README). A fault of the driver's compiler: rt makes and runs such a kernel, and no Vulkan query tells of it |
+| A value a kernel computes just before it leaves a loop, where Mesa's Intel driver keeps the value in scratch memory, as it does in a kernel whose values fill the registers | the thread can go on with what the scratch memory held before: on an Iris Xe (Mesa 26.1.8 to 26.3.2) two kernels written to do this gave wrong words in 1 to 7 of 262,144 threads in most runs (metal2vulkan's measurement, in its docs). A fault of the driver's compiler: rt makes and runs such a kernel, and no Vulkan query tells of it |
 
 ## What the platform has not built, and what rt refuses
 
@@ -268,7 +268,7 @@ guest's bundle ends the process at one, as both x86 GPUs do: `docs/graphics-kext
 Q5), is rt's image in device memory of its own, as a Private texture's is, where Metal's on an
 Apple GPU holds no memory and keeps its contents on the chip for its pass. Each one alive holds
 its image's bytes: 7.9 to 8.5 MiB at 1920 x 1080 for one sample of `BGRA8Unorm` (metal2vulkan's
-measurement, its runtime's README). Since metal2vulkan 5ae769ceb9, on a device that offers a lazily
+measurement, in its docs). Since metal2vulkan 5ae769ceb9, on a device that offers a lazily
 allocated memory type, one made alone (not in a heap) with `RenderTarget` usage alone, the default
 swizzle and a one-plane format, as a depth or stencil target, or a colour target the device reads
 in place, is a transient attachment in that memory instead, which holds bytes only as the device
@@ -390,7 +390,7 @@ refuses them (`Translation-FramebufferFetch`). Our test of them is
 
 A fragment function's `[[stencil]]` output is the fragment's own stencil reference where the
 driver lists `VK_EXT_shader_stencil_export`, as in Metal. NVIDIA's drivers don't list it, and the
-runtime does without (metal2vulkan's README and code; its measurements, on an RTX 2080): the draw
+runtime does without (metal2vulkan's docs and code; its measurements, on an RTX 2080): the draw
 puts its values in an image of the runtime's own, and the runtime's draws behind it store them in
 the stencil. Where fragments of one draw meet at a sample, the last one's value stays, as in Metal.
 Since metal2vulkan 7ecb977178 that is so for a function that writes nothing but a stencil, or a

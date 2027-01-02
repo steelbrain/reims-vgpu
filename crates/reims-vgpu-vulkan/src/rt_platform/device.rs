@@ -1867,7 +1867,7 @@ const SRGB_TWINS: [[vk::Format; 2]; 4] = [
 /// What `physical` answers of the 8-bit sRGB format `srgb`, whose UNORM twin is `unorm`: the image
 /// rt makes a one-sample 2D texture of (transfers, sampling, and colour rendering where the format
 /// renders), and the same with storage for the twin's views, as rt makes a texture for a kernel's
-/// writes (its README, "Textures").
+/// writes (its docs, "Textures").
 ///
 /// # Safety
 ///

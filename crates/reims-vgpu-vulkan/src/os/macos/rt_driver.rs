@@ -2,7 +2,7 @@
 //! distribution ships it, else rt's own instance, as on other hosts. rt's floor refuses MoltenVK,
 //! the driver the system's loader finds on a Mac, and rt names no driver itself: the consumer
 //! loads the one it ships and gives it by its `vk_icdGetInstanceProcAddr`
-//! (rt's `Instance::with_drivers`, its README's "Instance and device").
+//! (rt's `Instance::with_drivers`, its docs' "Instance and device").
 //!
 //! **The driver** is `libvulkan_kosmickrisp.dylib` in our distribution: beside the process's
 //! executable, or in `../lib` from it, the first present (a link there is followed). Nothing else
