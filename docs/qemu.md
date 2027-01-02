@@ -4569,14 +4569,28 @@ finished with networking off, while such a VM got no card at all:
 macOS reads its serial number, `IOPlatformSerialNumber`, from the machine's
 configuration block (`vmapple-cfg`), whose `serial` Ambrosia copies into the
 device tree. QEMU's own is `1234`, for every VM. reims-ctl makes each new
-arm64 VM one of its own, `REIMS` and ten random letters and digits, longer
-than any Mac's, and saves it as `serial` in the VM's `[vmapple]` settings; a
-start passes it as `-global vmapple-cfg.serial=`. A VM with none saved, as an
-earlier reims-ctl made it, keeps `1234` until `reims-ctl set NAME --serial`
-gives it another. A `-global vmapple-cfg.serial=` among the extra QEMU
-arguments goes before the saved one. The block has room for 31 characters.
-The ECID, which the VM's macOS is bound to, is another value, and a new
-serial number leaves it as it is.
+arm64 VM one of its own, `REIMS` and seven random letters and digits, and
+saves it as `serial` in the VM's `[vmapple]` settings; a start passes it as
+`-global vmapple-cfg.serial=`. It is no real Mac's: Apple's have neither I
+nor O (**read**, in public descriptions of their format, not Apple's own). A
+`-global vmapple-cfg.serial=` among the extra QEMU arguments goes before the
+saved one. The block has room for 31 characters.
+
+macOS's push service, `apsd`, gets its certificate only with a serial number
+it takes. With 12 characters, as reims-ctl makes them, `apsctl status` says
+"certificate status: Provisioned"; with 15, as reims-ctl made them from
+December 23, 2026 to January 1, 2027, "invalid machine serial number" (both
+**measured**, macOS 27.3). It refuses `1234` as well (**measured**, macOS
+14.6.1), which a VM from before December 23 has, as none is saved for it. An
+update changes no VM's serial number, as programs in it may know the VM by it:
+`reims-ctl set NAME --serial new` gives one of the new form and says how to set
+the old one back. The ECID, which the VM's macOS is bound to, is another value,
+and a new serial number leaves it as it is.
+
+An installed macOS given 12 characters in place of 15 kept its hardware UUID,
+its automatic login, the items in its login keychain and preferences set
+before, per host ones too. It showed no setup screens, and its push service had
+its certificate at that start (**measured**, macOS 27.3, under HVF).
 
 ### arm64 guests: signing in to an Apple Account
 
@@ -4593,9 +4607,9 @@ Graft's log.
 
 With it `akd`'s first try after a start succeeds (`ADIProvisioningEnd succeeded!`, **measured**, macOS
 27.3 under HVF and under Rootstock), with the VM's own model, `VirtualMac2,1`, and its `REIMS` serial number. Not
-**measured** by us: a whole sign-in, which needs an account. Push notifications are another matter:
-macOS 27.3's `apsd` gets no certificate for such a serial number (`apsctl status`: "invalid machine
-serial number", **measured**).
+**measured** by us: a whole sign-in, which needs an account, and so whether push notifications
+reach the VM. Without an account `apsd` connects to nothing, and whether it has its certificate goes
+by the serial number (above).
 To see how a guest fares, which needs no account:
 
 ```sh
