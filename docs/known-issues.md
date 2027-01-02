@@ -1372,6 +1372,18 @@ to do. Where we can, the VM's CPUs stand still for that moment, so that nothing 
 If you want to know whether it could have happened in your VM, look for `guest-not-held` or
 `guest-holds-ran-out` in QEMU's log.
 
+## Programs in one VM aren't kept apart from each other on the GPU
+
+On a real Mac, a program's GPU work can't reach another program's GPU memory. In a VM it can: all of
+the VM's programs share one GPU device on your computer. A program whose shader uses a memory address
+that isn't its own, by mistake or on purpose, can read or change what another program in the same VM
+keeps on the GPU, whichever user of that macOS runs it. Ordinary use doesn't do this: each program
+gets addresses of its own, and a new buffer is cleared before the program gets it.
+
+It stays inside the VM: another VM, or a program on your computer, has a GPU device of its own. So run
+a program you don't trust in a VM of its own, not beside your other work in the same one. We know this
+from how reims-vgpu works, and haven't tried such an attack.
+
 ## A shader can still reach memory an app freed, for a few seconds
 
 If an app frees a buffer but keeps its GPU address, a shader that uses that address afterwards can
