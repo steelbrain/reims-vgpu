@@ -8,7 +8,7 @@
 //! user may read them: many distributions let the first user, and some no one but root. reims-ctl
 //! asks for no other rights, and where the user may not, it gives the command that reads them
 //! ([`not_read`]). Whose work a reset ended is in logs/qemu.log all the same, from Linux 6.17 and
-//! not for NVIDIA's cards: the library hears it from the kernel (reims-vgpu-vulkan's
+//! on AMD's cards alone: the library hears it from the kernel (reims-vgpu-vulkan's
 //! `os/linux/gpu_resets.rs`).
 //!
 //! A report is attached to public bug reports, so only a line that is KVM's, or one that names a GPU's driver or an

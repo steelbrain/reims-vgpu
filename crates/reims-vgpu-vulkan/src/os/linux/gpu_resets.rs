@@ -11,7 +11,8 @@
 //! `WEDGED=` with what is left to do (`none` after a reset that worked), and from Linux 6.17 `PID=`
 //! and `TASK=`, the thread that submitted the work that did not end. amdgpu sends one for a ring's
 //! reset too. Any user may listen for uevents (`NL_CFG_F_NONROOT_RECV` in `lib/kobject_uevent.c`),
-//! and no other reader misses one for it. NVIDIA's driver sends none.
+//! and no other reader misses one for it. Intel's drivers send one only for a GPU they gave up on,
+//! and it names no thread. NVIDIA's driver sends none.
 //!
 //! The thread that waits for them sleeps but for the few uevents a host has (a plug, a battery's
 //! level). Another program is not named: reports are public.
