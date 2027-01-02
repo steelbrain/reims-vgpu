@@ -18,9 +18,9 @@
 //!
 //! - [`STOPPED`], once a window, where it showed frames and draws no more: its GPU's device was lost.
 //!   The window keeps its last frame, and the VM runs on.
-//! - [`OFF_SCREEN`], once a window, on Windows, where Windows or another program moved it off every
-//!   screen without minimizing it (`crate::native`'s `windows`, "Off every screen"). It is drawn on,
-//!   and nobody sees it.
+//! - `OFF_SCREEN`, on Windows alone, once a window, where Windows or another program moved it off
+//!   every screen without minimizing it (`crate::native`'s `windows`, "Off every screen"). It is
+//!   drawn on, and nobody sees it.
 //!
 //! A no-window line ends with the reason, in words for the person at the host, and, where the window system
 //! named the GPU the host's desktop is drawn on ([`desktop_is_on`]: on Linux under Wayland, the
