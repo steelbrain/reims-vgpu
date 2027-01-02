@@ -1479,13 +1479,16 @@ static bool rgfxFirstFileAt(const std::string &path, const RgfxFileIdentity &fil
 id<MTLLibrary> RgfxShadowOfFile(NSURL *url, const RgfxFileIdentity &file, RgfxFileLibraryBlock make)
 {
 	char path[PATH_MAX];
+	if (realpath(url.fileSystemRepresentation, path) == nullptr)
+		return nil;
+	NSString *name = [NSString stringWithUTF8String:path]; // nil where a volume's names are no UTF-8
+	NSURL *at = name == nil ? nil : [NSURL fileURLWithPath:name isDirectory:NO];
 	RgfxFileIdentity now = {};
-	if (realpath(url.fileSystemRepresentation, path) == nullptr || !RgfxIdentityOfFile(path, now) ||
-	    !(now == file) || !rgfxFirstFileAt(path, file))
+	if (at == nil || !RgfxIdentityOfFile(at.fileSystemRepresentation, now) || !(now == file) ||
+	    !rgfxFirstFileAt(path, file))
 		return nil;
 	NSError *error = nil;
-	id<MTLLibrary> made = make([NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil],
-	                           &error);
+	id<MTLLibrary> made = make(at, &error);
 	if (made == nil || [(id)made isKindOfClass:[RgfxLibrary class]]) {
 		static char site;
 		if (rgfxLogFirst(&site, static_cast<uint64_t>(error.code)))
@@ -1494,7 +1497,7 @@ id<MTLLibrary> RgfxShadowOfFile(NSURL *url, const RgfxFileIdentity &file, RgfxFi
 			            made == nil ? error.localizedDescription : @"its form answered ours");
 		return nil;
 	}
-	return RgfxIdentityOfFile(path, now) && now == file ? made : nil;
+	return RgfxIdentityOfFile(at.fileSystemRepresentation, now) && now == file ? made : nil;
 }
 
 id<MTLLibrary> RgfxCompileOverMetal(RgfxCompileBlock compile, RgfxLibraryMaker makeLibrary, NSError **error)

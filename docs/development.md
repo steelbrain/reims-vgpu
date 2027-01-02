@@ -314,6 +314,8 @@ selector the bundle sends) builds, and fails on that release alone. `guest/names
 name of macOS's that the committed sets use, with the releases that lack it, and `make -C guest
 test` fails on one it has not, on an import that a release lacks, and on a selector that one lacks
 and the bundle's sources never ask an object for (`guest/tools/guest-names.py`).
+`make -C guest prebuilt` and `make -C guest prebuilt-arm64e` end with the same check of the set they
+write, and on a Mac `make -C guest prebuilt-check` runs it too.
 
 A new name is looked for on each release, in guests of our own:
 1. `python3 -I -B guest/tools/guest-names.py list guest/prebuilt guest/prebuilt-arm64e` prints the
