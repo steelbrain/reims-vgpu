@@ -5,7 +5,10 @@
 //! - A supply of type `Battery` counts where its `scope` is not `Device`, as a mouse's, a
 //!   controller's or a pen's is, and where it is `present`.
 //! - One of another type but `UPS`, a charger or a USB port, powers the host where its `online` is
-//!   not 0. A host whose kernel names none runs on power where no battery discharges.
+//!   not 0. Where none is, as on a laptop that takes its power over USB-C and names its other charger
+//!   alone, the host is powered where a battery says that it charges, is full or is kept from
+//!   charging, and none discharges. One whose kernel names none runs on power where no battery
+//!   discharges.
 //! - Energies are in microwatt-hours and charges in microampere-hours: each battery's are brought to
 //!   the first by its voltage, as two batteries of a laptop can have different ones.
 //!
@@ -121,10 +124,12 @@ struct Sum {
     batteries: u32,
     charging: bool,
     discharging: bool,
+    /// One says what it does only while the host is powered: it charges, is full or is kept from it.
+    powered: bool,
     /// Each says that it is full.
     all_full: bool,
-    /// The host is powered; `None` where no charger is named.
-    on_power: Option<bool>,
+    /// A charger is in use; `None` where none is named.
+    online: Option<bool>,
 }
 
 impl Sum {
@@ -155,7 +160,7 @@ impl Sum {
             None | Some("UPS") => return,
             Some(_) => {
                 if let Some(online) = number("online") {
-                    *self.on_power.get_or_insert(false) |= online != 0.0;
+                    *self.online.get_or_insert(false) |= online != 0.0;
                 }
                 return;
             }
@@ -191,6 +196,7 @@ impl Sum {
         let status = text("status").unwrap_or_default();
         self.charging |= status == "Charging";
         self.discharging |= status == "Discharging";
+        self.powered |= matches!(&*status, "Charging" | "Full" | "Not charging");
         self.all_full &= status == "Full";
         // Some drivers give it below 0 while the battery discharges.
         let power = energy("power_now", "current_now").map(f64::abs);
@@ -202,7 +208,11 @@ impl Sum {
         let percent = (self.percent)
             .filter(|_| self.batteries == 1)
             .or_else(|| percent_of(self.now, self.full))?;
-        let on_power = self.on_power.unwrap_or(!self.discharging);
+        let on_power = match self.online {
+            Some(true) => true,
+            Some(false) => self.powered && !self.discharging,
+            None => !self.discharging,
+        };
         Some(Battery {
             on_power,
             // One of two can charge while the other gives the host its power.
@@ -401,6 +411,26 @@ mod tests {
             "type=Battery energy_now=12000000 energy_full=48000000",
         );
         assert_eq!(host.read(), Some(battery(true, false, 25, None)));
+    }
+
+    /// A laptop that takes its power over USB-C can name a charger that is not in use alone: its
+    /// battery then says that the host is powered, and one that discharges says that it is not
+    #[test]
+    fn a_laptop_powered_over_usb_c_is_on_power() {
+        let host = Supplies::new("usb-c");
+        host.has("AC", "type=Mains online=0");
+        host.has("BAT0", HALF);
+        host.has("BAT0", "status=Charging power_now=60000000");
+        assert_eq!(host.read(), Some(battery(true, true, 50, Some(30))));
+        host.has("BAT0", "status=Not_charging power_now=0");
+        assert_eq!(host.read(), Some(battery(true, false, 50, None)));
+        host.has("BAT1", HALF);
+        host.has("BAT1", "status=Discharging power_now=10000000");
+        assert_eq!(host.read(), Some(battery(false, false, 50, Some(360))));
+        // What neither says is not made up.
+        host.has("BAT0", "status=Unknown");
+        host.has("BAT1", "status=Unknown power_now=0");
+        assert_eq!(host.read(), Some(battery(false, false, 50, None)));
     }
 
     /// Charges in ampere-hours are as energies, a current below 0 is as one above it, and a battery
