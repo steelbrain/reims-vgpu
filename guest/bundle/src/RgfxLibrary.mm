@@ -1476,6 +1476,15 @@ static bool rgfxFirstFileAt(const std::string &path, const RgfxFileIdentity &fil
 	return true;
 }
 
+// Whether the file at `url` is `file`. Never inline: a function that asks several URLs their path
+// keeps the selector in a register on x86-64, where tests/bundle_autorelease_check.py can't read
+// that the message is a string's read.
+__attribute__((noinline)) static bool rgfxFileAtIs(NSURL *url, const RgfxFileIdentity &file)
+{
+	RgfxFileIdentity now = {};
+	return RgfxIdentityOfFile(url.fileSystemRepresentation, now) && now == file;
+}
+
 id<MTLLibrary> RgfxShadowOfFile(NSURL *url, const RgfxFileIdentity &file, RgfxFileLibraryBlock make)
 {
 	char path[PATH_MAX];
@@ -1483,9 +1492,7 @@ id<MTLLibrary> RgfxShadowOfFile(NSURL *url, const RgfxFileIdentity &file, RgfxFi
 		return nil;
 	NSString *name = [NSString stringWithUTF8String:path]; // nil where a volume's names are no UTF-8
 	NSURL *at = name == nil ? nil : [NSURL fileURLWithPath:name isDirectory:NO];
-	RgfxFileIdentity now = {};
-	if (at == nil || !RgfxIdentityOfFile(at.fileSystemRepresentation, now) || !(now == file) ||
-	    !rgfxFirstFileAt(path, file))
+	if (at == nil || !rgfxFileAtIs(at, file) || !rgfxFirstFileAt(path, file))
 		return nil;
 	NSError *error = nil;
 	id<MTLLibrary> made = make(at, &error);
@@ -1497,7 +1504,7 @@ id<MTLLibrary> RgfxShadowOfFile(NSURL *url, const RgfxFileIdentity &file, RgfxFi
 			            made == nil ? error.localizedDescription : @"its form answered ours");
 		return nil;
 	}
-	return RgfxIdentityOfFile(at.fileSystemRepresentation, now) && now == file ? made : nil;
+	return rgfxFileAtIs(at, file) ? made : nil;
 }
 
 id<MTLLibrary> RgfxCompileOverMetal(RgfxCompileBlock compile, RgfxLibraryMaker makeLibrary, NSError **error)

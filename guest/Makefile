@@ -33,9 +33,10 @@
 #       no x86-64 kext imports a name weakly (both of which staging a set
 #       checks too); hashes and symbol tables only, on any host. On a Mac it
 #       also fails where a set uses a name of macOS's that names.txt has no
-#       line of, or that a release it boots lacks (tools/guest-names.py);
-#       `make prebuilt` and `make prebuilt-arm64e` end with that check of the
-#       set they wrote
+#       line of, or that a release it boots lacks (tools/guest-names.py), or
+#       where its bundle parks an object in a caller's autorelease pool
+#       (bundle/tests/bundle_autorelease_check.py); `make prebuilt` and `make
+#       prebuilt-arm64e` end with both checks of the set they wrote
 #   make set-check KEXTINJECT=<OpenCorePkg's TestKextInject binary>
 #               BOOT_KC=<the guest's x86_64 BootKernelExtensions.kc> [SET=prebuilt]
 #       link SET into BOOT_KC with OpenCore's linker, in user space, in
@@ -92,6 +93,10 @@ MAKEOVERRIDES =
 # Holds the names of macOS's that the sets given it use to the releases that have them.
 NAMES_CHECK = python3 -I -B tools/guest-names.py check names.txt bundle/src
 
+# Holds the bundles the sets given it carry to parking no object in a caller's autorelease pool.
+GATE = RgfxGate.kext/Contents/MacOS/RgfxGate
+POOL_CHECK = python3 -I -B bundle/tests/bundle_autorelease_check.py --embedded
+
 .PHONY: set prebuilt set-arm64e prebuilt-arm64e prebuilt-check set-check kc-check test clean
 set:
 	$(MAKE) -C kext BUILD=$(WORK)/kext
@@ -106,6 +111,7 @@ prebuilt:
 	$(MAKE) set OUT=prebuilt
 	python3 -I -B tools/prebuilt.py record prebuilt
 	$(NAMES_CHECK) prebuilt
+	$(POOL_CHECK) prebuilt/$(GATE)
 
 set-arm64e:
 	$(MAKE) -C kext ARCH_NAME=arm64e BUILD=$(WORK64)/kext
@@ -120,11 +126,13 @@ prebuilt-arm64e:
 	$(MAKE) set-arm64e OUT64=prebuilt-arm64e
 	python3 -I -B tools/prebuilt.py record prebuilt-arm64e
 	$(NAMES_CHECK) prebuilt-arm64e
+	$(POOL_CHECK) prebuilt-arm64e/$(GATE)
 
 prebuilt-check:
 	python3 -I -B tools/prebuilt.py check
 	python3 -I -B tools/prebuilt.py check prebuilt-arm64e
 	$(if $(MACOS),$(NAMES_CHECK) prebuilt prebuilt-arm64e)
+	$(if $(MACOS),$(POOL_CHECK) prebuilt/$(GATE) prebuilt-arm64e/$(GATE))
 
 set-check:
 	bash tools/oc-link-set.sh "$(KEXTINJECT)" "$(BOOT_KC)" $(SET) build/set-check
@@ -150,8 +158,7 @@ test:
 	$(MAKE) -C bundle test
 	$(if $(APPLE_SILICON),$(MAKE) -C bundle ARCH=arm64 BUILD=build/arm64 test)
 	$(MAKE) -C bundle ARCH=arm64e BUILD=build/arm64e autorelease-check
-	python3 -I -B bundle/tests/bundle_autorelease_check.py --embedded \
-		prebuilt/RgfxGate.kext/Contents/MacOS/RgfxGate prebuilt-arm64e/RgfxGate.kext/Contents/MacOS/RgfxGate
+	$(POOL_CHECK) prebuilt/$(GATE) prebuilt-arm64e/$(GATE)
 	python3 -I -B tools/guest-names-test.py names.txt bundle/src prebuilt
 	$(NAMES_CHECK) bundle/build/reims-graphics.bundle \
 		bundle/build/arm64e/reims-graphics.bundle prebuilt prebuilt-arm64e
