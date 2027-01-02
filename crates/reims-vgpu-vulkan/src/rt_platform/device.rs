@@ -1324,7 +1324,7 @@ fn within_limit(bytes: u64, limit: Option<u64>) -> u64 {
 /// textures where the GPU shares the host's memory, else the Private memory spilled out of the
 /// Private memory type; `None`, no limit), and logs it, then the answers rt chose its forms on
 /// there ([`RtForms`]), then, at warn, the library's build and the device's Shared memory type
-/// ([`BuildLine`]).
+/// ([`BuildLine`]), and why rt keeps nothing in [`CACHE`], where it does not.
 pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDevice>, Unopened> {
     let instance = crate::os::rt_instance(&crate::os::rt_instance_extensions())?;
     let listed = instance.physical_devices()?;
@@ -1499,6 +1499,11 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
             shared_flags,
         }
     );
+    // rt makes the device without a cache directory that another user can put a file in, and says
+    // so only here: with no line, nobody learns why each start compiles every shader again.
+    if let Some(unused) = device.cache_dir_unused() {
+        log::warn!(target: TARGET, "{CACHE} in the user's cache directory: {unused}");
+    }
     let caps = answers::caps(&facts);
     let gpu = format!(
         "{} ({:04x}:{:04x})",
@@ -3850,6 +3855,70 @@ mod tests {
         let mut known = RUNTIME_THREADS;
         known.sort_unstable();
         assert_eq!(named, known);
+    }
+
+    /// A cache directory that every user can put a file in and that is marked as shared, as `/tmp`
+    /// is, keeps nothing, and the device's making says so at warn, in one line; one of the user's
+    /// own that is open to others, as a umask of 002 leaves it, is closed to them and used, with no
+    /// line. Each device is made in a child process, whose user cache directory is one of the
+    /// test's
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_cache_directory_is_said_to_be_unused_on_vulkan() {
+        use crate::os::TESTS_CACHE_DIRECTORY;
+        use std::os::unix::fs::PermissionsExt as _;
+        const CHILD: &str = "RVG_SHARED_CACHE_CHILD";
+        const SAID: &str = "SAID: ";
+        if std::env::var_os(CHILD).is_some() {
+            let lines = crate::core::testkit::logs::written(log::LevelFilter::Warn);
+            let platform = RtPlatform::new();
+            let _device = (platform.system_default_device()).expect("an rt device on the GPU");
+            for line in lines.end() {
+                println!("\n{SAID}{line}");
+            }
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("rvg-shared-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // The lines of a device made on a cache directory of the mode `was`, that name the
+        // directory, and the mode it has then.
+        let made_on = |was: u32| {
+            let user = root.join(format!("{was:o}"));
+            let dir = user.join(CACHE);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(was)).unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "rt_platform::device::tests::\
+                     a_shared_cache_directory_is_said_to_be_unused_on_vulkan",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .env(TESTS_CACHE_DIRECTORY, &user)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{stdout}{stderr}");
+            // The build line, which every device's making writes.
+            assert!(stdout.contains("rt's Shared memory: type"), "{stdout}");
+            let said: Vec<String> = (stdout.lines())
+                .filter_map(|line| line.strip_prefix(SAID))
+                .filter(|line| line.contains(CACHE))
+                .map(str::to_owned)
+                .collect();
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777;
+            (said, mode)
+        };
+        let (shared, own) = (made_on(0o1777), made_on(0o775));
+        let _ = std::fs::remove_dir_all(&root);
+        let (said, mode) = shared;
+        assert_eq!(mode, 0o1777, "a shared directory keeps its mode");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("other users can write to it"), "{said:?}");
+        assert_eq!(own, (Vec::new(), 0o700));
     }
 
     /// The runtime's submit thread, which every commit of the guest's waits for, runs with the wake

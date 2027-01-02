@@ -1104,6 +1104,13 @@ under the cache directory of the user QEMU runs as
 keeps its lowered functions and pipeline caches. A guest's first boot on a
 host fills it; later boots load from it.
 
+The runtime makes that directory for its user alone, and closes one of the
+user's own that is open to others. One that belongs to another user, but root,
+or that others can write to and that is root's or marked as shared, is not
+used: every start then compiles each shader again, and QEMU's log has a line
+that says why (`the shader cache folder is not used`). On Windows nothing is
+looked at.
+
 **Measured** on 2026-11-20 on an RTX 2080 and x86-64 macOS 26.7.2: two boots
 of the same guest disk, the first with the directory empty and the second
 with the 31.2 MiB the first left there, each through the desktop, browser
