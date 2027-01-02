@@ -1590,10 +1590,10 @@ files on the disk to the new version. An upgrade that fails or is stopped leaves
 
 It needs about 58 GB free, the download among them, and says so before it downloads where there is
 less; a disk that can't copy a file without writing it again, such as one with ext4, needs the VM's
-own size more. We have upgraded VMs to 27.3.1 from macOS 26.6.2 on a Mac, and from 15.6.1 on Linux,
-where we have not started the upgraded VM: we did that on a Mac. We have not tried it on Windows. For
-any other pair of versions it says that we have not tried it, and asks. It refuses, before the
-download:
+own size more. We have upgraded VMs to 27.3.1 from macOS 26.6.2 on a Mac and from 27.2.1 on Linux. From
+15.6.1 we ran the upgrade on Linux, and started the upgraded VM on a Mac. We have not tried it on
+Windows. For any other pair of versions it says that we have not tried it, and asks. It refuses, before
+the download:
 
 - a VM with FileVault on. Turn it off in System Settings, under Privacy & Security, wait until the
   disk is decrypted, and shut the VM down.

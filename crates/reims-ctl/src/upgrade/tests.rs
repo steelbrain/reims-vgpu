@@ -265,7 +265,7 @@ fn an_upgrade_that_does_not_end_leaves_the_vm_as_it_was() {
         version: version.into(),
         build: None,
     };
-    for now in ["15.6.1", "26.6.2"] {
+    for now in ["15.6.1", "26.6.2", "27.2.1"] {
         assert!(tried(&m(now), &m("27.3.1")), "{now}");
         assert!(!tried(&m(now), &m("27.3.2")), "{now}");
     }
