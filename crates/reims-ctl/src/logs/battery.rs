@@ -116,7 +116,8 @@ fn supplies(root: &Path) -> String {
     let mut found: Vec<(String, std::path::PathBuf)> = (entries.flatten())
         .map(|entry| {
             let kind = read(&entry.path().join("type"));
-            let kind = kind.unwrap_or_else(|e| format!("supply whose type is not read, {}", failed(&e)));
+            let kind =
+                kind.unwrap_or_else(|e| format!("supply whose type is not read, {}", failed(&e)));
             (kind, entry.path())
         })
         .collect();
@@ -256,7 +257,10 @@ fn driver_held(held: &[u8], carried: Option<&[u8]>) -> String {
         true => "this reims-ctl's",
         false => "another build than this reims-ctl's",
     };
-    let shows = match held.windows(SAYS_BATTERY.len()).any(|at| at == SAYS_BATTERY) {
+    let shows = match held
+        .windows(SAYS_BATTERY.len())
+        .any(|at| at == SAYS_BATTERY)
+    {
         true => "it can show a battery",
         false => "it is from before reims-vgpu showed a battery",
     };
@@ -415,7 +419,8 @@ mod tests {
             "hid-a0:b1:c2:d3:e4:f5-battery"
         };
         let said = said_of("battery-mouse", &[(name, &mouse)]);
-        let begins = "  Battery 1: scope Device, status Discharging, capacity 80; it has no present,";
+        let begins =
+            "  Battery 1: scope Device, status Discharging, capacity 80; it has no present,";
         assert!(said.starts_with(begins), "{said}");
         for private in ["a0", "f5", "hid", "Mouse", "serial", "model"] {
             assert!(!said.contains(private), "{private}: {said}");
@@ -439,7 +444,10 @@ mod tests {
         std::fs::create_dir_all(battery.join("capacity")).unwrap();
         std::fs::write(battery.join("type"), "Battery\n").unwrap();
         let said = supplies(&env.root);
-        assert!(said.starts_with("  Battery 1: capacity not read: "), "{said}");
+        assert!(
+            said.starts_with("  Battery 1: capacity not read: "),
+            "{said}"
+        );
         assert!(!said.contains("secret-name"), "{said}");
     }
 
@@ -478,21 +486,33 @@ mod tests {
              BatteryLifeTime 11520"
         );
         let charges = status(1, 8, 57, u32::MAX, true);
-        assert!(charges.contains("BatteryFlag 8 (a battery that charges), ACLineStatus 1 (on power)"));
+        assert!(
+            charges.contains("BatteryFlag 8 (a battery that charges), ACLineStatus 1 (on power)")
+        );
         assert!(charges.ends_with("BatteryLifeTime -1; Windows says that it is a UPS's"));
         let desktop = status(1, 128, 255, u32::MAX, false);
-        assert!(desktop.contains("BatteryFlag 128 (no battery)"), "{desktop}");
+        assert!(
+            desktop.contains("BatteryFlag 128 (no battery)"),
+            "{desktop}"
+        );
         let unknown = status(255, 255, 255, u32::MAX, false);
         assert!(unknown.contains("BatteryFlag 255 (not known), ACLineStatus 255 (not known)"));
         let refused = windows_says(Err(io::Error::from_raw_os_error(5)));
-        assert!(refused.starts_with("  GetSystemPowerStatus failed: "), "{refused}");
+        assert!(
+            refused.starts_with("  GetSystemPowerStatus failed: "),
+            "{refused}"
+        );
     }
 
     #[test]
     fn a_driver_from_before_the_battery_is_told_from_one_that_shows_it() {
-        let (new, old) = (&b"\0no thread call to show the host's battery\n\0"[..], &b"old"[..]);
+        let (new, old) = (
+            &b"\0no thread call to show the host's battery\n\0"[..],
+            &b"old"[..],
+        );
         let said = driver_held(new, Some(new));
-        let begins = "in the VM's OpenCore image, this reims-ctl's, and it can show a battery (SHA-256 ";
+        let begins =
+            "in the VM's OpenCore image, this reims-ctl's, and it can show a battery (SHA-256 ";
         assert!(said.starts_with(begins), "{said}");
         let said = driver_held(old, Some(new));
         let begins = "in the VM's OpenCore image, another build than this reims-ctl's, and it is from \
@@ -507,7 +527,10 @@ mod tests {
         let [bundle, executable] = DRIVER;
         for set in ["prebuilt", "prebuilt-arm64e"] {
             let driver = std::fs::read(guest.join(set).join(bundle).join(executable)).unwrap();
-            assert!(driver_held(&driver, None).contains("it can show a battery"), "{set}");
+            assert!(
+                driver_held(&driver, None).contains("it can show a battery"),
+                "{set}"
+            );
         }
     }
 
@@ -516,12 +539,18 @@ mod tests {
     fn a_report_reads_the_vm_s_own_driver_and_its_last_two_logs() {
         let env = crate::testenv::Env::new("battery-report");
         crate::testenv::no_host_tools(&env);
-        let old = [("EFI/OC/Kexts/ReimsGraphics.kext/Contents/MacOS/ReimsGraphics", &b"old"[..])];
+        let old = [(
+            "EFI/OC/Kexts/ReimsGraphics.kext/Contents/MacOS/ReimsGraphics",
+            &b"old"[..],
+        )];
         let image = crate::opencore::tests::image_of(&old);
         let vm = crate::opencore::tests::on_reims_vgpu(&env.root, &image, ImageFormat::Raw);
         std::fs::create_dir_all(vm.logs_dir()).unwrap();
-        std::fs::write(vm.qemu_log(), log(KEEPS, &["reims_vgpu::battery: the host has no battery"]))
-            .unwrap();
+        std::fs::write(
+            vm.qemu_log(),
+            log(KEEPS, &["reims_vgpu::battery: the host has no battery"]),
+        )
+        .unwrap();
         std::fs::write(vm.logs_dir().join("qemu.1.log"), log(KEEPS, &[])).unwrap();
         let said = report(&vm, Host::current());
         for part in [
@@ -566,20 +595,68 @@ mod tests {
                       none: Too many open files";
         let other = "reims_vgpu::graphics: the host has a battery in another line";
         for (filter, lines, want) in [
-            ("warn,reims_vgpu_window::game=info", &[other][..], "not known: it was started by"),
-            (KEEPS, &[other], "its reims-vgpu is from before it showed a battery, or the run"),
-            ("info", &[], "its reims-vgpu is from before it showed a battery, or the run"),
-            (KEEPS, &[unread], "reims-vgpu couldn't read this computer's battery"),
-            (KEEPS, &[none, takes], "reims-vgpu found no battery that runs this computer"),
-            (KEEPS, &[has, takes_not], "macOS's driver is from before reims-vgpu showed a battery"),
-            (KEEPS, &[takes], "reims-vgpu's read of this computer's battery did not end"),
-            (KEEPS, &[has, takes], "macOS's driver takes the battery, and was not told of it"),
-            (KEEPS, &[has], "reims-vgpu found the battery, and macOS's driver did not start"),
-            (KEEPS, &[takes, has, told], "macOS's driver was told of the battery (57 %, in use)"),
+            (
+                "warn,reims_vgpu_window::game=info",
+                &[other][..],
+                "not known: it was started by",
+            ),
+            (
+                KEEPS,
+                &[other],
+                "its reims-vgpu is from before it showed a battery, or the run",
+            ),
+            (
+                "info",
+                &[],
+                "its reims-vgpu is from before it showed a battery, or the run",
+            ),
+            (
+                KEEPS,
+                &[unread],
+                "reims-vgpu couldn't read this computer's battery",
+            ),
+            (
+                KEEPS,
+                &[none, takes],
+                "reims-vgpu found no battery that runs this computer",
+            ),
+            (
+                KEEPS,
+                &[has, takes_not],
+                "macOS's driver is from before reims-vgpu showed a battery",
+            ),
+            (
+                KEEPS,
+                &[takes],
+                "reims-vgpu's read of this computer's battery did not end",
+            ),
+            (
+                KEEPS,
+                &[has, takes],
+                "macOS's driver takes the battery, and was not told of it",
+            ),
+            (
+                KEEPS,
+                &[has],
+                "reims-vgpu found the battery, and macOS's driver did not start",
+            ),
+            (
+                KEEPS,
+                &[takes, has, told],
+                "macOS's driver was told of the battery (57 %, in use)",
+            ),
             // macOS started again, and its driver has been told nothing since.
-            (KEEPS, &[has, takes, told, takes], "macOS's driver takes the battery, and was not"),
+            (
+                KEEPS,
+                &[has, takes, told, takes],
+                "macOS's driver takes the battery, and was not",
+            ),
             // The battery was taken out.
-            (KEEPS, &[has, takes, told, none, told_none], "reims-vgpu found no battery that runs"),
+            (
+                KEEPS,
+                &[has, takes, told, none, told_none],
+                "reims-vgpu found no battery that runs",
+            ),
         ] {
             let said = of_run(&log(filter, lines));
             assert!(said.starts_with(want), "{want}: {said}");
