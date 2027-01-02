@@ -7,7 +7,7 @@
 
 TEST_CXX = xcrun clang++ -std=c++17 -Wall -Wextra -Werror '-DRWLN_SRC="$(CURDIR)/src"' \
 	-fsanitize=integer-divide-by-zero -fsanitize-trap=integer-divide-by-zero \
-	-DRWLN_MACOS=$(RWLN_MACOS) $(if $(AWDL),-DRWLN_AWDL=1) $(if $(filter arm64e,$(ARCH_NAME)),-DRWLN_TEST_ARM64E) -Isrc -I$(WIRE)
+	-DRWLN_MACOS=$(RWLN_MACOS) $(if $(AWDL),-DRWLN_AWDL=1) $(if $(filter arm64e,$(ARCH_NAME)),-DRWLN_TEST_ARM64E) -Isrc -I$(WIRE) -I$(GATE)
 TEST_DEPS = $(HEADERS) $(WIRE)/reims_wlan_wire_sizes.h src/Info.plist tests/check.hpp tests/source.hpp Makefile \
 	tests.mk
 TESTS = $(patsubst tests/%.cpp,$(BUILD)/tests/%,$(wildcard tests/*_test.cpp))

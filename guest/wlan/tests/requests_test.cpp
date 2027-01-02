@@ -15,41 +15,60 @@ const char *const kNames[] = {
 #undef RWLN_NAME
 };
 
-// Slots counted from the first method, two fewer than from the vtable's first word.
+// Slots counted from the first method, two fewer than from the vtable's first word: of the x86-64
+// kernels of 26 and 15, and of the arm64 one of 27.
 struct Place {
 	const char *method;
-	uint32_t in26, in15; // 0: the release has no such request
+	uint32_t in26, in15, in27; // 0: the release has no such request
 };
 #if RWLN_MACOS >= 15
-constexpr uint32_t kFirst26 = 469, kFirst15 = 465;
-constexpr uint32_t kFirst = RWLN_MACOS == 26 ? kFirst26 : kFirst15;
-constexpr uint32_t kCount = RWLN_MACOS == 26 ? 199 : 190;
-constexpr uint32_t in(const Place &place) { return RWLN_MACOS == 26 ? place.in26 : place.in15; }
+constexpr uint32_t kFirst26 = 469, kFirst15 = 465, kFirst27 = 484;
+constexpr uint32_t kFirst = RWLN_MACOS == 27 ? kFirst27 : RWLN_MACOS == 26 ? kFirst26 : kFirst15;
+constexpr uint32_t kCount = RWLN_MACOS == 27 ? 206 : RWLN_MACOS == 26 ? 199 : 190;
+constexpr uint32_t in(const Place &place)
+{
+	return RWLN_MACOS == 27 ? place.in27 : RWLN_MACOS == 26 ? place.in26 : place.in15;
+}
 const Place kPlaces[] = {
-    {"getCHANNEL", 469, 465},
-    {"getSIB_COEX_STATUS", 530, 526},
-    {"getWIFI_BT_5G_POLICY", 0, 527},
-    {"getWCL_EXTENDED_BSS_INFO", 531, 528},
-    {"getSYSTEM_SLEEP_CONFIG", 538, 535},
-    {"getSMARTCCA_OPMODE", 539, 0},
-    {"getPOWERTABLE_VERSION", 545, 0},
-    {"setCIPHER_KEY", 546, 536},
-    {"setSENSING_DISABLE", 589, 579},
-    {"set6G_MODE", 0, 580},
-    {"setWCL_LEAVE_NETWORK", 590, 581},
-    {"setWCL_JOIN_ABORT", 599, 590},
-    {"setWCL_SCAN_REQ", 601, 592},
-    {"setWCL_ASSOCIATE", 602, 593},
-    {"setVIRTUAL_IF_CREATE", 556, 546},
-    {"setVOICE_IND_STATE", 606, 597},
-    {"setWCL_LINK_STATE_UPDATE", 0, 598},
-    {"setRSN_XE", 607, 599},
-    {"setWIFI_BT_5G_POLICY", 0, 600},
-    {"setMWS_ACCESSORY_POWER_LIMIT_WIFI_ENH", 608, 654},
-    {"setWCL_ULOFDMA_STATE", 609, 601},
-    {"setSDB_ENABLE", 661, 653},
-    {"setBTCOEX_EXT_PROFILE", 662, 0},
-    {"setMITIGATE_INTERFERENCE", 667, 0},
+    {"getCHANNEL", 469, 465, 484},
+    {"getSIB_COEX_STATUS", 530, 526, 545},
+    {"getWIFI_BT_5G_POLICY", 0, 527, 0},
+    {"getWCL_EXTENDED_BSS_INFO", 531, 528, 546},
+    {"getSYSTEM_SLEEP_CONFIG", 538, 535, 553},
+    {"getSMARTCCA_OPMODE", 539, 0, 554},
+    {"getPOWERTABLE_VERSION", 545, 0, 560},
+    {"setCIPHER_KEY", 546, 536, 566},
+    {"setSENSING_DISABLE", 589, 579, 0},
+    {"set6G_MODE", 0, 580, 0},
+    {"setWCL_LEAVE_NETWORK", 590, 581, 609},
+    {"setWCL_JOIN_ABORT", 599, 590, 618},
+    {"setWCL_SCAN_REQ", 601, 592, 620},
+    {"setWCL_ASSOCIATE", 602, 593, 621},
+    {"setVIRTUAL_IF_CREATE", 556, 546, 576},
+    {"setVOICE_IND_STATE", 606, 597, 625},
+    {"setWCL_LINK_STATE_UPDATE", 0, 598, 0},
+    {"setRSN_XE", 607, 599, 626},
+    {"setWIFI_BT_5G_POLICY", 0, 600, 0},
+    {"setMWS_ACCESSORY_POWER_LIMIT_WIFI_ENH", 608, 654, 627},
+    {"setWCL_ULOFDMA_STATE", 609, 601, 628},
+    {"setSDB_ENABLE", 661, 653, 681},
+    {"setBTCOEX_EXT_PROFILE", 662, 0, 682},
+    {"setMITIGATE_INTERFERENCE", 667, 0, 0},
+    {"getTIMESYNC_INFO", 520, 516, 535},
+    {"getSENSING_CONFIG", 0, 0, 536},
+    {"getSENSING_DATA", 521, 517, 537},
+    {"getWCL_LOW_LATENCY_INFO", 523, 519, 0},
+    {"getMCS_HE", 0, 0, 561},
+    {"getCSI_FIRMWARE_STATS", 0, 0, 565},
+    {"setSET_WIFI_ASSERTION_STATE", 586, 576, 0},
+    {"setREALTIME_QOS_MSCS", 587, 577, 606},
+    {"setSENSING_CONFIG", 0, 0, 607},
+    {"setSENSING_ENABLE", 588, 578, 608},
+    {"setVIRTUAL_IF_STATE", 0, 0, 653},
+    {"setTX_MODE_CONFIG", 666, 0, 686},
+    {"setELNA_POWER_GAIN", 0, 0, 687},
+    {"setBW_CHANGE", 0, 0, 688},
+    {"setRC2_BT_COEX_PARAM", 0, 0, 689},
 };
 #elif RWLN_MACOS >= 14
 struct Place14 {

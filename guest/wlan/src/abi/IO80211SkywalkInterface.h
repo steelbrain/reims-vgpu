@@ -3,10 +3,11 @@
 // notices and licence texts are in NOTICE, beside this file, which says where this one is from.
 //
 // IO80211SkywalkInterface, a class of Apple's on macOS 26.7, or on 15.8 where RWLN_MACOS is 15
-// (x86-64): its size, its virtual methods in their slots' order and the methods it exports. A
-// number is a slot of macOS 26's, counted from the vtable's first word; where 15 has a method
-// more or less, its slots from there on are a few off. A return type is not in a method's exported
-// name, so those of methods we neither call nor override are a guess.
+// (both x86-64), or on 27.3 where it is 27 (arm64): its size, its virtual methods in their slots'
+// order and the methods it exports. A number is a slot of macOS 26's, counted from the vtable's
+// first word; where another release has a method more or less, its slots from there on are a few
+// off. A return type is not in a method's exported name, so those of methods we neither call nor
+// override are a guess.
 // macOS 14's is in macos14.
 
 #pragma once
@@ -58,6 +59,7 @@ struct apple80211_lqm_summary;
 struct apple80211_rx_data_stall_report;
 struct apple80211_scan_data;
 struct apple80211_stat_report;
+struct apple80211_tracker_interface_stats;
 struct apple82011_postMessage_dps;
 struct ether_header;
 struct ifnet_init_eparams;
@@ -116,10 +118,13 @@ public:
 	IOReturn setHardwareAddress(ether_addr *a1) override; // 336
 	void setPromiscuousModeEnable(bool a1, uint32_t a2) override; // 341
 
-	// Its own, slots 355 to 462, and 354 to 461 on macOS 15.
+	// Its own, slots 355 to 462, 354 to 461 on macOS 15, and three more on 27.
 	virtual IO80211PeerManager *createPeerManager(); // 355
 	virtual IO80211Peer *createPeer(uint8_t const *a1, IO80211PeerManager *a2); // 356
 	virtual IOReturn postMessage(uint32_t a1, void *a2, unsigned long a3, bool a4); // 357
+#if RWLN_MACOS >= 27
+	virtual IOReturn postMessageOutOfOrder(uint32_t a1, void *a2, unsigned long a3, bool a4);
+#endif
 	// 358
 	virtual IOReturn reportDataPathEvents(uint32_t a1, void *a2, unsigned long a3, bool a4);
 	// 359
@@ -249,8 +254,14 @@ public:
 	virtual IOMemoryDescriptor *getRingMD(IO80211APIUserClient *a1, uint64_t a2); // 447
 	virtual IOReturn attachPeer(ether_addr *a1); // 448
 	virtual IOReturn detachPeer(ether_addr *a1); // 449
+#if RWLN_MACOS >= 27
+	virtual void postPeerPresenceDone(ether_addr *a1, bool a2);
+#endif
 	virtual void setDebugTrafficReport(bool a1); // 450
 	virtual IOReturn getDataPathInterfaceStats(apple80211_data_path_interface_stats *a1); // 451
+#if RWLN_MACOS >= 27
+	virtual IOReturn getTotalRxUnicastFrames(apple80211_tracker_interface_stats &a1);
+#endif
 	virtual IOReturn getDataPathPeerStats(apple80211_data_path_peer_stats *a1); // 452
 	virtual IOReturn getLastQueuePacketTime(ether_addr *a1); // 453
 	virtual IOReturn getLastRxUnicastLinkActivityTime(ether_addr *a1); // 454

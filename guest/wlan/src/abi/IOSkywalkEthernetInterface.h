@@ -3,10 +3,11 @@
 // notices and licence texts are in NOTICE, beside this file, which says where this one is from.
 //
 // IOSkywalkEthernetInterface, a class of Apple's on macOS 26.7, or on 15.8 where RWLN_MACOS is 15
-// (x86-64): its size, its virtual methods in their slots' order and the methods it exports. A
-// number is a slot of macOS 26's, counted from the vtable's first word; where 15 has a method
-// more or less, its slots from there on are a few off. A return type is not in a method's exported
-// name, so those of methods we neither call nor override are a guess.
+// (both x86-64), or on 27.3 where it is 27 (arm64): its size, its virtual methods in their slots'
+// order and the methods it exports. A number is a slot of macOS 26's, counted from the vtable's
+// first word; where another release has a method more or less, its slots from there on are a few
+// off. A return type is not in a method's exported name, so those of methods we neither call nor
+// override are a guess.
 
 #pragma once
 

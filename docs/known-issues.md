@@ -656,7 +656,7 @@ VM](wireless.md)):
 - On a Windows host whose location setting is off, the guest finds no Wi-Fi networks and can't join
   one ([what to turn on](wireless.md#on-a-windows-host)).
 - Wi-Fi works in [certain macOS releases](wireless.md#which-macos-has-wi-fi) only. In any other,
-  macOS 27 among them, the guest shows no Wi-Fi, and stays online over its wired network. If you
+  such as macOS 27.2.1 or the 27.4 beta, the guest shows no Wi-Fi, and stays online over its wired network. If you
   update macOS to a release this reims-vgpu doesn't know yet, the guest has Wi-Fi again once you
   update reims-vgpu and restart the VM.
 - If you give an Intel Mac VM to someone else, the Wi-Fi networks it knows go with it. macOS keeps
@@ -703,7 +703,7 @@ VM](wireless.md)):
   5 seconds after the guest leaves Wi-Fi.
 - For about 5 seconds after your computer moves between access points of one network, the guest can't
   join a different network.
-- We've tried Wi-Fi in macOS 11 to 14 with simulated networks only, not with real ones, and without
+- We've tried Wi-Fi in macOS 11 to 14 and 27 with simulated networks only, not with real ones, and without
   your computer's 6 GHz connection. The same goes for some things in the later releases: in macOS 26
   joining a WPA3-only network and one on 6 GHz, in macOS 15 using your computer's 6 GHz connection,
   and in both staying connected while your computer moves between access points of one network.

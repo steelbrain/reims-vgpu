@@ -8,8 +8,7 @@ Wi-Fi too, which we've tried less ([below](#on-a-windows-host)):
 reims-ctl set mac --wireless      # or create mac --wireless; it applies at the next start
 ```
 
-Wi-Fi works in certain macOS releases only, the newest of 26, 15 and 14 among them ([the
-list](#which-macos-has-wi-fi)). macOS 27 has none.
+Wi-Fi works in certain macOS releases only ([the list](#which-macos-has-wi-fi)).
 
 If Wi-Fi, Bluetooth or AirDrop doesn't work in your VM, [send us a report](#send-us-a-report).
 
@@ -17,8 +16,6 @@ An Apple silicon VM has these limits for now:
 
 - On a Mac it has no Wi-Fi card, and is online over its wired network. On a Windows host `reims-ctl`
   refuses `--wireless` for it, as nobody has tried it there yet.
-- macOS 27 shows no Wi-Fi. Its Wi-Fi system differs from macOS 26's, and we have no driver for it
-  yet. If you let `reims-ctl` pick the newest macOS for the VM, you get 27.
 - It has no Bluetooth.
 - macOS doesn't show the Wi-Fi icon in the menu bar at first. To see it, open System Settings > Menu
   Bar and tick Wi-Fi. You can also choose a network in System Settings > Wi-Fi.
@@ -57,8 +54,8 @@ NetworkManager isn't running when the VM starts, the VM has no Wi-Fi until you s
 again.
 
 On some Linux computers NetworkManager runs its Wi-Fi on iwd instead of wpa_supplicant, by a setting
-of the distribution's or your own. In macOS 26 you can then join networks with a password as
-elsewhere. macOS 15 and earlier give your computer only a key made of the password, and iwd wants the
+of the distribution's or your own. In macOS 26 and 27 you can then join networks with a password
+as elsewhere. macOS 15 and earlier give your computer only a key made of the password, and iwd wants the
 password itself in these cases:
 
 - the network offers WPA3, alone or beside WPA2,
@@ -79,6 +76,7 @@ what you changed in it isn't carried over. A VM on VMware SVGA graphics can't ha
 
 | macOS | Intel Mac VM | Apple silicon VM |
 |---|---|---|
+| 27 | none | 27.3, 27.3.1 |
 | 26 | 26.6.1, 26.6.2, 26.7.2, 26.7.5 | 26.6.2 |
 | 15 | 15.7.9, 15.8.2, 15.8.5 | 15.6.1 |
 | 14 | 14.8.9, 14.8.10 | 14.6.1 |
@@ -88,6 +86,13 @@ what you changed in it isn't carried over. A VM on VMware SVGA graphics can't ha
 
 In an Intel Mac VM, macOS 15.8, 15.8.1, 15.8.3, 15.8.4, 26.7, 26.7.1, 26.7.3 and 26.7.4 have Wi-Fi
 too. We compared their Wi-Fi with the releases in the list and didn't boot them.
+
+macOS 27 runs on Apple silicon alone. macOS 27.0, 27.0.1, 27.2, 27.2.1 and the 27.4 beta have no Wi-Fi
+in a VM: our driver starts only on the macOS 27 releases whose Wi-Fi system it knows, 27.3 and 27.3.1.
+To get Wi-Fi in an older macOS 27, shut the VM down and run `reims-ctl upgrade mac`, which takes it to
+27.3.1: Software Update in the VM [can't do
+that](known-issues.md#an-apple-silicon-vm-cant-update-macos-from-inside). We haven't tried the upgrade
+from one macOS 27 to another.
 
 In any other macOS, the VM shows no Wi-Fi and stays online over its wired network, and an Intel Mac
 VM on a Linux host still has Bluetooth. So if a VM has Bluetooth but no Wi-Fi, look up its macOS in

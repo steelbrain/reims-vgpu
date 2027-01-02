@@ -660,10 +660,13 @@ fn a_macos_without_a_driver_is_named() {
     assert_eq!(
         says(arm64, &["26.7.2", "26.6.2", "27.0"]).unwrap(),
         "No Wi-Fi in macOS 26.7.2 and 27.0: we have no driver for its Wi-Fi card yet, so the VM \
-         stays online over its wired network. Wi-Fi works in macOS 14.6.1, 15.6.1 and 26.6.2"
+         stays online over its wired network. Wi-Fi works in macOS 14.6.1, 15.6.1, 26.6.2, 27.3 \
+         and 27.3.1"
     );
     assert_eq!(says(x86, &["26.7.2"]), None);
-    assert_eq!(says(arm64, &["26.6.2"]), None);
+    for with in ["26.6.2", "27.3", "27.3.1"] {
+        assert_eq!(says(arm64, &[with]), None, "{with}");
+    }
     let build = |version: &str, build: &str| Macos {
         version: version.into(),
         build: Some(build.into()),
@@ -715,7 +718,7 @@ fn a_macos_without_a_driver_is_named() {
     assert_eq!(no_driver(x86, None), None);
     assert_eq!(
         no_driver(arm64, None).unwrap(),
-        "Wi-Fi works in macOS 14.6.1, 15.6.1 and 26.6.2. Any other macOS, 27 too, shows no Wi-Fi \
-         and stays on the wired network"
+        "Wi-Fi works in macOS 14.6.1, 15.6.1, 26.6.2, 27.3 and 27.3.1. Any other macOS shows no \
+         Wi-Fi and stays on the wired network"
     );
 }

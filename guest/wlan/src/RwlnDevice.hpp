@@ -107,7 +107,13 @@ public:
 	void stop();
 	void close();
 
+	// The station's address, as macOS is given it, and the one the host gave.
 	const uint8_t *address() const { return station; }
+#if RWLN_MACOS >= 27 // there they can differ (RwlnAddress.hpp)
+	const uint8_t *hostAddress() const { return given; }
+#else
+	const uint8_t *hostAddress() const { return station; }
+#endif
 	IOPCIDevice *pci() const { return device; }
 	// The device's interrupt's index at its provider, of both sides.
 	int interrupt() const { return vector; }
@@ -151,5 +157,8 @@ private:
 	IOMemoryMap *map = nullptr;
 	int vector = -1;
 	uint8_t station[6] = {};
+#if RWLN_MACOS >= 27
+	uint8_t given[6] = {};
+#endif
 	bool linked = false; // as the device was last told
 };

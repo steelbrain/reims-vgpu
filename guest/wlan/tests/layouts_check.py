@@ -3,11 +3,11 @@
 
     python3 -I -B tests/layouts_check.py RELEASE ARCH LAYOUTS [awdl]
 
-RELEASE is the macOS the kext is for, 26 or 15 to 11; LAYOUTS is the layouts.json of its ARCH build,
+RELEASE is the macOS the kext is for, 27, 26 or 15 to 11; LAYOUTS is the layouts.json of its ARCH build,
 and `awdl` says that it is the kext with AWDL.
 Graft refuses a guest whose classes have other sizes or slot counts than these, and calls none by
 name, so a wrong declaration would show only in a guest. The numbers here are the test's own, as read
-of macOS 26.7.2, 15.8.2, 14.8.9, 13.7.8, 12.7.6 and 11.7.11 for x86-64, with slots counted from a
+of macOS 26.7.2, 15.8.2, 14.8.9, 13.7.8, 12.7.6 and 11.7.11 for x86-64 and of 27.3 for arm64, with slots counted from a
 class's first method. An arm64 kernel has six slots more: OSMetaClassBase's four from 13 on, and
 IOService's two before the slot that is 135 on x86-64.
 """
@@ -170,6 +170,29 @@ EXPECTED = {
         }),
     },
 }
+# macOS 27's, as an arm64 kernel has them: it runs on no Intel Mac.
+EXPECTED["27"] = {
+    "IO80211Controller": (0x128, 471, {
+        468: "__ZN17IO80211Controller16setMulticastListEPK10ether_addrj",
+        469: "__ZN17IO80211Controller23getTotalRxUnicastFramesER24apple80211_tracker_stats",
+        470: "__ZN17IO80211Controller34reportsPerInterfacePeerCacheLimitsEv",
+    }),
+    "IO80211InfraProtocol": (0x130, 690, {
+        328: NETWORK + "13getTSOOptionsEPNS_19IOSkywalkTSOOptionsE",
+        329: NETWORK + "17ipsecOffloadSAAddEP16ipsec_offload_saPy",
+        333: NETWORK + "24ipsecOffloadPolicyDeleteEy",
+        334: NETWORK + "35_RESERVEDIOSkywalkNetworkInterface0Ev",
+        366: INFRA + "11postMessageEjPvmb",
+        367: INFRA + "21postMessageOutOfOrderEjPvmb",
+        460: SKYWALK + "20postPeerPresenceDoneEP10ether_addrb",
+        463: SKYWALK + "23getTotalRxUnicastFramesER34apple80211_tracker_interface_stats",
+        474: SKYWALK + "12syncDPSStatsEP26apple82011_postMessage_dps",
+        475: INFRA + "12setLinkStateE16IO80211LinkStatejbjj",
+        481: INFRA + "13createLQMDataEv",
+        482: INFRA + "16setBT_COEX_FLAGSEP21apple80211_state_data",
+        483: PURE,
+    }),
+}
 # The older kind, whose requests come by number, with nothing pure.
 EXPECTED["13"] = EXPECTED["12"] = {
     "IO80211Controller": (0x418, 457, {
@@ -251,7 +274,7 @@ ANSWERED["13"] = {**ANSWERED["13"], "ReimsWlanInterface": [STATION + "21attachTo
 # The same of awdl0's class, whose method for a new address is pure too.
 AWDL_ANSWERED = {release: "__ZN13ReimsWlanAwdl13setMacAddressER10ether_addr" for release in ("26", "15")}
 # The first of the requests, which are pure to the last slot.
-REQUESTS = {"26": 469, "15": 465, "14": 451}
+REQUESTS = {"27": 484, "26": 469, "15": 465, "14": 451}
 AWDL_CLASSES = ("IO80211AWDLProtocol", "IO80211P2PInterface")
 AWDL, AWDL_REQUESTS = "IO80211AWDLProtocol", {"26": 505, "15": 500, "14": 485}
 
@@ -266,7 +289,7 @@ def main(argv):
         raise SystemExit(__doc__)
     release = argv[1]
     expected = {n: e for n, e in EXPECTED[release].items() if n not in AWDL_CLASSES or argv[4:]}
-    here = on_arm64 if argv[2] == "arm64e" else lambda slot: slot
+    here = on_arm64 if argv[2] == "arm64e" and release != "27" else lambda slot: slot
     with open(argv[3], encoding="utf-8") as file:
         recorded = json.load(file)
     built = {c["name"]: c for c in recorded["classes"]}
@@ -281,7 +304,8 @@ def main(argv):
     check(sorted(built) == sorted(expected), f"the classes are {sorted(built)}")
     for name, (size, count, slots) in expected.items():
         if name == "IO80211Controller" and argv[2] == "arm64e":
-            slots = {**slots, **NAMED_ON_ARM64}
+            named = {on_arm64(s): n for s, n in NAMED_ON_ARM64.items()} if release == "27" else NAMED_ON_ARM64
+            slots = {**slots, **named}
         count, slots = here(count), {here(slot): want for slot, want in slots.items()}
         layout = built.get(name, {"size": 0, "slots": []})
         check(layout["size"] == size, f"{name} has {layout['size']:#x} bytes, not {size:#x}")

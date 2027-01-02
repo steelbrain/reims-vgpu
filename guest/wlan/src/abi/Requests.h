@@ -2,10 +2,12 @@
 // Copyright (C) 2026 watchthelight. Portions Copyright (c) 2026 thanhnndev and contributors. The
 // notices and licence texts are in NOTICE, beside this file, which says where this one is from.
 //
-// The requests an adapter's interface answers (IO80211InfraProtocol.h): 199 on macOS 26.7 and 190
-// on 15.8, in the order of their slots. The two releases have them in six runs of the same order;
-// between the runs each has some of its own. The numbers are the slots of macOS 26, from 471 on, or
-// of 15, from 467 on, where only 15 has the request. macOS 14's are in Requests14.h.
+// The requests an adapter's interface answers (IO80211InfraProtocol.h): 199 on macOS 26.7, 190 on
+// 15.8 and 206 on 27.3, in the order of their slots. The releases have them in six runs of the same
+// order; between the runs each has some of its own, and within them 27 lacks a few of 26's and has
+// a few more (RWLN_TO_26 and RWLN_FROM_27). The numbers are the slots of macOS 26, from 471 on, or
+// of 15, from 467 on, where only 15 has the request. What only 27 has bears no number. macOS 14's are
+// in Requests14.h.
 //
 // RWLN_REQUESTS lists them once. What ReimsWlanInterface does with each is its first word:
 // ANSWER, a method of its own; ACCEPT, taken with success, where macOS configures what the host's
@@ -26,6 +28,15 @@ struct apple80211_wcl_abort_join;
 using RwlnAbortJoin = apple80211_wcl_abort_join;
 #else
 using RwlnAbortJoin = void;
+#endif
+
+// A request within a run that came with macOS 27, or went with it.
+#if RWLN_MACOS >= 27
+#define RWLN_FROM_27(X, kind, method, argument) X(kind, method, argument)
+#define RWLN_TO_26(X, kind, method, argument)
+#else
+#define RWLN_FROM_27(X, kind, method, argument)
+#define RWLN_TO_26(X, kind, method, argument) X(kind, method, argument)
 #endif
 
 // clang-format off
@@ -82,9 +93,10 @@ using RwlnAbortJoin = void;
 	X(REFUSE, getLQM_SUMMARY, apple80211_lqm_summary *) /* 520 */ \
 	X(REFUSE, getSLOW_WIFI_FEATURE_ENABLED, apple80211_slow_wifi_feature_enabled *) /* 521 */ \
 	X(REFUSE, getTIMESYNC_INFO, apple80211_timesync_info *) /* 522 */ \
+	RWLN_FROM_27(X, REFUSE, getSENSING_CONFIG, apple80211_sensing_config_t *) \
 	X(REFUSE, getSENSING_DATA, apple80211_sensing_data_t *) /* 523 */ \
 	X(REFUSE, getWCL_FW_HOT_CHANNELS, apple80211_fw_hot_channels *) /* 524 */ \
-	X(ANSWER, getWCL_LOW_LATENCY_INFO, apple80211_low_latency_info *) /* 525 */ \
+	RWLN_TO_26(X, ANSWER, getWCL_LOW_LATENCY_INFO, apple80211_low_latency_info *) /* 525 */ \
 	X(ANSWER, getWCL_BSS_INFO, apple80211_beacon_msg *) /* 526 */ \
 	X(ANSWER, getWCL_TRAFFIC_COUNTERS, apple80211_wcl_traffic_counters *) /* 527 */ \
 	X(REFUSE, getWCL_GET_TX_BLANKING_STATUS, uint32_t *) /* 528 */ \
@@ -144,10 +156,11 @@ using RwlnAbortJoin = void;
 	X(REFUSE, setSET_PROPERTY, apple80211_set_property_unserialized_data *) /* 585 */ \
 	X(REFUSE, setROAM_CACHE_UPDATE, apple80211_roam_cache_data *) /* 586 */ \
 	X(REFUSE, setPM_MODE, apple80211_pm_mode *) /* 587 */ \
-	X(REFUSE, setSET_WIFI_ASSERTION_STATE, apple80211_wifi_assertion_data *) /* 588 */ \
+	RWLN_TO_26(X, REFUSE, setSET_WIFI_ASSERTION_STATE, apple80211_wifi_assertion_data *) /* 588 */ \
 	X(REFUSE, setREALTIME_QOS_MSCS, apple80211_state_data *) /* 589 */ \
+	RWLN_FROM_27(X, REFUSE, setSENSING_CONFIG, apple80211_sensing_config_t *) \
 	X(REFUSE, setSENSING_ENABLE, apple80211_sensing_enable_t *) /* 590 */ \
-	X(REFUSE, setSENSING_DISABLE, apple80211_sensing_disable_t *) /* 591 */
+	RWLN_TO_26(X, REFUSE, setSENSING_DISABLE, apple80211_sensing_disable_t *) /* 591 */
 
 #define RWLN_REQUESTS_4(X) \
 	X(ANSWER, setWCL_LEAVE_NETWORK, apple80211_leave_network *) /* 592 */ \
@@ -197,6 +210,7 @@ using RwlnAbortJoin = void;
 	X(REFUSE, setWOW_LOW_POWER_MODE, apple80211_wow_low_power_mode *) /* 633 */ \
 	X(REFUSE, setDUAL_POWER_MODE, apple80211_dual_power_mode_params *) /* 634 */ \
 	X(ACCEPT, setWCL_UPDATE_FAST_LANE, apple80211_fastlane *) /* 635 */ \
+	RWLN_FROM_27(X, REFUSE, setVIRTUAL_IF_STATE, apple80211_virtual_if_state *) \
 	X(REFUSE, setWCL_ASSOCIATED_SLEEP, apple80211_associated_sleep_config *) /* 636 */ \
 	X(REFUSE, setCONGESTION_CTRL_IND, apple80211_congestion_control_indication *) /* 637 */ \
 	X(REFUSE, setSTAND_ALONE_MODE_STATE, apple80211_standalone_state *) /* 638 */ \
@@ -237,6 +251,11 @@ using RwlnAbortJoin = void;
 	X(REFUSE, getACCESSORY_STATE, apple80211_device_accessory_info *) /* 545 */ \
 	X(REFUSE, getP2P_DEVICE_CAPABILITY, apple80211_p2p_device_capability *) /* 546 */ \
 	X(REFUSE, getPOWERTABLE_VERSION, apple80211_powertable_version_data *) /* 547 */ \
+	RWLN_FROM_27(X, REFUSE, getMCS_HE, apple80211_mcs_he_data *) \
+	RWLN_FROM_27(X, REFUSE, getMCS_BE, apple80211_mcs_be_data *) \
+	RWLN_FROM_27(X, REFUSE, getROAM_SLEEP_HISTORY, apple80211_roam_sleep_history *) \
+	RWLN_FROM_27(X, REFUSE, getSENSING_GET_INFO, apple80211_sensing_info_t *) \
+	RWLN_FROM_27(X, REFUSE, getCSI_FIRMWARE_STATS, apple80211_firmware_csi_stats_t *) \
 	RWLN_REQUESTS_3(X) \
 	RWLN_REQUESTS_4(X) \
 	RWLN_REQUESTS_5(X) \
@@ -247,7 +266,10 @@ using RwlnAbortJoin = void;
 	X(REFUSE, setACCESSORY_STATE, apple80211_device_accessory_info *) /* 666 */ \
 	X(REFUSE, setOS_ELIGIBILITY, apple80211_os_eligibility *) /* 667 */ \
 	X(REFUSE, setTX_MODE_CONFIG, apple80211_tx_mode_config *) /* 668 */ \
-	X(REFUSE, setMITIGATE_INTERFERENCE, apple80211_mitigate_interference *) /* 669 */
+	RWLN_TO_26(X, REFUSE, setMITIGATE_INTERFERENCE, apple80211_mitigate_interference *) /* 669 */ \
+	RWLN_FROM_27(X, REFUSE, setELNA_POWER_GAIN, apple80211_elna_power_gain *) \
+	RWLN_FROM_27(X, REFUSE, setBW_CHANGE, apple80211_bw_change *) \
+	RWLN_FROM_27(X, REFUSE, setRC2_BT_COEX_PARAM, apple80211_rc2_bt_coex_param *)
 #elif RWLN_MACOS >= 15
 #define RWLN_REQUESTS(X) \
 	RWLN_REQUESTS_1(X) \

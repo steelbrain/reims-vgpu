@@ -899,7 +899,7 @@ fn newer_than_known(profile: Profile, m: &Macos) -> bool {
 /// What a VM of `profile` that has the Wi-Fi card is told of the macOS its disk holds, `held`: that
 /// no driver starts in one of another release than [`macos_with_wifi`]'s, but for those
 /// [`unknown_build`] tells of. Where its disk doesn't say which it holds, an x86-64 VM is told
-/// nothing, and an arm64 one, whose newest macOS has no driver, which ones have.
+/// nothing, and an arm64 one, in which few releases have a driver, which ones have.
 fn no_driver(profile: Profile, held: Option<&[Macos]>) -> Option<String> {
     let releases = macos_with_wifi(profile);
     let (last, before) = releases.split_last()?;
@@ -929,9 +929,8 @@ fn no_driver(profile: Profile, held: Option<&[Macos]>) -> Option<String> {
             without.join(" and ")
         ));
     }
-    (held.is_none() && profile == Profile::VmappleArm64).then(|| {
-        format!("{works}. Any other macOS, 27 too, shows no Wi-Fi and stays on the wired network")
-    })
+    (held.is_none() && profile == Profile::VmappleArm64)
+        .then(|| format!("{works}. Any other macOS shows no Wi-Fi and stays on the wired network"))
 }
 
 /// What a VM is told whose host's Wi-Fi runs on iwd, by the macOS its disk holds, `held`. macOS 15

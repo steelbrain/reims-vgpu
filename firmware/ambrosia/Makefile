@@ -14,8 +14,8 @@
 #   make config-bundle GRAFT=<Graft.kext> REIMS_GRAPHICS=<ReimsGraphics.kext>
 #                      RGFXGATE=<RgfxGate.kext> \
 #                      [[REIMS_WLAN_AWDL=<ReimsWlanAwdl.kext>] \
-#                      REIMS_WLAN=<ReimsWlan.kext> REIMS_WLAN15=<ReimsWlan15.kext>
-#                      REIMS_WLAN14=<ReimsWlan14.kext>]
+#                      REIMS_WLAN=<ReimsWlan.kext> REIMS_WLAN27=<ReimsWlan27.kext>
+#                      REIMS_WLAN15=<ReimsWlan15.kext> REIMS_WLAN14=<ReimsWlan14.kext>]
 #                build/Config.cpio, our configuration: the bundle's config.plist with a
 #                Kernel > Add entry for each kext, in that order, and the displays' nodes
 #                (Graphics > DisplayNode, a list of names, which Ambrosia takes from its
@@ -72,7 +72,7 @@ config-bundle: $(BUILD)/ReimsGraphics.elf
 	rm -f $(BUILD)/Config.cpio
 	python3 -I -B tools/stage-config.py $(if $(filter 1,$(KVM)),--patches kvm.plist) \
 		$(BUILD)/config config.plist $(BUILD)/ReimsGraphics.elf \
-		"$(GRAFT)" "$(REIMS_GRAPHICS)" "$(RGFXGATE)" $(if $(REIMS_WLAN_AWDL),"$(REIMS_WLAN_AWDL)") $(if $(REIMS_WLAN_AWDL)$(REIMS_WLAN)$(REIMS_WLAN15)$(REIMS_WLAN14),"$(REIMS_WLAN)" "$(REIMS_WLAN15)" "$(REIMS_WLAN14)")
+		"$(GRAFT)" "$(REIMS_GRAPHICS)" "$(RGFXGATE)" $(if $(REIMS_WLAN_AWDL),"$(REIMS_WLAN_AWDL)") $(if $(REIMS_WLAN_AWDL)$(REIMS_WLAN)$(REIMS_WLAN27)$(REIMS_WLAN15)$(REIMS_WLAN14),"$(REIMS_WLAN)" "$(REIMS_WLAN27)" "$(REIMS_WLAN15)" "$(REIMS_WLAN14)")
 	cd $(BUILD)/config && { echo config.plist; echo Drivers/ReimsGraphics.elf; \
 		find Kexts -type f | LC_ALL=C sort; } | cpio -o -H newc > ../Config.cpio
 

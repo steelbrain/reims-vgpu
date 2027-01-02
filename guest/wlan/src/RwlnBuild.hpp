@@ -25,7 +25,9 @@
 // (crates/reims-ctl/src/wlan_builds.rs): the releases with that kernel that a guest has run, and
 // after a semicolon those with it that none has. "compared alone" ends one that no guest has run.
 static constexpr const char *kRwlnKernels[] = {
-#if (defined(__arm64e__) || defined(RWLN_TEST_ARM64E)) && RWLN_MACOS >= 26
+#if RWLN_MACOS >= 27 // on arm64 alone
+    "xnu-13432.61.2~6", // macOS 27.3 (26C62), 27.3.1 (26C91)
+#elif (defined(__arm64e__) || defined(RWLN_TEST_ARM64E)) && RWLN_MACOS >= 26
     "xnu-12377.161.14~5", // macOS 26.6.2 (25G83)
 #elif (defined(__arm64e__) || defined(RWLN_TEST_ARM64E)) && RWLN_MACOS >= 15
     "xnu-11417.140.69~1", // macOS 15.6.1 (24G90)

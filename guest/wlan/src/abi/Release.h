@@ -1,8 +1,9 @@
-// The macOS release whose Wi-Fi classes a build declares: 26, 15 or 14, whose classes have other
-// sizes and slots. A class's size and slots are fixed where a class derived from it is compiled, so
-// there is a kext for each (../../Makefile), and RWLN_MACOS says which one this is.
+// The macOS release whose Wi-Fi classes a build declares: 27, 26, 15 or 14, whose classes have other
+// sizes or slots, 27's for arm64 alone. A class's size and slots are fixed where a class derived from
+// it is compiled, so there is a kext for each (../../Makefile), and RWLN_MACOS says which one this is.
+// What is declared for 27 alone is read of its arm64 kernel: names, sizes and slots.
 //
-// On 15 and 26 the family has a Wi-Fi core of its own (WCL), which keeps what a scan heard, picks
+// From 15 on the family has a Wi-Fi core of its own (WCL), which keeps what a scan heard, picks
 // the access point of a join and holds the link. On 14 the driver does that itself. On 13, 12 and
 // 11 it does too, and is another kind of driver: a network driver as IOKit has them, with frames in
 // mbufs, whose requests come by number (macos13). RWLN_SKYWALK says which kind it is.
@@ -11,7 +12,7 @@
 
 #if !defined(RWLN_MACOS) ||                                                                     \
     (RWLN_MACOS != 11 && RWLN_MACOS != 12 && RWLN_MACOS != 13 && RWLN_MACOS != 14 && \
-     RWLN_MACOS != 15 && RWLN_MACOS != 26)
+     RWLN_MACOS != 15 && RWLN_MACOS != 26 && RWLN_MACOS != 27)
 #error "RWLN_MACOS is not a release whose Wi-Fi classes are declared here"
 #endif
 
@@ -25,7 +26,7 @@
 // others.
 #ifndef RWLN_AWDL
 #define RWLN_AWDL 0
-#elif RWLN_AWDL && (defined(__arm64e__) || defined(RWLN_TEST_ARM64E)) && RWLN_MACOS < 26
+#elif RWLN_AWDL && (RWLN_MACOS >= 27 || ((defined(__arm64e__) || defined(RWLN_TEST_ARM64E)) && RWLN_MACOS < 26))
 #error "AWDL's classes are not declared for this release"
 #endif
 // Whether the kext, on a macOS build it does not know, looks whether Apple's Wi-Fi is built of the

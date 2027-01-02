@@ -4,6 +4,12 @@
 #include <IOKit/IOMapper.h>
 #include <string.h>
 
+#if RWLN_MACOS >= 27
+#include <IOKit/IODeviceTreeSupport.h>
+
+#include "RwlnAddress.hpp"
+#endif
+
 namespace {
 
 // The Wi-Fi's rings. A frame's buffer is half a page and an event's a whole one, so that each lies in
@@ -17,6 +23,24 @@ constexpr RwlnSide::Shape kAwdlShapes[RWL_RINGS] = {{256, 2048}, {256, 2048}, {1
 constexpr RwlnSide::Registers kAwdlRegisters = {RWL_REG_AWDL_CONFIG_LO, RWL_REG_AWDL_CONFIG_HI,
                                                 RWL_REG_AWDL_CONTROL, RWL_REG_AWDL_STATUS,
                                                 RWL_REG_AWDL_DOORBELL};
+#endif
+
+#if RWLN_MACOS >= 27
+// The address the device tree has for the station in place of the host's (RwlnAddress.hpp).
+void pickAddress(uint8_t station[6])
+{
+	IORegistryEntry *const chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+	if (!chosen)
+		return;
+	OSObject *held[2] = {chosen->copyProperty(RGFX_WIFI_ADDRESS_PROPERTY),
+	                     chosen->copyProperty(RGFX_ECID_PROPERTY)};
+	const OSData *const named = OSDynamicCast(OSData, held[0]), *const ecid = OSDynamicCast(OSData, held[1]);
+	rwlnPickAddress(named ? named->getBytesNoCopy() : nullptr, named ? named->getLength() : 0,
+	                ecid ? ecid->getBytesNoCopy() : nullptr, ecid ? ecid->getLength() : 0, station);
+	OSSafeReleaseNULL(held[0]);
+	OSSafeReleaseNULL(held[1]);
+	chosen->release();
+}
 #endif
 
 constexpr uint64_t ringBytes(uint32_t slots)
@@ -235,6 +259,10 @@ const char *RwlnDevice::open(IOPCIDevice *provider)
 	memcpy(station + 4, &high, 2);
 	if ((station[0] & 1) != 0 || (low | (high & 0xffff)) == 0)
 		return "its address is no station's";
+#if RWLN_MACOS >= 27
+	memcpy(given, station, 6);
+	pickAddress(station);
+#endif
 	for (int i = 0; vector < 0; i++) {
 		int type = 0;
 		if (device->getInterruptType(i, &type) != kIOReturnSuccess)

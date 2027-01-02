@@ -8,16 +8,19 @@
 
 namespace {
 
-// Where the two releases' layouts part, in numbers of the test's own.
+// Where the releases' layouts part, in numbers of the test's own.
 struct Expected {
 	size_t beaconFlags, elements, beaconMax, extended, security, associate, capabilities;
 	bool sixGhz;
+	size_t linkUp, quality, later, last, station; // macOS 27 has the quality's later fields further on
 };
-constexpr Expected k26 = {0x40, 0x44, 0x844, 0x214, 0x113, 0x38c, 0x1c, true};
-constexpr Expected k15 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384, 0x18, false};
-constexpr Expected k14 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384, 0x14, false}; // 15's, but the last
-constexpr Expected k13 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384, 0x0e, false}; // and 12's
-constexpr Expected kIs = RWLN_MACOS == 26   ? k26
+constexpr Expected k26 = {0x40, 0x44, 0x844, 0x214, 0x113, 0x38c, 0x1c, true, 6, 0x1dc, 0, 0, 0x200};
+constexpr Expected k27 = {0x40, 0x44, 0x844, 0x224, 0x120, 0x290, 0x1c, true, 7, 0x250, 0x50, 0x58, 0x1fc};
+constexpr Expected k15 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384, 0x18, false, 6, 0x1dc, 0, 0, 0x200};
+constexpr Expected k14 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384, 0x14, false, 6, 0x1dc, 0, 0, 0x200}; // 15's, but one
+constexpr Expected k13 = {0x3c, 0x40, 0x840, 0x1e0, 0xdd, 0x384, 0x0e, false, 6, 0x1dc, 0, 0, 0x200}; // and 12's
+constexpr Expected kIs = RWLN_MACOS == 27   ? k27
+                         : RWLN_MACOS == 26 ? k26
                          : RWLN_MACOS == 15 ? k15
                          : RWLN_MACOS == 14 ? k14
                                             : k13;
@@ -361,7 +364,8 @@ void association()
 	check(rwlnGet<uint16_t>(d.data(), 4) == 2 && rwlnGet<uint32_t>(d.data(), 0xc) == 0 &&
 	          rwlnGet<uint32_t>(d.data(), 0x10) == 7 && std::memcmp(&d[0x14], "made up", 7) == 0 &&
 	          std::memcmp(&d[0x34], n.bssid, 6) == 0 && rwlnGet<uint32_t>(d.data(), 0x40) == 0 &&
-	          rwlnGet<uint16_t>(d.data(), 0xd0) == 0 && d[0x200] == 2 && d[0x205] == 5,
+	          rwlnGet<uint16_t>(d.data(), 0xd0) == 0 &&
+	          d[kIs.station] == 2 && d[kIs.station + 5] == 5,
 	      "asking for an open network");
 	std::vector<uint8_t> rsn = {48, 24, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac,
 	                            4,  2,  0, 0, 0x0f, 0xac, 2, 0, 0x0f, 0xac, 8, 0, 0};
@@ -415,6 +419,10 @@ void link()
 	check(std::memcmp(d, bssid, 6) == 0 && d[6] == 1 && rwlnGet<uint32_t>(d, 8) == 0, "a link up");
 	rwlnPutLinkStatus(d, bssid, false);
 	check(d[6] == 0 && rwlnGet<uint32_t>(d, 8) == 1, "a link down");
+	uint8_t told[0x14] = {};
+	check(!rwlnReadLinkUp(told), "macOS has the link down");
+	told[kIs.linkUp] = 1;
+	check(rwlnReadLinkUp(told), "macOS has the link up");
 	rwlnPutJoinDone(d, bssid, rwlnJoinFailure(RWL_JOIN_FAILED_OTHER));
 	check(rwlnGet<uint16_t>(d, 0) == 16 && d[5] == 2 && d[10] == 7 &&
 	          rwlnGet<uint32_t>(d, 0x14) == 0xe00002bc,
@@ -434,10 +442,12 @@ void link()
 	rwlnPutConnected(d, bssid, kRwlnJoined);
 	check(rwlnGet<uint16_t>(d, 0) == 0 && d[4] == 2 && d[9] == 7, "a finished join");
 	rwlnPutLinkQuality(d, -60, 0, 48, 7, 1000);
-	check(d[0] == 1 && rwlnGet<int32_t>(d, 4) == -60 && rwlnGet<uint32_t>(d, 0x14) == 7 &&
-	          rwlnGet<uint32_t>(d, 0x1c) == 8 && rwlnGet<uint32_t>(d, 0x24) == 1000 &&
-	          rwlnGet<uint32_t>(d, 0x28) == 48 && d[0x30] == 1 && d[0x54] == 1 && d[0x1d8] == 1 &&
-	          d[0x1d9] == 1,
+	const uint8_t *q = d + kIs.later;
+	check(d[0] == 1 && rwlnGet<int32_t>(d, 4) == -60 && rwlnGet<uint32_t>(q, 0x14) == 7 &&
+	          rwlnGet<uint32_t>(q, 0x1c) == 8 && rwlnGet<uint32_t>(q, 0x24) == 1000 &&
+	          rwlnGet<uint32_t>(q, 0x28) == 48 && q[0x30] == 1 && q[0x54] == 1 &&
+	          d[kIs.last + 0x1d8] == 1 && d[kIs.last + 0x1d9] == 1 &&
+	          kRwlnLinkQualitySize == kIs.quality,
 	      "the link's quality");
 	check(d[0x0b] == 0 && rwlnGet<uint16_t>(d, 0x0c) == 0 && d[0x0e] == 0 &&
 	          rwlnGet<uint16_t>(d, 0x10) == 0,

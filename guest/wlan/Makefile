@@ -1,4 +1,4 @@
-# ReimsWlan, the guest's Wi-Fi kext for macOS 26 and 15 to 11 on x86-64, and 26, 15 and 14 on arm64: an
+# ReimsWlan, the guest's Wi-Fi kext for macOS 26 and 15 to 11 on x86-64, and 27, 26, 15 and 14 on arm64: an
 # adapter of macOS's own Wi-Fi family on the reims-wlan device (src/ReimsWlan.hpp; the wire is
 # ../../crates/reims-vgpu-wireless/include/reims_wlan_wire.h). Builds on a Mac with Xcode's clang
 # and ld against the macOS SDK's Kernel.framework, and stages the kext with Graft's consumer rules
@@ -10,8 +10,8 @@
 #               build/awdl/ReimsWlanAwdl.kext, and 15's to 11's, build/15/awdl/ReimsWlan15Awdl.kext
 #               and so on
 #   make ARCH_NAME=arm64e BUILD=build/arm64e
-#               macOS 26's, 15's and 14's alone, and 26's with AWDL, for an arm64 guest, in a
-#               build directory of its own
+#               macOS 26's, 27's, 15's and 14's alone, and 26's with AWDL, for an arm64 guest, in
+#               a build directory of its own
 #   make test   all of them, with the layouts Graft holds a guest's classes to, and the native tests
 #               of the kext's own rules (tests/*.cpp, against the headers they test), for each
 #   make test-15  one release's alone, or test-awdl, test-15-awdl, test-14-awdl to test-11-awdl
@@ -52,10 +52,12 @@ ARCH = -arch $(ARCH_NAME) -isysroot $(SDK) \
 	-mmacosx-version-min=$(if $(filter arm64e,$(ARCH_NAME)),13.0,11.0)
 GRAFT_SDK ?= ../graft/sdk
 WIRE = ../../crates/reims-vgpu-wireless/include
+# RgfxGate's, for the address it names in an arm64 guest's device tree (src/RwlnAddress.hpp).
+GATE = ../rgfxgate/src
 
 # A method of Apple's classes often shares its name with one of a parent's: the declarations keep
 # both, as the slots do.
-FLAGS = $(ARCH) -mkernel -nostdinc -isystem $(KERNEL) -I$(WIRE) \
+FLAGS = $(ARCH) -mkernel -nostdinc -isystem $(KERNEL) -I$(WIRE) -I$(GATE) \
 	-DKERNEL -DBUNDLE_VERSION='"$(VERSION)"' -DBUNDLE_ID=ai.aneesiqbal.$(BUNDLE) \
 	-DRWLN_MACOS=$(RWLN_MACOS) $(if $(AWDL),-DRWLN_AWDL=1) \
 	-Os -Wall -Wextra -Wshadow-all -Werror -Wno-unused-parameter \
@@ -64,7 +66,7 @@ FLAGS = $(ARCH) -mkernel -nostdinc -isystem $(KERNEL) -I$(WIRE) \
 CXXFLAGS = $(FLAGS) -std=c++17 -fapple-kext -fno-rtti -fno-exceptions
 CFLAGS   = $(FLAGS) -std=c11
 
-HEADERS = $(wildcard src/*.hpp src/abi/*.h src/abi/*/*.h) $(WIRE)/reims_wlan_wire.h
+HEADERS = $(wildcard src/*.hpp src/abi/*.h src/abi/*/*.h) $(WIRE)/reims_wlan_wire.h $(GATE)/rgfx_wifi_address.h
 OBJECTS = $(BUILD)/obj/$(if $(filter $(ETHERNET),$(RWLN_MACOS)),ReimsWlanEthernet,ReimsWlan).o $(BUILD)/obj/ReimsWlanInterface.o \
 	$(BUILD)/obj/ReimsWlanRequests.o $(BUILD)/obj/RwlnDevice.o $(BUILD)/obj/kmod_info.o \
 	$(if $(AWDL),$(BUILD)/obj/ReimsWlanAwdl.o \
@@ -125,14 +127,15 @@ $(NOTICE): src/abi/NOTICE $(BINARY)
 # The native tests, in a file of their own, which nothing the kext is built from belongs in.
 include tests.mk
 
-# The older releases', and macOS 26's with AWDL, with the tool that staged macOS 26's. For arm64
-# those of the releases our arm64 guests can have.
+# The other releases', and macOS 26's with AWDL, with the tool that staged macOS 26's. For arm64
+# those of the releases our arm64 guests can have; macOS 27 runs on no Intel Mac.
 ifeq ($(RWLN_MACOS)$(AWDL),26)
 FOR_11 = RWLN_MACOS=11 BUILD=$(BUILD)/11 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_12 = RWLN_MACOS=12 BUILD=$(BUILD)/12 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_13 = RWLN_MACOS=13 BUILD=$(BUILD)/13 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_14 = RWLN_MACOS=14 BUILD=$(BUILD)/14 GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_15 = RWLN_MACOS=15 BUILD=$(BUILD)/15 GRAFT_KEXT=$(GRAFT_KEXT)
+FOR_27 = RWLN_MACOS=27 BUILD=$(BUILD)/27 GRAFT_KEXT=$(GRAFT_KEXT)
 
 FOR_awdl = AWDL=1 BUILD=$(BUILD)/awdl GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_15-awdl = RWLN_MACOS=15 AWDL=1 BUILD=$(BUILD)/15/awdl GRAFT_KEXT=$(GRAFT_KEXT)
@@ -141,19 +144,19 @@ FOR_11-awdl = RWLN_MACOS=11 AWDL=1 BUILD=$(BUILD)/11/awdl GRAFT_KEXT=$(GRAFT_KEX
 FOR_12-awdl = RWLN_MACOS=12 AWDL=1 BUILD=$(BUILD)/12/awdl GRAFT_KEXT=$(GRAFT_KEXT)
 FOR_13-awdl = RWLN_MACOS=13 AWDL=1 BUILD=$(BUILD)/13/awdl GRAFT_KEXT=$(GRAFT_KEXT)
 
-OLDER = 15 14 awdl $(if $(filter arm64e,$(ARCH_NAME)),,13 12 11 15-awdl 14-awdl 13-awdl 12-awdl 11-awdl)
-all: $(OLDER:%=all-%)
-$(OLDER:%=all-%): all-%: $(GRAFT_KEXT)
+OTHERS = 15 14 awdl $(if $(filter arm64e,$(ARCH_NAME)),27,13 12 11 15-awdl 14-awdl 13-awdl 12-awdl 11-awdl)
+all: $(OTHERS:%=all-%)
+$(OTHERS:%=all-%): all-%: $(GRAFT_KEXT)
 	$(MAKE) $(FOR_$*) all
 
-test: $(OLDER:%=test-%)
-$(OLDER:%=test-%): test-%: all-%
+test: $(OTHERS:%=test-%)
+$(OTHERS:%=test-%): test-%: all-%
 	$(MAKE) $(FOR_$*) test
 endif
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all all-11 all-12 all-13 all-14 all-15 all-awdl all-15-awdl all-14-awdl all-13-awdl \
+.PHONY: all all-11 all-12 all-13 all-14 all-15 all-27 all-awdl all-15-awdl all-14-awdl all-13-awdl \
 	all-12-awdl all-11-awdl test-11 test-12 test-13 \
-	test-14 test-15 test-awdl test-15-awdl test-14-awdl test-13-awdl test-12-awdl test-11-awdl clean
+	test-14 test-15 test-27 test-awdl test-15-awdl test-14-awdl test-13-awdl test-12-awdl test-11-awdl clean

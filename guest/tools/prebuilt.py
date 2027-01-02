@@ -74,19 +74,20 @@ SET = (
 # path. Ambrosia's config bundle places these kexts, each on every release: its Kernel > Add has no
 # kernel bounds. So the releases of a kext here are those Graft is to take it on, and its imports must
 # resolve on all (kc-imports.py checks both). ReimsWlan is for macOS 26.6 (Darwin 25.6.0),
-# ReimsWlan15 for 15.6 (Darwin 24.6.0) and ReimsWlan14 for 14.6 (Darwin 23.6.0): others, 26.0 among
-# them, have other Wi-Fi classes than they declare. 26.6 has a second with AWDL, right before the
-# plain one, as on x86-64.
+# ReimsWlan27 for 27.3 (Darwin 27.3.0), ReimsWlan15 for 15.6 (Darwin 24.6.0) and ReimsWlan14 for 14.6
+# (Darwin 23.6.0): others, 26.0 among them, have other Wi-Fi classes than they declare. 26.6 has a
+# second with AWDL, right before the plain one, as on x86-64.
 MIN_KERNEL_ARM64E = "23.0.0"
 EVERY_ARM64E = (MIN_KERNEL_ARM64E, MAX_KERNEL)
 WLAN_26_ARM64E, WLAN_15_ARM64E = ("25.6.0", "25.6.99"), ("24.6.0", "24.6.99")
-WLAN_14_ARM64E = ("23.6.0", "23.6.99")
+WLAN_27_ARM64E, WLAN_14_ARM64E = ("27.3.0", "27.3.99"), ("23.6.0", "23.6.99")
 SET_ARM64E = (
     ("Graft-arm64e.kext", "Binds and routes the owned guest kexts", EVERY_ARM64E),
     ("kext/ReimsGraphics.kext", "The reims-graphics display and accelerator", EVERY_ARM64E),
     ("rgfxgate/RgfxGate.kext", "Installs the reims-graphics Metal bundle and admits it", EVERY_ARM64E),
     ("wlan/awdl/ReimsWlanAwdl.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, with AWDL", WLAN_26_ARM64E),
     ("wlan/ReimsWlan.kext", "The Wi-Fi adapter on QEMU's reims-wlan device", WLAN_26_ARM64E),
+    ("wlan/27/ReimsWlan27.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 27", WLAN_27_ARM64E),
     ("wlan/15/ReimsWlan15.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 15", WLAN_15_ARM64E),
     ("wlan/14/ReimsWlan14.kext", "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 14", WLAN_14_ARM64E),
 )
@@ -100,6 +101,7 @@ DORMANT = {
     "ReimsGraphics.kext": {"com.apple.iokit.IOGraphicsFamily", "com.apple.AppleGraphicsDeviceControl"},
     "ReimsWlan.kext": WLAN_LIBRARIES,
     "ReimsWlanAwdl.kext": WLAN_LIBRARIES,
+    "ReimsWlan27.kext": WLAN_LIBRARIES,
     "ReimsWlan15.kext": WLAN_LIBRARIES,
     "ReimsWlan15Awdl.kext": WLAN_LIBRARIES,
     "ReimsWlan14.kext": WLAN_LIBRARIES,

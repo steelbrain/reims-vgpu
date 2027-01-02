@@ -282,6 +282,7 @@ IOReturn ReimsWlanInterface::getWCL_TRAFFIC_COUNTERS(apple80211_wcl_traffic_coun
 	return kIOReturnSuccess;
 }
 
+#if RWLN_MACOS < 27
 // Asked before each join, which a low-latency session would hold up.
 IOReturn ReimsWlanInterface::getWCL_LOW_LATENCY_INFO(apple80211_low_latency_info *data)
 {
@@ -289,13 +290,14 @@ IOReturn ReimsWlanInterface::getWCL_LOW_LATENCY_INFO(apple80211_low_latency_info
 	rwlnPut<uint32_t>(data, 0, 0);
 	return kIOReturnSuccess;
 }
+#endif
 
 // What macOS made of the link, by its own account.
 IOReturn ReimsWlanInterface::setWCL_LINK_STATE_UPDATE(apple80211_wcl_update_link_state *data)
 {
 	if (!data)
 		return kIOReturnBadArgument;
-	const bool up = rwlnGet<uint8_t>(data, 6) != 0;
+	const bool up = rwlnReadLinkUp(data);
 	return gated([this, up] {
 		if (up)
 			counters.familyLinkUp++;

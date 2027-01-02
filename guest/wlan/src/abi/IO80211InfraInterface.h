@@ -3,10 +3,11 @@
 // notices and licence texts are in NOTICE, beside this file, which says where this one is from.
 //
 // IO80211InfraInterface, a class of Apple's on macOS 26.7, or on 15.8 where RWLN_MACOS is 15
-// (x86-64): its size, its virtual methods in their slots' order and the methods it exports. A
-// number is a slot of macOS 26's, counted from the vtable's first word; where 15 has a method
-// more or less, its slots from there on are a few off. A return type is not in a method's exported
-// name, so those of methods we neither call nor override are a guess.
+// (both x86-64), or on 27.3 where it is 27 (arm64): its size, its virtual methods in their slots'
+// order and the methods it exports. A number is a slot of macOS 26's, counted from the vtable's
+// first word; where another release has a method more or less, its slots from there on are a few
+// off. A return type is not in a method's exported name, so those of methods we neither call nor
+// override are a guess.
 // macOS 14's is in macos14.
 
 #pragma once
@@ -43,6 +44,7 @@ struct apple80211_lqm_summary;
 struct apple80211_rx_data_stall_report;
 struct apple80211_scan_data;
 struct apple80211_stat_report;
+struct apple80211_state_data;
 struct apple80211_wcl_advisory_info;
 struct apple80211_wcl_tx_rx_latency;
 struct apple80211_wcl_update_link_state;
@@ -90,6 +92,9 @@ public:
 	IOReturn bpfTap(uint32_t a1, uint32_t a2) override; // 318
 	IOReturn hwConfigNicProxyData(nicproxy_info_s *a1) override; // 343
 	IOReturn postMessage(uint32_t a1, void *a2, unsigned long a3, bool a4) override; // 357
+#if RWLN_MACOS >= 27
+	IOReturn postMessageOutOfOrder(uint32_t a1, void *a2, unsigned long a3, bool a4) override;
+#endif
 	// 359
 	void recordOutputPackets(TxSubmissionDequeueStats *a1, TxSubmissionDequeueStats *a2) override;
 	// 361
@@ -155,7 +160,7 @@ public:
 	uint32_t getAssocState() override; // 429
 	IOReturn getLQMSummary(apple80211_lqm_summary *a1) override; // 440
 
-	// Its own, slots 463 to 470, and 462 to 466 on macOS 15.
+	// Its own, slots 463 to 470, 462 to 466 on macOS 15, and one more on 27.
 #if RWLN_MACOS >= 26
 	// 463
 	virtual bool setLinkState(IO80211LinkState a1, uint32_t a2, bool a3, uint32_t a4, uint32_t a5);
@@ -172,6 +177,9 @@ public:
 	virtual IOReturn setWCL_LINK_STATE_UPDATE(apple80211_wcl_update_link_state *a1); // 468
 #endif
 	virtual IOReturn createLQMData(); // 469
+#if RWLN_MACOS >= 27
+	virtual IOReturn setBT_COEX_FLAGS(apple80211_state_data *a1);
+#endif
 #if RWLN_MACOS >= 26
 	virtual IOReturn setMacAddress(mloAddrArray &a1) = 0; // 470
 #endif

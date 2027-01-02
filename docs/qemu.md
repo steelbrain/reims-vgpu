@@ -4715,8 +4715,10 @@ known.
 macOS's MobileGestalt then names that address and says the Mac has Wi-Fi, which it did not before. What
 a person sees stays as it was (**measured**, macOS 27.3): System Settings, the Control Centre and
 AirDrop say that Wi-Fi is off, and System Information and the network ports list no Wi-Fi card. Where an
-arm64 VM does have the host's Wi-Fi, its card has an address of its own beside this one; that pair was
-not tried. An x86-64 guest gets none of this.
+arm64 VM does have the host's Wi-Fi, the card of a macOS 27 guest takes this same address
+([architecture.md](architecture.md) 9.1). On the older releases its card has an address of its own
+beside this one, and Wi-Fi works with the pair (**measured**, macOS 26.6.2 under Rootstock). An x86-64
+guest gets none of this.
 
 Not **measured** by us: a whole sign-in, which needs an account, and so whether push notifications
 reach the VM. Without an account `apsd` connects to nothing, and whether it has its certificate goes
@@ -5081,7 +5083,7 @@ kexts' arm64e builds, and `check-boot.sh` checks one boot of it:
 make -C firmware/ambrosia config-bundle GRAFT=<Graft.kext> \
   REIMS_GRAPHICS=<ReimsGraphics.kext> RGFXGATE=<RgfxGate.kext> \
   [[REIMS_WLAN_AWDL=<ReimsWlanAwdl.kext>] REIMS_WLAN=<ReimsWlan.kext> \
-   REIMS_WLAN15=<ReimsWlan15.kext> REIMS_WLAN14=<ReimsWlan14.kext>]   # for a guest with a reims-wlan card
+   REIMS_WLAN27=<ReimsWlan27.kext> REIMS_WLAN15=<ReimsWlan15.kext> REIMS_WLAN14=<ReimsWlan14.kext>]   # for a guest with a reims-wlan card
 make -C firmware/ambrosia guest-tools          # on a Mac: the guest probes for arm64
 firmware/ambrosia/check-boot.sh -f <Ambrosia>/target/ambrosia.bin \
   -q <qemu-system-aarch64 with the device> ~/.local/share/reims-ctl/vms/macos-26

@@ -618,8 +618,14 @@ messages an adapter's firmware causes.
   `ReimsWlan15.kext`, with a bundle ID of its own, for macOS 15 (Darwin 24.6.0, 15.7's and 15.8's,
   to 24.99.99). `ReimsWlan14.kext`, `ReimsWlan13.kext`, `ReimsWlan12.kext` and `ReimsWlan11.kext`
   are for macOS 14 to 11, each from the Darwin of its release's last versions. An arm64 guest has
-  macOS 26's, 15's and 14's, built for arm64e: Ambrosia places all on any macOS, so each must link
-  on every one, and Graft keeps each off the others.
+  macOS 26's, 15's and 14's, built for arm64e, and `ReimsWlan27.kext` for macOS 27 (Darwin 27.3.0),
+  which runs on no x86-64 Mac: Ambrosia places all on any macOS, so each must link on every one, and
+  Graft keeps each off the others.
+- **The card's address on macOS 27** is the one `/chosen` names in the device tree, `mac-address-wifi0`,
+  which RgfxGate writes there from the VM's ECID whether the VM has the card or not
+  ([qemu.md](qemu.md)), so macOS knows one address of its Wi-Fi alone. The driver tells the device of
+  it (`RwlnAddress.hpp`). On the older releases the card keeps the address QEMU gives it: macOS keeps a
+  network port's settings by its address, and an existing VM would show a second port.
 - **AWDL**, the direct link between Apple devices that AirDrop uses, is in a second kext for each
   of these releases on x86-64, `ReimsWlanAwdl.kext` for macOS 26 and `ReimsWlan15Awdl.kext` to
   `ReimsWlan11Awdl.kext` for the others: the same driver with an interface more, `awdl0`

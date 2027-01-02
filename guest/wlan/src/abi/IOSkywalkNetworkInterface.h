@@ -3,10 +3,11 @@
 // notices and licence texts are in NOTICE, beside this file, which says where this one is from.
 //
 // IOSkywalkNetworkInterface, a class of Apple's on macOS 26.7, or on 15.8 where RWLN_MACOS is 15
-// (x86-64): its size, its virtual methods in their slots' order and the methods it exports. A
-// number is a slot of macOS 26's, counted from the vtable's first word; where 15 has a method
-// more or less, its slots from there on are a few off. A return type is not in a method's exported
-// name, so those of methods we neither call nor override are a guess.
+// (both x86-64), or on 27.3 where it is 27 (arm64): its size, its virtual methods in their slots'
+// order and the methods it exports. A number is a slot of macOS 26's, counted from the vtable's
+// first word; where another release has a method more or less, its slots from there on are a few
+// off. A return type is not in a method's exported name, so those of methods we neither call nor
+// override are a guess.
 
 #pragma once
 
@@ -24,6 +25,8 @@ struct if_link_status;
 struct ifdrv;
 struct ifnet_init_eparams;
 struct ifnet_traffic_descriptor_common;
+struct ipsec_offload_policy;
+struct ipsec_offload_sa;
 struct sockaddr_dl;
 
 static constexpr unsigned long kIOSkywalkNetworkInterfaceSize = RWLN_MACOS >= 26 ? 0xe0 : 0xd0;
@@ -46,8 +49,8 @@ public:
 	IOReturn enable(uint32_t a1) override; // 268
 	IOReturn disable(uint32_t a1) override; // 269
 
-	// Its own, slots 284 to 334, and to 333 on macOS 14 and 15. 14 has the first two at 321 and 322,
-	// and those between two lower than 15.
+	// Its own, slots 284 to 334, to 333 on macOS 14 and 15, and five more on 27. 14 has the first two
+	// at 321 and 322, and those between two lower than 15.
 #if RWLN_MACOS >= 15
 	// 284
 	virtual IOReturn registerNetworkInterfaceWithLogicalLink(
@@ -106,6 +109,13 @@ public:
 	virtual IOReturn deregisterLogicalLink();
 #endif
 	virtual IOReturn getTSOOptions(IOSkywalkNetworkInterface::IOSkywalkTSOOptions *a1); // 324
+#if RWLN_MACOS >= 27
+	virtual IOReturn ipsecOffloadSAAdd(ipsec_offload_sa *a1, uint64_t *a2);
+	virtual IOReturn ipsecOffloadSADelete(uint64_t a1);
+	virtual IOReturn ipsecOffloadSAAdvanceESN(uint64_t a1, uint64_t a2);
+	virtual IOReturn ipsecOffloadPolicyAdd(ipsec_offload_policy *a1, uint64_t *a2);
+	virtual IOReturn ipsecOffloadPolicyDelete(uint64_t a1);
+#endif
 	virtual void _RESERVEDIOSkywalkNetworkInterface0();
 	virtual void _RESERVEDIOSkywalkNetworkInterface1();
 	virtual void _RESERVEDIOSkywalkNetworkInterface2();

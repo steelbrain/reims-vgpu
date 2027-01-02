@@ -4,10 +4,10 @@
 /*
  * What macOS's Wi-Fi family and the reims-wlan device say to each other, in the family's
  * layouts: each request's and event's fields by their offsets, written from and read into the
- * device's records (reims_wlan_wire.h). macOS 15 and 26 have the same ones but where RWLN_MACOS
- * chooses between two, and macOS 14 more of its own (RwlnPayloads14.hpp). Only offsets, sizes and
- * values are the family's; the code is ours. Nothing here needs the kernel, so the native tests run
- * it (tests/payloads_test.cpp).
+ * device's records (reims_wlan_wire.h). The releases from macOS 15 on have the same ones but where
+ * RWLN_MACOS chooses between them, and macOS 14 more of its own (RwlnPayloads14.hpp). Only offsets,
+ * sizes and values are the family's; the code is ours. Nothing here needs the kernel, so the native
+ * tests run it (tests/payloads_test.cpp).
  */
 
 #pragma once
@@ -67,7 +67,7 @@ enum RwlnMessage : uint32_t {
 
 // The family takes each of these at exactly this size.
 static constexpr size_t kRwlnAvailableSize = RWLN_MACOS >= 15 ? 0xf8 : 0xb8;
-static constexpr size_t kRwlnLinkQualitySize = 0x1dc;
+static constexpr size_t kRwlnLinkQualitySize = RWLN_MACOS >= 27 ? 0x250 : 0x1dc;
 static constexpr size_t kRwlnBeaconsSize = 0x58;
 static constexpr size_t kRwlnJoinDoneSize = 0x1c;
 static constexpr size_t kRwlnFirstBeaconSize = 0x14;
@@ -401,12 +401,12 @@ static constexpr size_t kRwlnLeaveSaid = 0x13;
 // What the family asks about the network joined once the link is up (WCL_EXTENDED_BSS_INFO): its
 // rates, its HT and VHT coding sets and its security element, whole. The four versions the caller
 // wrote stay.
-static constexpr size_t kRwlnExtendedSize = RWLN_MACOS >= 26 ? 0x214 : 0x1e0;
+static constexpr size_t kRwlnExtendedSize = RWLN_MACOS >= 27 ? 0x224 : RWLN_MACOS >= 26 ? 0x214 : 0x1e0;
 inline void rwlnPutExtended(void *data, const RwlNetwork *network, const uint8_t *elements)
 {
 	static constexpr size_t kRates = 0x00, kHt = 0xbc, kVht = 0xcc, kHe = 0xd4;
-	static constexpr size_t kSecurity = RWLN_MACOS >= 26 ? 0x113 : 0xdd;
-	static constexpr size_t kSecuritySize = kRwlnExtendedSize - kSecurity;
+	static constexpr size_t kSecurity = RWLN_MACOS >= 27 ? 0x120 : RWLN_MACOS >= 26 ? 0x113 : 0xdd;
+	static constexpr size_t kSecuritySize = RWLN_MACOS >= 26 ? 0x101 : kRwlnExtendedSize - kSecurity;
 	static constexpr uint32_t kRatesMax = 15;
 	uint32_t versions[4];
 	const size_t at[4] = {kRates, kHt, kVht, kHe};
@@ -475,7 +475,7 @@ inline uint8_t rwlnSecurityOf(const uint8_t *elements, uint32_t length)
 // The driver's own request that macOS join a network (apple80211_assoc_data), as for one a person
 // picks. Its key is no key: the host is on the network already, and the driver answers this join by
 // itself. `exact`: only through this access point.
-static constexpr size_t kRwlnAssociateSize = RWLN_MACOS >= 26 ? 0x38c : 0x384;
+static constexpr size_t kRwlnAssociateSize = RWLN_MACOS >= 27 ? 0x290 : RWLN_MACOS >= 26 ? 0x38c : 0x384;
 static constexpr uint8_t kRwlnNoKey = '0';
 static constexpr uint32_t kRwlnNoKeyLength = 32;
 inline void rwlnPutAssociate(void *data, const RwlNetwork &network, const uint8_t *elements,
@@ -510,8 +510,10 @@ inline void rwlnPutAssociate(void *data, const RwlNetwork &network, const uint8_
 		             memcpy(bytes + 0xd2, body - 2, size + 2);
 	             });
 	bytes[0x1d3] = exact ? 0x20 : 0;
-	rwlnPut<uint32_t>(data, 0x1fc, upper);
-	memcpy(bytes + 0x200, station, 6);
+	// macOS 27 has the kinds of security once, and a word for newer ones than these at 0x26c.
+	if (RWLN_MACOS < 27)
+		rwlnPut<uint32_t>(data, 0x1fc, upper);
+	memcpy(bytes + (RWLN_MACOS >= 27 ? 0x1fc : 0x200), station, 6);
 }
 
 // Where a scan's request has the name it is for, and its length ahead of it.
@@ -602,6 +604,13 @@ inline bool rwlnSameName(const uint8_t *a, uint32_t aLength, const uint8_t *b, u
 }
 
 // --- The link -----------------------------------------------------------------------------------
+
+// Whether the link is up, by macOS's own account of it (WCL_LINK_STATE_UPDATE): macOS 27 has a byte
+// more ahead of the word.
+inline bool rwlnReadLinkUp(const void *data)
+{
+	return rwlnGet<uint8_t>(data, RWLN_MACOS >= 27 ? 7 : 6) != 0;
+}
 
 inline void rwlnPutLinkStatus(void *data, const uint8_t bssid[6], bool up)
 {
@@ -701,14 +710,15 @@ inline void rwlnTellJoinFailed(const uint8_t bssid[6], uint32_t reason, Tell tel
 #include "RwlnPayloads14.hpp"
 #endif
 
-// The link's quality, in macOS 26's layout: 15 has another, and is not told
-// (ReimsWlanInterface::onQuality). The family ends a link whose beacons and traffic have both been silent for
+// The link's quality, in macOS 26's layout and 27's, whose fields past the noise lie further on: 15
+// has another, and is not told (ReimsWlanInterface::onQuality). The family ends a link whose beacons and traffic have both been silent for
 // 60 s by this message's account: `beacons` counts those since the last one, `count` the messages
 // so far, so that the second of its two counters is past the first, and `frames` those received.
 // macOS answers a program's question for the noise from here (rwlnNoiseGiven).
 inline void rwlnPutLinkQuality(void *data, int16_t signal, int16_t noise, uint32_t beacons,
                                uint32_t count, uint32_t frames)
 {
+	static constexpr size_t kLater = RWLN_MACOS >= 27 ? 0x50 : 0, kLast = RWLN_MACOS >= 27 ? 0x58 : 0;
 	memset(data, 0, kRwlnLinkQualitySize);
 	rwlnPut<uint8_t>(data, 0x00, 1); // the signal is given
 	rwlnPut<int32_t>(data, 0x04, signal);
@@ -718,15 +728,15 @@ inline void rwlnPutLinkQuality(void *data, int16_t signal, int16_t noise, uint32
 		rwlnPut<uint8_t>(data, 0x0e, 1);
 		rwlnPut<int16_t>(data, 0x10, noise);
 	}
-	rwlnPut<uint32_t>(data, 0x14, count);
-	rwlnPut<uint32_t>(data, 0x1c, count + 1);
-	rwlnPut<uint32_t>(data, 0x24, frames);
-	rwlnPut<uint32_t>(data, 0x28, beacons);
-	rwlnPut<uint32_t>(data, 0x2c, beacons);
-	rwlnPut<uint8_t>(data, 0x30, 1);
-	rwlnPut<uint8_t>(data, 0x54, 1);
-	rwlnPut<uint8_t>(data, 0x1d8, 1);
-	rwlnPut<uint8_t>(data, 0x1d9, 1);
+	rwlnPut<uint32_t>(data, kLater + 0x14, count);
+	rwlnPut<uint32_t>(data, kLater + 0x1c, count + 1);
+	rwlnPut<uint32_t>(data, kLater + 0x24, frames);
+	rwlnPut<uint32_t>(data, kLater + 0x28, beacons);
+	rwlnPut<uint32_t>(data, kLater + 0x2c, beacons);
+	rwlnPut<uint8_t>(data, kLater + 0x30, 1);
+	rwlnPut<uint8_t>(data, kLater + 0x54, 1);
+	rwlnPut<uint8_t>(data, kLast + 0x1d8, 1);
+	rwlnPut<uint8_t>(data, kLast + 0x1d9, 1);
 }
 inline void rwlnPutBeacons(void *data, uint32_t beacons)
 {

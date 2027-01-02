@@ -41,6 +41,7 @@ struct apple80211_country_code_data;
 struct apple80211_debug_command;
 struct apple80211_platform_config;
 struct apple80211_power_data;
+struct apple80211_tracker_stats;
 struct apple80211_version_data;
 #ifndef RWLN_ENUM_IO80211CountryCodeOp
 #define RWLN_ENUM_IO80211CountryCodeOp
@@ -161,6 +162,10 @@ public:
 	virtual void _RESERVEDIO80211Controller14();
 	virtual void _RESERVEDIO80211Controller15();
 	virtual void setMulticastList(ether_addr const *a1, uint32_t a2); // 464
+#if RWLN_MACOS >= 27
+	virtual IOReturn getTotalRxUnicastFrames(apple80211_tracker_stats &a1);
+	virtual bool reportsPerInterfacePeerCacheLimits();
+#endif
 
 	IOReturn postMessage(IO80211SkywalkInterface *iface, uint32_t code, void *data,
 	        unsigned long length, bool flag);

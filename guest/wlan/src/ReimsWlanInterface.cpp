@@ -374,7 +374,7 @@ bool ReimsWlanInterface::startDevice()
 		IOLog("ReimsWlan: the device did not start: %s\n", what);
 		return false;
 	}
-	if (memcmp(station, device->address(), 6) != 0)
+	if (memcmp(station, device->hostAddress(), 6) != 0)
 		postAddress();
 	if (powered)
 		postPower();
