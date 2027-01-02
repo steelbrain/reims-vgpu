@@ -20,11 +20,14 @@ struct Host {
     refuse: AtomicBool,
     /// Opens tried.
     tried: AtomicUsize,
+    /// How many of the open ones are stuck.
+    stuck: AtomicUsize,
 }
 
 /// A made-up open GPU, which says as it is opened or dropped beside another.
 struct Fake {
     host: Arc<Host>,
+    stuck: AtomicBool,
 }
 
 impl Fake {
@@ -34,11 +37,30 @@ impl Fake {
             return Err(Error::NoDevice("made up".to_owned()));
         }
         let before = host.open.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(before, 0, "a context opened before the last one was let go");
+        let stuck = host.stuck.load(Ordering::SeqCst);
+        assert_eq!(
+            before, stuck,
+            "a context opened before the last one was let go"
+        );
         host.opened.fetch_add(1, Ordering::SeqCst);
         Ok(Self {
             host: Arc::clone(host),
+            stuck: AtomicBool::new(false),
         })
+    }
+
+    /// Its GPU's work runs past its deadline, or, where not `now`, has ended after all.
+    fn gets_stuck(&self, now: bool) {
+        assert_ne!(self.stuck.swap(now, Ordering::SeqCst), now);
+        if now {
+            self.host.stuck.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.host.stuck.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    fn is_stuck(&self) -> bool {
+        self.stuck.load(Ordering::SeqCst)
     }
 }
 
@@ -57,10 +79,10 @@ fn on_demand(
     let first = Arc::new(Fake::open(host).expect("the first open"));
     let opens = Arc::clone(host);
     OnDemand::of(
-        first,
+        Some(first),
         &StdRuntime::shared(),
         linger,
-        Box::new(move || Fake::open(&opens)),
+        (Box::new(move || Fake::open(&opens)), Fake::is_stuck),
         Box::new(before_let_go),
         Arc::default(),
     )
@@ -92,6 +114,61 @@ fn a_context_is_open_while_leased_and_goes_after_the_last_lease() {
     drop(second);
     assert!(eventually(|| open() == 0), "let go after the last lease");
     assert_eq!(host.opened.load(Ordering::SeqCst), 2);
+}
+
+/// A stuck context is its holders' alone: the same lease's next use, and another's, have one opened
+/// beside it, and what it held goes as its last holder does. Past [`MOST_STUCK`] of them an open
+/// fails at once, and one whose work ended after all makes room for another.
+#[test]
+fn another_context_takes_a_stuck_ones_place() {
+    let host = Arc::new(Host::default());
+    let gpu = on_demand(&host, SHORT, |_| {});
+    let lease = gpu.lease();
+    let first = lease.gpu().expect("open");
+    first.gets_stuck(true);
+    let second = lease.gpu().expect("another beside it");
+    assert!(!Arc::ptr_eq(&first, &second));
+    let other = gpu.lease();
+    assert!(Arc::ptr_eq(&other.gpu().expect("open"), &second));
+    second.gets_stuck(true);
+    let tried = host.tried.load(Ordering::SeqCst);
+    for lease in [&lease, &other, &gpu.lease()] {
+        let refused = lease.gpu();
+        assert!(matches!(refused.err(), Some(Error::Stalled(_))));
+    }
+    assert_eq!(host.tried.load(Ordering::SeqCst), tried, "opened a third");
+    first.gets_stuck(false);
+    drop(first);
+    let third = other.gpu().expect("another, the first's work done");
+    assert!(!third.is_stuck());
+    assert_eq!(host.open.load(Ordering::SeqCst), 2, "the second and third");
+    drop((third, lease, other));
+    let stuck_alone = || host.open.load(Ordering::SeqCst) == 1 && !gpu.is_open();
+    assert!(eventually(stuck_alone), "the idle one goes");
+    drop(second);
+    assert_eq!(host.open.load(Ordering::SeqCst), 0);
+}
+
+/// A context none was handed over for is opened for its first lease.
+#[test]
+fn a_context_that_was_never_open_is_opened_for_its_first_lease() {
+    let host = Arc::new(Host::default());
+    let opens = Arc::clone(&host);
+    let gpu: OnDemand<Fake> = OnDemand::of(
+        None,
+        &StdRuntime::shared(),
+        SHORT,
+        (Box::new(move || Fake::open(&opens)), Fake::is_stuck),
+        Box::new(|_| {}),
+        Arc::default(),
+    );
+    assert!(!gpu.is_open());
+    assert_eq!(host.tried.load(Ordering::SeqCst), 0);
+    let lease = gpu.lease();
+    lease.gpu().expect("opened");
+    drop(lease);
+    let gone = || host.open.load(Ordering::SeqCst) == 0;
+    assert!(eventually(gone), "let go after the last lease");
 }
 
 /// A lease alone has the context opened, before anything asks for the GPU: the wait for the open

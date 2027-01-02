@@ -264,8 +264,8 @@ impl<P: Platform> Filler<P> {
     }
 
     /// The session's input for frames of the format and size `of`, `row_bytes` a row, from `luma`
-    /// and `chroma`: the one made for them, else a new one (module doc). `Err` says why none is
-    /// made.
+    /// and `chroma`: the one made for them on the context its GPU has now, else a new one (module
+    /// doc). `Err` says why none is made.
     fn input_for(
         &mut self,
         luma: &OutputPlane<P>,
@@ -276,7 +276,10 @@ impl<P: Platform> Filler<P> {
         if let Some(why) = &self.refused {
             return Err(why.clone());
         }
-        let input = match self.input.take().filter(|i| i.of == of) {
+        let gpu = self.gpu.gpu().map_err(|error| error.to_string())?;
+        let made = self.input.take();
+        // Another context takes a stuck one's place (`reims_vgpu_video::nvidia::OnDemand`).
+        let input = match made.filter(|i| i.of == of && i.import.is_on(&gpu)) {
             Some(input) => input,
             None => match self.make_input(luma, chroma, row_bytes, of) {
                 Ok(input) => input,

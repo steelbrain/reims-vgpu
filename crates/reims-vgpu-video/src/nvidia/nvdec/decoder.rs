@@ -527,9 +527,10 @@ pub(crate) fn destroy_kept() {
     destroy_kept_where(|_| true);
 }
 
-/// Destroys every decoder kept on `gpu`, each of which holds its context: whether there was one.
+/// Destroys every decoder kept on `gpu`'s device, each of which holds its context and some of the
+/// GPU's memory: whether there was one.
 pub(crate) fn destroy_kept_on(gpu: &Gpu) -> bool {
-    destroy_kept_where(|made| made.gpu.context() == gpu.context())
+    destroy_kept_where(|made| made.gpu.is_beside(gpu))
 }
 
 /// What `make` makes, tried once more where it fails and `empty` then gave up something kept: a

@@ -347,8 +347,15 @@ impl Session {
         })
     }
 
-    /// `Err` where a lock of the session's passed its deadline.
+    /// `Err` where a lock of the session's passed its deadline, or one of another session on its
+    /// GPU's context did and has not returned (`crate::nvidia::cuda`).
     fn check_not_stalled(&self) -> Result<(), Error> {
+        if self.is_beside_a_late_one() {
+            return Err(Error::Stalled(
+                "an earlier picture of another NVENC session in time, whose context it shares"
+                    .to_owned(),
+            ));
+        }
         if self.gone || self.stuck.borrow().is_some() {
             return Err(Error::Stalled(
                 "an earlier picture of this NVENC session in time, which it may still be encoding"
@@ -358,10 +365,19 @@ impl Session {
         Ok(())
     }
 
-    /// Whether a lock of the session's passed its deadline and has returned
-    /// since, or never will be made.
+    /// Whether its GPU's context is stuck, and not by a lock of its own.
+    fn is_beside_a_late_one(&self) -> bool {
+        !self.gone && self.stuck.borrow().is_none() && self.gpu.is_stuck()
+    }
+
+    /// Whether another session may take a stalled one's place: a lock of the
+    /// session's passed its deadline and has returned since, or never will be
+    /// made; or it is another session's that keeps the context, and the other
+    /// place is on another context (`crate::nvidia::on_demand`).
     fn late_work_done(&self) -> bool {
-        self.gone || (self.stuck.borrow().as_ref()).is_some_and(|(_, locking)| locking.is_given())
+        self.gone
+            || self.is_beside_a_late_one()
+            || (self.stuck.borrow().as_ref()).is_some_and(|(_, locking)| locking.is_given())
     }
 
     /// Whether a lock of the session's own passed its deadline.
@@ -1121,10 +1137,22 @@ impl Drop for Session {
             return;
         }
         drop(locks);
-        let current = self
-            .gpu
-            .push()
-            .inspect_err(|e| log::warn!(kind:% = e; "{e}"));
+        let gpu = Arc::clone(&self.gpu);
+        let current = match gpu.push() {
+            Ok(current) => current,
+            Err(Error::Stalled(_)) => {
+                let what = "an NVENC session on a context that another's late picture keeps";
+                wait::keep(what.to_owned(), Box::new(Beside(self.moved_out())));
+                return;
+            }
+            Err(e) => {
+                // NVENC may read its inputs' memory and its configuration for as long as it has
+                // the session, on a context that stays for it.
+                log::warn!(kind:% = e; "an NVENC session is left undestroyed: {e}");
+                std::mem::forget(self.moved_out());
+                return;
+            }
+        };
         let api = &self.nvenc.api;
         // The mappings of registered inputs still standing, whose pictures
         // were never locked, then its buffers, as the header asks; none is
@@ -1162,13 +1190,10 @@ impl Drop for Session {
 }
 
 impl Session {
-    /// Hands the stalled session, whose lock of `output` is `locking`, to
-    /// its lock thread to finish (`locks`), and keeps a record of it in
-    /// `crate::nvidia::wait`'s list until the thread has destroyed it. With no lock
-    /// thread, which a stalled session always has, it is leaked whole.
-    fn finish_on(&mut self, locks: Option<Locks>, output: *mut c_void, locking: Locking) {
-        let what = "an NVENC session and its lock of a picture".to_owned();
-        let session = Session {
+    /// The session, with all that is NVENC's of it, moved out of this one, which makes no call
+    /// any more: one with no lock thread, that whoever holds it destroys as it drops.
+    fn moved_out(&mut self) -> Session {
+        Session {
             nvenc: self.nvenc,
             encoder: self.encoder,
             gpu: Arc::clone(&self.gpu),
@@ -1182,7 +1207,16 @@ impl Session {
             locks: OnceCell::from(None),
             stuck: RefCell::new(None),
             gone: false,
-        };
+        }
+    }
+
+    /// Hands the stalled session, whose lock of `output` is `locking`, to
+    /// its lock thread to finish (`locks`), and keeps a record of it in
+    /// `crate::nvidia::wait`'s list until the thread has destroyed it. With no lock
+    /// thread, which a stalled session always has, it is leaked whole.
+    fn finish_on(&mut self, locks: Option<Locks>, output: *mut c_void, locking: Locking) {
+        let what = "an NVENC session and its lock of a picture".to_owned();
+        let session = self.moved_out();
         let Some(locks) = locks else {
             log::error!(kind:% = what; "{what}: no thread finishes it, and it is leaked");
             std::mem::forget(session);
@@ -1194,6 +1228,16 @@ impl Session {
             locking,
         });
         wait::keep(what, Box::new(finished));
+    }
+}
+
+/// A session dropped while its GPU's context was stuck by another's late picture
+/// (`crate::nvidia::cuda`): kept until the context is not, then destroyed.
+struct Beside(Session);
+
+impl wait::Unfinished for Beside {
+    fn finished(&mut self) -> bool {
+        !self.0.gpu.is_stuck()
     }
 }
 

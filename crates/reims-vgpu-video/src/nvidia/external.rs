@@ -198,6 +198,11 @@ impl ImportedBuffer {
         self.length
     }
 
+    /// Whether it was imported on `gpu`'s context.
+    pub fn is_on(&self, gpu: &Arc<Gpu>) -> bool {
+        Arc::ptr_eq(&self.gpu, gpu)
+    }
+
     /// The GPU it was imported on.
     pub(crate) fn gpu(&self) -> &Arc<Gpu> {
         &self.gpu

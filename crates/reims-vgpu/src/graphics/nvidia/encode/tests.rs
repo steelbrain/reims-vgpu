@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use reims_vgpu_graphics::ops::video::{
@@ -11,7 +12,7 @@ use reims_vgpu_graphics::wire::{
 use reims_vgpu_video::codec::encode::{FrameRate, RateControl};
 use reims_vgpu_video::core::runtime::{Runtime, StdRuntime};
 use reims_vgpu_video::nvidia::{
-    AnnexBCodec, AnnexBDecoder, GpuSelector, OnDemand, Packet, encode_profiles, refused,
+    AnnexBCodec, AnnexBDecoder, Gpu, GpuSelector, OnDemand, Packet, encode_profiles, refused,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
@@ -681,7 +682,7 @@ fn the_in_place_check_leaves_no_nvenc_session() {
     let mut took = Vec::new();
     for _ in 0..5 {
         let start = std::time::Instant::now();
-        let checked = checked_in_place(&gpu, supports.clone());
+        let checked = checked_in_place(&(&gpu).into(), supports.clone());
         took.push(start.elapsed().as_secs_f64() * 1000.0);
         assert!(checked.iter().all(|s| s.in_place), "{checked:?}");
     }
@@ -712,7 +713,7 @@ fn frames_coded_in_place_decode_back_on_nvdec() {
     let gpu = Arc::new(Gpu::open(&GpuSelector::First).expect("an NVIDIA GPU"));
     let runtime: Arc<dyn Runtime> = StdRuntime::shared();
     let supports = checked_in_place(
-        &gpu,
+        &(&gpu).into(),
         encode_profiles(Arc::clone(&gpu)).expect("NVENC's profiles"),
     );
     let entries = encode_caps_of(&supports);

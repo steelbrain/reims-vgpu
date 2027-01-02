@@ -527,8 +527,10 @@ impl NvencEncoder {
     /// is done with it, another session is made in its place, of the same
     /// parameters as changed since, whose first frame is an IDR picture; one
     /// not made is made at the next call. The late one is let go of first, so
-    /// that a full GPU has its memory for the new one. Where NVENC may split
-    /// its frames, it has no state buffer (module doc).
+    /// that a full GPU has its memory for the new one; where NVENC may split
+    /// its frames, that has no state buffer (module doc). A session stopped by
+    /// another's late picture on its GPU's context is made again at once, on
+    /// the context its GPU's source has now.
     pub fn renew(&mut self) -> Result<(), Error> {
         let Err(stalled) = self.session.check_not_stalled() else {
             return Ok(());
@@ -2212,6 +2214,10 @@ pub(crate) mod tests {
     /// call at once. Once dropped, the session is kept until its lock thread
     /// has finished and destroyed it (`nvenc::locks`). Hold the lock answer
     /// past the deadline even on hosts that wake a short timed wait late.
+    ///
+    /// Meanwhile the session's context is stuck, apart from the GPU's others: a call on it fails at
+    /// once, and another session on it is made again on the context that takes its place, where it
+    /// codes its next frames.
     #[test]
     #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
     fn a_lock_past_its_deadline_stalls_the_session_until_nvenc_is_done() -> Result<(), Error> {
@@ -2221,17 +2227,21 @@ pub(crate) mod tests {
         use crate::core::runtime::{Runtime, StdRuntime};
 
         use crate::nvidia::cuda::GpuSelector;
+        use crate::nvidia::on_demand::OnDemand;
         use crate::nvidia::wait::tests::{KEPT_EVER, WAIT, within_5_s};
         use crate::video_delay::{self, Point, Schedule};
 
-        let gpu = Arc::new(Gpu::open(&GpuSelector::First)?);
+        let primary = Gpu::open(&GpuSelector::First)?;
+        let gpus = OnDemand::apart(&primary.info().pci_bus_id, crate::nvidia::wait::runtime());
         let params = EncodeParams {
             width: 3840,
             height: 2160,
             coding_order: false,
             ..params(Profile::HevcMain)
         };
-        let mut encoder = NvencEncoder::new(Arc::clone(&gpu), &params)?;
+        let gpu = gpus.lease().gpu()?;
+        let mut beside = NvencEncoder::new(gpus.lease(), &params)?;
+        let mut encoder = NvencEncoder::new(gpus.lease(), &params)?;
         let (luma, chroma, row) = noise(&params, 0);
         let encode = |encoder: &mut NvencEncoder, index: u64| {
             encoder.encode(&RawFrame {
@@ -2242,7 +2252,8 @@ pub(crate) mod tests {
             })
         };
         assert_eq!(encode(&mut encoder, 0)??.index, 0);
-        let slow = Schedule::new().with(Point::EncodeWait, 0, Duration::from_millis(250));
+        assert_eq!(encode(&mut beside, 0)??.index, 0);
+        let slow = Schedule::new().with(Point::EncodeWait, 0, Duration::from_secs(3));
         let _slow = video_delay::install(slow, Arc::clone(crate::nvidia::wait::runtime()));
         WAIT.set(Some(Duration::from_micros(100)));
         let kept = KEPT_EVER.load(Ordering::SeqCst);
@@ -2254,12 +2265,23 @@ pub(crate) mod tests {
         // At once, and no wait for the device: a busy machine may hold the call some milliseconds.
         assert!(StdRuntime.elapsed_since(start) < Duration::from_millis(100));
         WAIT.set(None);
+        assert!(gpu.is_stuck() && matches!(gpu.push(), Err(Error::Stalled(_))));
+        assert!(primary.push().is_ok(), "the GPU's other context is stuck");
+        assert!(matches!(encoder.renew(), Err(Error::Stalled(_))));
+        let refused = encode(&mut beside, 1);
+        assert!(matches!(refused, Err(Error::Stalled(_))), "{refused:?}");
+        beside.renew()?;
+        assert!(!Arc::ptr_eq(&beside.session.gpu, &gpu) && gpu.is_stuck());
+        let again = encode(&mut beside, 1)??;
+        assert_eq!((again.index, again.picture_type), (1, PictureType::Idr));
         drop(encoder);
-        assert_eq!(KEPT_EVER.load(Ordering::SeqCst), kept + 1);
+        // The late session, and the one beside it, which its context could not destroy meanwhile.
+        assert_eq!(KEPT_EVER.load(Ordering::SeqCst), kept + 2);
         assert!(
             within_5_s(|| crate::nvidia::wait::kept() == 0),
             "the session is still kept"
         );
+        assert!(!gpu.is_stuck(), "its picture is done");
         Ok(())
     }
 

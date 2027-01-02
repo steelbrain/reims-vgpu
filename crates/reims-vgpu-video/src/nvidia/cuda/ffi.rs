@@ -88,6 +88,8 @@ functions! {
         cuDevicePrimaryCtxRetain: fn(*mut CUcontext, CUdevice) -> CUresult
             = c"cuDevicePrimaryCtxRetain";
         cuDevicePrimaryCtxRelease: fn(CUdevice) -> CUresult = c"cuDevicePrimaryCtxRelease";
+        cuCtxCreate_v2: fn(*mut CUcontext, c_uint, CUdevice) -> CUresult = c"cuCtxCreate_v2";
+        cuCtxDestroy_v2: fn(CUcontext) -> CUresult = c"cuCtxDestroy_v2";
         cuCtxPushCurrent_v2: fn(CUcontext) -> CUresult = c"cuCtxPushCurrent_v2";
         cuCtxPopCurrent_v2: fn(*mut CUcontext) -> CUresult = c"cuCtxPopCurrent_v2";
         cuMemAlloc_v2: fn(*mut CUdeviceptr, usize) -> CUresult = c"cuMemAlloc_v2";

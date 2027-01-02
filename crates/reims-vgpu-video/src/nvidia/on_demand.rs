@@ -24,6 +24,12 @@
 //! - **A lease taken as the context goes** waits until it is gone, then has it opened again: what
 //!   the old context held is let go before the new one holds the same memory, a range of which is
 //!   registered once in a process. No lock is held as a context is opened or let go.
+//! - **A context that is stuck** (`crate::nvidia::cuda`: work on it ran past its deadline, and calls
+//!   on it may wait for that work) is no one's any more but its leases' holders': the next use has
+//!   another opened beside it. Each such context keeps its memory until its work ends, if it ever
+//!   does, so there are [`MOST_STUCK`] at most at once, past which an open fails.
+//! - **Two of them.** NVENC's sessions have a context of their own ([`OnDemand::apart`]), opened by
+//!   the first, beside the one NVDEC's have: a picture NVENC never finishes stops no decode.
 //! - **A limit.** A session a guest's app keeps open without using it, a paused video's, holds its
 //!   lease, and with it the context and the GPU's clocks.
 
@@ -31,9 +37,9 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::core::runtime::{Bell, MonoTime, Runtime, park_for_good};
-use crate::core::sync::Mutex;
+use crate::core::sync::{Mutex, MutexGuard};
 
-use crate::nvidia::cuda::Gpu;
+use crate::nvidia::cuda::{Gpu, GpuSelector};
 use crate::nvidia::error::Error;
 use crate::nvidia::room::{Room, made_in_room};
 
@@ -60,10 +66,17 @@ type Opens<T> = Box<dyn Fn() -> Result<T, Error> + Send + Sync>;
 /// Drops what holds the GPU but its leases.
 type Empties<T> = Box<dyn Fn(&Arc<T>) + Send + Sync>;
 
+/// How many stuck contexts there may be at once (module doc): a program whose first session lost a
+/// picture makes another, and where that loses one too, the GPU does not encode what it asks for.
+/// Ours.
+const MOST_STUCK: usize = 2;
+
 struct Shared<T> {
     runtime: Arc<dyn Runtime>,
     open: Opens<T>,
     before_let_go: Empties<T>,
+    /// Whether an open GPU's context is stuck (module doc).
+    is_stuck: fn(&T) -> bool,
     /// What gives some of the GPU's memory back where it is full.
     room: Arc<Room>,
     state: Mutex<State<T>>,
@@ -73,6 +86,8 @@ struct Shared<T> {
 
 struct State<T> {
     gpu: Held<T>,
+    /// The contexts that were stuck as others took their places.
+    stuck: Vec<Weak<T>>,
     /// How long the context stays open with no lease held.
     linger: Duration,
     leases: usize,
@@ -106,26 +121,56 @@ impl OnDemand<Gpu> {
         before_let_go: impl Fn(&Arc<Gpu>) + Send + Sync + 'static,
     ) -> Self {
         let address = gpu.info().pci_bus_id.clone();
-        let selector = crate::nvidia::cuda::GpuSelector::PciBusId(address);
-        let room = Arc::new(Room::default());
-        let (clock, full) = (Arc::clone(runtime), Arc::clone(&room));
-        Self::of(
-            gpu,
+        Self::opened_by(
+            Gpu::open,
+            Some(gpu),
+            address,
             runtime,
-            LINGER,
-            Box::new(move || {
-                made_in_room(
-                    &*clock,
-                    Some(&full),
-                    || "CUDA's context",
-                    |_| Gpu::open(&selector),
-                )
-            }),
             Box::new(move |gpu| {
                 before_let_go(gpu);
                 crate::nvidia::zero_copy::drop_registrations(gpu);
                 crate::nvidia::nvdec::decoder::destroy_kept_on(gpu);
             }),
+        )
+    }
+
+    /// A context apart from the GPU's primary one ([`Gpu::open_apart`]) at the PCI address
+    /// `address`, opened for the first lease, and let go as [`Self::new`]'s is: no call on another
+    /// context waits for work on it. What is made on it goes with its leases.
+    pub fn apart(address: &str, runtime: &Arc<dyn Runtime>) -> Self {
+        Self::opened_by(
+            Gpu::open_apart,
+            None,
+            address.to_owned(),
+            runtime,
+            Box::new(|_| {}),
+        )
+    }
+
+    fn opened_by(
+        open: fn(&GpuSelector) -> Result<Gpu, Error>,
+        gpu: Option<Arc<Gpu>>,
+        address: String,
+        runtime: &Arc<dyn Runtime>,
+        before_let_go: Empties<Gpu>,
+    ) -> Self {
+        let selector = GpuSelector::PciBusId(address);
+        let room = Arc::new(Room::default());
+        let (clock, full) = (Arc::clone(runtime), Arc::clone(&room));
+        let open = Box::new(move || {
+            made_in_room(
+                &*clock,
+                Some(&full),
+                || "CUDA's context",
+                |_| open(&selector),
+            )
+        });
+        Self::of(
+            gpu,
+            runtime,
+            LINGER,
+            (open, Gpu::is_stuck),
+            before_let_go,
             room,
         )
     }
@@ -133,29 +178,34 @@ impl OnDemand<Gpu> {
 
 impl<T: Send + Sync + 'static> OnDemand<T> {
     fn of(
-        gpu: Arc<T>,
+        gpu: Option<Arc<T>>,
         runtime: &Arc<dyn Runtime>,
         linger: Duration,
-        open: Opens<T>,
+        (open, is_stuck): (Opens<T>, fn(&T) -> bool),
         before_let_go: Empties<T>,
         room: Arc<Room>,
     ) -> Self {
+        let watched = gpu.is_some();
         let shared = Arc::new(Shared {
             runtime: Arc::clone(runtime),
             open,
             before_let_go,
+            is_stuck,
             room,
             state: Mutex::new(State {
-                gpu: Held::Open(gpu),
+                gpu: gpu.map_or(Held::Closed, Held::Open),
+                stuck: Vec::new(),
                 linger,
                 leases: 0,
                 idle_since: runtime.now(),
-                watched: true,
+                watched,
                 gone: false,
             }),
             bell: Bell::new(),
         });
-        shared.watch();
+        if watched {
+            shared.watch();
+        }
         Self { shared }
     }
 
@@ -163,7 +213,7 @@ impl<T: Send + Sync + 'static> OnDemand<T> {
     pub fn lease(&self) -> Arc<Lease<T>> {
         let shared = &self.shared;
         let opens = {
-            let mut state = shared.state.lock();
+            let mut state = shared.past_stuck();
             state.leases += 1;
             let closed = matches!(state.gpu, Held::Closed | Held::Failed(_));
             if closed {
@@ -226,8 +276,50 @@ impl<T> State<T> {
 }
 
 impl<T: Send + Sync + 'static> Shared<T> {
+    /// The state, locked, whose GPU, where it is open, is not stuck: one that is, is let go of,
+    /// to be opened again (module doc).
+    fn past_stuck(&self) -> MutexGuard<'_, State<T>> {
+        loop {
+            let mut state = self.state.lock();
+            let stuck = match &state.gpu {
+                Held::Open(gpu) if (self.is_stuck)(gpu) => Arc::downgrade(gpu),
+                _ => return state,
+            };
+            state.stuck.push(stuck);
+            let stuck = std::mem::replace(&mut state.gpu, Held::Closed);
+            drop(state);
+            log::error!(
+                "NVIDIA's context is stuck, the GPU's work on it past its deadline: what is on it \
+                 stays there, and another takes its place"
+            );
+            // With no lock held, as it may be stuck no more, and its last.
+            drop(stuck);
+        }
+    }
+
+    /// `Err` where there are as many stuck contexts as there may be (module doc).
+    fn check_stuck(&self) -> Result<(), Error> {
+        let mut held = Vec::new();
+        let mut state = self.state.lock();
+        state.stuck.retain(|gpu| {
+            let gpu = gpu.upgrade();
+            let stuck = gpu.as_deref().is_some_and(self.is_stuck);
+            held.extend(gpu);
+            stuck
+        });
+        let stuck = state.stuck.len();
+        drop(state);
+        if stuck >= MOST_STUCK {
+            return Err(Error::Stalled(format!(
+                "the GPU's work on {stuck} contexts in time, and none is opened beside them"
+            )));
+        }
+        Ok(())
+    }
+
     /// Opens the GPU, which `state` says is being opened, on this thread, with no lock held.
     fn open_now(&self) -> Result<Arc<T>, Error> {
+        self.check_stuck()?;
         let start = self.runtime.now();
         let gpu = (self.open)()?;
         log::info!(
@@ -293,7 +385,7 @@ impl<T: Send + Sync + 'static> Shared<T> {
     fn let_go(self: &Arc<Self>) {
         let idle = loop {
             let until = {
-                let mut state = self.state.lock();
+                let mut state = self.past_stuck();
                 let ends = state.gone
                     || state.leases != 0
                     || matches!(state.gpu, Held::Closed | Held::Failed(_));
@@ -363,7 +455,7 @@ impl<T: Send + Sync + 'static> Lease<T> {
     pub fn gpu(&self) -> Result<Arc<T>, Error> {
         loop {
             self.wait_until_open();
-            let mut state = self.shared.state.lock();
+            let mut state = self.shared.past_stuck();
             match &state.gpu {
                 Held::Open(gpu) => return Ok(Arc::clone(gpu)),
                 Held::Failed(error) => {
@@ -397,7 +489,7 @@ impl<T: Send + Sync + 'static> Lease<T> {
         let shared = &self.shared;
         loop {
             {
-                let mut state = shared.state.lock();
+                let mut state = shared.past_stuck();
                 match &state.gpu {
                     Held::Open(_) | Held::Failed(_) => return,
                     Held::Opening | Held::LettingGo => {}

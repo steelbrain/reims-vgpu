@@ -230,6 +230,9 @@ struct Shared<P: Platform>(Arc<NvidiaVideo<P>>);
 struct NvidiaVideo<P: Platform> {
     /// The GPU, its context open while a session uses it (module doc).
     gpu: OnDemand,
+    /// The same GPU for NVENC's sessions, on a context of their own ([`OnDemand::apart`]): a
+    /// picture NVENC never finishes stops no decode.
+    encodes_on: OnDemand,
     /// Its PCI address, which NVDEC's kept caps are asked by.
     address: String,
     /// The platform device, whose queues copy staged planes into device caches.
@@ -309,8 +312,13 @@ impl<P: Platform> NvidiaVideo<P> {
             asked(NvdecCodec::Vp9, 10),
             vp9_entry,
         );
-        let encoders = match encode_profiles(Arc::clone(&gpu)) {
-            Ok(encoders) => encode::checked_in_place(&gpu, encoders),
+        // On a context of its own too, gone once NVENC answered: the sessions' takes some 200 MB,
+        // and is opened for the first of them.
+        let asked_on = GpuSelector::PciBusId(gpu.info().pci_bus_id.clone());
+        let asked_on = Gpu::open_apart(&asked_on).map(|gpu| GpuSource::from(Arc::new(gpu)));
+        let listed = asked_on.and_then(|on| encode_profiles(&on).map(|encoders| (on, encoders)));
+        let encoders = match listed {
+            Ok((on, encoders)) => encode::checked_in_place(&on, encoders),
             Err(error) => {
                 log::info!("hardware video: no {ENCODE_NAME} at {address}: {error}");
                 Vec::new()
@@ -362,6 +370,7 @@ impl<P: Platform> NvidiaVideo<P> {
         let imports = DeviceImports::new(runtime, "NVDEC's device caches", MOST_IMPORTS);
         let imports = Arc::new(imports);
         let address = gpu.info().pci_bus_id.clone();
+        let encodes_on = OnDemand::apart(&address, runtime);
         let kept = Arc::clone(&imports);
         let gpu = OnDemand::new(gpu, runtime, move |gpu| {
             ask_ahead(gpu);
@@ -369,6 +378,7 @@ impl<P: Platform> NvidiaVideo<P> {
         });
         Some(Self {
             gpu,
+            encodes_on,
             address,
             device: device.clone_ref(),
             h264,
@@ -392,6 +402,11 @@ impl<P: Platform> NvidiaVideo<P> {
     /// it is not open (module doc).
     fn lease(&self) -> GpuSource {
         self.gpu.lease().into()
+    }
+
+    /// A new encode session's lease of it, as [`Self::lease`], on the context of NVENC's sessions.
+    fn encode_lease(&self) -> GpuSource {
+        self.encodes_on.lease().into()
     }
 
     /// The guest uses the video: the driver's libraries it runs are kept in memory from the first
@@ -761,7 +776,7 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
         if direction == RGFX_VIDEO_ENCODE {
             let entry = (video.encode.iter()).find(|c| c.codec == codec)?;
             let caps = encode::encode_caps(entry, &video.encoders);
-            let gpu = video.lease();
+            let gpu = video.encode_lease();
             let encoder = encode::NvencHostEncoder::new(
                 &gpu,
                 codec,
@@ -807,10 +822,13 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
         self.0.lands()
     }
 
-    /// For a decoder, or CUDA's context, that the GPU has no memory for (the NVIDIA crate's
-    /// `OnDemand::give_back_by`).
+    /// For a decoder, an encoder, or CUDA's contexts, that the GPU has no memory for (the NVIDIA
+    /// crate's `OnDemand::give_back_by`).
     fn gives_back_memory(&self, gives: Box<dyn Fn() -> String + Send + Sync>) {
-        self.0.gpu.give_back_by(gives);
+        let gives: Arc<dyn Fn() -> String + Send + Sync> = Arc::from(gives);
+        let to_encodes = Arc::clone(&gives);
+        self.0.gpu.give_back_by(move || gives());
+        self.0.encodes_on.give_back_by(move || to_encodes());
     }
 
     /// NVDEC's decoders land in any memory: by the GPU, into its view registered with CUDA, or
@@ -830,7 +848,7 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
     ) -> Result<Box<dyn GuestEncoder<P>>, VideoError> {
         let video = &self.0;
         video.used();
-        let gpu = video.lease();
+        let gpu = video.encode_lease();
         let encoder = encode::NvGuestEncoder::new(&gpu, config, video.filler(&gpu))?;
         Ok(Box::new(encoder))
     }

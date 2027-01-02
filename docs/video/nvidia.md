@@ -211,6 +211,12 @@ where it is NVIDIA's and CUDA opens it (`graphics/video_choice.rs`).
   decoders, the registrations of guest memory and the imported caches, which a
   later session makes again. A session that an app keeps open but idle, as a
   paused video's in a browser, keeps the context open.
+- **NVENC's sessions have a context of their own** (`OnDemand::apart`): a
+  picture it never finishes stops no decode ("Waiting for the GPU"). It takes
+  199 MiB of the GPU's memory and opened in 78 to 89 ms (**measured** on an RTX
+  5080), so it is opened for the first session and let go a minute after the
+  last. What NVENC is asked as the device is made is asked on one that goes
+  at once.
 - **The access unit, in place.** The codec module's decoder parses it where it
   lies, in the host bytes of the guest's bitstream buffer, and hands NVDEC each
   picture's slices, units of the access unit's own bytes. Where they lie in it
@@ -748,6 +754,27 @@ picture, VP9's key frame, AV1's shown key frame (`Accelerator::renew`,
 `src/codec`); once NVENC is done with an encoder's, another session takes
 its place at the next frame, which is an IDR picture
 (`NvencEncoder::renew`). Until then each picture fails as above.
+
+**A picture that is never finished** keeps more than its own session. In a
+user's report (an RTX 4090, driver 595.112, a 3840x2160 encode) no session's
+first picture was ever done, and minutes later a free of device memory and the
+end of an import stood on the same context, and then every decode (**read**
+from its log). So past an encode's deadline its CUDA context counts as stuck
+until the lock returns (`cuda.rs`, `Late`):
+
+- no call of the module's enters it any more (`Gpu::push` fails): what was to
+  be freed on it is left there, with what owns it;
+- the next use of its `OnDemand` opens another context beside it, and a
+  session it stopped that had no late picture of its own is made again there;
+- with two contexts stuck at once none is opened, and each later encode fails
+  at once, so that what a hung encoder keeps of the GPU's memory is bounded;
+- the process's exit does not wait for the call (`Calls::answer_by`, the exit
+  gate's `Waiver`), and the host ends it beside no destructor.
+
+Above the module, an encode session whose thread is at one frame for 11 s is
+lost, whatever it waits for (`ENCODE_WAIT` and `AWAKE`,
+`crates/reims-vgpu/src/graphics/video_host/encode.rs`): its frames fail, and
+nothing waits for the thread.
 
 ## Tests
 

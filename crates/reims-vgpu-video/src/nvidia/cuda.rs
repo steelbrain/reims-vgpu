@@ -3,8 +3,8 @@
 //! the 2D copies that move frames between the GPU and host memory.
 //!
 //! NVDEC and NVENC both run on a CUDA context. Each [`Gpu`] retains its
-//! device's primary context, the one the CUDA runtime would share, and
-//! pushes it onto the calling thread for each operation, so that any
+//! device's primary context, the one the CUDA runtime would share, or has
+//! one made for it alone ([`Gpu::open_apart`]), and pushes it onto the calling thread for each operation, so that any
 //! thread may drive it: a context may be current on several threads at
 //! once, and CUDA's driver API may be called from any thread. The push
 //! lasts as long as a [`Current`], which pops it on the thread that pushed
@@ -12,6 +12,14 @@
 //! another thread, whose stack of contexts is its own. A [`Stream`] is
 //! work queued in order on a context, which a decoder's maps and copies run
 //! on, so that their end is asked after rather than waited for.
+//!
+//! **A call that stands.** Work the GPU never finishes keeps a call that waits
+//! for it in the driver, and other calls on the same context wait for that
+//! work too: one that frees memory there, or destroys an import, stood for as
+//! long behind a picture NVENC never finished. So a call waited for past its
+//! deadline marks its context as stuck for as long as it has not returned
+//! ([`Late`]). Nothing makes a stuck context current ([`Gpu::push`]): a call
+//! on it fails at once, and what was to be freed on it is left there.
 
 pub(crate) mod ffi;
 #[cfg(any(windows, test))]
@@ -21,8 +29,10 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::path::Path;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use crate::core::sync::Mutex;
 use crate::nvidia::dl::{self, Library};
 use crate::nvidia::error::Error;
 use ffi::{
@@ -355,11 +365,16 @@ pub fn context_is_active(address: &str) -> Result<bool, Error> {
     Ok(active != 0)
 }
 
-/// A GPU, with its primary context retained until it is dropped.
+/// A GPU, with its primary context retained until it is dropped ([`Gpu::open`]), or a context of
+/// its own, which goes as it drops ([`Gpu::open_apart`]).
 pub struct Gpu {
     cuda: &'static Cuda,
     device: CUdevice,
     context: CUcontext,
+    /// Whether `context` was made for this alone.
+    apart: bool,
+    /// The calls on the context that have not returned past their deadline ([`Late`]).
+    late: AtomicUsize,
     info: DeviceInfo,
 }
 
@@ -373,6 +388,16 @@ unsafe impl Sync for Gpu {}
 impl Gpu {
     /// Opens the GPU `selector` names, retaining its primary context.
     pub fn open(selector: &GpuSelector) -> Result<Self, Error> {
+        Self::open_as(selector, false)
+    }
+
+    /// Opens the GPU `selector` names with a context of its own, made now: no call on another
+    /// context waits for work on this one (module docs).
+    pub fn open_apart(selector: &GpuSelector) -> Result<Self, Error> {
+        Self::open_as(selector, true)
+    }
+
+    fn open_as(selector: &GpuSelector, apart: bool) -> Result<Self, Error> {
         let cuda = Cuda::get()?;
         let devices = cuda.devices()?;
         let normalise = |address: &str| {
@@ -417,15 +442,32 @@ impl Gpu {
         #[cfg(any(test, feature = "testkit"))]
         super::room::refused::one_of(&super::room::refused::CONTEXTS, "cuDevicePrimaryCtxRetain")?;
         let mut context: CUcontext = std::ptr::null_mut();
-        // SAFETY: the pointer is to a live CUcontext, and the device is a
-        // handle the driver returned.
-        cuda.check("cuDevicePrimaryCtxRetain", unsafe {
-            (cuda.f.cuDevicePrimaryCtxRetain)(&raw mut context, device)
-        })?;
+        if apart {
+            // SAFETY: the pointer is to a live CUcontext, and the device is a
+            // handle the driver returned; no flags.
+            cuda.check("cuCtxCreate", unsafe {
+                (cuda.f.cuCtxCreate_v2)(&raw mut context, 0, device)
+            })?;
+            let mut made: CUcontext = std::ptr::null_mut();
+            // SAFETY: the call above left the new context current on this
+            // thread; the pointer is to a live CUcontext.
+            let popped = unsafe { (cuda.f.cuCtxPopCurrent_v2)(&raw mut made) };
+            if let Err(e) = cuda.check("cuCtxPopCurrent", popped) {
+                log::warn!(kind:% = e; "{e}");
+            }
+        } else {
+            // SAFETY: the pointer is to a live CUcontext, and the device is a
+            // handle the driver returned.
+            cuda.check("cuDevicePrimaryCtxRetain", unsafe {
+                (cuda.f.cuDevicePrimaryCtxRetain)(&raw mut context, device)
+            })?;
+        }
         Ok(Self {
             cuda,
             device,
             context,
+            apart,
+            late: AtomicUsize::new(0),
             info,
         })
     }
@@ -447,6 +489,16 @@ impl Gpu {
     /// The context, for the APIs that take it (NVENC's session).
     pub(crate) fn context(&self) -> CUcontext {
         self.context
+    }
+
+    /// Whether `other` is on the same GPU, whatever its context.
+    pub(crate) fn is_beside(&self, other: &Gpu) -> bool {
+        self.device == other.device
+    }
+
+    /// Whether a call on the context has not returned past its deadline (module docs).
+    pub fn is_stuck(&self) -> bool {
+        self.late.load(Ordering::SeqCst) != 0
     }
 
     /// The GPU's free memory and its whole, in bytes, as CUDA counts them for every process on it.
@@ -471,8 +523,13 @@ impl Gpu {
     }
 
     /// Makes the GPU's context current on this thread until the guard is
-    /// dropped.
+    /// dropped; `Err` where it is stuck (module docs).
     pub(crate) fn push(&self) -> Result<Current<'_>, Error> {
+        if self.is_stuck() {
+            return Err(Error::Stalled(
+                "the GPU's work on a context in time, whose later calls may wait for it".to_owned(),
+            ));
+        }
         // SAFETY: the context is retained for as long as `self` lives,
         // which the guard borrows.
         self.cuda.check("cuCtxPushCurrent", unsafe {
@@ -487,13 +544,65 @@ impl Gpu {
 
 impl Drop for Gpu {
     fn drop(&mut self) {
-        // SAFETY: the device's primary context was retained once by
-        // `open`, and is released once here; nothing made on it outlives
-        // the Gpu, since everything that uses it holds it.
-        let result = unsafe { (self.cuda.f.cuDevicePrimaryCtxRelease)(self.device) };
-        if let Err(e) = self.cuda.check("cuDevicePrimaryCtxRelease", result) {
+        let (call, result) = if self.apart {
+            // SAFETY: made by `open_apart` for this alone, destroyed once;
+            // nothing made on it outlives the Gpu, since everything that
+            // uses it holds it.
+            let result = unsafe { (self.cuda.f.cuCtxDestroy_v2)(self.context) };
+            ("cuCtxDestroy", result)
+        } else {
+            // SAFETY: the device's primary context was retained once by
+            // `open`, and is released once here; nothing made on it
+            // outlives the Gpu, as above.
+            let result = unsafe { (self.cuda.f.cuDevicePrimaryCtxRelease)(self.device) };
+            ("cuDevicePrimaryCtxRelease", result)
+        };
+        if let Err(e) = self.cuda.check(call, result) {
             log::warn!(kind:% = e; "{e}");
         }
+    }
+}
+
+/// A call on a GPU's context that another thread waits for until a deadline: past it, the context
+/// is stuck until the call returns (module docs).
+pub(crate) struct Late {
+    gpu: Arc<Gpu>,
+    at: Mutex<CallAt>,
+}
+
+/// Where the call of a [`Late`] is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallAt {
+    InTime,
+    PastItsDeadline,
+    Returned,
+}
+
+impl Late {
+    /// A call about to be made on `gpu`'s context.
+    pub(crate) fn new(gpu: &Arc<Gpu>) -> Arc<Self> {
+        Arc::new(Self {
+            gpu: Arc::clone(gpu),
+            at: Mutex::new(CallAt::InTime),
+        })
+    }
+
+    /// The call's deadline passed.
+    pub(crate) fn passed(&self) {
+        let mut at = self.at.lock();
+        if *at == CallAt::InTime {
+            *at = CallAt::PastItsDeadline;
+            self.gpu.late.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// The call returned.
+    pub(crate) fn returned(&self) {
+        let mut at = self.at.lock();
+        if *at == CallAt::PastItsDeadline {
+            self.gpu.late.fetch_sub(1, Ordering::SeqCst);
+        }
+        *at = CallAt::Returned;
     }
 }
 

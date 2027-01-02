@@ -56,8 +56,6 @@
 //!   device's quality ([`speed_of`]), and their frames reach NVENC the same two ways
 //!   ([`Fills::encode_filled`]).
 
-use std::sync::Arc;
-
 use reims_vgpu_graphics::ops::video::{
     RGFX_VIDEO_ENCODE_INTERACTIVE, RGFX_VIDEO_ENCODE_NON_REFERENCE, RGFX_VIDEO_ENCODE_REORDERED,
     RGFX_VIDEO_ENTROPY_CABAC, RGFX_VIDEO_ENTROPY_CAVLC, RGFX_VIDEO_PICTURE_B, RGFX_VIDEO_PICTURE_I,
@@ -71,7 +69,7 @@ use reims_vgpu_graphics::wire::{
 };
 use reims_vgpu_video::codec::encode::Profile;
 use reims_vgpu_video::nvidia::{
-    Bitstream, DeviceFrame, EncodeParams, EncodeProfileSupport, Gpu, GpuSource, NvencEncoder,
+    Bitstream, DeviceFrame, EncodeParams, EncodeProfileSupport, GpuSource, NvencEncoder,
     PictureType, RawFrame, Tuning, codes_in_place,
 };
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -127,7 +125,7 @@ pub(super) fn encode_caps_of(supports: &[EncodeProfileSupport]) -> Vec<RgfxVideo
 /// place ([`codes_in_place`]), at its smallest size from 256x256; where it does not, no profile
 /// of the codec is, which is said at info.
 pub(super) fn checked_in_place(
-    gpu: &Arc<Gpu>,
+    gpu: &GpuSource,
     mut supports: Vec<EncodeProfileSupport>,
 ) -> Vec<EncodeProfileSupport> {
     for codec in [RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC] {
@@ -141,7 +139,7 @@ pub(super) fn checked_in_place(
                 size(first.min_width, first.max_width),
                 size(first.min_height, first.max_height),
             );
-            codes_in_place(Arc::clone(gpu), first.profile, width, height).map_err(|e| e.to_string())
+            codes_in_place(gpu, first.profile, width, height).map_err(|e| e.to_string())
         } else {
             Err("NVENC does not say it codes a frame without advancing its state".to_owned())
         };

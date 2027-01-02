@@ -38,7 +38,9 @@
 //! wakes of a thread.
 //!
 //! **Past the deadline** the thread stays in the lock, and the session is
-//! stalled (`Session`): its thread makes no more NVENC calls. When the
+//! stalled (`Session`): its thread makes no more NVENC calls, and its GPU's
+//! context is stuck until the lock returns (`crate::nvidia::cuda`'s
+//! [`Late`]). When the
 //! session drops, it hands the thread its handles, buffers, inputs' memory
 //! and configuration ([`Finishing`]). Once the lock returns, the thread
 //! unlocks the buffer, locks each other buffer still submitted, so that
@@ -47,13 +49,14 @@
 //! and all it holds until the process ends; `crate::nvidia::wait`'s list
 //! keeps a record of it for as long.
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::Arc;
 
 use crate::core::runtime::{Answer, MonoTime, Unanswered};
 
 use super::{Session, ffi};
-use crate::nvidia::cuda::Gpu;
+use crate::nvidia::cuda::{Gpu, Late};
 use crate::nvidia::dl::Zeroed;
 use crate::nvidia::error::Error;
 use crate::nvidia::wait::{self, Calls, Unreturned};
@@ -104,6 +107,8 @@ pub(super) fn lock_now(
 pub(super) struct Locks {
     encoder: ffi::Encoder,
     gpu: Arc<Gpu>,
+    /// The lock ordered last, as its context sees it.
+    last: RefCell<Option<Arc<Late>>>,
     calls: Calls,
 }
 
@@ -135,6 +140,7 @@ impl Locks {
         Some(Self {
             encoder,
             gpu: Arc::clone(gpu),
+            last: RefCell::new(None),
             calls: Calls::start(THREAD_NAME)?,
         })
     }
@@ -149,17 +155,28 @@ impl Locks {
         };
         // A test's slow encode ([`Point::EncodeWait`]): none in any other build.
         let encoding = video_delay::at(Point::EncodeWait);
+        let late = Late::new(&self.gpu);
+        *self.last.borrow_mut() = Some(Arc::clone(&late));
         self.calls.call(move || {
             let lock = order.make();
             encoding.wait();
+            // Before its answer, whose taker may use the context.
+            late.returned();
             lock
         })
     }
 
     /// The answer of the lock ordered last, waited for until the deadline
-    /// (`crate::nvidia::wait`'s [`Calls::answer_by`]).
+    /// (`crate::nvidia::wait`'s [`Calls::answer_by`]): past it the context is
+    /// stuck until the lock returns.
     pub(super) fn answer_by(&self, locking: &Locking) -> Result<Result<Lock, Error>, Unanswered> {
-        self.calls.answer_by(locking, wait::deadline())
+        let answered = self.calls.answer_by(locking, wait::deadline());
+        if matches!(answered, Err(Unanswered::TimedOut))
+            && let Some(late) = &*self.last.borrow()
+        {
+            late.passed();
+        }
+        answered
     }
 
     /// Gives the thread the stalled session to finish once its lock
