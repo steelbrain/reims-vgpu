@@ -1188,9 +1188,9 @@ fn create_examples_on(host: Host) -> String {
     # VM's next start, so the VM can keep running
     reims-ctl create mac --macos tahoe --start
 
-    # One exact release, which installs with no network (13 to 20 GB); with the VM's
-    # network off, its installer downloads no update as it installs
-    reims-ctl create mac --macos 26.6.2 --offline --network false --start
+    # One exact release, which installs with no network (13 to 20 GB); the VM has none
+    # until reims-ctl eject mac, so its installer downloads no update as it installs
+    reims-ctl create mac --macos 26.6.2 --offline --start
 
     # Forward a guest service to this host's network: the guest's file sharing
     # answers on every interface of this host, at the forwarded port
@@ -1656,8 +1656,8 @@ pub struct Settings {
     pub audio: Option<bool>,
     /// Its network: true, on this computer's connection (the default, user-mode NAT); bridged,
     /// Bridge, which gives the VM its own address on your network, on a Linux host with a network
-    /// cable (reims-ctl bridge install sets that up once); or false, none, as an offline
-    /// installer's install is best done. An arm64 VM with networking off still has a card,
+    /// cable (reims-ctl bridge install sets that up once); or false, none, which a create with
+    /// an offline installer gives by itself, until reims-ctl eject. An arm64 VM with networking off still has a card,
     /// connected to nothing: macOS needs one to start its display
     #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "true|bridged|false",
         value_parser = vm::NetworkSetting::parse)]
@@ -1754,8 +1754,8 @@ pub struct CreateArgs {
     pub macos: Option<String>,
     /// With --macos, an offline installer of one release (13 to 20 GB), which installs with no
     /// network, rather than Apple's recovery image (about 1 GB), which downloads the newest
-    /// release as it installs. Install it with the VM's network off (--network false), so its
-    /// installer downloads no update
+    /// release as it installs. The VM has no network then, so its installer downloads no update,
+    /// until reims-ctl eject; --network, --ssh-port, --forward and --wireless give it one
     #[arg(long, requires = "macos")]
     pub offline: bool,
     /// The macOS installer's language, as NVRAM's prev-lang:kbd holds it (`en-US:0`,
@@ -2155,7 +2155,7 @@ pub fn main(cli: Cli) -> Result<i32> {
         }
         Cmd::Eject { name } => {
             let mut vm = Registry::load()?.open(&name)?;
-            println!("{}", set_installer(&mut vm, None, &mut |_| {})?);
+            println!("{}", eject(&mut vm, &mut |_| {})?);
         }
         Cmd::Rename { name, new_name } => {
             println!("{}", crate::rename::rename(&name, &new_name)?);
@@ -2781,12 +2781,23 @@ fn spec_given(a: &CreateArgs) -> Result<Spec> {
     }
     s.logs = given.logs.unwrap_or(false);
     s.audio = given.audio.unwrap_or(true);
-    let network = given.network.unwrap_or(vm::NetworkSetting::Shared);
-    s.network = network != vm::NetworkSetting::Off;
-    s.bridged = network == vm::NetworkSetting::Bridged;
     s.wireless = given.wireless.unwrap_or(false);
     s.ssh_port = given.ssh_port;
     s.forwards = given.forwards()?.unwrap_or_default();
+    // An offline installer holds its release whole, and macOS's installer downloads an update where
+    // it has a network: none, unless it is asked for, by itself or by what needs one.
+    let offline = a.offline
+        || s.installer
+            .as_deref()
+            .is_some_and(runtime::is_offline_installer);
+    let needed = s.wireless || given.ssh_port.is_some() || !s.forwards.is_empty();
+    let network = given.network.unwrap_or(if offline && !needed {
+        vm::NetworkSetting::Off
+    } else {
+        vm::NetworkSetting::Shared
+    });
+    s.network = network != vm::NetworkSetting::Off;
+    s.bridged = network == vm::NetworkSetting::Bridged;
     Ok(s)
 }
 
@@ -3633,6 +3644,21 @@ pub fn set_installer(
         (None, true) => format!("{name}: the installer goes at the next start"),
     };
     Ok(said + &kept)
+}
+
+/// Takes the installer out of the VM's settings ([`set_installer`]), and turns its network on again
+/// where its offline installer was used without one. Returns what happened.
+pub fn eject(vm: &mut Vm, progress: &mut dyn FnMut(&str)) -> Result<String> {
+    let offline = runtime::install_guide(vm).is_some_and(|g| g.offline);
+    let mut said = set_installer(vm, None, progress)?;
+    if offline && !vm.config.network.enabled {
+        (*vm, ()) = Vm::change(&vm.dir, |vm| {
+            vm.config.network.enabled = true;
+            Ok(())
+        })?;
+        said.push_str("; its network is on again from its next start");
+    }
+    Ok(said)
 }
 
 /// Whether `a` and `b` name the same existing file.
@@ -6215,6 +6241,61 @@ mod tests {
         assert_eq!(sip(&["--sip=on"]).unwrap(), Some(OnOff::On));
         assert_eq!(sip(&["--boot-selection"]).unwrap(), None);
         assert!(sip(&["--sip"]).is_err() && sip(&["--sip", "maybe"]).is_err());
+    }
+
+    /// An offline installer's VM is made without a network, by either way to give one, as macOS's
+    /// installer downloads an update where it has one; with one where it is asked for, by itself
+    /// or by what needs it. Ejecting the installer turns it on, and leaves that of another VM.
+    #[test]
+    fn an_offline_installers_vm_has_no_network_until_it_is_ejected() {
+        let network = |more: &[&str]| {
+            let argv = [&["reims-ctl", "create", "t"], more].concat();
+            match Cli::try_parse_from(argv).unwrap().command {
+                Some(Cmd::Create(a)) => spec_given(&a).unwrap().network,
+                _ => unreachable!(),
+            }
+        };
+        let image = "macOS-Tahoe-26.6.2-25G83-offline-installer.img";
+        for offline in [
+            &["--macos", "26.6.2", "--offline"][..],
+            &["--installer", image],
+        ] {
+            assert!(!network(offline), "{offline:?}");
+            for asked in [
+                &["--network"][..],
+                &["--ssh-port", "2222"],
+                &["--forward", "tcp:127.0.0.1:2223-:22"],
+                &["--wireless"],
+            ] {
+                let all = [offline, asked].concat();
+                assert!(network(&all), "{all:?}");
+            }
+        }
+        assert!(network(&["--macos", "26"]) && network(&["--installer", "mine.img"]));
+
+        let env = crate::testenv::Env::new("eject-network");
+        for (installer, on) in [(image, true), ("mine.img", false)] {
+            let config = format!(
+                "name = \"t\"\nprofile = \"q35-x86_64\"\ncpus = 2\nmemory_mib = 4096\n\
+                 disk = \"disk.qcow2\"\n[network]\nenabled = false\n[q35]\n\
+                 opencore = \"opencore.qcow2\"\nfirmware_code = \"OVMF_CODE.fd\"\n\
+                 firmware_vars = \"OVMF_VARS.fd\"\ninstaller = \"{installer}\"\n"
+            );
+            let dir = env.root.join(installer);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut vm = Vm {
+                dir,
+                config: toml::from_str(&config).unwrap(),
+            };
+            vm.save().unwrap();
+            let said = eject(&mut vm, &mut |_| {}).unwrap();
+            assert_eq!(said.contains("its network is on again"), on, "{said}");
+            let saved = Vm::load(&vm.dir).unwrap();
+            assert_eq!(
+                (saved.config.network.enabled, vm.config.network.enabled),
+                (on, on)
+            );
+        }
     }
 
     /// `create` takes the installer's language where given, and none when left out, so a VM

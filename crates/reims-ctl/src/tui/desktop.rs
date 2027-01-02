@@ -1147,16 +1147,7 @@ impl Desk {
         let vm = name.to_string();
         self.app.spawn(name, "taking the installer out", move |p| {
             let mut vm = Registry::load()?.open(&vm)?;
-            let offline = runtime::install_guide(&vm).is_some_and(|g| g.offline);
-            let mut said = set_installer(&mut vm, None, p)?;
-            if offline && !vm.config.network.enabled {
-                Vm::change(&vm.dir, |vm| {
-                    vm.config.network.enabled = true;
-                    Ok(())
-                })?;
-                said.push_str("; its network is on again from its next start");
-            }
-            Ok(said)
+            crate::cli::eject(&mut vm, p)
         });
     }
 

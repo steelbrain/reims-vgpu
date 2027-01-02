@@ -1457,6 +1457,13 @@ pub struct InstallGuide {
     pub network: bool,
 }
 
+/// Whether `installer` is an offline installer, by the name reims-util gives one.
+pub fn is_offline_installer(installer: &Path) -> bool {
+    installer
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().ends_with("-offline-installer.img"))
+}
+
 /// What installing macOS takes in an x86-64 VM that has an installer; None for other VMs. An
 /// offline installer is one reims-util names `…-offline-installer.img`. A disk with no APFS
 /// partition yet, such as an empty image of the user's, is erased first. It is named as Disk
@@ -1466,9 +1473,7 @@ pub fn install_guide(vm: &Vm) -> Option<InstallGuide> {
     let q = vm.config.q35.as_ref()?;
     let installer = q.installer.as_ref()?;
     Some(InstallGuide {
-        offline: installer
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().ends_with("-offline-installer.img")),
+        offline: is_offline_installer(installer),
         // Disk Utility names a disk by its model and "Media": ide-hd's model is QEMU HARDDISK,
         // QEMU's NVMe controller's QEMU NVMe Ctrl, and on virtio-blk, which has no model, macOS's
         // AppleVirtIO names the disk Apple Inc. VirtIO Block. Only the system disk is on NVMe or
@@ -1487,7 +1492,7 @@ pub fn install_guide(vm: &Vm) -> Option<InstallGuide> {
 /// How to install macOS in an x86-64 VM that has an installer ([`install_guide`]), for the CLI and
 /// the interface's details; None for other VMs. An offline installer holds its release whole, so
 /// its steps say to install with the VM's network off, which keeps macOS's installer from
-/// downloading an update as it installs, and to turn the network back on afterwards.
+/// downloading an update as it installs, and that ejecting it turns the network back on.
 pub fn install_steps(vm: &Vm) -> Option<String> {
     let InstallGuide {
         offline,
@@ -1516,9 +1521,8 @@ pub fn install_steps(vm: &Vm) -> Option<String> {
     // Both take effect at the VM's next start, so the VM need not stop for them.
     let eject = if offline {
         format!(
-            "eject the installer (reims-ctl eject {name}) and turn its network back on \
-             (reims-ctl set {name} --network). The VM can keep running: the installer goes, and \
-             the network comes back, at its next start"
+            "eject the installer (reims-ctl eject {name}), which turns its network back on. The \
+             VM can keep running: the installer goes, and the network comes back, at its next start"
         )
     } else {
         format!(
@@ -11311,8 +11315,8 @@ mod tests {
     }
 
     /// An offline installer's steps say to install with the network off, before the VM starts,
-    /// and to turn it back on with the installer ejected, which the VM need not stop for; with the
-    /// network already off, only the second.
+    /// and that it is on again with the installer ejected, which the VM need not stop for; with
+    /// the network already off, as a create makes it, only the second.
     #[test]
     fn offline_install_steps_install_with_the_network_off() {
         let config = r#"
@@ -11334,9 +11338,9 @@ mod tests {
         // True of a VM that already runs too, as after `create --offline --start`.
         let off = "install with the VM's network off (reims-ctl set t --network false, or Network \
                    in its edit form; its next start has it off)";
-        let on = "eject the installer (reims-ctl eject t) and turn its network back on (reims-ctl \
-                  set t --network). The VM can keep running: the installer goes, and the network \
-                  comes back, at its next start.";
+        let on = "eject the installer (reims-ctl eject t), which turns its network back on. The \
+                  VM can keep running: the installer goes, and the network comes back, at its next \
+                  start.";
         let steps = install_steps(&vm).unwrap();
         assert!(
             steps.contains(off)

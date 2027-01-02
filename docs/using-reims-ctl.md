@@ -23,8 +23,8 @@ Or from a shell:
 ```sh
 # About 1 GB; installs the newest Tahoe
 reims-ctl create mac --macos tahoe --start
-# One exact release, 13 to 20 GB; with no network, its installer downloads no update
-reims-ctl create mac --macos 26.6.2 --offline --network false --start
+# One exact release, 13 to 20 GB; the VM has no network until you eject the installer
+reims-ctl create mac --macos 26.6.2 --offline --start
 ```
 
 The VM boots into macOS Recovery, which first asks which language to use, as a Mac does
@@ -42,8 +42,9 @@ Keyboard and press the keys it asks for. macOS keeps what you choose there.
 
 Once macOS is installed,
 `reims-ctl eject mac` takes the installer out at the VM's next start, so there's no need to stop
-the VM first, and `reims-ctl set mac --network` turns the network of one made without it on
-again. Downloads are kept for your next VM, in `~/.local/share/reims-ctl/installers`
+the VM first. A VM made with the offline installer has no network, as macOS's installer would
+download an update while it installs: ejecting the installer turns it on, and `--network` at create
+makes the VM with one. Downloads are kept for your next VM, in `~/.local/share/reims-ctl/installers`
 (delete them there to get the space back, once your VMs' installers are ejected), and an
 interrupted one picks up where it stopped.
 
