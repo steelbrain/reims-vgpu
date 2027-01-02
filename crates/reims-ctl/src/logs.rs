@@ -42,6 +42,8 @@ mod resets;
 mod run;
 mod wireless;
 pub use gpu_check::LIMIT as GPU_CHECK_LIMIT;
+#[cfg(test)]
+pub(crate) use wireless::TARGETS as WIRELESS_TARGETS;
 pub(crate) use wireless::{driver_refused, on_iwd};
 
 #[cfg(windows)]

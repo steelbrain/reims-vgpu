@@ -1021,15 +1021,18 @@ fn vm_logs(vm: &Vm) -> Vec<(String, String)> {
     sections
 }
 
+/// The targets of the library's lines of them, which a start has the library keep with the VM's logs
+/// off too ([`crate::qemu`]'s `LOGS_OFF`).
+pub(crate) const TARGETS: [&str; 3] = [
+    "reims_vgpu::station",
+    "reims_vgpu::awdl",
+    "reims_vgpu_wireless",
+];
+
 /// What a line of a VM's QEMU log says, where it is of its Wi-Fi card or Bluetooth adapter: the
 /// library's, `… reims-vgpu WARN reims_vgpu::station: station: …`, or QEMU's own device's,
 /// `qemu-system-x86_64: warning: reims-wlan: …`.
 fn wireless_line(line: &str) -> Option<&str> {
-    const TARGETS: [&str; 3] = [
-        "reims_vgpu::station",
-        "reims_vgpu::awdl",
-        "reims_vgpu_wireless",
-    ];
     if let Some((_, said)) = line.split_once("reims-vgpu ") {
         let (_level, said) = said.split_once(' ')?;
         let target = TARGETS.iter().find(|t| said.starts_with(**t))?;
