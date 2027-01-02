@@ -243,6 +243,10 @@ public:
 	// identity.
 	RgfxIOMFBWord set_block(task *owner, uint32_t type, uint32_t offset, const uint64_t *scalars,
 	                        uint32_t count, const uint8_t *data, size_t size) override;
+	// And the surface the display shows, which the class answers with its last swap's: the boot
+	// screen until the first (ReimsGraphicsMobile.cpp).
+	RgfxIOMFBWord get_displayed_surface(task *owner, uint32_t *port, uint32_t layer) override;
+	IOReturn copyBootSurface(task *owner, uint32_t *port);
 #endif
 
 	// The display pipe (RgfxDisplayPipeUserClient, on the accelerator) presents through the

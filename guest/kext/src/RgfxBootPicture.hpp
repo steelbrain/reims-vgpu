@@ -18,7 +18,8 @@
 // An arm64 guest's kext moves nothing. Its display starts long before WindowServer, and no one takes
 // the screen from the kernel's console then, whose rows stay the boot arguments'. So the host keeps
 // the firmware's rows, which picture and console are both in, until the display shows a surface
-// (waits).
+// (waits). WindowServer asks such a display, as it starts, for the surface it shows, and gets the
+// picture as one, in the size of the display's mode (ReimsGraphics::get_displayed_surface).
 //
 // Header-only and free of the kernel's headers, so its native test (tests/boot_picture_test.cpp)
 // builds it as the kext does.
@@ -170,6 +171,24 @@ inline void rgfxPutPicture(uint8_t *scanout, const RgfxRows &to, const RgfxPictu
 		memcpy(scanout + static_cast<uint64_t>(box.y + y) * to.rowBytes +
 		           static_cast<uint64_t>(box.x) * 4,
 		       kept, static_cast<size_t>(box.width) * 4);
+}
+
+// The whole picture `scanout` holds in `from`'s rows, drawn into `surface`, laid out as `to`, as
+// rgfxTakePicture fits it, on black. Every pixel is opaque: the surface's format has an alpha, which
+// the boot framebuffer's fourth byte isn't.
+inline void rgfxDrawPicture(const uint8_t *scanout, const RgfxRows &from, uint8_t *surface,
+                            const RgfxRows &to)
+{
+	const RgfxPictureFit fit = rgfxPictureFit(from, to);
+	const RgfxPictureBox box = rgfxPictureBox(scanout, from, fit);
+	for (uint32_t y = 0; y < to.height; y++) {
+		uint32_t *row = reinterpret_cast<uint32_t *>(surface + static_cast<uint64_t>(y) * to.rowBytes);
+		memset(row, 0, static_cast<size_t>(to.width) * 4);
+		if (y >= box.y && y - box.y < box.height)
+			rgfxTakePicture(scanout, from, fit, {box.x, y, box.width, 1}, row + box.x);
+		for (uint32_t x = 0; x < to.width; x++)
+			row[x] |= 0xff000000;
+	}
 }
 
 // Which rows the picture has in the scanout, and whether it is still there. Not locked: the

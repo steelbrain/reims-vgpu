@@ -16,10 +16,11 @@
 // the class's own.
 //
 // set_block, whose ICC blocks the display takes where they leave its chain the identity
-// (RgfxMobileICC.hpp, tests/mobile_icc_test.cpp), is the one override graft-arm64e.json does not
-// require: the class's own answers every block kIOReturnUnsupported, so a release without the
-// method keeps what every release did before the override, and the display binds. kOptional
-// records its slot on each release.
+// (RgfxMobileICC.hpp, tests/mobile_icc_test.cpp), and get_displayed_surface, which answers the boot
+// screen until the first swap (tests/boot_picture_test.cpp), are the overrides graft-arm64e.json
+// does not require: the class's own answers every block kIOReturnUnsupported, and that it shows no
+// surface yet, so a release without the method keeps what every release did before the override, and
+// the display binds. kOptional records their slots on each release.
 #include "RgfxDisplayIdentity.hpp"
 #include "check.hpp"
 
@@ -90,7 +91,7 @@ constexpr Release kReleases[] = {
 };
 
 // An override graft-arm64e.json does not require, and its vtable slot on each release, in
-// kReleases' order.
+// kReleases' order; 0 where it was not read.
 struct OptionalMethod {
 	Method method;
 	uint32_t slots[sizeof(kReleases) / sizeof(kReleases[0])];
@@ -107,6 +108,11 @@ constexpr OptionalMethod kOptional[] = {
 	  "\t                        uint32_t count, const uint8_t *data, size_t size) override;",
 	  "__ZN25IOMobileFramebufferLegacy9set_blockEP4taskjjPKyjPKhm"},
 	 {327, 327, 327, 328, 328, 330, 330, 330, 331, 332, 332, 332}},
+	{{"get_displayed_surface",
+	  "virtual graft_iomfb_word get_displayed_surface(task *owner, uint32_t *port, uint32_t layer);",
+	  "RgfxIOMFBWord get_displayed_surface(task *owner, uint32_t *port, uint32_t layer) override;",
+	  "__ZN25IOMobileFramebufferLegacy21get_displayed_surfaceEP4taskPjj"},
+	 {0, 0, 347, 0, 0, 350, 0, 0, 351, 0, 0, 360}},
 };
 
 // The SDK stand-in's virtual slots past its own: GRAFT_IOMFB_VTABLE_RESERVE.

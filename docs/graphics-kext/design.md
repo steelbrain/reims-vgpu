@@ -3681,6 +3681,23 @@ console stay whole, and sends the `SET_SCANOUT` once the display shows a surface
 WindowServer's frames are its swaps' surfaces, on the accelerator and in software
 alike, so a guest that shows none needs no other rows.
 
+WindowServer asks an arm64 guest's display, as it starts, for the surface it
+shows (`get_displayed_surface`, layer 0). At its first start since the boot it
+does not read the display's own configuration until later, and begins in the
+first mode of its list that has the timing set. The list goes up by width, so at
+1920x1080 that is 960x540 at 2x. But where the surface is as large as the right
+mode's pixels it takes that mode at once, and shows the surface until the login
+window does (read from SkyLight and QuartzCore of macOS 27.0.1). The class knows
+only its swaps' surfaces, and answers that there is none: WindowServer's own
+boot screen was then drawn at 2x, twice as large, for some seconds of each boot.
+So until the display first shows a surface, the kext answers with the boot
+screen, copied to a surface of the mode's size (`copyBootSurface`). macOS 14
+still draws its boot screen at 2x at a display's very first start: it sets no
+mode then where it has none saved for the display (measured on 14.6.1). And
+where the user chose a size of other pixels than the display starts with, the
+surface isn't as large as the chosen mode, and WindowServer begins at 2x as
+before (measured on 27.3).
+
 **QEMU's console.** `reims-graphics-pci`'s QEMU console carries the window's
 input, and shows what the display shows: at each of its updates the device asks
 the library for the display's frame (`rvg_graphics_device_display_frame_at`), the

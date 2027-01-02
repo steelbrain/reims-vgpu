@@ -1,7 +1,7 @@
 // The native test of RgfxBootPicture.hpp: the firmware's picture stays whole, centred and as large as
 // the host's window showed it when a mode lays the scanout out with other rows, whichever way its
 // size goes, and the display reads no row of it in a layout it was not written in. Also the kext's
-// order around SET_SCANOUT.
+// order around SET_SCANOUT, and the picture as the surface an arm64 guest's WindowServer asks for.
 #include "RgfxBootPicture.hpp"
 #include "check.hpp"
 #include "kext_source.hpp"
@@ -253,6 +253,61 @@ void consolesRows()
 	check(body(src, "UInt32 ReimsGraphics::postKept(").find("fb->keptScanout") != std::string::npos,
 	      "and again where the ring was full");
 }
+// An arm64 guest's WindowServer takes the display's right mode at once where the display answers a
+// surface as large as that mode's pixels; told of none, it starts in the first mode of its list,
+// 960x540 at 2x on a 1920x1080 display, and its boot screen is twice as large. The surface is the
+// whole boot screen, as the host's window shows it, and opaque.
+void surfaceOfIt()
+{
+	const RgfxRows sizes[] = {rowsOf(1920, 1080), rowsOf(2560, 1440), rowsOf(3840, 2160),
+	                          rowsOf(1024, 768), rowsOf(2940, 1912)};
+	for (const RgfxRows &from : sizes)
+		for (const RgfxRows &to : sizes) {
+			const std::string about = name(from, to);
+			Scanout s(from.bytes(), from);
+			const Image before = s.image();
+			// A row more, which stays as it was: nothing is written past the surface.
+			std::vector<uint32_t> memory((to.bytes() + to.rowBytes) / 4, 0x12345678);
+			rgfxDrawPicture(s.bytes(), from, reinterpret_cast<uint8_t *>(memory.data()), to);
+			Image now = {to.width, to.height, {}};
+			bool opaque = true, inside = true;
+			for (uint32_t y = 0; y <= to.height; y++)
+				for (uint32_t x = 0; x < to.rowBytes / 4; x++) {
+					const uint32_t p = memory[static_cast<size_t>(y) * (to.rowBytes / 4) + x];
+					if (y < to.height && x < to.width) {
+						opaque = opaque && p >> 24 == 0xff;
+						now.pixels.push_back(p);
+					} else {
+						inside = inside && p == 0x12345678;
+					}
+				}
+			check(opaque, "every pixel of the surface is opaque", about.c_str());
+			check(inside, "nothing is written beside the surface's pixels", about.c_str());
+			check(sameToTheEye(before, now, rgfxPictureFit(from, to)),
+			      "the surface is the boot screen as it was shown", about.c_str());
+		}
+	const RgfxRows rows = rowsOf(64, 32);
+	std::vector<uint32_t> none(rows.bytes() / 4), drawnBlack(rows.bytes() / 4);
+	rgfxDrawPicture(reinterpret_cast<const uint8_t *>(none.data()), rows,
+	                reinterpret_cast<uint8_t *>(drawnBlack.data()), rows);
+	check(std::all_of(drawnBlack.begin(), drawnBlack.end(),
+	                  [](uint32_t p) { return p == 0xff000000; }),
+	      "a black boot screen is a black surface");
+
+	const std::string src = source("ReimsGraphicsMobile.cpp");
+	const std::string asked = body(src, "RgfxIOMFBWord ReimsGraphics::get_displayed_surface(");
+	const size_t ours = asked.find("copyBootSurface("),
+	             classes = asked.find("rgfxLegacyGetDisplayedSurface(");
+	check(ours != std::string::npos && classes != std::string::npos && ours < classes,
+	      "the boot screen is the surface shown, and the class answers after it");
+	const std::string made = body(src, "IOReturn ReimsGraphics::copyBootSurface(");
+	check(made.find("width = bootScanout.width, height = bootScanout.height") != std::string::npos,
+	      "the surface has the pixels of the display's mode, not the firmware's");
+	const size_t draws = made.find("rgfxDrawPicture("), still = made.rfind("bootPicture.held"),
+	             port = made.find("rgfxIOSurfaceRootPortName(");
+	check(draws != std::string::npos && port != std::string::npos && draws < still && still < port,
+	      "a boot screen blanked meanwhile is not handed out");
+}
 } // namespace
 
 int main()
@@ -263,6 +318,7 @@ int main()
 	noPicture();
 	kextsOrder();
 	consolesRows();
+	surfaceOfIt();
 	std::printf("boot_picture_test: %d checks passed\n", checks);
 	return 0;
 }

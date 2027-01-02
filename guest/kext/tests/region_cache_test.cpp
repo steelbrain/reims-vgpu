@@ -95,7 +95,7 @@ const Mapped kMapped[] = {
     // The doorbell pages, whose BAR is uncached from the start.
     {"RgfxAcceleratorContexts.cpp", "state.doorbells", kInhibit, 1},
     // Memory of the guest's own: surfaces, chunks, the windows' memory and the video's messages.
-    {"ReimsGraphicsMobile.cpp", "memory", kNone, 1},
+    {"ReimsGraphicsMobile.cpp", "memory", kNone, 2},
     {"RgfxAcceleratorContexts.cpp", "md", kNone, 1},
     {"RgfxAcceleratorLocks.cpp", "md", kNone, 1},
     {"RgfxAcceleratorLocks.cpp", "memory", kNone, 1},

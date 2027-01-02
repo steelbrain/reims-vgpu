@@ -138,6 +138,11 @@ extern "C" RgfxIOMFBWord rgfxLegacySetParameter(IOMobileFramebufferLegacy *self,
                                                 IOMFBParameterName name, const uint64_t *values,
                                                 uint32_t count)
     __asm__("__ZN25IOMobileFramebufferLegacy13set_parameterE18IOMFBParameterNamePKyj");
+// The class's own get_displayed_surface, which the display's override hands each question it does
+// not answer: called directly, under the name every release from 14 to 27.3 exports.
+extern "C" RgfxIOMFBWord rgfxLegacyGetDisplayedSurface(IOMobileFramebufferLegacy *self, task *owner,
+                                                       uint32_t *port, uint32_t layer)
+    __asm__("__ZN25IOMobileFramebufferLegacy21get_displayed_surfaceEP4taskPjj");
 // The class's hot-plug notice: records the display's state (1 plugged in, 0 not) where the
 // class's get_digital_out_state_gated answers it, and sends it to each of the class's hot-plug
 // clients, both in the class's gate. The paravirtual display calls it, as its own class's, once
@@ -1798,6 +1803,88 @@ RgfxIOMFBWord ReimsGraphics::set_block(task *owner, uint32_t type, uint32_t offs
 		      (scalars && count > 1) ? scalars[1] : 0ull, (scalars && count > 2) ? scalars[2] : 0ull,
 		      (scalars && count > 3) ? scalars[3] : 0ull, size, took ? "taken" : "refused");
 	return word(took ? kIOReturnSuccess : kIOReturnUnsupported);
+}
+
+// The boot screen as a surface of the display's mode, and a port of it for `owner`, which keeps the
+// surface: kIOReturnNotReady where the display no longer shows the boot screen.
+IOReturn ReimsGraphics::copyBootSurface(task *owner, uint32_t *port)
+{
+	IOLockLock(stateLock);
+	const bool held = bootPicture.held && !bootPicture.moving;
+	const RgfxRows from = bootPicture.rows;
+	const uint32_t width = bootScanout.width, height = bootScanout.height;
+	IOLockUnlock(stateLock);
+	if (!held || !width || !height)
+		return kIOReturnNotReady;
+	OSDictionary *matching = IOService::serviceMatching("IOSurfaceRoot");
+	IOService *root = matching ? IOService::copyMatchingService(matching) : nullptr;
+	OSSafeReleaseNULL(matching);
+	OSDictionary *wanted = root ? OSDictionary::withCapacity(4) : nullptr;
+	OSObject *surface = nullptr;
+	if (wanted) {
+		const struct {
+			const char *key;
+			uint32_t value;
+		} values[] = {{"IOSurfacePixelFormat", kRgfxCursorPixelFormat},
+		              {"IOSurfaceBytesPerElement", 4},
+		              {"IOSurfaceWidth", width},
+		              {"IOSurfaceHeight", height}};
+		for (const auto &v : values) {
+			if (OSNumber *number = OSNumber::withNumber(v.value, 32)) {
+				wanted->setObject(v.key, number);
+				number->release();
+			}
+		}
+		surface = rgfxIOSurfaceRootCreate(root, owner, wanted);
+		wanted->release();
+	}
+	if (!surface) {
+		OSSafeReleaseNULL(root);
+		return kIOReturnNoMemory;
+	}
+	rgfxIOSurfaceClientRetain(surface);
+	IOReturn r = kIOReturnNoMemory;
+	const RgfxRows to = {width, height, rgfxIOSurfaceBytesPerRow(surface)};
+	IOMemoryDescriptor *memory = rgfxIOSurfaceMemory(surface);
+	IOMemoryMap *pixels =
+	    memory && to.rowBytes / 4 >= width && memory->getLength() >= to.bytes()
+	        ? memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere, 0, to.bytes())
+	        : nullptr;
+	IOMemoryMap *shown = pixels ? mapRoom(scanoutRoom().offset, from.bytes()) : nullptr;
+	if (shown) {
+		rgfxDrawPicture(reinterpret_cast<const uint8_t *>(shown->getVirtualAddress()), from,
+		                reinterpret_cast<uint8_t *>(pixels->getVirtualAddress()), to);
+		// A surface shown meanwhile blanks the boot screen (clearBootScreen), and this may have
+		// read it half blanked.
+		IOLockLock(stateLock);
+		r = bootPicture.held ? kIOReturnSuccess : kIOReturnNotReady;
+		IOLockUnlock(stateLock);
+	}
+	if (r == kIOReturnSuccess)
+		r = rgfxIOSurfaceRootPortName(root, owner, surface, port);
+	OSSafeReleaseNULL(shown);
+	OSSafeReleaseNULL(pixels);
+	rgfxIOSurfaceRootReleaseAsync(root, surface);
+	root->release();
+	IOLog("ReimsGraphics: display %u: the boot screen, %ux%u, as a surface of %ux%u: 0x%x\n",
+	      displayId, from.width, from.height, width, height, r);
+	return r;
+}
+
+// The surface the display shows, which WindowServer asks for as it starts. At the first start since
+// the boot it does not take the display's mode from the user's choice yet, but the first in its list
+// whose timing is the one set: at 1920x1080 that is 960x540 at 2x, which stands before 1920x1080 at
+// 1x. It draws its own boot screen in that one, twice the size of the kernel's, and takes the right
+// one seconds later. Where the display answers a surface as large as the right mode, WindowServer
+// takes that mode at once, and shows the surface until the login window does (read from SkyLight and
+// QuartzCore of macOS 27.0.1). The class knows only the surfaces of its swaps, and answers that there
+// is none until the first: the display answers with the boot screen it shows. Every other question
+// goes to the class.
+RgfxIOMFBWord ReimsGraphics::get_displayed_surface(task *owner, uint32_t *port, uint32_t layer)
+{
+	if (owner && port && !layer && copyBootSurface(owner, port) == kIOReturnSuccess)
+		return word(kIOReturnSuccess);
+	return rgfxLegacyGetDisplayedSurface(this, owner, port, layer);
 }
 
 IOReturn ReimsGraphics::setMobileMode(uint32_t colorId, uint32_t timingId, Mode *shown)
