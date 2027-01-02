@@ -1749,8 +1749,9 @@
 // [`RGFX_FEATURE_EXT_STOP_REQUEST`], [`RGFX_FEATURE_EXT_QUEUE_COUNT`],
 // [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], [`RGFX_FEATURE_EXT_RESUMED`],
 // [`RGFX_FEATURE_EXT_MANAGED_PLACE`], [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`],
-// [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`]): a guest that sees one of the others may send the messages it names, and the host carries out nothing else for
-// a guest that does, so a guest that never reads it gets the wire it had before. It reads
+// [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`], [`RGFX_FEATURE_EXT_BATTERY`]): a guest that sees one
+// of the others may send the messages it names, and the host carries out nothing else for a guest
+// that does, so a guest that never reads it gets the wire it had before. It reads
 // [`RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES`], [`RGFX_FEATURE_EXT_SURFACE_HOLD`],
 // [`RGFX_FEATURE_EXT_DISPLAY_RATE`], [`RGFX_FEATURE_EXT_DISPLAY_CONNECT`],
 // [`RGFX_FEATURE_EXT_STOP_REQUEST`], [`RGFX_FEATURE_EXT_QUEUE_COUNT`],
@@ -1758,13 +1759,13 @@
 // [`RGFX_FEATURE_EXT_MANAGED_PLACE`], [`RGFX_FEATURE_EXT_PIPELINE_AWAIT`],
 // [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`], [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`],
 // [`RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES`], [`RGFX_FEATURE_EXT_PAGES_NO_MEMORY`],
-// [`RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK`] and [`RGFX_FEATURE_EXT_VT_SOURCE_CACHES`] where the host
-// offers them; 0 from a host older than
-// it, as at any offset a host does not know. A write is ignored. Bit 1 is offered by no host:
-// hosts built before the hold word left the block's header offered `SURFACE_HOLD` there, with the
-// word in the header, and kexts built before it take it; a write of it takes nothing, so such a
-// kext and this host, or this kext and such a host, take no hold. Bit 9 is offered by no host
-// either, and is not to be used again.
+// [`RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK`], [`RGFX_FEATURE_EXT_VT_SOURCE_CACHES`] and
+// [`RGFX_FEATURE_EXT_BATTERY`] where the host offers
+// them; 0 from a host older than it, as at any offset a host does not know. A write is ignored.
+// Bit 1 is offered by no host: hosts built before the hold word left the block's header offered
+// `SURFACE_HOLD` there, with the word in the header, and kexts built before it take it; a write of
+// it takes nothing, so such a kext and this host, or this kext and such a host, take no hold. Bit
+// 9 is offered by no host either, and is not to be used again.
 #define RGFX_REG_FEATURES_EXT 88
 
 // `DRIVER_FEATURES_EXT`, RW: the feature bits 64 to 95 the guest's driver took of those
@@ -1773,8 +1774,9 @@
 // [`RGFX_FEATURE_EXT_STOP_REQUEST`], [`RGFX_FEATURE_EXT_QUEUE_COUNT`],
 // [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], [`RGFX_FEATURE_EXT_RESUMED`],
 // [`RGFX_FEATURE_EXT_MANAGED_PLACE`], [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`],
-// [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`]). A write takes the bits written that `FEATURES_EXT` offers and that are taken, and a read answers the bits
-// taken. As at `DRIVER_FEATURES_LO`, a write while `STATUS` reads [`RGFX_STATUS_DRIVER_READY`] is
+// [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`], [`RGFX_FEATURE_EXT_BATTERY`]). A write takes the
+// bits written that `FEATURES_EXT` offers and that are taken, and a read answers the bits taken.
+// As at `DRIVER_FEATURES_LO`, a write while `STATUS` reads [`RGFX_STATUS_DRIVER_READY`] is
 // ignored, and a reset clears it. A guest that never writes it (the option ROM, a kext built
 // before it) gets the wire it had before; a host older than it reads 0 there and ignores a write,
 // as at any offset it does not know.
@@ -1997,6 +1999,15 @@
 // not offer it, has the pages take the cache before each lend. Used with no take. A host offers
 // it where its encoders read a frame from the GPU's memory.
 #define RGFX_FEATURE_EXT_VT_SOURCE_CACHES (1 << 17)
+
+// `FEATURES_EXT` bit 18, feature bit 82, `BATTERY`, taken in [`RGFX_REG_DRIVER_FEATURES_EXT`].
+// Where the guest took it and the host has a battery, the host tells it what the battery is with
+// [`RGFX_EVT_BATTERY`] on the control completion ring, at the next refresh of display 0 after the
+// driver's start, at each change and after the VM was suspended or its host slept, and the guest's
+// driver publishes a power source of macOS's that says so. A host without a battery sends nothing,
+// but to a guest that went on there from a suspend, which may show another host's: that it has
+// none. Every host offers it; both kexts take it.
+#define RGFX_FEATURE_EXT_BATTERY (1 << 18)
 
 // `GUEST_CLOCK`, WO: what the guest's kext does at a [`RGFX_EVT_RESUMED`]. An arm64 guest's kext
 // writes [`RGFX_GUEST_CLOCK_SETS`] once a start, so the host knows that the guest makes up for time
@@ -2330,6 +2341,10 @@
 // ([`RGFX_CMD_SCROLL_DEVICES`]) take it ([`RGFX_SCROLL_DEVICE_TOUCHES`]): where the fingers of a
 // gesture on the host's touchpad are now, for the guest's own trackpad.
 #define RGFX_EVT_TOUCHES 267
+
+// Event `BATTERY` ([`RgfxBattery`]), sent only to a guest that took [`RGFX_FEATURE_EXT_BATTERY`]:
+// what the host's battery is now.
+#define RGFX_EVT_BATTERY 268
 
 // `COMPLETE`'s status: the command was done.
 #define RGFX_STATUS_OK 0
@@ -3316,6 +3331,21 @@
 
 // Where a `DISPLAYS` message's first display record starts: right after `count`.
 #define RGFX_DISPLAYS_ENTRIES_OFFSET 20
+
+// [`RgfxBattery::flags`]: the host has a battery. Without it the other fields say nothing.
+#define RGFX_BATTERY_PRESENT (1 << 0)
+
+// [`RgfxBattery::flags`]: the host runs on external power.
+#define RGFX_BATTERY_ON_POWER (1 << 1)
+
+// [`RgfxBattery::flags`]: the battery charges.
+#define RGFX_BATTERY_CHARGING (1 << 2)
+
+// [`RgfxBattery::flags`]: the battery is as full as the host charges it.
+#define RGFX_BATTERY_FULL (1 << 3)
+
+// [`RgfxBattery::minutes`] where the host does not know the time.
+#define RGFX_BATTERY_MINUTES_UNKNOWN 4294967295
 
 // [`RgfxScrollDevices`]'s `devices`: the guest's mouse takes wheel notches, up and sideways
 // ([`RgfxScroll`]'s `notches_up` and `notches_right`).
@@ -8154,6 +8184,21 @@ typedef struct {
   // [`RGFX_EVT_RESUMED`], `seqno` 0.
   RgfxMsgHeader header;
 } RgfxResumed;
+
+// `BATTERY`: what the host's battery is now ([`RGFX_FEATURE_EXT_BATTERY`]), several of them as one.
+typedef struct {
+  // [`RGFX_EVT_BATTERY`], `seqno` 0.
+  RgfxMsgHeader header;
+  // `RGFX_BATTERY_*` bits.
+  uint32_t flags;
+  // Its charge, of 100.
+  uint32_t percent;
+  // The minutes until it is empty, or while it charges until it is full;
+  // [`RGFX_BATTERY_MINUTES_UNKNOWN`] where the host does not know.
+  uint32_t minutes;
+  // 0.
+  uint32_t reserved_1c;
+} RgfxBattery;
 
 // `SURFACE_DOWNLOAD`: the device cache of the IOSurface whose cached block is at
 // `block_offset`, copied into the surface's pages.

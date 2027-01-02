@@ -292,6 +292,7 @@ use parking_lot::{Condvar, Mutex, MutexGuard};
 use zerocopy::{FromBytes, IntoBytes};
 
 use crate::answer_times::AnswerTimes;
+use crate::battery::{self, Battery, BatteryTold};
 use crate::clock::now_ns;
 use crate::control;
 use crate::device::backlog::Backlog;
@@ -428,7 +429,8 @@ pub(crate) const TAKEN_EXT_FEATURES: u32 = RGFX_FEATURE_EXT_SURFACE_HOLD
     | RGFX_FEATURE_EXT_RESUMED
     | RGFX_FEATURE_EXT_MANAGED_PLACE
     | RGFX_FEATURE_EXT_MANAGED_OWN_COPY
-    | RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES;
+    | RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES
+    | RGFX_FEATURE_EXT_BATTERY;
 
 /// The `RGFX_QUEUE_*` flags the host carries out, each with the feature of bits 0 to 63 the guest's
 /// driver must take for a `QUEUE_CREATE` to ask for it: [`RGFX_QUEUE_QUIET_SCHEDULED`] (the
@@ -1353,6 +1355,9 @@ pub(crate) struct Shared {
     /// the [`Self::epoch`] it was made in, plus 1; 0 for none. Display 0's refresh posts it in
     /// that epoch alone, so a request a reset came after never reaches the next boot's driver.
     stop_asked: AtomicU64,
+    /// The host's battery, and what the guest was told of it ([`Device::set_battery`]). Display
+    /// 0's refresh posts what is due.
+    battery: Mutex<BatteryTold>,
     /// A reset the host has not been told of yet ([`Host::device_reset`]): set with the control
     /// submission ring held, so the control thread sees it before any message published after
     /// the reset.
@@ -2221,6 +2226,25 @@ impl ScreenWake {
     }
 }
 
+/// A handle that tells the guest the host's battery, from any thread: what reads the battery holds
+/// one. It holds the device weakly, so it keeps it alive no longer.
+#[derive(Clone)]
+pub struct BatteryLink {
+    /// The device's shared state, weakly.
+    shared: Weak<Shared>,
+}
+
+impl BatteryLink {
+    /// [`Device::set_battery`], and whether the device still lives.
+    pub fn set(&self, battery: Option<Battery>) -> bool {
+        let shared = self.shared.upgrade();
+        if let Some(shared) = &shared {
+            shared.set_battery(battery);
+        }
+        shared.is_some()
+    }
+}
+
 /// A handle that tells the guest where the host's pointer is, from any thread ([`Self::pointer_at`]):
 /// a display's window holds one. It holds the device weakly, so it keeps it alive no longer.
 #[derive(Clone)]
@@ -3052,6 +3076,7 @@ impl Device {
             driver_features_ext: AtomicU32::new(0),
             epoch: AtomicU64::new(0),
             stop_asked: AtomicU64::new(0),
+            battery: Mutex::default(),
             reset_owed: AtomicBool::new(false),
             version_watch: guest_drivers::VersionWatch::default(),
             guest_bundle: AtomicU32::new(0),
@@ -3175,6 +3200,21 @@ impl Device {
         true
     }
 
+    /// The host's battery is `battery` now, `None` for a host without one
+    /// ([`RGFX_FEATURE_EXT_BATTERY`]): where that is another than the guest's driver was told since
+    /// its start, display 0's next refresh posts it a `BATTERY`, if it took the bit. A guest shows
+    /// none until it is told of one. Waits for nothing; any thread.
+    pub fn set_battery(&self, battery: Option<Battery>) {
+        self.shared.set_battery(battery);
+    }
+
+    /// The handle the host's battery is told through ([`BatteryLink::set`]).
+    pub fn battery_link(&self) -> BatteryLink {
+        BatteryLink {
+            shared: Arc::downgrade(&self.shared),
+        }
+    }
+
     /// A link that sends the guest's VideoToolbox its host's messages until the next reset, as the
     /// one each `VT_MESSAGE` comes with does: for the host's sessions that go on from a snapshot,
     /// whose guest has sent this device none.
@@ -3186,9 +3226,13 @@ impl Device {
     /// ([`RGFX_FEATURE_EXT_RESUMED`]): posts one `RESUMED` onto the control completion ring where
     /// the guest's driver took the bit and has started, and nothing where it did not. Called at a
     /// load of a suspended VM, once the device runs again, at the host's wake from sleep, and as a
-    /// stopped VM runs again. Waits for nothing.
+    /// stopped VM runs again. The guest is told the host's battery again with it
+    /// ([`Self::set_battery`]), or that there is none, as it may show another host's. Waits for
+    /// nothing.
     pub fn resumed(&self) {
         let shared = &self.shared;
+        shared.battery.lock().resumed();
+        shared.wake_for_battery();
         let epoch = shared.epoch.load(Ordering::Acquire);
         if !shared.started() || !shared.driver_took_ext(RGFX_FEATURE_EXT_RESUMED) {
             return;
@@ -4637,6 +4681,8 @@ impl Shared {
             .store(snap.driver_features, Ordering::Release);
         self.driver_features_ext
             .store(snap.driver_features_ext, Ordering::Release);
+        // It shows the battery of the host it was saved on.
+        self.battery.lock().resumed();
         if snap.driver_features != 0 || snap.driver_features_ext != 0 {
             self.host
                 .driver_ready(snap.driver_features, snap.driver_features_ext);
@@ -4821,6 +4867,8 @@ impl Shared {
             page.store(0, Ordering::Release);
         }
         let epoch = self.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        // After the count, by which a `BATTERY` posted before it knows not to count as told.
+        self.battery.lock().reset();
         // Nothing the lanes were handed before it is begun now.
         self.lanes.reset(epoch);
         // The VideoToolbox ring as new. Its lock comes before the control completion ring's, so
@@ -8535,7 +8583,8 @@ impl Shared {
     /// What of display `id`'s (`display`'s) wait ([`Self::wait_idle`]) its state does not hold:
     /// the host holds no answer of a present of it ([`Display::owed`]), no watch of its scanout
     /// runs, which a refresh keeps or ends, and on display 0, whose refreshes send them, no
-    /// `STOP_REQUEST` waits to go ([`Self::post_stop`]), no read of `VERSION` is watched
+    /// `STOP_REQUEST` waits to go ([`Self::post_stop`]), nor a `BATTERY`
+    /// ([`Self::post_battery`]), no read of `VERSION` is watched
     /// ([`Self::watch_version_leave`]), and no pointer's event the window's thread could not post
     /// is owed ([`Self::pointer_owed`]).
     fn idle_now(&self, id: u32, display: &Display) -> bool {
@@ -8543,6 +8592,7 @@ impl Shared {
             && display.watch.lock().since_ns.is_none()
             && (id != 0
                 || (self.stop_asked.load(Ordering::Acquire) == 0
+                    && self.battery_due().is_none()
                     && !self.version_watch.watching()
                     && !self.pointer_owed()))
     }
@@ -8733,6 +8783,7 @@ impl Shared {
         }
         if id == 0 {
             self.post_stop(epoch);
+            self.post_battery(epoch);
         }
         // A POINTER_OVER the window's thread could not post, the motion, and a settle's asks.
         self.post_pointer(epoch, true);
@@ -8743,6 +8794,54 @@ impl Shared {
 }
 
 impl Shared {
+    /// [`Device::set_battery`].
+    fn set_battery(&self, battery: Option<Battery>) {
+        if self.battery.lock().set(battery) {
+            self.wake_for_battery();
+        }
+    }
+
+    /// What the guest's driver has to be told of the host's battery now: it has started, took
+    /// [`RGFX_FEATURE_EXT_BATTERY`], and was told something else ([`BatteryTold::due`]).
+    fn battery_due(&self) -> Option<Option<Battery>> {
+        if !self.started() || !self.driver_took_ext(RGFX_FEATURE_EXT_BATTERY) {
+            return None;
+        }
+        self.battery.lock().due()
+    }
+
+    /// Wakes display 0's refresh, which may wait with no timer, where it has a `BATTERY` to post.
+    fn wake_for_battery(&self) {
+        if self.battery_due().is_some()
+            && let Some(display) = self.displays.first()
+        {
+            display.wake_refresh();
+        }
+    }
+
+    /// Posts the host's battery where the guest's driver has to be told it: told at the next
+    /// refresh where answers handed over wait before it, or the ring has no room. So a guest that
+    /// takes nothing for long gets the last one alone.
+    fn post_battery(&self, epoch: u64) {
+        let Some(battery) = self.battery_due() else {
+            return;
+        };
+        if self.control_handing.load(Ordering::Acquire) {
+            return;
+        }
+        let event = RgfxBattery {
+            header: event_header(RGFX_EVT_BATTERY),
+            ..battery::event(battery)
+        };
+        if self.post_event(&sized(&event), epoch, true) == Post::Done {
+            let mut link = self.battery.lock();
+            // A reset since has the next driver told anew.
+            if self.epoch.load(Ordering::Acquire) == epoch {
+                link.told(battery);
+            }
+        }
+    }
+
     /// Posts the host's request that the guest shut down ([`Device::request_stop`]) where one
     /// made in `epoch` waits and the driver has started: told again at the next refresh where
     /// answers handed over wait before it, or the ring has no room.

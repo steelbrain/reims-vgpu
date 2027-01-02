@@ -275,6 +275,7 @@ include = [
     "RgfxStencilDescriptor",
     "RgfxStopRequest",
     "RgfxResumed",
+    "RgfxBattery",
     "RgfxSurfaceDownload",
     "RgfxSurfaceFacts",
     "RgfxSurfaceHoldLowered",

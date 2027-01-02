@@ -17,6 +17,7 @@
 //!   modes, scanout and cursor, and [`region`] the region's memory.
 //! - [`keep`] is how long the device's pools of threads, and the host's, keep a thread with
 //!   nothing to do.
+//! - [`Battery`] is the host's battery, which a laptop's guest shows as its own.
 //! - `clock` is the device's clock, `HOST_TIME`'s.
 //! - [`threads`] is what each thread the device starts runs first, which the host sets.
 //! - [`trip`] times a command buffer's completion's trip down to the guest and the guest's next
@@ -26,6 +27,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_types))]
 
 mod answer_times;
+mod battery;
 mod clock;
 mod control;
 pub mod device;
@@ -48,11 +50,13 @@ mod wake;
 pub mod wire;
 
 pub use answer_times::LATE_ANSWER_NS;
+pub use battery::Battery;
 pub use device::{
-    CompleteAnswer, CompletionPoster, ConnectRefusal, DOORBELL_BUFFERS, Device, DoorbellAt,
-    GuestBundle, HoldWaker, Host, PointerLink, PoolAnswer, PresentAnswer, PrivateAnswer,
-    QueueClaim, QuiesceRefused, REGION_SIZE, RingDegradation, SLOW_ANSWER_NS, ScreenWake,
-    ScrollStep, Spot, Then, Touch, VtAnswer, VtLink, VtMessage, VtSurface, raise_elsewhere,
+    BatteryLink, CompleteAnswer, CompletionPoster, ConnectRefusal, DOORBELL_BUFFERS, Device,
+    DoorbellAt, GuestBundle, HoldWaker, Host, PointerLink, PoolAnswer, PresentAnswer,
+    PrivateAnswer, QueueClaim, QuiesceRefused, REGION_SIZE, RingDegradation, SLOW_ANSWER_NS,
+    ScreenWake, ScrollStep, Spot, Then, Touch, VtAnswer, VtLink, VtMessage, VtSurface,
+    raise_elsewhere,
 };
 pub use display::{CursorImage, FixedScreen, Mode, Scanout, ScanoutRoom, Screen};
 pub use wake::RawDoorbell;

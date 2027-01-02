@@ -2535,6 +2535,7 @@ only where no negotiation can carry it.
   the bundle as their feature bit 1 << 36 `MessageInBlock`.
 - Bit 81, `VT_SOURCE_CACHES`: item 17 of "Decided". The kexts use it with no
   word to the bundle.
+- Bit 82, `BATTERY`: "The host's battery", below.
 
 **BAR2: the region.** A 64-bit prefetchable BAR over host memory (1 GiB),
 mapped write-back by the guest. The device places the control rings at fixed
@@ -3222,8 +3223,8 @@ guest ask `GET_DISPLAYS` again; `VBLANK` comes while the guest has it on; and
 each of the rest goes only to a guest that took its bit or named the device it
 is for: `POINTER_OVER` ("The pointer across displays"), `POINTER_MOTION` and
 `POINTER_LOOK` ("A pointer for games"), `SCROLL` and `SCROLL_STEP`
-("Scrolling"), `TOUCHES` ("The guest's trackpad"), `STOP_REQUEST` and
-`RESUMED`.
+("Scrolling"), `TOUCHES` ("The guest's trackpad"), `STOP_REQUEST`, `RESUMED`
+and `BATTERY` ("The host's battery").
 
 **Display.** The first mode offered, which the guest prefers, is the host
 window's size, its width rounded down to a multiple of 16 pixels and its height
@@ -5082,6 +5083,60 @@ macOS's own program shuts down:
   no job of ours and no volume of the guest's unlocked. The kernel and the
   service it published there live on into the full system, which then shuts
   down as it starts if that stop was given up and the disk unlocked after it.
+
+## The host's battery
+
+On a host with a battery, macOS in the VM shows the host's: its level, whether
+it is on power and whether it charges, in the menu bar and to every app that
+asks. On a host without one nothing of it appears. The Mac's model stays as it
+is: macOS's power daemon takes a power source of the kernel's class
+`IOPMPowerSource` on any model (measured on an `iMac20,1` with macOS 26.7.2 and
+a `VirtualMac2,1` with 27.3). System Settings has a MacBook's Battery page on
+27.3, and keeps a desktop's Energy page on 26.7.2 (measured).
+- **The host.** The library reads the battery on a thread of its own
+  (`crates/reims-vgpu/src/battery.rs`), which sleeps between its reads: on Linux
+  `/sys/class/power_supply`, woken by the kernel's uevents; on macOS IOKit's
+  power sources, woken by `notify`; on Windows `GetSystemPowerStatus`, each
+  10 s. While there is a battery it also reads each 30 s, and as the VM goes on
+  after the host's sleep or a suspend. A mouse's, a headset's or a UPS's battery
+  is none of the host's own, and several are told as one. Its serial number,
+  maker and model are never read.
+- **The wire.** `FEATURES_EXT` bit 18, `BATTERY`, taken in
+  `DRIVER_FEATURES_EXT`. Where the guest took it, the device posts `BATTERY`
+  (0x10c, `RgfxBattery`) onto the control completion ring at a refresh of
+  display 0 after the driver's start, and again at each change: the flags, the
+  charge of 100, and the minutes to empty, or to full while it charges, all bits
+  set where the host knows none. A guest shows no battery until it is told of
+  one, so a host without one posts nothing. Only the last of several changes is
+  posted. A reset begins anew. After a load, and with each `RESUMED`, the guest
+  is told again, a host without a battery too, as it may show another host's.
+- **The kext.** Both kexts take the bit. Display 0's framebuffer publishes a
+  power source, `RgfxBatterySource`, at the first `BATTERY` of a boot that has
+  one, and it then says what each later one does. It stays for the boot: the
+  power daemon keeps showing the last it read of a power source that goes or
+  that says it has no battery (measured on macOS 26.7.2). So where the battery
+  is taken out, or the VM goes on on a host without one, it says that the
+  battery is full and the Mac on power, until macOS starts again.
+- **Nothing sleeps or shuts down for it.** The host decides when its VM stops. A
+  Mac sleeps by force at a low level only as its battery's driver sends the
+  kernel a power emergency (read from the kernel's source), which the kext never
+  does, and it sets no level to warn at. While the guest shows that it runs on
+  the battery, the kext holds an assertion against an idle sleep of the system,
+  as macOS lets go of most others there.
+- **The display stays on as on power.** On a battery macOS turns an idle
+  display off after 2 minutes, where it takes 10 on power, and dims it
+  (measured on macOS 26.7.2: the VM's picture went black). A Mac saves its
+  panel's power so, but a VM's display is a window of the host's, which turns
+  its panel off itself. So with the battery the kext gives macOS the 10 minutes
+  and no dimming as its defaults, in the root domain's
+  `SystemPowerProfileOverrideDict`, where a Mac's platform driver gives the
+  power daemon its model's. What the user sets goes before them. An x86-64
+  guest's platform driver makes the dictionary anew after the kext (measured),
+  so the kext looks again for its first two minutes, and has the daemon read the
+  settings again where it changed them.
+- **What else macOS does on a battery** is as on a MacBook: Time Machine and
+  some of its background work wait for power, as does an update of macOS. It
+  shows no time left for about a minute after the power was plugged in or out.
 
 ## BlueTool's skip file
 
