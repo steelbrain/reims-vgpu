@@ -200,6 +200,29 @@ echo "job $2 is running"
         self.assertIn("is taken back: later is held by lane early", ran.stdout + ran.stderr)
         self.assertEqual((said / "asked").read_text().count("cancel "), 1)
 
+    def test_a_machine_that_was_let_go_is_asked_again(self):
+        """A card's tests waited for a full machine, and never went to the one that a lane had let go (2027-01-02)."""
+        self.put(self.main / "scripts/internal/dispatch.sh", DISPATCH.replace("echo '", """
+case " $* " in *node=held*) echo asked >> "$SAID/held"
+  if [ "$(wc -l < "$SAID/held")" -lt 3 ]; then
+    rm "$SAID/$$.sent"; echo "dispatch: refused: held is held by lane early until 02:30 (land.hold). Send yours" >&2; exit 64
+  fi ;; esac
+echo '"""))
+        self.put(self.root / "bin/potluck", f"#!/bin/sh{STATUS}" + """
+[ "$1" = wait ] && echo "     Summary [ 1.000s] 1 test run: 1 passed, 0 skipped"
+[ "$1" = why ] || exit 0
+grep -qa node=full "$SAID/${2#j-}.sent" && { echo "job $2 is queued"; exit 0; }
+echo "job $2 is running"
+""")
+        said = self.root / "said"
+        said.mkdir()
+        ran = subprocess.run([self.main / "scripts/internal/test-archive.sh", "--build-on", "held,full", "10de:1e87/c"],
+                             env={**self.env, "LOOKS_AGAIN": "1"}, capture_output=True, text=True, cwd=self.main,
+                             timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertIn("build: held has room", ran.stdout + ran.stderr)
+        self.assertEqual(len((said / "held").read_text().splitlines()), 3)
+
     def test_a_checkout_that_is_named_is_taken(self):
         self.assertEqual(self.carried(self.main, CARRY="/other@0123")[:2], (0, [["/other@0123"]] * 3))
 

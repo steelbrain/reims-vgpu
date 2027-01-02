@@ -332,10 +332,10 @@ print(own or len(places), ",".join(places))' "$1"
 # the first place, after 10 s to the others on machines that no job waits to have to itself, and after
 # a minute to every one: a job there keeps the one that waits from starting, but the machines left to
 # this one were full for that minute. A copy cancelled while it waited leaves the others waiting. A machine that a
-# lane holds is left to it, also by a copy that waits there already, and where each is held the job waits for the
-# first to be let go. Where the job gave way to the machine's owner (yield-job.sh), the places left have it.
+# lane holds is left to it, also by a copy that waits there already, and is asked again every two minutes while the
+# others wait. Where each is held, the job waits for the first to be let go. Where the job gave way to the machine's owner (yield-job.sh), the places left have it.
 job() {
-  local name=$1 places at=0 n id state ids=() began own to waiting back=
+  local name=$1 places at=0 n id state ids=() began own to waiting back= left= looked
   read -r own places <<< "$(unclaimed "$2")"
   IFS=, read -ra places <<< "$places"
   shift 2
@@ -352,16 +352,23 @@ job() {
   [ $state = 0 ] || return $state
   to=${places[at]}
   places[at]=${places[0]} places[0]=$to
-  at=0 back= began=$SECONDS
+  at=0 back= began=$SECONDS looked=$SECONDS
   ids=("$id")
   while :; do
     to=1
     [ $((SECONDS - began)) -lt 10 ] || to=$own
     [ $((SECONDS - began)) -lt 60 ] && [ -z "$back" ] || to=${#places[@]}
     for ((n = ${#ids[@]}; n < to; n++)); do
-      send "$name-or-$n" "${places[n]}" "$@" || { [ $? != 64 ] || back=yes; id=; }
+      send "$name-or-$n" "${places[n]}" "$@" || { [ $? != 64 ] || back=yes left="$left $n"; id=; }
       ids+=("$id")
     done
+    if [ -n "$left" ] && [ $((SECONDS - looked)) -ge "${LOOKS_AGAIN:-120}" ]; then
+      looked=$SECONDS state=$left left=
+      for n in $state; do
+        send "$name-or-$n" "${places[n]}" "$@" || { [ $? != 64 ] || left="$left $n"; id=; }
+        ids[n]=$id
+      done
+    fi
     waiting=$((${#places[@]} - ${#ids[@]}))
     for n in "${!ids[@]}"; do
       [ -n "${ids[n]}" ] || continue
@@ -371,7 +378,7 @@ job() {
           if state=$(held "${places[n]}") && [ -n "$state" ]; then
             say "$name: job ${ids[n]} is taken back: $state"
             scripts/internal/cancel.py "${LANE:-test-archive}" "${ids[n]}" > /dev/null
-            ids[n]= back=yes
+            ids[n]= back=yes left="$left $n"
           else
             waiting=$((waiting + 1))
           fi
