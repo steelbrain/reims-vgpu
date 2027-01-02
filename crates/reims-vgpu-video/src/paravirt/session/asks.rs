@@ -10,8 +10,9 @@
 //! whose session was behind by 3.3 s after a load). So:
 //! - no reply is sent that the guest may no longer wait for ([`Asks::take`]);
 //! - a message whose reply needs nothing of the session's thread does not wait for it: it is
-//!   answered as it comes ([`Arrivals::answer`]), and an asynchronous frame's by a clerk, a thread
-//!   of the session's own, once it has waited [`ANSWERED_SOON`] ([`Asks::clerk`]).
+//!   answered as it comes ([`Arrivals::answer`]), and an asynchronous frame's or an encoder's
+//!   start's by a clerk, a thread of the session's own, once it has waited [`ANSWERED_SOON`]
+//!   ([`Asks::clerk`]).
 //! - nothing more is sent to a session whose end the guest may no longer wait for
 //!   ([`Asks::guest_left`]): it forgets the session then, and its reader stops at a message for a
 //!   session it doesn't know as at such a reply (**read** in macOS 14.8.10's and 26.7.2's).
@@ -37,9 +38,10 @@ use crate::paravirt::message::{Message, MessageFlags, MessageHeader, read_header
 pub(crate) const REPLY_WITHIN: Duration = Duration::from_millis(700);
 /// [`REPLY_WITHIN`], where the guest waits 10 s.
 pub(crate) const CODED_REPLY_WITHIN: Duration = Duration::from_secs(9);
-/// How long an asynchronous frame waits for the session's thread to answer it, before the clerk
-/// does. Not at once, as the guest sends its next frame on the reply, and so stays a frame or two
-/// ahead of a session that keeps up.
+/// How long an asynchronous frame, and an encoder's start, waits for the session's thread to answer
+/// it, before the clerk does. Not at once, as the guest sends its next frame on the reply, and so
+/// stays a frame or two ahead of a session that keeps up, and a start learns of an encoder that is
+/// refused meanwhile.
 pub(crate) const ANSWERED_SOON: Duration = Duration::from_millis(350);
 
 /// Whether a message of `kind` ends a decoder's or an encoder's session (invalidate). The guest

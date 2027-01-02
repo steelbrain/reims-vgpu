@@ -22,12 +22,14 @@
 //!   is `kVTPVMalformedMessageErr`, a size past the encoder's
 //!   [`status::ENCODER_SIZE_UNSUPPORTED`],
 //!   each with no `Epba`. An odd side is taken: the stream is the frames' top left, each side
-//!   rounded down to even ([`encoded_size`]), and a side of 1 is `kVTParameterErr`. An open
-//!   encoder asks for its source buffers before the reply (`Epba`, which a guest of protocol 3
+//!   rounded down to even ([`encoded_size`]), and a side of 1 is `kVTParameterErr`. The guest is
+//!   asked for its source buffers before the encoder opens (`Epba`, which a guest of protocol 3
 //!   or later answers within [`ATTRIBUTES_REPLY_WAIT`]): the format of the profile it writes
 //!   ([`source_format`]), the frames' size, IOSurface backing, and rows and planes aligned to 64
-//!   bytes. A second
-//!   `esta` first completes the frames the encoder before it holds.
+//!   bytes. An encoder that takes long to open, as on a busy GPU, would keep the reply past the
+//!   guest's wait, and the app's session would fail: the start is then answered `noErr` before it
+//!   is open ([`asks::ANSWERED_SOON`]), and where it does not open, each frame is answered as
+//!   with no encoder. A second `esta` first completes the frames the encoder before it holds.
 //! - **`efrm`** encodes one frame: its one lent surface (with any other number there is no
 //!   reply), its times and its frame properties (`EncoderForceKeyframe`). The frame waits until
 //!   it is both encoded and emitted, then its surface goes (`rels`); a frame that does not
@@ -104,7 +106,7 @@ use crate::paravirt::plist::Value;
 use crate::paravirt::sample_buffer::{
     MEDIA_TYPE_VIDEO, SampleBuffer, SampleTiming, SerializedFormatDescription, SerializedValue,
 };
-use crate::paravirt::session::asks::{Arrivals, Patience, Waits};
+use crate::paravirt::session::asks::{self, Arrivals, Patience, Waits};
 use crate::paravirt::session::{
     Begin, Handled, Job, LentSurface, Link, Ready, Session, SessionKind, Shared, Work, reply_to,
 };
@@ -265,6 +267,16 @@ impl Arrivals for EncoderArrivals {
         match &message.header().message_type.to_be_bytes() {
             // A frame's, a tile's, and the ends of either's.
             b"efrm" | b"emif" | b"ecfr" | b"etil" | b"ecti" => self.0.coded(),
+            // A start that only waits for the encoder to open: one it refuses for what it asks is
+            // answered at once.
+            b"esta" => {
+                let mut reply = reply_to(&message.header());
+                reply.s32(names::ERROR, status::NO_ERROR);
+                Waits {
+                    within: asks::REPLY_WITHIN,
+                    soon: Some(reply.finish()),
+                }
+            }
             _ => Waits::MOST,
         }
     }
@@ -666,7 +678,8 @@ impl Worker {
     }
 
     /// Opens an encoder of `config` for `width` by `height` frames, completing the frames the
-    /// one before it holds, and asks for its source buffers.
+    /// one before it holds. It asks for the source buffers first, so that the guest knows of them
+    /// where its start is answered before the encoder is open.
     fn open(&mut self, config: &EncoderConfig, width: u32, height: u32) -> OsStatus {
         if self.running.is_some() {
             let completed = self.complete_held_frames();
@@ -676,20 +689,22 @@ impl Worker {
                 );
             }
         }
+        self.running = None;
+        let format = config.settings.input_format();
+        let taken = self.send_source_attributes(format, width, height);
+        if taken != status::NO_ERROR {
+            return taken;
+        }
         match self.backend.open(config) {
             Ok(mut encoder) => {
                 encoder.rings(self.shared.ready());
                 self.running = Some(Running::Encoder(encoder));
                 self.dimensions = Some((width, height));
                 self.format = None;
-                let format = config.settings.input_format();
                 self.asked = Some(format);
-                self.send_source_attributes(format, width, height)
+                status::NO_ERROR
             }
-            Err(status) => {
-                self.running = None;
-                status
-            }
+            Err(status) => status,
         }
     }
 

@@ -163,7 +163,12 @@ struct FakeBackend {
     /// What its encoders answer their next encodes.
     script: Script,
     coming: Coming,
+    late: Late,
 }
+
+/// What the backend's next open waits for, where there is any: it tells the test that it is at the
+/// open, and then answers the status the test sends.
+type Late = Arc<Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<OsStatus>)>>>;
 
 /// Where a fake encoder holds each encode before it reads its source ([`FakeEncoder::hold`]): it
 /// gives the test what holds it, until that is dropped.
@@ -198,6 +203,14 @@ impl Drop for FakeEncoder {
 impl EncoderBackend for FakeBackend {
     fn open(&self, config: &EncoderConfig) -> Result<Box<dyn BackendEncoder>, OsStatus> {
         self.calls.lock().opened.push(config.clone());
+        let late = self.late.lock().take();
+        if let Some((reached, opened)) = late {
+            let _ = reached.send(());
+            match opened.recv() {
+                Ok(status::NO_ERROR) => {}
+                refused => return Err(refused.unwrap_or(status::PARAMETER)),
+            }
+        }
         Ok(Box::new(FakeEncoder {
             number: self.calls.lock().opened.len() as u8,
             chain: 0,
@@ -376,6 +389,10 @@ struct Guest {
     script: Script,
     /// What the frames the backend's encoder holds come out as by themselves.
     coming: Coming,
+    /// What the backend's next open waits for.
+    late: Late,
+    /// The session's clock.
+    time: Arc<VirtualRuntime>,
 }
 
 impl Guest {
@@ -417,6 +434,7 @@ impl Guest {
         let dropped = Arc::<AtomicUsize>::default();
         let script = Script::default();
         let coming = Coming::default();
+        let late = Late::default();
         let backend = Arc::new(FakeBackend {
             calls: Arc::clone(&calls),
             mode,
@@ -425,6 +443,7 @@ impl Guest {
             dropped: Arc::clone(&dropped),
             script: Arc::clone(&script),
             coming: coming.clone(),
+            late: Arc::clone(&late),
         });
         let (sender, sent) = mpsc::channel();
         let counted = Counted::default();
@@ -433,7 +452,11 @@ impl Guest {
         // the host no longer sends.
         let time = Arc::<VirtualRuntime>::default();
         let guest = Self {
-            host: Host::default().with_encoders(encoders, backend, time),
+            host: Host::default().with_encoders(
+                encoders,
+                backend,
+                Arc::clone(&time) as Arc<dyn Runtime>,
+            ),
             link: Arc::new(FakeLink(Mutex::new(sender), Arc::clone(&counted))),
             sent,
             uuid: GuestUuid([0x5e; 16]),
@@ -443,6 +466,8 @@ impl Guest {
             counted,
             script,
             coming,
+            late,
+            time,
         };
         assert_eq!(guest.create(Some(listed)), 0, "the create is taken");
         guest
@@ -1476,6 +1501,40 @@ fn an_invalidate_with_frames_under_way_ends_the_encoder_before_their_surfaces_go
     guest.request(b"-uui", 10, Vec::new(), |_| {});
     guest.coming.come([Step::Sample]);
     assert!(guest.quiet(), "a ring for no session");
+}
+
+/// A start whose encoder takes long to open is answered before the guest gives it up, once the
+/// guest has its source buffers' attributes, and answered once: the frames then wait for the
+/// encoder, and where it is refused they are answered as with none.
+#[test]
+fn a_start_is_answered_before_an_encoder_that_opens_late() {
+    for opens in [status::NO_ERROR, status::PARAMETER] {
+        let guest = Guest::new(Mode::AtOnce(0), Ok(()));
+        let (reached, at_open) = mpsc::channel();
+        let (open, opened) = mpsc::channel();
+        *guest.late.lock() = Some((reached, opened));
+        guest.start(64, 48);
+        let (epba, _) = guest.next_of(b"Epba");
+        guest.answer(&epba, 0, |_| {});
+        at_open.recv_timeout(NO_HANG).expect("the encoder's open");
+        assert!(guest.quiet(), "answered while the encoder may open in time");
+        guest.time.advance(asks::ANSWERED_SOON);
+        let (_, reply) = guest.next_of(b"esta");
+        assert_eq!(status_of(&reply), Some(0));
+        guest.time.advance(asks::REPLY_WITHIN);
+        guest.frame(0, 7, None);
+        open.send(opens).unwrap();
+        if opens == status::NO_ERROR {
+            guest.describe();
+            assert_eq!(status_of(&guest.emitted().0), Some(0));
+            assert_eq!(guest.read(), vec![7]);
+        } else {
+            assert_eq!(guest.next_release(), vec![7]);
+            let (_, reply) = guest.next_of(b"efrm");
+            assert_eq!(status_of(&reply), Some(status::INVALID_SESSION));
+            assert!(guest.quiet());
+        }
+    }
 }
 
 #[test]
