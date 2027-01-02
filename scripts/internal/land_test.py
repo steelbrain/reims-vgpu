@@ -650,6 +650,38 @@ class GreenElsewhere(FixBranch):
         self.record, self.state = self.git("rev-parse", "fix"), "failed"
         self.assertIn("not that it succeeded", self.refused("--green", "ctl-tests=n-123456", "fix"))
 
+    def test_one_of_a_runtime_that_was_not_public_yet_is_taken_where_the_public_ones_tree_is_the_same(self):
+        """A pin's tests run before metal2vulkan's commit is public, and the public one is another commit of the same
+        tree (2027-01-02)."""
+        beside = self.main.parent / "metal2vulkan"
+        beside.mkdir()
+        self.git("init", "-q", cwd=beside)
+        revs = []
+        for text in "before", "new", "new", "else":
+            (beside / "lib.rs").write_text(text)
+            self.git("add", "lib.rs", cwd=beside)
+            self.git("commit", "-q", "--allow-empty", "-m", f"{len(revs)}", cwd=beside)
+            revs.append(self.git("rev-parse", "HEAD", cwd=beside))
+        before, private, public, another = revs
+        files = lambda rev, more="": {"Cargo.toml": f'metal2vulkan = {{ git = "file://{beside}", rev = "{rev}" }}\n{more}',
+                                      "Cargo.lock": f"source = {rev}#{rev}\n"}
+        self.git("checkout", "-q", "-b", "pinned", "origin/development")
+        self.commit("a pin", files(before))
+        self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
+        self.git("checkout", "-q", "-b", "trial")
+        self.commit("the next one", files(private))
+        self.record = self.git("rev-parse", "HEAD")
+        words = "--no-boot", "a test", "--green", "tests-gpus=n-123456"
+        for branch, (rev, more) in {"swapped": (public, ""), "other": (another, ""), "wider": (public, "# more\n")}.items():
+            self.git("checkout", "-q", "-b", branch, "pinned")
+            self.commit("the next one", files(rev, more))
+            if branch == "swapped":
+                self.assertEqual(self.land(*words, branch), 0)
+                self.assertNotIn("tests-gpus", self.runs[0])
+                self.assertIn(f"but for the commit of metal2vulkan, {private[:12]}, whose tree is the same", self.said)
+            else:
+                self.assertIn("Cargo.toml", self.refused(*words, branch))
+
     def test_a_skip_names_no_job(self):
         self.assertIn("--green LEG=JOB", self.refused("--skip", "ctl-tests=green in 123456", "fix"))
 

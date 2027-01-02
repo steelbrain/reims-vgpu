@@ -48,7 +48,9 @@ and moves origin's development and master to it.
                 tip is no such reason: --checked
   --green LEG=JOB
                 a job that a lane ran by itself checked what LEG would: it ended green, and the commit it ran
-                has every file that this landing changes as the tip has it. Its commit is potluck's record of
+                has every file that this landing changes as the tip has it. Cargo.toml and Cargo.lock may name
+                another commit of metal2vulkan there, of the same tree: one tested before it was public, as
+                another commit then is. Its commit is potluck's record of
                 it or, of an older job, its log's line `COMMIT <sha>` or `test-archive: run <sha>`
   --checked TIP every leg of an earlier call, without --push, was green at TIP: a leg it ran runs again only
                 where the tree to be pushed is not TIP's, and then the cheap ones always, and another where
@@ -1797,7 +1799,21 @@ def commit_of(job, tree):
     return found and (git("rev-parse", "-q", "--verify", f"{found[1]}^{{commit}}", cwd=tree, check=False).stdout.strip() or None)
 
 
-def take_green(tree, plan, greens):
+def same_runtime(main, tree, ran):
+    """Whether Cargo.toml and Cargo.lock at RAN differ from TREE's by the commit of metal2vulkan that they name alone,
+    and that one has the other's tree in its checkout beside MAIN."""
+    was, now, beside = pin(tree, ran), pin(tree, "HEAD"), Path(main).parent / "metal2vulkan"
+    if not (was and now and beside.is_dir()):
+        return False
+    trees = [git("rev-parse", "-q", "--verify", f"{rev}^{{tree}}", cwd=beside, check=False).stdout.strip() for rev in (was, now)]
+    return trees[0] == trees[1] != "" and all(
+        git("show", f"{ran}:{file}", cwd=tree).replace(was, now) == git("show", f"HEAD:{file}", cwd=tree) for file in PINS)
+
+
+PINS = ("Cargo.toml", "Cargo.lock")
+
+
+def take_green(tree, plan, greens, main):
     """PLAN without the legs that --green names. A job that is not green, or ran other files, stops the landing."""
     for leg, _, job in (x.partition("=") for x in greens):
         if leg in ALWAYS:
@@ -1809,10 +1825,12 @@ def take_green(tree, plan, greens):
         if not ran:
             stop(f"--green {leg}={job}: neither potluck nor its log (`COMMIT <sha>`, `test-archive: run <sha>`) says which commit it ran")
         other = git("diff", "--name-only", ran, "HEAD", "--", *plan.paths, cwd=tree).splitlines()
-        if other:
+        renamed = bool(other) and set(other) <= set(PINS) and same_runtime(main, tree, ran)
+        if other and not renamed:
             stop(f"--green {leg}={job}: it ran {ran[:12]}, whose {', '.join(other[:5])} is not what lands")
         if leg in plan.legs:
-            say(f"{leg}: green in {job}, which ran {ran[:12]} with the same {len(plan.paths)} files")
+            say(f"{leg}: green in {job}, which ran {ran[:12]} with the same {len(plan.paths)} files" + (
+                f", but for the commit of metal2vulkan, {pin(tree, ran)[:12]}, whose tree is the same" if renamed else ""))
         plan.legs = [name for name in plan.legs if name != leg]
     return plan
 
@@ -1933,7 +1951,7 @@ def call():
             say(f"a fix without a test: {text}")
 
     tell_untested()
-    take_green(tree, leave_out(plan, o.skip), o.green)
+    take_green(tree, leave_out(plan, o.skip), o.green, main_checkout)
     if plan.pin or o.after:  # the landing before may hold a pin
         landing.runtime = runtime(main_checkout, landing.head())
     elif o.push:
@@ -1974,7 +1992,7 @@ def call():
             (out / "frozen").write_text(f"{now} {landing.head()}\n")
             after = None
             came = Plan(tree, before, landing.head())
-            base, plan = now, take_green(tree, leave_out(Plan(tree, now, landing.head()), o.skip), o.green)
+            base, plan = now, take_green(tree, leave_out(Plan(tree, now, landing.head()), o.skip), o.green, main_checkout)
             landing.base = base
             refuse_skip(tree, plan)
             only = [name for name in plan.legs if name in came.legs or (checked and LEGS[name].cheap)]
