@@ -362,11 +362,19 @@ static void lockOnce(OSObject *surface)
 		rgfxIOSurfaceUnlock(surface, 0, &seed);
 }
 
-void AppleVideoToolboxParavirtualizationDriver::intoPages(task_t task, RgfxVtLent &lent)
+void AppleVideoToolboxParavirtualizationDriver::intoPages(RgfxVtLent &lent)
 {
 	lent.cache = 0;
-	if (OSObject *surface =
-	        rgfxIOSurfaceRootLookupSurface(surfaceRoot, lent.record.surface_id, task)) {
+	OSObject *surface = nullptr;
+	IOLockLock(lock);
+	for (uint32_t i = 0; i < lendCount && !surface; i++) {
+		if (lends[i].name == lent.record.lend)
+			surface = lends[i].surface;
+	}
+	if (surface)
+		surface->retain();
+	IOLockUnlock(lock);
+	if (surface) {
 		lockOnce(surface);
 		surface->release();
 	}
@@ -870,7 +878,7 @@ IOReturn AppleVideoToolboxParavirtualizationUserClient::sendMessage(IOExternalMe
 			if (r == kIOReturnSuccess && status == RGFX_VT_STATUS_PAGES_FIRST) {
 				for (uint32_t i = 0; i < lentCount; i++) {
 					if (lent[i].cache)
-						service->intoPages(task, lent[i]);
+						service->intoPages(lent[i]);
 				}
 				r = service->send(message, n, length, lent, lentCount, &status, &posted);
 			}

@@ -96,9 +96,9 @@ public:
 	// else 0. kIOReturnSuccess, or why not, with nothing held.
 	IOReturn lend(task_t task, uint32_t surfaceId, bool source, RgfxVtSurface *record,
 	              RgfxPageRun *runs, uint32_t max, uint64_t *cache);
-	// Has the pages of `lent`, a source `task` lent by its cache that the host can't read there,
-	// hold it after all.
-	void intoPages(task_t task, RgfxVtLent &lent);
+	// Has the pages of `lent`, a source lent by its cache that the host can't read there, hold it
+	// after all: the surface is the one the lend holds, whatever its client let go of meanwhile.
+	void intoPages(RgfxVtLent &lent);
 	// Lets go of the lend `name`, or for 0, which names none, of one the host returned: whether the
 	// service held it. Releases the surface, so on a thread that holds no lock of IOSurface's.
 	bool letGoLend(uint64_t name);
