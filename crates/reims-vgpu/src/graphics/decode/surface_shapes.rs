@@ -4632,8 +4632,15 @@ mod tests {
     /// none where that is its pages.
     #[cfg(unix)]
     fn lent_in(r: &Rig, planes: [PagesPlane; 2]) -> Option<Vec<u64>> {
+        let length = planes[1].end()?;
+        lent_of(r, length, planes)
+    }
+
+    /// [`lent_in`], the guest naming the surface `length` bytes.
+    #[cfg(unix)]
+    fn lent_of(r: &Rig, length: u64, planes: [PagesPlane; 2]) -> Option<Vec<u64>> {
         use super::super::surface_cache::LentFrame;
-        let frame = r.dec.surface_caches.lent_frame(BLOCK, planes)?;
+        let frame = r.dec.surface_caches.lent_frame(BLOCK, length, planes)?;
         Some(match frame {
             LentFrame::Pages => Vec::new(),
             LentFrame::Cache(planes) => planes.iter().map(|p| p.image.id().0).collect(),
@@ -4691,6 +4698,32 @@ mod tests {
         assert_eq!(lent_in(&r, planes), None, "not while it is filled");
         complete_staged(&r);
         assert_eq!(lent_in(&r, planes), Some(images.to_vec()));
+    }
+
+    /// The length a guest lends a surface by sizes the buffer its frame is copied into, and the
+    /// planes say where in it: one longer than the cache, or a plane past it, is not read in the
+    /// cache, though an image holds each plane.
+    #[cfg(unix)]
+    #[test]
+    fn a_frame_lent_past_its_cache_is_not_read_there() {
+        let mut r = video_shaped();
+        let planes = nv12_planes();
+        let images = [plane_texture(&mut r, 21, 0), plane_texture(&mut r, 22, 1)];
+        write(&mut r, 0x100, 21, (480, 16));
+        write(&mut r, 0x101, 22, (240, 8));
+        complete_staged(&r);
+        let (end, cache) = (planes[1].end().unwrap(), 4 * r.page);
+        for (length, read) in [
+            (end, true),
+            (cache, true),
+            (end - 1, false),
+            (0, false),
+            (cache + 1, false),
+            (u64::MAX, false),
+        ] {
+            let lent = lent_of(&r, length, planes);
+            assert_eq!(lent, read.then(|| images.to_vec()), "{length} bytes");
+        }
     }
 
     /// A frame the GPU wrote through an image in place over the pages is lent the host's encoder

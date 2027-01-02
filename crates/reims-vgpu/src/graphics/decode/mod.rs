@@ -1791,10 +1791,15 @@ impl<P: Platform> Clone for LentViews<P> {
 }
 
 impl<P: Platform> LentViews<P> {
-    /// Where the frame lies that the guest lent of the block at `block`'s surface, its planes at
-    /// `planes` of it ([`Caches::lent_frame`]).
-    pub(crate) fn frame(&self, block: u64, planes: [PagesPlane; 2]) -> Option<LentFrame<P>> {
-        self.shared.surface_caches.lent_frame(block, planes)
+    /// Where the frame lies that the guest lent of the block at `block`'s surface, of `length`
+    /// bytes, its planes at `planes` of it ([`Caches::lent_frame`]).
+    pub(crate) fn frame(
+        &self,
+        block: u64,
+        length: u64,
+        planes: [PagesPlane; 2],
+    ) -> Option<LentFrame<P>> {
+        (self.shared.surface_caches).lent_frame(block, length, planes)
     }
 
     /// A view of the surface of `length` bytes in the guest RAM runs `runs`

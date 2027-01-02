@@ -12454,11 +12454,22 @@ impl<P: Platform> Caches<P> {
 
     /// Where the frame lies that the guest lent the host's encoder of the block at `block`'s
     /// surface, its planes at `planes` of it, as the command buffers that wrote it have finished
-    /// (the module doc, "Frames lent to the host's encoder"). `None` where its pages are to take
-    /// the cache first.
-    pub(crate) fn lent_frame(&self, block: u64, planes: [PagesPlane; 2]) -> Option<LentFrame<P>> {
+    /// (the module doc, "Frames lent to the host's encoder"), the surface of `length` bytes as the
+    /// guest lent it. `None` where its pages are to take the cache first, as where the cache is not
+    /// of so many bytes or a plane does not lie in them: both are the guest's words, which size the
+    /// buffer the frame is copied into (`super::super::vt_stage`).
+    pub(crate) fn lent_frame(
+        &self,
+        block: u64,
+        length: u64,
+        planes: [PagesPlane; 2],
+    ) -> Option<LentFrame<P>> {
         let state = self.lock();
         let cache = state.by_block.get(&block)?;
+        let lies_in = |p: &PagesPlane| p.end().is_some_and(|end| end <= length);
+        if length > cache.length || !planes.iter().all(lies_in) {
+            return None;
+        }
         let landed = (cache.out.as_ref()).is_none_or(|out| out.landing.landed_whole());
         if landed && cache.moves_none_out() {
             return Some(LentFrame::Pages);

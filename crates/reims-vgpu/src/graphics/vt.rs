@@ -712,7 +712,8 @@ pub(super) fn lent_frame<P: Platform>(
         row_bytes: u64::from(plane.width) * texel.to_u64(),
         rows: plane.height.into(),
     };
-    views.frame(block, [place(luma, sample), place(chroma, 2 * sample)])
+    let planes = [place(luma, sample), place(chroma, 2 * sample)];
+    views.frame(block, record.length, planes)
 }
 
 /// The layout of the surface `record` describes, as the kext read it of the IOSurface: its
