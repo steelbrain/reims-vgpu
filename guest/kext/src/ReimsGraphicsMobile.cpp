@@ -151,6 +151,10 @@ extern "C" RgfxIOMFBWord rgfxLegacyGetDisplayedSurface(IOMobileFramebufferLegacy
 // release from 14 to 27.0.1 exports, as 27.3's does.
 extern "C" void rgfxLegacyHotPlugNotify(IOMobileFramebufferLegacy *self, uint64_t state)
     __asm__("__ZN25IOMobileFramebufferLegacy14hotPlug_notifyEy");
+// The class's own answer of whether the display is plugged in, which the display's override gives
+// (get_digital_out_state): called directly, as its set_parameter is.
+extern "C" RgfxIOMFBWord rgfxLegacyDigitalOutState(IOMobileFramebufferLegacy *self, uint32_t *state)
+    __asm__("__ZN25IOMobileFramebufferLegacy21get_digital_out_stateEPj");
 
 // IOMobileFramebufferUserClient's enqueue of `bytes` bytes at `words` in its shared data queue,
 // which IOMobileFramebuffer.framework reads a frame info record from (RgfxLegacySwapInfo.hpp):
@@ -238,6 +242,9 @@ bool ReimsGraphics::startMobile()
 	mobileSwapInfoKept.tail = 0;
 	mobileCursor = RgfxMobileCursor();
 	mobileChange.reset();
+	mobilePlug.reset(version_major);
+	mobilePlugAgain = 0;
+	mobilePlugUntaken = 0;
 	mobileHotPlugged = false;
 	mobileTimingId = 0;
 	// The ICC pairs, held from nothing at each start, with the release's numbering of the blocks
@@ -971,8 +978,9 @@ void ReimsGraphics::publishMobileModes(uint32_t withheld)
 // hot-plug clients it is unplugged (hotPlug_notify 0) where it told them it was plugged in, makes
 // them again from its host's modes and tells them it is plugged in (hotPlug_notify 1), and on 27.0.1
 // sends its own clients kIOMessageServicePropertyChange. The display here does the same, in that
-// order, but keeps its attributes published while it makes them again; a display that has told no
-// hot-plug client it is plugged in, as none has before start_hardware, tells them only that.
+// order, but keeps its attributes published while it makes them again, and plugs in only once
+// WindowServer has taken the unplug (RgfxPlugNotices); a display that has told no hot-plug client it is
+// plugged in, as none has before start_hardware, tells them only that.
 // WindowServer then reads the new modes and sets one (set_digital_out_mode). Before it tells
 // anyone, a display whose timing the device no longer lists shows the new start timing, as
 // start_hardware does, so the display shows a mode it publishes until WindowServer sets one. One of
@@ -986,14 +994,63 @@ void ReimsGraphics::mobileDisplayChanged(thread_call_param_t self, thread_call_p
 	static_cast<ReimsGraphics *>(self)->republishMobileDisplay();
 }
 
+void ReimsGraphics::callMobileChangeIn(uint32_t milliseconds)
+{
+	uint64_t due = 0;
+	clock_interval_to_deadline(milliseconds, kMillisecondScale, &due);
+	thread_call_enter_delayed(mobileChangeCall, due);
+}
+
+// The uptime in milliseconds (RgfxPlugNotices).
+static uint64_t uptimeMs()
+{
+	uint64_t now = 0, ns = 0;
+	clock_get_uptime(&now);
+	absolutetime_to_nanoseconds(now, &ns);
+	return ns / 1000000;
+}
+
 void ReimsGraphics::republishMobileDisplay()
 {
 	if (!hasStarted())
 		return;
 	const bool wasPlugged = mobileHotPlugged;
+	const uint32_t displays = drivenDisplays();
+	RgfxPlugNotices::Step step = RgfxPlugNotices::kPlugIn;
+	IOLockLock(stateLock);
+	const bool live = mobilePlug.resting() &&
+	                  rgfxMobileChangesLive(displays, wasPlugged, displayScale != mobileScale);
+	if (!live) {
+		// The thread call is set under the lock the reads and the mode sets take, so that none of
+		// them comes between what they said and the time it is set for.
+		uint32_t wait = 0;
+		step = mobilePlug.next(mobileChange.changed(), wasPlugged, uptimeMs(), &wait);
+		if (wait)
+			callMobileChangeIn(wait);
+	}
+	const uint32_t again = mobilePlug.toldAgain, untaken = mobilePlug.untaken;
+	IOLockUnlock(stateLock);
+	if (again != mobilePlugAgain || untaken != mobilePlugUntaken) {
+		mobilePlugAgain = again;
+		mobilePlugUntaken = untaken;
+		IOLog("ReimsGraphics: display %u's hot-plug notices: %u told again, %u never taken since its "
+		      "start\n",
+		      displayId, again, untaken);
+	}
+	if (step == RgfxPlugNotices::kNone)
+		return;
+	if (step == RgfxPlugNotices::kUnplug) {
+		mobileHotPlugged = false;
+		rgfxLegacyHotPlugNotify(this, 0);
+		return;
+	}
+	// A plug-in told again, of a display published already.
+	if (wasPlugged && !live && !mobileChange.changed()) {
+		rgfxLegacyHotPlugNotify(this, 1);
+		return;
+	}
 	const bool change = mobileChange.publishing();
 	IOLockLock(stateLock);
-	const bool rescaled = displayScale != mobileScale;
 	Mode kept{};
 	const uint32_t shownTiming = __atomic_load_n(&mobileTimingId, __ATOMIC_RELAXED);
 	const bool listed = shownTiming && rgfxMobileModeFor(kRgfxColorElementId, shownTiming,
@@ -1001,12 +1058,9 @@ void ReimsGraphics::republishMobileDisplay()
 	const uint32_t startTiming =
 	    rgfxMobileStartTimingId(modeSet.modes, modeSet.modeCount, modeSet.preferredId);
 	IOLockUnlock(stateLock);
-	const bool live = rgfxMobileChangesLive(drivenDisplays(), wasPlugged, rescaled);
 	const uint32_t withheld =
 	    live && change && listed ? rgfxMobileWithheldTiming(shownTiming, startTiming) : 0;
 	const bool keeps = listed && !withheld;
-	if (wasPlugged && !live)
-		rgfxLegacyHotPlugNotify(this, 0);
 	publishMobileDisplay(withheld);
 	mobileChange.published(withheld != 0);
 	Mode shown = kept;
@@ -1014,15 +1068,28 @@ void ReimsGraphics::republishMobileDisplay()
 	if (!keeps)
 		set = startTiming ? setMobileMode(kRgfxColorElementId, startTiming, &shown)
 		                  : kIOReturnNotReady;
-	rgfxLegacyHotPlugNotify(this, 1);
 	mobileHotPlugged = true;
+	rgfxLegacyHotPlugNotify(this, 1);
 	messageClients(kIOMessageServicePropertyChange);
 	if (logged(kDisplayChanged))
 		IOLog("ReimsGraphics: display %u changed: %s timing %u, %ux%u at %u.%03u Hz (0x%x); "
 		      "hot-plug clients told %s\n",
 		      displayId, keeps ? "keeps" : "shows", keeps ? shownTiming : startTiming,
 		      shown.width, shown.height, shown.refreshMhz / 1000, shown.refreshMhz % 1000, set,
-		      wasPlugged && !live ? "0, then 1" : "1");
+		      live ? "1" : "0 before, and 1");
+}
+
+// Whether the display is plugged in, as the last hot-plug notice told it. WindowServer asks as it
+// takes one, by IOMobileFramebufferGetDigitalOutState, and no other process was seen to ask: a
+// notice it has taken lets the next one go (RgfxPlugNotices).
+RgfxIOMFBWord ReimsGraphics::get_digital_out_state(uint32_t *state)
+{
+	const RgfxIOMFBWord answer = rgfxLegacyDigitalOutState(this, state);
+	IOLockLock(stateLock);
+	if (state && mobilePlug.read(*state != 0, uptimeMs()) && mobileChangeCall)
+		thread_call_enter(mobileChangeCall);
+	IOLockUnlock(stateLock);
+	return answer;
 }
 
 void ReimsGraphics::mobileVblank(OSObject *client, UInt64 count, UInt64 time, UInt64 next)
@@ -1654,11 +1721,12 @@ RgfxIOMFBWord ReimsGraphics::set_digital_out_mode(uint32_t colorId, uint32_t tim
 	// WindowServer has left the mode a short list lacks: the whole list follows, once it sets no
 	// other for a while (RgfxModesChange.hpp).
 	const uint32_t after = mobileChange.modeSet();
-	if (after && mobileChangeCall) {
-		uint64_t due = 0;
-		clock_interval_to_deadline(after, kMillisecondScale, &due);
-		thread_call_enter_delayed(mobileChangeCall, due);
-	}
+	if (after && mobileChangeCall)
+		callMobileChangeIn(after);
+	IOLockLock(stateLock);
+	if (mobilePlug.modeSet(r != kIOReturnSuccess, uptimeMs()) && mobileChangeCall)
+		thread_call_enter(mobileChangeCall);
+	IOLockUnlock(stateLock);
 	if (logged(kSetDigitalOutMode))
 		IOLog("ReimsGraphics: set_digital_out_mode(%u, %u) = 0x%x: %ux%u at %u.%03u Hz\n", colorId,
 		      timingId, r, mode.width, mode.height, mode.refreshMhz / 1000, mode.refreshMhz % 1000);

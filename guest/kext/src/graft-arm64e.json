@@ -87,7 +87,8 @@
         "swap_set_color_matrix": { "required": true },
         "set_parameter": { "required": true },
         "set_block": {},
-        "get_displayed_surface": {}
+        "get_displayed_surface": {},
+        "get_digital_out_state": {}
       }
     }
   ],

@@ -104,6 +104,7 @@ graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy14ho
 graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy19dropNoOpSwaps_gatedEv - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
 graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy19swap_complete_gatedEv - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
 graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy20dropDummySwaps_gatedEv - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
+graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy21get_digital_out_stateEPj - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
 graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy21get_displayed_surfaceEP4taskPjj - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
 graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy22dropAbortedSwaps_gatedEb|__ZN25IOMobileFramebufferLegacy22dropAbortedSwaps_gatedEv - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0
 graft com.apple.iokit.IOMobileGraphicsFamily __ZN25IOMobileFramebufferLegacy23dropObsoleteSwaps_gatedEv - 11.7.11/20.6.0 12.7.6/21.6.0 13.7.8/22.6.0 14.8.10/23.6.0 15.8.5/24.6.0 26.7.2/25.6.0

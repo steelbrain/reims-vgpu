@@ -16,11 +16,13 @@
 // the class's own.
 //
 // set_block, whose ICC blocks the display takes where they leave its chain the identity
-// (RgfxMobileICC.hpp, tests/mobile_icc_test.cpp), and get_displayed_surface, which answers the boot
-// screen until the first swap (tests/boot_picture_test.cpp), are the overrides graft-arm64e.json
-// does not require: the class's own answers every block kIOReturnUnsupported, and that it shows no
-// surface yet, so a release without the method keeps what every release did before the override, and
-// the display binds. kOptional records their slots on each release.
+// (RgfxMobileICC.hpp, tests/mobile_icc_test.cpp), get_displayed_surface, which answers the boot screen
+// until the first swap (tests/boot_picture_test.cpp), and get_digital_out_state, by which the display
+// sees WindowServer take a hot-plug notice (RgfxModesChange.hpp), are the overrides
+// graft-arm64e.json does not require: the class's own answers every block kIOReturnUnsupported, and
+// that it shows no surface yet, and a resize without the last waits for 1.5 s, so a release without
+// the method keeps what every release did before the override, and the display binds. kOptional
+// records their slots on each release.
 #include "RgfxDisplayIdentity.hpp"
 #include "check.hpp"
 
@@ -113,6 +115,11 @@ constexpr OptionalMethod kOptional[] = {
 	  "RgfxIOMFBWord get_displayed_surface(task *owner, uint32_t *port, uint32_t layer) override;",
 	  "__ZN25IOMobileFramebufferLegacy21get_displayed_surfaceEP4taskPjj"},
 	 {0, 0, 347, 0, 0, 350, 0, 0, 351, 0, 0, 360}},
+	{{"get_digital_out_state",
+	  "virtual graft_iomfb_word get_digital_out_state(uint32_t *state);",
+	  "RgfxIOMFBWord get_digital_out_state(uint32_t *state) override;",
+	  "__ZN25IOMobileFramebufferLegacy21get_digital_out_stateEPj"},
+	 {0, 0, 290, 0, 0, 290, 0, 0, 291, 0, 0, 292}},
 };
 
 // The SDK stand-in's virtual slots past its own: GRAFT_IOMFB_VTABLE_RESERVE.
@@ -177,6 +184,28 @@ void optionalSlots()
 	}
 }
 
+// A change of an only display's modes is told by an unplug and a plug-in with WindowServer's answer
+// between them (RgfxPlugNotices): the publish that tells the unplug ends there, so none tells both,
+// and the answers reach the notices.
+void unplugWaits()
+{
+	const std::string src = readFile("src/ReimsGraphicsMobile.cpp");
+	const size_t out = src.find("rgfxLegacyHotPlugNotify(this, 0);");
+	check(out != std::string::npos, "the display is told unplugged", "unplug");
+	check(src.find("rgfxLegacyHotPlugNotify(this, 0);", out + 1) == std::string::npos,
+	      "at one place", "unplug");
+	const size_t in = src.find("rgfxLegacyHotPlugNotify(this, 1);", out);
+	check(in != std::string::npos, "and plugged in after it", "unplug");
+	check(src.find("return;", out) < in, "the publish ends at the unplug", "unplug");
+	const auto tells = [&](const char *function, const char *call) {
+		const size_t at = src.find(std::string("RgfxIOMFBWord ReimsGraphics::") + function + "(");
+		check(at != std::string::npos, "the display overrides it", function);
+		check(src.find(call, at) < src.find("\n}\n", at), "and tells the notices", function);
+	};
+	tells("get_digital_out_state", "mobilePlug.read(");
+	tells("set_digital_out_mode", "mobilePlug.modeSet(");
+}
+
 void declarations()
 {
 	const std::string standIn = readFile("../graft/sdk/include/graft/IOMobileFramebufferLegacy.h");
@@ -237,6 +266,7 @@ int main()
 	releases();
 	optionalSlots();
 	declarations();
+	unplugWaits();
 	dotPitch();
 	std::printf("legacy_overrides_test: %d checks passed (%zu releases, %zu methods, %zu optional)\n",
 	            checks, sizeof(kReleases) / sizeof(kReleases[0]), kMethodCount,

@@ -247,6 +247,9 @@ public:
 	// screen until the first (ReimsGraphicsMobile.cpp).
 	RgfxIOMFBWord get_displayed_surface(task *owner, uint32_t *port, uint32_t layer) override;
 	IOReturn copyBootSurface(task *owner, uint32_t *port);
+	// And whether the display is plugged in, which WindowServer reads as it takes a hot-plug
+	// notice (ReimsGraphicsMobile.cpp, RgfxPlugNotices): the class answers it.
+	RgfxIOMFBWord get_digital_out_state(uint32_t *state) override;
 #endif
 
 	// The display pipe (RgfxDisplayPipeUserClient, on the accelerator) presents through the
@@ -1117,6 +1120,12 @@ private:
 	// Whether the display last told the class's hot-plug clients it is plugged in (hotPlug_notify),
 	// as the paravirtual display records it; and the timing the display shows (setMobileMode).
 	bool mobileHotPlugged;
+	// The hot-plug notices an only display tells a change by (republishMobileDisplay), under
+	// stateLock, and the counts of them that were logged.
+	RgfxPlugNotices mobilePlug;
+	uint32_t mobilePlugAgain;
+	uint32_t mobilePlugUntaken;
+	void callMobileChangeIn(uint32_t milliseconds);
 	uint32_t mobileTimingId;
 	// The scale the display was last published at.
 	UInt32 mobileScale;

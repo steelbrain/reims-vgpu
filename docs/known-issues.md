@@ -1065,6 +1065,13 @@ brings the picture back in an Apple silicon guest. To keep the display from slee
 Settings in the guest, then Lock Screen, and set the time after which the display turns off to
 Never, or run `sudo pmset -a displaysleep 0` in its Terminal.
 
+## An Apple silicon guest on macOS 14 can miss a resize
+
+If the window's size changes again within about a third of a second, as in a quick drag of its edge,
+or right after a game leaves full screen, macOS 14 can keep the old mode or show everything at twice
+the size. We haven't tested macOS 15 for it, which takes a new size the same way. Resize the window
+once more and macOS follows it. macOS 26 and 27 don't have this.
+
 ## You can't add a display to a running Apple silicon VM
 
 An Apple silicon guest counts its displays once, as it starts. So `reims-ctl displays --connect` and
