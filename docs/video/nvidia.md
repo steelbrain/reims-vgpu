@@ -791,7 +791,9 @@ its place at the next frame, which is an IDR picture
     `a_lock_past_its_deadline_stalls_the_session_until_nvenc_is_done`
     (`src/nvidia/nvenc/encoder.rs`): NVENC's locks ([bugs.md](bugs.md), U19);
     `a_late_frames_device_memory_is_held_until_nvenc_is_done`, the memory a
-    late frame is read from.
+    late frame is read from;
+    `a_4k_session_that_codes_in_place_finishes_every_frame`, which only a GPU
+    with several encoders can fail ([bugs.md](bugs.md), U49).
 - **reims-vgpu's NVDEC arm**, on the NVIDIA host
   (`crates/reims-vgpu/src/graphics/nvidia/tests.rs`, ignored):
   `a_picture_lands_in_an_imported_rt_cache_as_it_reads_back`, a picture

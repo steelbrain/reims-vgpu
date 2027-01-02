@@ -24,6 +24,13 @@ filter = '''
 '''
 slow-timeout = { period = "60s", terminate-after = 12 }
 
+# A minute for the tests of NVENC's sessions, on a card alone (ignored), which take seconds: one that
+# waits for a picture NVENC never finishes holds the card's encoders until its process is killed
+# (docs/video/bugs.md, U49).
+[[profile.default.overrides]]
+filter = 'package(reims-vgpu-video) & test(/^nvidia::nvenc::/)'
+slow-timeout = { period = "30s", terminate-after = 2 }
+
 # The measurements and the long fuzz runs, all ignored, run for as long as whoever starts them asks.
 [[profile.default.overrides]]
 filter = '''

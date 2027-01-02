@@ -55,6 +55,18 @@
 //! ends ([`NvencEncoder::keep`]). Until then the frame can be coded again in
 //! its place ([`NvencEncoder::encode_in_place`]), from NVENC's state before
 //! it: the same place in the stream, at the rate control's settings then.
+//! Such a session takes a preset at which NVENC splits no frame between the
+//! GPU's encoders ([`unsplit`]). On a GPU with several, NVENC splits an HEVC
+//! frame of 2112 rows or more by itself at its fastest presets, and beside a
+//! state buffer it then never finished one: the third frame of a 3840x2160
+//! Main session at P1 and high quality on an RTX 5080, where a session of the
+//! same settings without the state buffer, and H.264, which has no split,
+//! coded every frame. Asked with the state buffer to split none
+//! (`NV_ENC_SPLIT_DISABLE_MODE`), it refused the session: "Encoding without
+//! advancing encoder state not supported with split encoding" (**measured**
+//! 2027-01-02, docs/video/bugs.md, U49). Where NVENC refuses a session its
+//! state buffer, or never finishes a picture of one whose frames it may split,
+//! the next is made without one and codes no frame in place.
 
 use std::sync::Arc;
 
@@ -404,7 +416,8 @@ impl NvencEncoder {
     }
 
     /// [`Self::new`] of a session that codes frames in place (module doc),
-    /// with a state buffer. `Err` where NVENC refuses the state buffer.
+    /// with a state buffer, or without one where NVENC refuses it: then
+    /// [`Self::encode_in_place`] refuses each frame, and the others go on.
     pub fn new_in_place(gpu: impl Into<GpuSource>, params: &EncodeParams) -> Result<Self, Error> {
         Self::open(&gpu.into(), params, true, false)
     }
@@ -420,9 +433,19 @@ impl NvencEncoder {
             "{:?} session at {}x{}",
             params.profile, params.width, params.height
         );
-        in_room(source, &gpu, &what, |asked| {
-            Self::try_open((source, &gpu, asked), params, holds, interactive)
-        })
+        let open = |holds| {
+            in_room(source, &gpu, &what, |asked| {
+                Self::try_open((source, &gpu, asked), params, holds, interactive)
+            })
+        };
+        match open(holds) {
+            Err(refused @ Error::Nvenc { .. }) if holds && !refused.is_out_of_memory() => {
+                let made = open(false)?;
+                log::warn!(kind:% = refused; "NVENC's {what} codes no frame in place: {refused}");
+                Ok(made)
+            }
+            made => made,
+        }
     }
 
     /// One try of [`Self::open`].
@@ -435,8 +458,15 @@ impl NvencEncoder {
         let mut session = Session::open(source, gpu, asked)?;
         let codec = codec_guid(params.profile.codec());
         let profile = check_params(&session, params, codec)?;
-        let preset = preset_guid(params.preset)?;
-        let tuning = match params.tuning {
+        let one_encoder =
+            || (session.capability(codec, ffi::caps::NUM_ENCODER_ENGINES)).is_ok_and(|n| n == 1);
+        let (preset, tuning) = if holds && may_split(params) && !one_encoder() {
+            unsplit(params)
+        } else {
+            (params.preset, params.tuning)
+        };
+        let preset = preset_guid(preset)?;
+        let tuning = match tuning {
             Tuning::HighQuality => ffi::NV_ENC_TUNING_INFO_HIGH_QUALITY,
             Tuning::LowLatency => ffi::NV_ENC_TUNING_INFO_LOW_LATENCY,
         };
@@ -497,13 +527,17 @@ impl NvencEncoder {
     /// is done with it, another session is made in its place, of the same
     /// parameters as changed since, whose first frame is an IDR picture; one
     /// not made is made at the next call. The late one is let go of first, so
-    /// that a full GPU has its memory for the new one.
+    /// that a full GPU has its memory for the new one. Where NVENC may split
+    /// its frames, it has no state buffer (module doc).
     pub fn renew(&mut self) -> Result<(), Error> {
         let Err(stalled) = self.session.check_not_stalled() else {
             return Ok(());
         };
         if !self.session.late_work_done() {
             return Err(stalled);
+        }
+        if self.session.lost_a_picture() && may_split(&self.params) {
+            self.holds = false;
         }
         self.session.let_go();
         let source = self.session.source.clone();
@@ -841,6 +875,24 @@ impl NvencEncoder {
             .sequence_parameters(SEQUENCE_PARAMETERS_BYTES)?;
         Ok(())
     }
+}
+
+/// Whether NVENC splits frames of `params`' size and codec between a GPU's
+/// encoders by itself, at some presets: HEVC's of 2112 rows or more
+/// (**cited**: the NVENC programming guide of Video Codec SDK 13.0, 8.14,
+/// "Split frame encoding"), counted here with the rows that fill its last
+/// blocks, of 64 at most.
+fn may_split(params: &EncodeParams) -> bool {
+    params.profile.codec() == Codec::Hevc && params.height.next_multiple_of(64) >= 2112
+}
+
+/// The preset and tuning of a session that codes `params`' frames in place,
+/// where NVENC may split them ([`may_split`]): the nearest to those asked at
+/// which it does not. By the guide's table (ditto) it splits at P1 and P2 at
+/// high quality and at P1 to P4 at low latency. On an RTX 3090 HEVC's P3
+/// codes the same stream as its P1, byte for byte (reims-vgpu's `preset_of`).
+fn unsplit(params: &EncodeParams) -> (u8, Tuning) {
+    (params.preset.max(3), Tuning::HighQuality)
 }
 
 /// What NVENC on a GPU encodes of one profile.
@@ -2036,6 +2088,122 @@ pub(crate) mod tests {
             // Locked, as the session's own locks record it, so that the
             // next picture may be submitted into it.
             session.submitted.borrow_mut().locked(handle);
+        }
+        Ok(())
+    }
+
+    /// A session that codes frames in place takes no preset at which NVENC splits a frame by itself,
+    /// as its guide lists them (`unsplit`), and keeps one asked that splits none.
+    #[test]
+    fn a_session_that_codes_in_place_takes_a_preset_that_splits_no_frame() {
+        let splits = |preset, tuning| match tuning {
+            Tuning::HighQuality => preset <= 2,
+            Tuning::LowLatency => preset <= 4,
+        };
+        for asked in 1..=7 {
+            for tuning in [Tuning::HighQuality, Tuning::LowLatency] {
+                let params = EncodeParams {
+                    preset: asked,
+                    tuning,
+                    ..params(Profile::HevcMain)
+                };
+                let (preset, taken) = unsplit(&params);
+                assert!(!splits(preset, taken), "P{asked} {tuning:?}: P{preset}");
+                assert_eq!(preset, asked.max(3), "P{asked} {tuning:?}");
+            }
+        }
+        let may = |profile, height| {
+            may_split(&EncodeParams {
+                height,
+                ..params(profile)
+            })
+        };
+        // The rows coded, in whole blocks: 2160's are 2176, and 2049's may be 2112.
+        assert!([2049, 2112, 2160, 4320].map(|rows| may(Profile::HevcMain10, rows)) == [true; 4]);
+        assert!(!may(Profile::HevcMain, 2048) && !may(Profile::H264High, 2160));
+    }
+
+    /// A session that codes frames in place codes each of its frames at 3840x2160 and, in HEVC,
+    /// 7680x4320, at the preset and tuning a guest's take: a GPU with several encoders splits
+    /// such an HEVC frame between them by itself, and no smaller one shows that it then never
+    /// finishes one (module doc). Each frame is coded once more in its place.
+    ///
+    /// First a session with no state buffer shows that NVENC splits no frame at the preset the
+    /// session takes: each is one slice. Where a driver splits them, the test ends there, and does
+    /// not stand in the driver.
+    #[test]
+    #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
+    fn a_4k_session_that_codes_in_place_finishes_every_frame() -> Result<(), Error> {
+        use crate::nvidia::cuda::GpuSelector;
+
+        let slices = |hevc: bool, packet: &Packet| {
+            let units = crate::codec::encode::nal::split_annex_b(&packet.data);
+            let is_slice = |unit: &&&[u8]| {
+                if hevc {
+                    (unit[0] >> 1) & 0x3f < 32
+                } else {
+                    matches!(unit[0] & 0x1f, 1 | 5)
+                }
+            };
+            units.iter().filter(is_slice).count()
+        };
+        let gpu = Arc::new(Gpu::open(&GpuSelector::First)?);
+        for (profile, width, height) in [
+            (Profile::HevcMain, 3840, 2160),
+            (Profile::HevcMain10, 3840, 2160),
+            (Profile::H264High, 3840, 2160),
+            (Profile::HevcMain, 7680, 4320),
+        ] {
+            let params = EncodeParams {
+                width,
+                height,
+                rate_control: RateControl::ConstantQp {
+                    intra: 26,
+                    predicted: 28,
+                    bidirectional: 28,
+                },
+                gop_length: None,
+                coding_order: false,
+                preset: 1,
+                ..params(profile)
+            };
+            let what = format!("{profile:?} at {width}x{height}");
+            let hevc = profile.codec() == Codec::Hevc;
+            let (luma, chroma, row) = noise(&params, 0);
+            let frame = |index| RawFrame {
+                luma: (&luma, row),
+                chroma: (&chroma, row),
+                index,
+                force_idr: index == 0,
+            };
+            let taken = if hevc { unsplit(&params).0 } else { 1 };
+            for preset in [1, taken] {
+                let plain = EncodeParams {
+                    preset,
+                    ..params.clone()
+                };
+                let mut encoder = NvencEncoder::new(&gpu, &plain)?;
+                for index in 0..3 {
+                    let packet = encoder.encode(&frame(index))??;
+                    let slices = slices(hevc, &packet);
+                    eprintln!("{what}, P{preset}, frame {index}: {slices} slices");
+                    assert!(preset != taken || slices == 1, "NVENC splits {what}");
+                }
+            }
+            let mut encoder = NvencEncoder::new_in_place(&gpu, &params)?;
+            assert!(encoder.holds, "{what}: no state buffer");
+            for index in 0..8 {
+                for coded in [
+                    encoder.encode(&frame(index)),
+                    encoder.encode_in_place(&frame(index)),
+                ] {
+                    let packet = coded.and_then(|packet| packet);
+                    let packet = packet.unwrap_or_else(|e| panic!("{what}, frame {index}: {e}"));
+                    assert_eq!((packet.index, slices(hevc, &packet)), (index, 1), "{what}");
+                }
+                encoder.keep()?;
+            }
+            eprintln!("{what}: every frame coded in place");
         }
         Ok(())
     }

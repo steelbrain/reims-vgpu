@@ -187,6 +187,7 @@ pub(crate) mod caps {
     pub(crate) const WIDTH_MIN: NV_ENC_CAPS = 45;
     pub(crate) const HEIGHT_MIN: NV_ENC_CAPS = 46;
     pub(crate) const SUPPORT_MULTIPLE_REF_FRAMES: NV_ENC_CAPS = 47;
+    pub(crate) const NUM_ENCODER_ENGINES: NV_ENC_CAPS = 49;
     pub(crate) const DISABLE_ENC_STATE_ADVANCE: NV_ENC_CAPS = 51;
 }
 

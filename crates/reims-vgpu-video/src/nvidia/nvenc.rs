@@ -364,6 +364,11 @@ impl Session {
         self.gone || (self.stuck.borrow().as_ref()).is_some_and(|(_, locking)| locking.is_given())
     }
 
+    /// Whether a lock of the session's own passed its deadline.
+    fn lost_a_picture(&self) -> bool {
+        self.gone || self.stuck.borrow().is_some()
+    }
+
     /// Has a stalled session destroyed now, by its lock thread, for the memory it holds on the GPU
     /// to be there for the one made in its place; every later call of it fails as stalled.
     fn let_go(&mut self) {
