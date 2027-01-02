@@ -1351,8 +1351,12 @@ fault. A fault in our own work can cause it, and so can another program on the h
 
 Long work of a program in the guest can cause it too. macOS lets a program give the GPU many seconds
 of work at once. From the nightly release of January 3 on, our virtual GPU hands such work to the
-driver in parts of about a tenth of a second. That doesn't help in these cases:
+driver in parts of about a tenth of a second. That makes such a stop much rarer, but doesn't prevent
+it in these cases:
 
+- a program that draws and now and then also does long calculations in the same command queue. We
+  judge how long the next work takes by the whole queue, so after many short pieces of work a long one
+  can still go to the driver whole;
 - one shader run that takes over 2 seconds by itself, where it draws or where the GPU itself works
   out how much it has to do (an indirect dispatch);
 - the first runs of a new and very slow compute shader, as we don't know yet how long it takes. It
