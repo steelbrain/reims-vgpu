@@ -502,6 +502,8 @@ concurrent work.
   our jobs without a GPU at a time is `land.atmost` there: a refused one goes
   to another machine, and with 0 it takes only jobs that hold a GPU. One that
   overheats gives each of our jobs so many CPUs alone, `land.cpus`.
+  On one where none of our jobs may start a VM, `land.no-vm`, a job has to say
+  with the label `vm=no` that it starts none.
   A lane that measures on a machine holds it with `scripts/internal/hold.py
   MACHINE LANE 90m`, for 3 hours at most: until then only jobs with its label
   `lane=LANE` go there, and landings take another machine or wait. It is the one
