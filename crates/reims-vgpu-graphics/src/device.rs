@@ -5879,7 +5879,8 @@ impl Shared {
     /// alone, set rate or none, as its refreshes run at the screen's.
     pub(crate) fn offered_modes(&self, display: &Display) -> Vec<Mode> {
         let screen = &display.screen;
-        let room = self.room(self.id_of(display) as u32);
+        let id = self.id_of(display);
+        let room = self.room(id as u32);
         let told = self.driver_took(RGFX_FEATURE_DISPLAY_SCALE);
         let step = screen.shape_step();
         if !self.driver_took_ext(RGFX_FEATURE_EXT_DISPLAY_RATE) {
