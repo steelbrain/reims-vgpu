@@ -4797,7 +4797,19 @@ mod tests {
         writable_at(&mut r, 25, 0);
         shader_writes(&mut r, 0x100, 25);
         complete_staged(&r);
-        assert_eq!(lent_in(&r, nv12_planes()), Some(Vec::new()));
+        // Planes in the surface's two pages, of whatever size the host's are.
+        let luma = PagesPlane {
+            offset: 0,
+            bytes_per_row: 128,
+            row_bytes: 128,
+            rows: 8,
+        };
+        let chroma = PagesPlane {
+            offset: 1024,
+            rows: 4,
+            ..luma
+        };
+        assert_eq!(lent_in(&r, [luma, chroma]), Some(Vec::new()));
     }
 
     /// The planes of a recording on an RTX 3090 (job 81235, a macOS 26.7.2 guest's screen
