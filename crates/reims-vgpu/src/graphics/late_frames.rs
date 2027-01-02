@@ -73,7 +73,11 @@
 //! to the nearest, one at the least, each split into the guest's stage and the others ([`Minute`]).
 //! A display with none so long has the line for those counts alone where the late frames are
 //! [`SMALL_LEAST`] or more and one in [`SMALL_SHARE`] or more of those shown, which a person may
-//! see as an uneven picture: a few are in nearly every minute a guest draws in, and have no line.
+//! see as an uneven picture: a few are in nearly every minute a guest draws in, and bring no line.
+//! So has one that showed [`DRAWN_LEAST`] frames or more with a gap each, whatever was late: a guest
+//! that draws at an even 30 frames a second has nothing late, and a person may call it slow. Every
+//! such line has the frames' middle gap ([`gaps`]), which tells an even 30 a second from half a
+//! minute at 60, and leaves the late frames out where there were none.
 //! It has the rates of the guest's display and of the window's screen too. The counts line has all the
 //! late frames. So a log tells a guest that draws unevenly from a picture that stood, and when each did.
 //! Where the host's CPU was throttled for heat meanwhile and the OS says so
@@ -87,13 +91,16 @@
 //!
 //! **What it keeps** is bounded: the last [`KEPT`] late frames of a display, and the counts. A
 //! window that is not visible may show a frame a second for as long as the guest draws: a run of
-//! frames late by the same stage, [`HELD`] or more apart, is one of them.
+//! frames late by the same stage, [`HELD`] or more apart, is one of them. The gaps are counts in a
+//! table of a fixed size.
 //!
 //! **Its cost**: no thread, no wait and no line while the guest draws. A frame reads the clock five
 //! times and its command buffer's status and GPU times, and takes two uncontended locks, four where
-//! the compositor tells of pictures. On the window's render thread, after the frame is presented.
+//! the compositor tells of pictures. Its gap adds to one number of a table, and allocates nothing.
+//! On the window's render thread, after the frame is presented.
 
 mod clock;
+mod gaps;
 mod pictures;
 
 use std::collections::VecDeque;
@@ -108,6 +115,7 @@ use reims_vgpu_vulkan::rt_platform::overlap::{self, Met};
 use reims_vgpu_window::Screened;
 
 use self::clock::HandOvers;
+use self::gaps::Gaps;
 use self::pictures::Pictures;
 
 /// The code of the frames judged, late or not (the module doc). No degradation.
@@ -149,6 +157,10 @@ const LONG: u64 = 50_000_000;
 /// of what a person sees.
 const SMALL_LEAST: u64 = 10;
 const SMALL_SHARE: u64 = 50;
+
+/// The fewest gaps of a look that bring its line with nothing late: 300, five a second in a minute. A
+/// choice: a caret that blinks, a clock and a window that is not visible give fewer.
+const DRAWN_LEAST: u64 = 300;
 
 /// How close two presents are for the second to be counted as within a refresh of the first, in
 /// tenths of the screen's refresh: a guest that draws at every refresh presents a little more or
@@ -323,6 +335,9 @@ struct Late {
 struct Minute {
     /// The frames shown.
     shown: u64,
+    /// The gaps between them, and the middle one, in nanoseconds ([`gaps`]).
+    gaps: u64,
+    gap: Option<u64>,
     /// The late ones, by how many refreshes ([`Minute::class`]): the guest's stage's, then the
     /// others'.
     late: [[u64; 2]; 3],
@@ -346,17 +361,25 @@ impl Minute {
         by.clamp(1, 3).to_usize() - 1
     }
 
-    /// Whether the counts have a line with no frame [`LONG`] late.
+    /// Whether there is a line with no frame [`LONG`] late.
+    fn has_line(&self) -> bool {
+        self.uneven() || self.gaps >= DRAWN_LEAST
+    }
+
+    /// Whether the late frames bring one.
     fn uneven(&self) -> bool {
         let late = (self.late.iter().flatten().sum::<u64>()).saturating_sub(self.held);
         late >= SMALL_LEAST && late * SMALL_SHARE >= self.shown
     }
 
-    /// Its words on the line.
+    /// The late frames' words on the line, after the others'; none where there was none.
     fn words(&self) -> String {
+        if self.late.iter().flatten().all(|&late| late == 0) {
+            return String::new();
+        }
         let [one, two, more] =
             (self.late).map(|[guest, other]| format!("guest {guest}, other {other}"));
-        format!("late by one refresh: {one}; by two: {two}; by more: {more}")
+        format!(", late by one refresh: {one}; by two: {two}; by more: {more}")
     }
 }
 
@@ -399,8 +422,9 @@ struct Record {
     /// dropped.
     looked: u64,
     long_dropped: u64,
-    /// The frames since the look before.
+    /// The frames since the look before, and the gaps between them.
     minute: Minute,
+    gaps: Gaps,
     /// When the window drew again after it was hidden, where no frame made since was judged.
     hidden: Option<u64>,
     /// What the compositor says of the pictures.
@@ -449,6 +473,11 @@ impl Record {
         // A frame made before the window drew again can still be told of after it.
         let hidden = (self.hidden.take_if(|at| *at <= points.made)).is_some();
         let before = self.before.replace(points)?;
+        let between = points.first.taken.saturating_sub(before.last.taken);
+        let apart = points.made.saturating_sub(before.made);
+        if between < PAUSE {
+            self.gaps.add(apart);
+        }
         let refresh = self.refresh();
         if refresh == 0 {
             return None;
@@ -458,12 +487,10 @@ impl Record {
         } else {
             self.route.screen
         };
-        let apart = points.made.saturating_sub(before.made);
         if apart < screen / 10 * CLOSE {
             self.close += 1;
             self.lost += 1000 - (apart * 1000 / screen).min(1000);
         }
-        let between = points.first.taken.saturating_sub(before.last.taken);
         if between >= PAUSE {
             self.doubted = None;
             self.pauses += 1;
@@ -579,13 +606,14 @@ impl Record {
 
     /// The line of a look at `now`, for display `display` (the module doc): the late frames since
     /// the look before by how late, and those [`LONG`] or more late; `None` where there was none so
-    /// late, and of the others none or few: fewer than [`SMALL_LEAST`], or than one in
-    /// [`SMALL_SHARE`] of the frames shown.
+    /// late, of the others none or few (fewer than [`SMALL_LEAST`], or than one in [`SMALL_SHARE`]
+    /// of the frames shown), and fewer than [`DRAWN_LEAST`] gaps.
     fn minute_line(&mut self, display: usize, now: u64) -> Option<String> {
         let skip = self.looked.saturating_sub(self.dropped).to_usize();
         self.looked = self.dropped + self.kept.len().to_u64();
         let dropped = std::mem::take(&mut self.long_dropped);
-        let minute = std::mem::take(&mut self.minute);
+        let mut minute = std::mem::take(&mut self.minute);
+        (minute.gaps, minute.gap) = self.gaps.take();
         let mut long: Vec<&Late> = (self.kept.iter().skip(skip))
             .filter(|late| late.is_long())
             .collect();
@@ -593,25 +621,29 @@ impl Record {
         long.sort_by_key(|late| std::cmp::Reverse(late.over));
         long.truncate(PER_LINE);
         long.sort_by_key(|late| late.at);
-        if long.is_empty() && !minute.uneven() {
+        if long.is_empty() && !minute.has_line() {
             return None;
         }
         let mut out = format!(
-            "reims-vgpu: display {display} showed {} frames in the last minute, {}, {}{}{}{}",
+            "reims-vgpu: display {display} showed {} frames in the last minute{}, {}{}{}{}{}",
             minute.shown,
+            minute.gap.map_or_else(String::new, |gap| format!(
+                ", {} ms apart in the middle",
+                ms(gap)
+            )),
             self.route.rates(),
             match minute.throttled {
                 0 => String::new(),
-                ms => format!("with the CPU throttled for heat for {ms} ms, "),
+                ms => format!(", with the CPU throttled for heat for {ms} ms"),
             },
             minute.waited.map_or_else(String::new, |ms| format!(
-                "the guest's CPUs waited {ms} ms in all for one of the host's, "
+                ", the guest's CPUs waited {ms} ms in all for one of the host's"
             )),
             minute
                 .clock
                 .map_or_else(String::new, |(late, in_time)| format!(
-                    "the host's CPUs under them at {late}% of their top clock at the guest's late \
-                     frames and at {in_time}% at those in time, "
+                    ", the host's CPUs under them at {late}% of their top clock at the guest's \
+                     late frames and at {in_time}% at those in time"
                 )),
             minute.words()
         );
@@ -1262,8 +1294,8 @@ mod tests {
         }
         assert_eq!(record.late[1], 3);
         let line = record.minute_line(2, at).expect("two were as late");
-        let began = "reims-vgpu: display 2 showed 123 frames in the last minute, the guest's \
-                     display at 60.00 Hz, the screen at 60.00 Hz, late by one refresh: guest 0, other 0; by two: guest 0, other 0; by more: guest 0, other \
+        let began = "reims-vgpu: display 2 showed 123 frames in the last minute, 16.7 ms apart \
+                     in the middle, the guest's display at 60.00 Hz, the screen at 60.00 Hz, late by one refresh: guest 0, other 0; by two: guest 0, other 0; by more: guest 0, other \
                      3; 2 of them 50 ms or more late, by the seconds before this line: ";
         assert!(line.starts_with(began), "{line}");
         let words = ": 66.7 ms, guest's GPU work +50.0, 1 waits for one, the longest 60.0 ms; ";
@@ -1339,8 +1371,8 @@ mod tests {
                 at = late_by(&mut record, at, by * HZ60, guest);
             }
         }
-        let small = "reims-vgpu: display 1 showed 60 frames in the last minute, the guest's display \
-                     at 60.00 Hz, the screen at 60.00 Hz, late by one refresh: guest 6, other 3; by two: guest 4, other 2; by more: guest 0, other 0\n";
+        let small = "reims-vgpu: display 1 showed 60 frames in the last minute, 16.7 ms apart in \
+                     the middle, the guest's display at 60.00 Hz, the screen at 60.00 Hz, late by one refresh: guest 6, other 3; by two: guest 4, other 2; by more: guest 0, other 0\n";
         assert_eq!(record.minute_line(1, at).as_deref(), Some(small));
         assert_eq!(record.late.iter().sum::<u64>(), 15);
         assert_eq!(record.late[0], 10, "the guest's");
@@ -1351,12 +1383,40 @@ mod tests {
         // The window moved to a faster screen since, whose rate the line has.
         record.route.screen = HZ60 / 2;
         let line = record.minute_line(1, at).expect("three were 50 ms late");
-        let began = "reims-vgpu: display 1 showed 8 frames in the last minute, the guest's display \
-                     at 60.00 Hz, the screen at 120.00 Hz, late by one refresh: guest 0, other 1; \
+        let began = "reims-vgpu: display 1 showed 8 frames in the last minute, 16.7 ms apart in \
+                     the middle, the guest's display at 60.00 Hz, the screen at 120.00 Hz, late by one refresh: guest 0, other 1; \
                      by two: guest 0, other 0; by more: guest 2, other 1; 3 of them 50 ms or \
                      more late, by the seconds before this line: ";
         assert!(line.starts_with(began), "{line}");
         assert_eq!(record.late.iter().sum::<u64>(), 19);
+    }
+
+    /// A guest that draws evenly has a line a minute with the middle gap between its frames, however
+    /// slow, and with no word of late frames where there was none; the next minute's has its own
+    /// gaps alone. One that draws less than [`DRAWN_LEAST`] frames a minute, or nothing, has none
+    #[test]
+    fn a_look_has_a_line_of_a_guest_that_draws_evenly() {
+        let hz320 = 3_125_000;
+        let mut record = record(hz320, hz320);
+        // 32 frames a second of a display at 320 Hz: too slow to be judged by its pace.
+        let mut at = steady(&mut record, HZ60, 31_250_000, 1_920);
+        let rates = "the guest's display at 320.00 Hz, the screen at 320.00 Hz\n";
+        let line = record.minute_line(0, at);
+        let slow = "reims-vgpu: display 0 showed 1920 frames in the last minute, 31.3 ms apart in \
+                    the middle, ";
+        assert_eq!(line, Some(format!("{slow}{rates}")));
+        assert_eq!(record.minute_line(0, at), None, "nothing drawn");
+        // As many frames in half the minute, at 60 a second, after a pause, which is no gap.
+        at = steady(&mut record, at + 30_000 * MS, HZ60, 1_920);
+        let line = record.minute_line(0, at);
+        let fast = "reims-vgpu: display 0 showed 1920 frames in the last minute, 16.7 ms apart in \
+                    the middle, ";
+        assert_eq!(line, Some(format!("{fast}{rates}")));
+        // A caret that blinks, for an hour.
+        for _ in 0..60 {
+            at = steady(&mut record, at, 200 * MS, DRAWN_LEAST - 1);
+            assert_eq!(record.minute_line(0, at), None);
+        }
     }
 
     /// A minute's line says how long the CPU was throttled for heat, where it was, and that alone
