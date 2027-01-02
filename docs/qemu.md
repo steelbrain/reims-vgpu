@@ -4616,14 +4616,36 @@ Where the property or the kernel's `OSData` is not as known, it stays as it is, 
 Graft's log.
 
 With it `akd`'s first try after a start succeeds (`ADIProvisioningEnd succeeded!`, **measured**, macOS
-27.3 under HVF and under Rootstock), with the VM's own model, `VirtualMac2,1`, and its `REIMS` serial number. Not
-**measured** by us: a whole sign-in, which needs an account, and so whether push notifications
+27.3 under HVF and under Rootstock), with the VM's own model, `VirtualMac2,1`, and its `REIMS` serial
+number.
+
+The next step came after the password. macOS signs the requests of an account with a session it opens
+with Apple's server, and in an arm64 VM that ended each time with `Failed to initialize NAC session`
+and the error -4403, `AAAbsintheError=-44006`, for a process that sees the VM and for one that sees none
+(**measured**, macOS 27.3, under HVF). It lacked the address of a Wi-Fi card, the property
+`mac-address-wifi0` of the device tree's `/chosen`, which a Mac's firmware writes and a VM has none of;
+others who run macOS 27 on tablets found that it is this one. So RgfxGate names an address there before
+launchd starts, where the device tree has none (`guest/rgfxgate/src/rgfx_wifi_address.h`): one made from
+the VM's ECID, so a VM keeps its own, and locally administered, so it is no real Mac's. With that
+property and no other change both processes get a signature (**measured**, macOS 27.3 under HVF and
+26.6.2 and 14.6.1 under Rootstock). Apple's server refuses a test program the signatures of the App
+Store and of the sign-in's own service ("Client is not supported"), so how those fare in a VM is not
+known.
+
+macOS's MobileGestalt then names that address and says the Mac has Wi-Fi, which it did not before. What
+a person sees stays as it was (**measured**, macOS 27.3): System Settings, the Control Centre and
+AirDrop say that Wi-Fi is off, and System Information and the network ports list no Wi-Fi card. Where an
+arm64 VM does have the host's Wi-Fi, its card has an address of its own beside this one; that pair was
+not tried. An x86-64 guest gets none of this.
+
+Not **measured** by us: a whole sign-in, which needs an account, and so whether push notifications
 reach the VM. Without an account `apsd` connects to nothing, and whether it has its certificate goes
 by the serial number (above).
-To see how a guest fares, which needs no account:
+To see how a guest fares, which needs no account (the second command prints the address):
 
 ```sh
 log show --last boot --info --predicate 'process == "akd"' | grep ADIProvisioning
+ioreg -p IODeviceTree -n chosen -r -d 1 | grep mac-address-wifi0
 ```
 
 ### arm64 guests: the device on Ambrosia

@@ -1537,13 +1537,15 @@ it to reims-vgpu's graphics.
 
 ## An Apple silicon VM needs a reims-ctl update before you can sign in to an Apple Account
 
-With a reims-ctl from before January 2, 2027, signing in to an Apple Account in an Apple silicon VM
-fails before macOS asks for your password. Run `reims-ctl update`, shut the VM down and start it
-again: a restart inside macOS isn't enough, nor is resuming a suspended VM. You don't need to install
-macOS again.
+With a reims-ctl from before January 3, 2027, signing in to an Apple Account in an Apple silicon VM
+fails: with one from before January 2 already before macOS asks for your password, and with one from
+January 2 after it, where macOS's log has `AAAbsintheError=-44006`. Run `reims-ctl update`, shut the
+VM down and start it again: a restart inside macOS isn't enough, nor is resuming a suspended VM. You
+don't need to install macOS again.
 
-We have tested the step that failed, and not a whole sign-in, which needs an account. Messages,
-FaceTime and push notifications aren't tested either, and may not work.
+We have tested the two steps that failed, which needs no account, and not a whole sign-in, which needs
+one. So a later step may still fail. Messages, FaceTime and push notifications aren't tested either,
+and may not work.
 
 macOS's push service refuses the serial number of a VM that a reims-ctl from before January 2, 2027
 made (seen on macOS 14.6.1 and 27.3), and takes that of a newer one. An update changes no VM's number.
