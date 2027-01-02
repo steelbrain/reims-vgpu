@@ -4594,7 +4594,8 @@ Graft's log.
 With it `akd`'s first try after a start succeeds (`ADIProvisioningEnd succeeded!`, **measured**, macOS
 27.3 under HVF and under Rootstock), with the VM's own model, `VirtualMac2,1`, and its `REIMS` serial number. Not
 **measured** by us: a whole sign-in, which needs an account. Push notifications are another matter:
-`apsd` refuses a certificate for such a serial number (`apsctl status`: "invalid machine serial number").
+macOS 27.3's `apsd` gets no certificate for such a serial number (`apsctl status`: "invalid machine
+serial number", **measured**).
 To see how a guest fares, which needs no account:
 
 ```sh

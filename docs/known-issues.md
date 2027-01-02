@@ -1499,8 +1499,8 @@ again: a restart inside macOS isn't enough, nor is resuming a suspended VM. You 
 macOS again.
 
 We have tested the step that failed, and not a whole sign-in, which needs an account. Messages,
-FaceTime and push notifications aren't tested either, and may not work: macOS's push service refuses
-the serial number that reims-ctl gives a VM.
+FaceTime and push notifications aren't tested either, and may not work: macOS 27.3's push service
+refuses the serial number that reims-ctl gives a VM.
 
 ## An Apple silicon VM can't update macOS from inside
 
