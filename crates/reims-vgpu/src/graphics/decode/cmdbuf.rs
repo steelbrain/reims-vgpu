@@ -267,7 +267,7 @@ use super::own_copy::Place;
 use super::prepass::{Ahead, state_named, states_named};
 use super::sequencer::Ticket;
 use super::shares::FanOut;
-use super::split::{PACE_WAIT_MOST, Parts, Progress, QueueRate, SplitHold, Work};
+use super::split::{PACE_WAIT_MOST, Part, Parts, Progress, QueueRate, SplitHold, Work};
 use super::surface_cache::shapes::ShapeRef;
 use super::surface_cache::{FENCE_REFUSED, Failure, Reach, SyncLanding, SyncsBefore, Uses};
 use super::surface_order::{AheadEntry, Marks, Signalled};
@@ -905,9 +905,17 @@ impl Drop for InFlight {
 
 /// `handler`, after which the buffer leaves its queue's count (`in_flight`). Where the trip is
 /// timed, the GPU's idle before the buffer and its pickup go by its depth at its commit
-/// ([`trip::idle`]).
-fn leaving(handler: CompletedHandler, in_flight: InFlight) -> CompletedHandler {
+/// ([`trip::idle`]). `drawn` is its queue's rate and its last part, whose render ops' GPU time the
+/// rate notes ([`super::split::DrawnRate`]).
+fn leaving(
+    handler: CompletedHandler,
+    in_flight: InFlight,
+    drawn: Option<(Arc<QueueRate>, Part)>,
+) -> CompletedHandler {
     Box::new(move |info: CompletedInfo| {
+        if let (Some((rate, part)), Some(ran), None) = (&drawn, info.gpu_times_ns, &info.error) {
+            rate.drawn.note(*part, ran);
+        }
         if in_flight.committed
             && trip::on()
             && let Some((idle, pickup)) = reims_vgpu_vulkan::core::trip::gpu()
@@ -2942,10 +2950,16 @@ impl<P: Platform> GraphicsDecoder<P> {
                 paced: true,
                 queued_threads: None,
             });
+        // The ops its pieces hold are not counted here.
+        if let (Some(s), Some(_)) = (&mut split, &recorded) {
+            s.work.mix();
+        }
         // Dealt to two threads at once, where it may be cut and its queue holds room for a command
         // buffer of each chunk but its first ([`super::split`], "Two threads at once"); in two
         // chunks, one a thread, where work its queue committed before is not yet complete
         // ([`DEALT_BEHIND_WORK`]). A stream its take found no deal cuts is not read for one.
+        // Nor is one whose render ops are slow, whose passes a deal would keep whole.
+        let may_deal = may_deal && !rate.drawn.most_in(ops.len() as u64);
         let cuts = (split.as_ref().filter(|_| may_deal))
             .map(|s| {
                 let room = TAKE_IN_FLIGHT_MAX.saturating_sub(s.in_flight.load(Ordering::Acquire));
@@ -2963,6 +2977,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                 ];
                 deal(ops, self.deal_min_bytes(), chunks, most)
             });
+        if let (Some(s), Some(_)) = (&mut split, &cuts) {
+            s.work.mix();
+        }
         let walked = match cuts {
             Some(cuts) => self.walk_dealt(
                 ops,
@@ -2989,6 +3006,10 @@ impl<P: Platform> GraphicsDecoder<P> {
         if let Err(e) = walked {
             return Ok(Err(e));
         }
+        // What its last part's completion measures of its render ops ([`leaving`]).
+        let drawn = (split.as_ref().map(|s| s.work.part(Duration::ZERO)))
+            .filter(|part| part.drawn != 0)
+            .map(|part| (Arc::clone(&rate), part));
         // Its parts' gate, held to its last commit, and their outcome, which its last part's
         // completion makes the buffer's.
         let (parts, split_hold) = split.map_or((None, None), |s| (s.parts, s.hold));
@@ -3112,7 +3133,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 cb.add_taken_handler(taken);
             }
             let in_flight = in_flight.commits_whole(standing);
-            cb.add_completion_seen_handler(leaving(handler, in_flight));
+            cb.add_completion_seen_handler(leaving(handler, in_flight, drawn));
             if let Some(order_hold) = &order_hold {
                 order_hold.queue.fetch_add(1, Ordering::AcqRel);
             }
@@ -3435,7 +3456,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             waits: held.is_some() || behind,
         };
         let in_flight = in_flight.commits_whole(standing);
-        cb.add_completion_seen_handler(leaving(handler, in_flight));
+        cb.add_completion_seen_handler(leaving(handler, in_flight, None));
         // In the commit order where the buffer was, after its context's range messages before it
         // ([`Self::wait_to_commit`]).
         self.wait_to_commit();
@@ -4049,6 +4070,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         } else {
             walk >= self.split_after()
         };
+        s.work.slow = s.work.is_slow(&s.rate.drawn);
+        let cuts = cuts || s.work.slow;
         let queued = s.queued_threads.zip(s.work.part(walk).threads);
         let early = !cuts
             && (s.paced || queued.is_some())
@@ -4171,16 +4194,22 @@ impl<P: Platform> GraphicsDecoder<P> {
         if let Some(hook) = self.walk_hook() {
             hook(usize::MAX);
         }
+        looks.walked(rest.len(), split);
         let Some(s) = split.as_mut().filter(|s| !s.whole) else {
             looks.end();
             return Ok(());
         };
+        // Where the pass has more to do: a part of its end alone would only load and store.
+        let more = || next_op(rest).is_some_and(|(tag, ..)| op_group(tag) == RGFX_OP_GROUP_RENDER);
+        let slow = s.work.is_slow(&s.rate.drawn) && more();
+        s.work.slow = slow;
         let clock = self.shared.platform.clock();
         let now = clock.now_mono();
         let walked = now.saturating_duration_since(s.since);
         let (began, from) = *looks.began.get_or_insert((now, rest.len()));
         let ops = (now.saturating_duration_since(began), from, rest.len());
-        let due = !self.work_holds_pass(s) && looks.cut_due(walked, ops, || cb.pass_moved(enc));
+        let due =
+            slow || (!self.work_holds_pass(s) && looks.cut_due(walked, ops, || cb.pass_moved(enc)));
         #[cfg(test)]
         let due = even_cut(from, rest.len(), &mut looks.taken).unwrap_or(due);
         if !due {
@@ -4201,9 +4230,15 @@ impl<P: Platform> GraphicsDecoder<P> {
         } else {
             s.work.other();
             let cut = self.cut_part(cb, s, walked, |cb| cb.split_pass(enc))?;
-            if cut.is_some() {
-                s.since = clock.now_mono();
+            if let Some(parts) = cut {
                 reims_vgpu_vulkan::answer::count_kind(PASS_CUTS);
+                if slow {
+                    reims_vgpu_vulkan::answer::count_kind(PASS_SLOW_CUTS);
+                    if s.paced && self.paces_here() {
+                        s.paced = self.pace(&parts, s.context, &s.marks).0;
+                    }
+                }
+                s.since = clock.now_mono();
             } else if looks.tells() {
                 reims_vgpu_vulkan::answer::count_kind(PASS_KEPT_GATE);
             }
@@ -5081,6 +5116,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                     let Some(OpenEncoder::Blit(enc)) = encoder.as_ref() else {
                         return Err(no_encoder(tag, "blit"));
                     };
+                    if let Some(s) = split.as_mut() {
+                        s.work.mix();
+                    }
                     // A synchronize of a texture over a surface copies the cache's write into its
                     // pages first, the platform's own synchronize after it.
                     if let Err(raise) = self.synchronize_surface(tag, body, cb, enc, events) {
@@ -5138,13 +5176,15 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) -> RaiseResult<Result<&'o [u8], DecodeError>> {
         let mut refused = pass.refused.drops_draws();
         let mut run = Run::new();
-        let mut looks = PassLooks::of(split.as_ref());
+        let mut looks = PassLooks::of(split.as_ref(), ops.len());
         while !ops.is_empty() {
             // The common ops go to the encoder together, in their order; each other op, after
             // them. While a slot holds a refused object, each op goes alone, as a bind ends its
             // slot's mark, and while one of the encoder's state does, a draw is dropped. The ops are
             // counted for a look as they are sent, not one by one, which each draw would pay for.
-            if !refused
+            // Where the walk looks at each op, each goes alone too.
+            if looks.every != 1
+                && !refused
                 && !pass.refused.any()
                 && let Some((entry, len)) = self.gathered(ops)
             {
@@ -5179,6 +5219,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             ops = &ops[len..];
         }
         run.send(enc);
+        looks.walked(ops.len(), split);
         Ok(Ok(ops))
     }
 
@@ -6051,6 +6092,9 @@ fn each_named(mut ops: &[u8], mut found: impl FnMut(u64) -> bool) {
 /// The count of the cuts inside a render pass ([`super::split`], "Inside a render pass").
 pub(super) const PASS_CUTS: &str = "pass-cuts";
 
+/// The count of those of them made for the pass's GPU time ("A slow pass").
+const PASS_SLOW_CUTS: &str = "pass-cuts-slow";
+
 /// The render passes a cut was due in and not made, counted once each, as their queue held no
 /// room for another command buffer.
 const PASS_KEPT_ROOM: &str = "pass-cut-kept-room";
@@ -6077,6 +6121,11 @@ pub(super) const PASS_LOOK_OPS: usize = 256;
 struct PassLooks {
     /// The ops left until the next look, `None` for no look any more.
     left: Option<usize>,
+    /// The ops from one look to the next: [`PASS_LOOK_OPS`], or 1 where its queue's render ops are
+    /// slow ([`super::split`], "A slow pass").
+    every: usize,
+    /// The bytes of the stream left when its ops were last counted ([`Self::walked`]).
+    counted: usize,
     /// The time of the first look, and the bytes of the stream left then.
     began: Option<(MonoTime, usize)>,
     /// The least walked before a cut of its pass ([`super::split::pass_cut_least`]), once asked.
@@ -6089,15 +6138,32 @@ struct PassLooks {
 }
 
 impl PassLooks {
-    /// The looks of a run now to start: none where its buffer is not cut (`split`).
-    fn of(split: Option<&Splitting>) -> PassLooks {
+    /// The looks of a run now to start, `bytes` of the stream left: none where its buffer is not
+    /// cut (`split`).
+    fn of(split: Option<&Splitting>, bytes: usize) -> PassLooks {
+        let split = split.filter(|s| !s.whole);
+        let each = split.is_some_and(|s| s.rate.drawn.looks_at_each());
+        let every = if each { 1 } else { PASS_LOOK_OPS };
         PassLooks {
-            left: (split.is_some_and(|s| !s.whole)).then_some(PASS_LOOK_OPS),
+            left: split.is_some().then_some(every),
+            every,
+            counted: bytes,
             began: None,
             least: None,
             told: false,
             #[cfg(test)]
             taken: 0,
+        }
+    }
+
+    /// Counts the ops walked since the last count, `left` bytes of the stream left, as the part's.
+    fn walked(&mut self, left: usize, split: &mut Option<Splitting>) {
+        let bytes = std::mem::replace(&mut self.counted, left).saturating_sub(left);
+        if let Some(s) = split {
+            s.work.drew(bytes);
+            if self.every == 1 && !s.rate.drawn.looks_at_each() {
+                self.every = PASS_LOOK_OPS;
+            }
         }
     }
 
@@ -6110,7 +6176,7 @@ impl PassLooks {
         *left = left.saturating_sub(ops);
         let due = *left == 0;
         if due {
-            *left = PASS_LOOK_OPS;
+            *left = self.every;
         }
         due
     }
@@ -17750,7 +17816,7 @@ pub(super) mod tests {
         assert_eq!(walk_left(ms(3), 0, 150), Duration::ZERO);
         // 2,000 MiB of attachments, at 1 ms for each 100 bytes of ops.
         let due = |walked, left| {
-            let mut looks = PassLooks::of(None);
+            let mut looks = PassLooks::of(None, 0);
             looks.cut_due(
                 ms(walked),
                 (ms(walked), 100 * walked as usize + left, left),
@@ -17760,6 +17826,195 @@ pub(super) mod tests {
         assert!(due(4, 400));
         assert!(!due(3, 400), "too little walked");
         assert!(!due(4, 300), "too little left");
+    }
+
+    /// A pass of few draws that took the GPU long is cut by its GPU time the next time, however
+    /// short its walk and behind another buffer's work, and so is a buffer at an encoder's end; a
+    /// GPU that ends the same pass soon sees no cut ([`super::super::split`], "A slow pass").
+    #[test]
+    fn a_slow_pass_is_cut_by_its_gpu_time() {
+        use reims_vgpu_vulkan::core::platform::types::CommandBufferStatus;
+        let Split { p, mut dec, .. } = splitting();
+        dec.set_cut_behind_work(false);
+        dec.set_walk_hook(None);
+        let rate = Arc::clone(&dec.queue_counts(1).expect("queue 1").rate);
+        rate.drawn.most.store(4_000_000, Ordering::Relaxed);
+        let cuts = || ["splitPass", "split"].map(|sel| p.call_log().calls_to(sel).len());
+        let mut walk = |stamp, ops: &[u8]| {
+            let message = command_buffer_message(stamp, stamp - 275, ops);
+            assert_eq!(dec.decode(&p.device(), &message).unwrap(), Ok(()));
+        };
+        let ran = |us: u64| {
+            let part = *p.world().committed().last().expect("a part");
+            assert!(p.world().set_gpu_times(part, 1, 1 + us * 1_000));
+            let status = CommandBufferStatus::COMPLETED;
+            assert!((p.world()).complete(part, status, None, CompleteOn::Caller));
+        };
+        let pass = pass_of(&many_draws(8));
+        walk(380, &pass);
+        ran(900);
+        walk(381, &pass);
+        assert_eq!(cuts(), [0, 0], "under a quarter of the most");
+        ran(8_000);
+        // Another buffer's work, which holds every other cut.
+        walk(382, &pass_of(&many_draws(1)));
+        walk(383, &pass);
+        assert_eq!(cuts(), [1, 0], "in two halves");
+        let half = pass_of(&many_draws(4));
+        walk(384, &[half.clone(), half].concat());
+        assert_eq!(cuts(), [1, 1], "between its two passes");
+        p.world().complete_all(CompleteOn::Caller);
+
+        // The same pass, quick from now on: the estimate is wrong for a few buffers alone.
+        let mut quick = |stamp| {
+            let before = p.world().committed().len();
+            walk(stamp, &pass);
+            for part in &p.world().committed()[before..] {
+                assert!(p.world().set_gpu_times(*part, 1, 1_000));
+            }
+            p.world().complete_all(CompleteOn::Caller);
+        };
+        (385..388).for_each(&mut quick);
+        let needless = cuts();
+        assert!(needless[0] <= 4, "{needless:?}");
+        (388..400).for_each(&mut quick);
+        assert_eq!(cuts(), needless, "a needless cut goes on");
+    }
+
+    /// The pixels of a target that blended draws fill one over another in one pass, drawn whole,
+    /// and then with the pass cut at a quarter of the GPU time that took; and how many cuts.
+    #[allow(clippy::disallowed_methods)] // test scaffolding: a bound on the GPU's real work
+    fn a_slow_pass_whole_and_cut<P: crate::platform::ApiPlatform>() -> ([Vec<u8>; 2], u64) {
+        use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
+        use reims_vgpu_vulkan::core::platform::values::{
+            FullRenderPipelineDesc, RenderFields, TextureDesc,
+        };
+
+        use super::super::draw_cost::{fixture, over};
+        const SIDE: usize = 1024;
+        const DRAWS: u64 = 128;
+        const BGRA8: u64 = 80;
+        let _pool = reims_vgpu_vulkan::core::work::Pool::here();
+        let platform = P::process();
+        let device = platform.metal_device(None).unwrap();
+        let mut dec = GraphicsDecoder::<P>::new(
+            Arc::clone(&platform),
+            Arc::new(crate::platform::test_region(&*platform, 0x10000)),
+        );
+        dec.set_context(Some(0));
+        dec.set_pace_anywhere(true);
+        let (done, completed) = std::sync::mpsc::channel();
+        dec.set_completion_sink(Arc::new(move |m| done.send(m).unwrap()));
+        let queue = RgfxQueueCreate {
+            header: RgfxMsgHeader::of(RGFX_CMD_QUEUE_CREATE, size_of::<RgfxQueueCreate>(), 0),
+            obj_id: 1,
+            ..RgfxQueueCreate::default()
+        };
+        assert_eq!(dec.decode(&device, queue.as_bytes()).unwrap(), Ok(()));
+        let corners = [[-1.0f32, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]];
+        let corners = corners.map(|[x, y]| [x, y, 0.5, 1.0]);
+        // Premultiplied, so each draw's place among the others shows.
+        let colours = [
+            [0.5f32, 0.0, 0.1, 0.5],
+            [0.0, 0.3, 0.0, 0.3],
+            [0.1, 0.0, 0.4, 0.4],
+        ];
+        for (obj_id, bytes) in [(11, corners.as_bytes()), (12, colours.as_bytes())] {
+            let buffer = device.new_buffer_of_length(bytes.len() as u64, 0).unwrap();
+            // SAFETY: a new Shared buffer of as many bytes, which no command uses yet.
+            unsafe {
+                let to = buffer.contents().as_ptr::<u8>();
+                to.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+            }
+            dec.insert(obj_id, ObjHandle::Buffer(buffer)).unwrap();
+        }
+        let target = platform.texture_descriptor(&TextureDesc {
+            pixel_format: BGRA8,
+            width: SIDE as u64,
+            height: SIDE as u64,
+            usage: 1 | 4, // ShaderRead | RenderTarget
+            ..TextureDesc::default()
+        });
+        let target = device.new_texture(&target).unwrap();
+        dec.insert(4, ObjHandle::Texture(target)).unwrap();
+        let vertex = fixture::<P>(&device, "render_vbuf");
+        let fragment = fixture::<P>(&device, "render_color");
+        let pipeline = device.new_render_pipeline_state_full(&FullRenderPipelineDesc {
+            fields: RenderFields {
+                colors: vec![(0, over(BGRA8))],
+                ..RenderFields::default()
+            },
+            ..FullRenderPipelineDesc::new(&vertex, Some(&fragment))
+        });
+        let pipeline = ObjHandle::RenderPipeline(pipeline.unwrap().unwrap());
+        dec.insert(5, pipeline).unwrap();
+
+        let pass = RgfxRenderPassDesc {
+            color_count: 1,
+            ..RgfxRenderPassDesc::default()
+        };
+        let color = RgfxRenderPassColorAttachment {
+            texture_obj_id: 4,
+            load_action: 2,  // Clear
+            store_action: 1, // Store
+            ..RgfxRenderPassColorAttachment::default()
+        };
+        let begin = [pass.as_bytes(), color.as_bytes()].concat();
+        let mut ops = op(RGFX_OP_ENCODER_BEGIN_RENDER, &begin);
+        let set = RgfxOpSetPipelineState { pipeline_obj_id: 5 };
+        ops.extend(op(RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE, set.as_bytes()));
+        let bind = |buffer_obj_id, offset, index| {
+            let bind = RgfxOpSetBuffer {
+                buffer_obj_id,
+                offset,
+                index,
+            };
+            op(RGFX_OP_RENDER_SET_VERTEX_BUFFER, bind.as_bytes())
+        };
+        ops.extend(bind(11, 0, 0));
+        let draw = RgfxOpDrawPrimitives {
+            primitive_type: 4, // TriangleStrip
+            vertex_start: 0,
+            vertex_count: 4,
+        };
+        for n in 0..DRAWS {
+            ops.extend(bind(12, n % 3 * 16, 1));
+            ops.extend(op(RGFX_OP_RENDER_DRAW_PRIMITIVES, draw.as_bytes()));
+        }
+        ops.extend(op(RGFX_OP_ENCODER_END, &[]));
+
+        let rate = Arc::clone(&dec.queue_counts(1).expect("queue 1").rate);
+        rate.drawn.most.store(1, Ordering::Relaxed);
+        let cuts = counted(PASS_SLOW_CUTS);
+        let mut run = |id, even| {
+            EVEN_CUTS.set(even);
+            let message = command_buffer_on(1, id, &ops);
+            assert_eq!(dec.decode(&device, &message).unwrap(), Ok(()));
+            EVEN_CUTS.set(None);
+            let record: RgfxCbComplete = completed.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!((record.cb_obj_id, record.status), (id, RGFX_CB_OK));
+            let took = record.gpu_end_ns - record.gpu_start_ns;
+            rate.drawn.most.store((took / 4).max(1), Ordering::Relaxed);
+            let Some(ObjHandle::Texture(target)) = dec.object(4) else {
+                panic!("no target");
+            };
+            let mut pixels = vec![0; 4 * SIDE * SIDE];
+            platform.read_pixels(target, &mut pixels, 4 * SIDE);
+            println!("{id}: {took} ns on the GPU");
+            pixels
+        };
+        let pixels = [run(20, Some(0)), run(21, None)];
+        (pixels, counted(PASS_SLOW_CUTS) - cuts)
+    }
+
+    /// A pass cut by its GPU time leaves the pixels it leaves whole.
+    #[test]
+    fn on_vulkan_a_slow_pass_draws_the_same_cut_as_whole() {
+        let ([whole, cut], cuts) = a_slow_pass_whole_and_cut::<reims_vgpu_vulkan::RtPlatform>();
+        println!("{cuts} cuts");
+        assert!(cuts >= 2, "{cuts} cuts at a quarter of its time");
+        assert!(whole.iter().any(|&byte| byte != whole[0]), "nothing drawn");
+        assert!(whole == cut, "other pixels");
     }
 
     /// A command buffer whose walk faults after a part has its failure at its stand-in's

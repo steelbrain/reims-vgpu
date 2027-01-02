@@ -152,6 +152,21 @@
 //!   or counts its draws' samples now; and one whose command buffer holds a copy of host pages
 //!   or was refused memory.
 //!
+//! **A slow pass.** A pass of few draws that each take the GPU long is walked in microseconds, so
+//! none of that cuts it, and an amdgpu host resets the GPU under a job of 2 s. So a pass, and a
+//! buffer at an encoder's end, is also cut once the render ops since the last cut are estimated at
+//! [`PASS_GPU_MOST`] of GPU time, whatever was walked and whatever its queue has out; the platform,
+//! the queue's room, the commit order and the gate still hold it, as above. A paced walk then
+//! waits while two parts are out. The estimate is the ops' bytes times the GPU time a byte that the
+//! queue's parts of render ops alone took ([`DrawnRate`]): none until one of them ran for a quarter
+//! of [`PASS_GPU_MOST`], so a GPU that ends them sooner sees no such cut. Once a queue's render ops
+//! are quick again, each part seen complete brings the estimate down, a cut one among them: the
+//! needless cuts, each some 0.1 ms, end after a few dozen parts at the most (calculated). Where it
+//! says that a few hundred ops take so long, the walk looks at each op. Not cut so are the first
+//! slow pass of a queue, which nothing measured before it, one draw however long, a pass the
+//! platform keeps whole, a buffer not cut at all ("Which buffers"), and the passes of one dealt to
+//! two threads, which a slow queue's is not.
+//!
 //! A buffer dealt to two threads, and a pass with a slot that holds a refused object, are not cut
 //! inside a pass. What the pieces keep of one another is the platform's: its order of the draws,
 //! its bindings and state, its fences (a fence the pass updates is updated in the last piece alone,
@@ -473,6 +488,17 @@ pub(crate) const PART_GPU: Duration = Duration::from_millis(16);
 /// `dispatch_cost`'s heavy shape reaches [`PART_GPU`] in less. Chosen, not measured.
 pub(crate) const PART_WALK_MOST: Duration = Duration::from_millis(2);
 
+/// The GPU time, as estimated, at which a part's render ops are cut whatever their walk and their
+/// queue's other work ("A slow pass"): a quarter of the 2 s after which Linux's amdgpu, and Windows
+/// by default, reset the GPU under a job, as an estimate can be several times too low. Chosen, not
+/// measured.
+pub(crate) const PASS_GPU_MOST: Duration = Duration::from_millis(500);
+
+/// The bytes of render ops that the walk looks at one by one where they are estimated at a quarter
+/// of [`PASS_GPU_MOST`]: those of [`PASS_LOOK_OPS`](super::cmdbuf::PASS_LOOK_OPS) ops of up to
+/// 64 bytes, as binds and draws are.
+const LOOK_BYTES: u64 = 16 << 10;
+
 /// The GPU time, as estimated, of a walk's parts committed and not seen complete above which the
 /// walk waits before it goes on, and the age of the oldest of them at which it waits whatever
 /// the estimate ("How far ahead of the GPU"): a refresh at 60 Hz, which a compositor's buffer
@@ -599,7 +625,7 @@ pub(crate) enum Estimate {
 }
 
 /// A part of a buffer, as its GPU time is estimated ([`Pace`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Part {
     pub(crate) walk: Duration,
     /// The threads its dispatches start, where it holds nothing else but blits
@@ -607,6 +633,12 @@ pub(crate) struct Part {
     pub(crate) threads: Option<u64>,
     /// The encoders whose ends its walk saw.
     pub(crate) encoders: u32,
+    /// The bytes of its render ops ([`DrawnRate`]).
+    pub(crate) drawn: u64,
+    /// It holds work other than those, or render ops that were not counted.
+    pub(crate) mixed: bool,
+    /// It was cut for its render ops' GPU time ("A slow pass").
+    pub(crate) slow: bool,
 }
 
 /// What the walk of a part counts of its dispatches, for the estimate of its GPU time ("What a
@@ -619,12 +651,19 @@ pub(crate) struct Work {
     other: bool,
     /// The encoders ended.
     encoders: u32,
+    /// The bytes of its render ops.
+    drawn: u64,
+    /// The part holds work other than render ops, or some that was not counted.
+    mixed: bool,
+    /// The part is cut for its render ops' GPU time.
+    pub(crate) slow: bool,
 }
 
 impl Work {
     /// Notes a compute op that dispatches, `tag` with its `body`: one that says no thread count
     /// (an indirect dispatch, an indirect command buffer's commands) is other work.
     pub(crate) fn dispatch(&mut self, tag: u16, body: &[u8]) {
+        self.mixed = true;
         let sides = match tag {
             RGFX_OP_COMPUTE_DISPATCH_THREADS => {
                 (RgfxComputeOpDispatchThreads::read_from_prefix(body).ok())
@@ -658,6 +697,22 @@ impl Work {
         self.other = true;
     }
 
+    /// Notes `bytes` of render ops.
+    pub(crate) fn drew(&mut self, bytes: usize) {
+        self.drawn += bytes as u64;
+    }
+
+    /// Notes work that is no render op, or that the walk does not count: the part's GPU time is
+    /// not its render ops' alone.
+    pub(crate) fn mix(&mut self) {
+        self.mixed = true;
+    }
+
+    /// Whether the part's render ops are so slow, at `rate`, that it is cut ("A slow pass").
+    pub(crate) fn is_slow(&self, rate: &DrawnRate) -> bool {
+        rate.most_in(self.drawn)
+    }
+
     /// Notes an encoder's end.
     pub(crate) fn encoder_end(&mut self) {
         self.encoders = self.encoders.saturating_add(1);
@@ -669,6 +724,9 @@ impl Work {
             walk,
             threads: self.threads(),
             encoders: self.encoders,
+            drawn: self.drawn,
+            mixed: self.mixed,
+            slow: self.slow,
         }
     }
 
@@ -730,6 +788,65 @@ impl ThreadRate {
     }
 }
 
+/// The GPU time a byte of a queue's render ops takes, as its parts of those alone measured it ("A
+/// slow pass"): the last one's that took more than those before it, which each one that took less
+/// brings down by [`THREADS_PART_WEIGHT`] of the way in ratio, so a cheap pass between two dear
+/// ones does not hide the next.
+#[derive(Default)]
+pub(crate) struct DrawnRate {
+    /// The nanoseconds a byte, its `f64`'s bits; 0 before a part ran for a quarter of the most.
+    ns: AtomicU64,
+    /// The tests' own [`PASS_GPU_MOST`] in nanoseconds, where not 0.
+    #[cfg(test)]
+    pub(crate) most: AtomicU64,
+}
+
+impl DrawnRate {
+    /// The nanoseconds a part may take ([`PASS_GPU_MOST`]; the tests may set their own).
+    fn most(&self) -> f64 {
+        #[cfg(test)]
+        if let most @ 1.. = self.most.load(Ordering::Relaxed) {
+            return most as f64;
+        }
+        PASS_GPU_MOST.as_nanos() as f64
+    }
+
+    /// The nanoseconds a byte, 0 while nothing measured it.
+    fn ns(&self) -> f64 {
+        f64::from_bits(self.ns.load(Ordering::Relaxed))
+    }
+
+    /// Notes `part`, seen complete, that ran on the GPU from `start` to `end`. One of no render
+    /// ops says nothing, and one with other work too only that its render ops took no longer, so
+    /// it can bring the rate down and never up.
+    pub(crate) fn note(&self, part: Part, (start, end): (u64, u64)) {
+        if part.drawn == 0 {
+            return;
+        }
+        let (ran, last) = (end.saturating_sub(start).max(1) as f64, self.ns());
+        let byte = ran / part.drawn as f64;
+        let ns = if byte < last {
+            last * (byte / last).powf(THREADS_PART_WEIGHT)
+        } else if !part.mixed && ran >= self.most() / 4.0 {
+            byte
+        } else {
+            return;
+        };
+        self.ns.store(ns.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Whether `bytes` of render ops are estimated at the most a part may take.
+    pub(crate) fn most_in(&self, bytes: u64) -> bool {
+        let ns = self.ns();
+        ns != 0.0 && bytes as f64 * ns >= self.most()
+    }
+
+    /// Whether the walk looks at each op of a pass at whether to cut it ([`LOOK_BYTES`]).
+    pub(crate) fn looks_at_each(&self) -> bool {
+        self.most_in(4 * LOOK_BYTES)
+    }
+}
+
 /// What a walk estimates its parts' GPU time from ("What a part's GPU time is estimated from"):
 /// one of dispatches by its threads, any other by its walk.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -777,8 +894,8 @@ impl Pace {
     /// the oldest of them committed `oldest` ago ("How far ahead of the GPU"): their estimated GPU
     /// time is over [`PACE_AHEAD`], the walk of those nothing estimates yet is over
     /// [`PACE_UNKNOWN_WALK`], or the oldest is as old as [`PACE_AHEAD`]; whatever they are where the
-    /// buffer is a long one. One part out never holds a walk: the GPU runs it while the walk walks
-    /// the next.
+    /// buffer is a long one or one of them was cut as a slow pass's. One part out never holds a
+    /// walk: the GPU runs it while the walk walks the next.
     pub(crate) fn waits(self, out: impl ExactSizeIterator<Item = Part>, oldest: Duration) -> bool {
         if out.len() < 2 || self.walk == Estimate::Untimed {
             return false;
@@ -788,6 +905,9 @@ impl Pace {
         }
         let (mut gpu, mut unknown) = (0.0, Duration::ZERO);
         for part in out {
+            if part.slow {
+                return true;
+            }
             match self.gpu(part) {
                 Some(ns) => gpu += ns,
                 None => unknown = unknown.saturating_add(part.walk),
@@ -842,6 +962,8 @@ pub(crate) struct QueueRate {
     walk: AtomicU64,
     /// The GPU time a thread of the device's dispatches, whatever queue ran them.
     threads: Arc<ThreadRate>,
+    /// The GPU time a byte of its render ops.
+    pub(crate) drawn: DrawnRate,
 }
 
 impl QueueRate {
@@ -1241,6 +1363,9 @@ impl Parts {
                 ahead.seen = true;
                 ahead.completed += 1;
                 ahead.failed |= info.error.is_some();
+                if let (Some(ran), None) = (info.gpu_times_ns, &info.error) {
+                    parts.rate.drawn.note(part, ran);
+                }
                 if let Some((start, end)) = info.gpu_times_ns
                     && !part.walk.is_zero()
                 {
@@ -1448,18 +1573,64 @@ mod tests {
     fn by_walk(walk: Duration) -> Part {
         Part {
             walk,
-            threads: None,
             encoders: 1,
+            ..Part::default()
         }
     }
 
     /// A part of dispatches of `threads`, walked `walk`.
     fn of_threads(walk: Duration, threads: u64) -> Part {
         Part {
-            walk,
             threads: Some(threads),
-            encoders: 1,
+            ..by_walk(walk)
         }
+    }
+
+    /// Render ops are slow only once a part of them alone ran for a quarter of the most, and by the
+    /// dearest of late: cheap parts between bring the rate down little by little. A slow part holds
+    /// a walk with two out.
+    #[test]
+    fn render_ops_are_slow_by_what_their_queue_measured() {
+        let ms = |ms: u64| (7, 7 + ms * 1_000_000);
+        let rate = DrawnRate::default();
+        let of = |drawn| Part {
+            drawn,
+            ..Part::default()
+        };
+        let mixed = Part {
+            mixed: true,
+            ..of(1_000)
+        };
+        rate.note(of(0), ms(900));
+        rate.note(mixed, ms(900));
+        rate.note(of(1_000), ms(124));
+        assert!(!rate.most_in(u64::MAX), "nothing was slow yet");
+        rate.note(of(1_000), ms(1_000));
+        assert!(rate.most_in(500) && !rate.most_in(499) && rate.looks_at_each());
+        rate.note(of(1_000), ms(1));
+        assert!(rate.most_in(1_000), "one cheap part hides no dear one");
+        for _ in 0..40 {
+            rate.note(mixed, ms(1));
+        }
+        assert!(
+            !rate.most_in(300_000),
+            "cheap ones set it in the end, mixed or not"
+        );
+
+        let mut work = Work::default();
+        work.drew(64);
+        let part = work.part(Duration::ZERO);
+        assert_eq!((part.drawn, part.mixed), (64, false));
+        work.mix();
+        assert!(work.part(Duration::ZERO).mixed);
+        let of = |slow| Part {
+            slow,
+            ..by_walk(Duration::from_micros(1))
+        };
+        let pace = paced(Estimate::Unknown);
+        assert!(!pace.waits([of(false); 2].into_iter(), Duration::ZERO));
+        assert!(pace.waits([of(false), of(true)].into_iter(), Duration::ZERO));
+        assert!(!pace.waits([of(true)].into_iter(), Duration::ZERO));
     }
 
     /// A walk's estimates by its parts' walks alone.
