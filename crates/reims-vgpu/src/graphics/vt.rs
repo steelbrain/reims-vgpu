@@ -97,6 +97,10 @@ pub(super) const VT_ENCODE_FAILED: &str = "vt-encode-failed";
 /// memory ([`lent_frame`]). No degradation.
 const VT_SOURCES_IN_CACHE: &str = "vt-encode-sources-in-cache";
 
+/// Counted at each message that names a device cache the host can't read the frame in, which the
+/// guest sends again by the surface's pages ([`lent_frame`]). No degradation: the frame is the same.
+pub(super) const VT_SOURCES_PAGES_FIRST: &str = "vt-encode-sources-pages-first";
+
 /// Counted at each VideoToolbox encoder session the arm made no encoder for, the guest's session
 /// refused at its start: its line is logged once a boot for each kind of reason
 /// (`VtEncoderBackend`'s `open`; docs/conventions.md).

@@ -4,7 +4,9 @@
 //! out as the surface, which the arm's GPU reads as it reads a buffer over a surface's pages. So
 //! every arm takes such a frame, in every format, and none of its bytes cross to the host's memory
 //! and back. An arm that reads a frame by the CPU after all has the buffer copied into host memory
-//! as it asks for the bytes ([`Staged`]), and the session's later frames copied there at once.
+//! as it asks for the bytes ([`Staged`]), and the session's later frames copied there at once; so are
+//! all of a session's for whose buffer the GPU's own memory has no room, as the guest no longer
+//! hears that its pages are to take the frame.
 
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,7 +35,8 @@ pub(super) struct Stage<P: Platform> {
     queue: Option<P::CommandQueue>,
     /// Made at the first frame, and again at one of another length, or storage (`for_cpu`).
     buffer: Option<P::Buffer>,
-    /// Whether the encoder's CPU asked for a frame's bytes: a later frame's buffer is then Shared.
+    /// Whether the encoder's CPU asked for a frame's bytes, or the GPU's own memory had no room for
+    /// one: a later frame's buffer is then Shared.
     for_cpu: AtomicBool,
 }
 
@@ -63,12 +66,19 @@ impl<P: Platform> Stage<P> {
         } = self;
         let label = "reims-vgpu.graphics-video-stage";
         let queue = queue_in::<P>(queue, device, label).map_err(Unblitted::Declined)?;
-        let storage = match *for_cpu.get_mut() {
+        let for_cpu_too = for_cpu.get_mut();
+        let storage = match *for_cpu_too {
             true => STORAGE_SHARED,
             false => STORAGE_PRIVATE,
         };
         if (buffer.as_ref()).is_none_or(|b| b.length() != length || storage_of::<P>(b) != storage) {
+            // The old one goes first: the GPU need not hold both.
+            *buffer = None;
             *buffer = device.new_buffer_of_length(length, storage);
+            if buffer.is_none() && storage == STORAGE_PRIVATE {
+                *for_cpu_too = true;
+                *buffer = device.new_buffer_of_length(length, STORAGE_SHARED);
+            }
         }
         let Some(buffer) = buffer.as_ref() else {
             let why = format!("no buffer of {length} bytes");
@@ -186,6 +196,8 @@ impl<P: Platform> DeviceMemory for Staged<'_, P> {
 mod tests {
     use reims_vgpu_vulkan::RtPlatform;
     use reims_vgpu_vulkan::core::platform::values::{PagesPlane, TextureDesc};
+    use reims_vgpu_vulkan::core::testkit::FakePlatform;
+    use reims_vgpu_vulkan::core::testkit::script::Step;
 
     use super::*;
     use crate::platform::ApiPlatform as _;
@@ -238,6 +250,41 @@ mod tests {
         })
         .expect("written");
         image
+    }
+
+    /// Where the GPU's own memory has no room for the stage, the frame is staged in host memory, and
+    /// so are the session's later ones, with no further ask.
+    #[test]
+    fn a_frame_with_no_room_in_the_gpu_s_memory_is_staged_in_host_memory() {
+        const NEW_BUFFER: &str = "newBufferWithLength:options:";
+        let platform = FakePlatform::new();
+        let device = platform.metal_device(None).expect("a device");
+        let desc = TextureDesc {
+            pixel_format: 10,
+            width: 64,
+            height: 16,
+            resource_options: Some(STORAGE_PRIVATE),
+            ..TextureDesc::default()
+        };
+        let place = PagesPlane {
+            offset: 0,
+            bytes_per_row: 64,
+            row_bytes: 64,
+            rows: 16,
+        };
+        let planes = [0, 1024].map(|offset| LentPlane {
+            image: platform.shape_image(&device, &desc).expect("an image"),
+            texel_bytes: 1,
+            place: PagesPlane { offset, ..place },
+        });
+        let mut stage = Stage::<FakePlatform>::new(&device);
+        platform.script().push(NEW_BUFFER, Step::Nil);
+        for _ in 0..2 {
+            let staged = stage.take(&planes, 4096).expect("staged");
+            assert_eq!(storage_of::<FakePlatform>(staged.buffer), STORAGE_SHARED);
+        }
+        let asked = platform.call_log().count(NEW_BUFFER);
+        assert_eq!(asked, 2, "one refused, one made, and that one kept");
     }
 
     /// A frame in the images of its surface's planes, of 8 and of 16 bits, is staged with each row

@@ -8151,6 +8151,7 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
             })
             .collect::<Option<Vec<_>>>();
         let Some(frames) = frames else {
+            reims_vgpu_vulkan::answer::count_measure(vt::VT_SOURCES_PAGES_FIRST);
             return answer.answer(RGFX_VT_STATUS_PAGES_FIRST);
         };
         let lends: Vec<u64> = (message.surfaces.iter())
