@@ -54,13 +54,15 @@
 // measured: macOS 27 and 26.6.1 (the x86-64 guest, on our device) Metal.framework — the base
 // device class's own selectors the Core Image link route calls on `super`, implemented only by
 // _MTLDevice. `-newLibraryWithData:error:` (`@32@0:8@16^@24`) makes Metal's own library over
-// the bytes. The two links (`@40@0:8@16r^{?=BQ^{?}}24^@32`) link Core Image's extern functions on
-// the CPU into a library of one kernel; their second argument is Core Image's, passed through
-// unread, so it is declared opaque.
+// the bytes, and `-newLibraryWithURL:error:`, of the same encoding, over a file. The two links
+// (`@40@0:8@16r^{?=BQ^{?}}24^@32`) link Core Image's extern functions on the CPU into a library of
+// one kernel; their second argument is Core Image's, passed through unread, so it is declared
+// opaque.
 NS_ASSUME_NONNULL_BEGIN
 @interface IOGPUMetalDevice (RgfxImageFilterLink)
 - (nullable id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data
                                         error:(NSError *_Nullable *_Nullable)error;
+- (nullable id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError *_Nullable *_Nullable)error;
 - (nullable id<MTLLibrary>)newLibraryWithImageFilterFunctionsSPI:(NSArray<id<MTLFunction>> *)functions
                                          imageFilterFunctionInfo:(const void *)info
                                                            error:(NSError *_Nullable *_Nullable)error;

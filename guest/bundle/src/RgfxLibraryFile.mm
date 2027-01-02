@@ -91,6 +91,18 @@ NSData *RgfxLibraryFileData(NSString *path, NSError *__autoreleasing *error)
 	return data;
 }
 
+bool RgfxIdentityOfFile(const char *path, RgfxFileIdentity &out)
+{
+	struct stat st = {};
+	if (path == nullptr || stat(path, &st) != 0)
+		return false;
+	out = RgfxFileIdentity{ static_cast<uint64_t>(st.st_dev),     static_cast<uint64_t>(st.st_ino),
+	                        static_cast<uint64_t>(st.st_size),    st.st_mtimespec.tv_sec,
+	                        st.st_mtimespec.tv_nsec,              st.st_ctimespec.tv_sec,
+	                        st.st_ctimespec.tv_nsec };
+	return true;
+}
+
 NSError *RgfxNullLibraryDataError()
 {
 	return libraryError(MTLLibraryErrorUnsupported, @"data should not be null");

@@ -16,6 +16,7 @@
 #import "RgfxBinaryArchive.h"
 #import "RgfxFunction.h"
 #import "RgfxInterop.h"
+#import "RgfxLibraryFile.h"
 #import "RgfxMetalError.h"
 #import "RgfxMetalPrivate.h"
 #import "RgfxPipelineReflection.h"
@@ -28,6 +29,8 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <limits.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <string>
 #include <unordered_map>
@@ -1454,6 +1457,44 @@ id<MTLLibrary> RgfxLibraryOverMetal(RgfxCompileBlock make, RgfxLibraryMaker make
 	if (lib != nil && error)
 		*error = metals;
 	return lib;
+}
+
+// Whether Metal may be asked for the file `file` at `path`: the first file the process asks it for
+// there, as it answers that one's library for the path while it lives. Never destroyed: a library
+// may be loaded on any thread while the process exits.
+static bool rgfxFirstFileAt(const std::string &path, const RgfxFileIdentity &file)
+{
+	static std::mutex &lock = *new std::mutex();
+	static auto &asked = *new std::map<std::string, RgfxFileIdentity>();
+	std::lock_guard<std::mutex> hold(lock);
+	auto found = asked.find(path);
+	if (found != asked.end())
+		return found->second == file;
+	if (asked.size() >= kRgfxKeptFileKeys)
+		return false;
+	asked.emplace(path, file);
+	return true;
+}
+
+id<MTLLibrary> RgfxShadowOfFile(NSURL *url, const RgfxFileIdentity &file, RgfxFileLibraryBlock make)
+{
+	char path[PATH_MAX];
+	RgfxFileIdentity now = {};
+	if (realpath(url.fileSystemRepresentation, path) == nullptr || !RgfxIdentityOfFile(path, now) ||
+	    !(now == file) || !rgfxFirstFileAt(path, file))
+		return nil;
+	NSError *error = nil;
+	id<MTLLibrary> made = make([NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil],
+	                           &error);
+	if (made == nil || [(id)made isKindOfClass:[RgfxLibrary class]]) {
+		static char site;
+		if (rgfxLogFirst(&site, static_cast<uint64_t>(error.code)))
+			rgfxLogLine(@"RGFX: library: Metal's own library of a file is made over its bytes: %@ (logged "
+			            @"once a process for an error)",
+			            made == nil ? error.localizedDescription : @"its form answered ours");
+		return nil;
+	}
+	return RgfxIdentityOfFile(path, now) && now == file ? made : nil;
 }
 
 id<MTLLibrary> RgfxCompileOverMetal(RgfxCompileBlock compile, RgfxLibraryMaker makeLibrary, NSError **error)

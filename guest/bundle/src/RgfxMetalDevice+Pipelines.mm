@@ -32,7 +32,6 @@
 #include <utility>
 
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 @implementation RgfxMetalDevice (Pipelines)
@@ -60,19 +59,6 @@ void selectAirSlice(const void *&bytes, NSUInteger &length)
 	rgfxMetallibAirSlice(p, size);
 	bytes = p;
 	length = static_cast<NSUInteger>(size);
-}
-
-// The identity of the file at `path` (RgfxFileIdentity); false where it has none.
-bool fileIdentity(const char *path, RgfxFileIdentity &out)
-{
-	struct stat st = {};
-	if (path == nullptr || stat(path, &st) != 0)
-		return false;
-	out = RgfxFileIdentity{ static_cast<uint64_t>(st.st_dev),     static_cast<uint64_t>(st.st_ino),
-	                        static_cast<uint64_t>(st.st_size),    st.st_mtimespec.tv_sec,
-	                        st.st_mtimespec.tv_nsec,              st.st_ctimespec.tv_sec,
-	                        st.st_ctimespec.tv_nsec };
-	return true;
 }
 
 // The most shadows a process keeps by file (keptShadows); past it the one first in the
@@ -258,17 +244,19 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 // bytes, made by the base device class, whose extern functions Core Image's link reads.
 - (void)rgfxKeepSource:(dispatch_data_t)source ofLibrary:(id<MTLLibrary>)lib
 {
-	[self rgfxKeepSource:source ofLibrary:lib file:nullptr];
+	[self rgfxKeepSource:source ofLibrary:lib file:nullptr at:nil];
 }
 
-// As rgfxKeepSource:ofLibrary:, the bytes read from the file `file` (null for none): the shadow is
+// As rgfxKeepSource:ofLibrary:, the bytes read from the file `file` at `url` (null for none): the shadow is
 // the one the device made before over the same file in this process, where it made one
 // (keptShadows), else made and kept, on every release: a shadow is only read (its functions, its
 // extern functions, its reflection and what it serializes), and the file's identity is the one
-// the library itself is kept by.
+// the library itself is kept by. Metal makes it from the file itself (RgfxShadowOfFile), and over the
+// bytes where it can't.
 - (void)rgfxKeepSource:(dispatch_data_t)source
              ofLibrary:(id<MTLLibrary>)lib
                   file:(const RgfxFileIdentity *)file
+                    at:(NSURL *)url
 {
 	if (![(id)lib isKindOfClass:[RgfxLibrary class]])
 		return;
@@ -290,7 +278,12 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 				                      return found->second;
 		                      }
 		                      // Made with no lock held: Metal's make takes as long as it takes.
-		                      id<MTLLibrary> made = [weakSelf rgfxMetalLibraryWithData:bytes];
+		                      id<MTLLibrary> made =
+		                          RgfxShadowOfFile(url, key.second, ^id<MTLLibrary>(NSURL *at, NSError *__autoreleasing *e) {
+			                          return [weakSelf rgfxMetalLibraryWithURL:at error:e];
+		                          });
+		                      if (made == nil)
+			                      made = [weakSelf rgfxMetalLibraryWithData:bytes];
 		                      if (made == nil)
 			                      return made;
 		                      std::lock_guard<std::mutex> hold(keptShadowsLock());
@@ -317,6 +310,14 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 		rgfxLogLine(@"RGFX: Metal's own library over %zu bytes: %@", dispatch_data_get_size(data),
 		            error.localizedDescription);
 	return lib;
+}
+
+// Metal's own library over the file at `url`, for a shadow; nil where the base class lacks the form.
+- (id<MTLLibrary>)rgfxMetalLibraryWithURL:(NSURL *)url error:(__autoreleasing NSError **)error
+{
+	if (![IOGPUMetalDevice instancesRespondToSelector:@selector(newLibraryWithURL:error:)])
+		return nil;
+	return [super newLibraryWithURL:url error:error];
 }
 
 // Core Image's links (measured: macOS 27 and 26.6.1, the base device class's own, which link
@@ -500,13 +501,13 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 	NSString *filePath = RgfxLibraryFilePath(url);
 	const char *path = filePath.fileSystemRepresentation;
 	RgfxFileIdentity before = {}, after = {};
-	const bool identified = fileIdentity(path, before);
+	const bool identified = RgfxIdentityOfFile(path, before);
 	// Of precise lifetime, so -bytes does not park the file's bytes in the caller's autorelease
 	// pool (tests/bundle_autorelease_check.py): the source's block holds them.
 	NS_VALID_UNTIL_END_OF_SCOPE NSData *data = RgfxLibraryFileData(filePath, error);
 	if (data == nil)
 		return nil;
-	const bool same = identified && fileIdentity(path, after) && after == before &&
+	const bool same = identified && RgfxIdentityOfFile(path, after) && after == before &&
 	                  after.size == data.length;
 	id<MTLLibrary> lib = [self rgfxLibraryWithBytes:data.bytes
 	                                         length:data.length
@@ -515,7 +516,12 @@ std::map<RgfxShadowKey, id<MTLLibrary>> &keptShadows()
 	dispatch_data_t source = dispatch_data_create(data.bytes, data.length, nil, ^{
 		(void)data;
 	});
-	[self rgfxKeepSource:source ofLibrary:lib file:same ? &before : nullptr];
+	// The path is made absolute now: a relative one is of the current directory, which may change
+	// before the shadow is made.
+	[self rgfxKeepSource:source
+	           ofLibrary:lib
+	                file:same ? &before : nullptr
+	                  at:same ? [NSURL fileURLWithPath:filePath] : nil];
 	if ([(id)lib isKindOfClass:[RgfxLibrary class]])
 		[(RgfxLibrary *)lib rgfxSetMadeFromURL:url];
 	return lib;

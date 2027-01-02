@@ -28,6 +28,8 @@
 
 #import <Foundation/Foundation.h>
 
+#include "RgfxLibraryKey.hpp"
+
 NS_ASSUME_NONNULL_BEGIN
 
 /// The path Metal opens for `url`: its path, whatever its scheme; nil where it has none.
@@ -36,6 +38,9 @@ NSString *_Nullable RgfxLibraryFilePath(NSURL *url);
 /// The bytes of the file at `path` (RgfxLibraryFilePath's), mapped where that is safe; nil, with
 /// Metal's error in `*error`, where it cannot be read.
 NSData *_Nullable RgfxLibraryFileData(NSString *_Nullable path, NSError *_Nullable __autoreleasing *_Nullable error);
+
+/// The identity of the file at `path` (RgfxFileIdentity), written to `out`; false where it has none.
+bool RgfxIdentityOfFile(const char *_Nullable path, RgfxFileIdentity &out);
 
 /// Metal's errors where there is no library to make (tests/metal_tools_tests.mm), each of MTLLibraryErrorDomain with its
 /// description alone (measured: macOS 27.0.1, the M3 Max, oracle_errors libraries).

@@ -8058,6 +8058,123 @@ IMP baseForm(SEL sel)
 	           : nullptr;
 }
 
+// The shadow of a library of a file is Metal's own over the file itself (RgfxShadowOfFile), made by
+// the device's base class's newLibraryWithURL:error:, with the functions and extern
+// functions of the one over the file's bytes. None is made of a file rewritten since the library
+// was read, of a second file at a path the process asked Metal for before, where the file is
+// rewritten while it is made, where Metal refuses the file, and where the base class answers ours:
+// the caller then makes it over the bytes.
+void test_shadow_of_a_file()
+{
+	Fixture fx(0x40000);
+	const char *kernels = getenv("RGFX_CI_KERNEL"), *stitchables = getenv("RGFX_STITCHABLE");
+	SEL sel = sel_registerName("newLibraryWithURL:error:");
+	IMP form = baseForm(sel);
+	CHECK(kernels != nullptr && stitchables != nullptr && form != nullptr);
+	if (kernels == nullptr || stitchables == nullptr || form == nullptr)
+		return;
+	id<MTLDevice> metal = MTLCreateSystemDefaultDevice();
+	NSData *kernel = [NSData dataWithContentsOfFile:@(kernels)];
+	NSData *stitchable = [NSData dataWithContentsOfFile:@(stitchables)];
+	NSString *path = [NSTemporaryDirectory()
+	    stringByAppendingPathComponent:[NSString stringWithFormat:@"rgfx-shadow-%d.metallib", getpid()]];
+	NSURL *url = [NSURL fileURLWithPath:path];
+	__block int asked = 0;
+	RgfxFileLibraryBlock ofBase = ^id<MTLLibrary>(NSURL *at, NSError *__autoreleasing *e) {
+		asked++;
+		return ((id<MTLLibrary>(*)(id, SEL, NSURL *, NSError *__autoreleasing *))form)(metal, sel, at, e);
+	};
+	auto ofFileAt = [](const char *at) {
+		RgfxFileIdentity file = {};
+		CHECK(RgfxIdentityOfFile(at, file));
+		return file;
+	};
+
+	CHECK([stitchable writeToFile:path atomically:NO]);
+	RgfxFileIdentity first = {};
+	CHECK(RgfxIdentityOfFile(path.fileSystemRepresentation, first) && first.size == stitchable.length);
+	id<MTLLibrary> ofFile = RgfxShadowOfFile(url, first, ofBase);
+	id<MTLLibrary> ofBytes =
+	    [metal newLibraryWithData:dispatch_data_create(stitchable.bytes, stitchable.length, nil, nil) error:nil];
+	CHECK(asked == 1 && ofFile != nil && ![(id)ofFile isKindOfClass:[RgfxLibrary class]]);
+	CHECK([ofFile.functionNames isEqualToArray:ofBytes.functionNames] && ofFile.functionNames.count != 0);
+	// Metal stitches its functions as it does those of the bytes.
+	id<MTLFunction> add = [ofFile newFunctionWithName:@"stitch_add"];
+	CHECK(add != nil && add.functionType == [ofBytes newFunctionWithName:@"stitch_add"].functionType);
+	if (add != nil) {
+		MTLFunctionStitchingInputNode *in = [[MTLFunctionStitchingInputNode alloc] initWithArgumentIndex:0];
+		MTLFunctionStitchingFunctionNode *out =
+		    [[MTLFunctionStitchingFunctionNode alloc] initWithName:@"stitch_add" arguments:@[ in, in ] controlDependencies:@[]];
+		MTLStitchedLibraryDescriptor *d = [MTLStitchedLibraryDescriptor new];
+		d.functions = @[ add ];
+		d.functionGraphs = @[ [[MTLFunctionStitchingGraph alloc] initWithFunctionName:@"twice"
+		                                                                       nodes:@[]
+		                                                                  outputNode:out
+		                                                                  attributes:@[]] ];
+		NSError *err = nil;
+		id<MTLLibrary> stitched = [metal newLibraryWithStitchedDescriptor:d error:&err];
+		if (stitched == nil)
+			fprintf(stderr, "shell_tests: a stitch over a file's library: %s\n", err.description.UTF8String);
+		CHECK([stitched.functionNames isEqualToArray:@[ @"twice" ]]);
+	}
+
+	// Rewritten in its place while the first library is held, which Metal answers for the path: none is
+	// asked for, by the path or through a link to it.
+	NSString *link = [path stringByAppendingString:@".link"];
+	CHECK(symlink(path.fileSystemRepresentation, link.fileSystemRepresentation) == 0);
+	CHECK(RgfxShadowOfFile([NSURL fileURLWithPath:link], first, ofBase) != nil && asked == 2);
+	CHECK([kernel writeToFile:path atomically:NO]);
+	RgfxFileIdentity second = {};
+	CHECK(RgfxIdentityOfFile(path.fileSystemRepresentation, second) && !(second == first) &&
+	      second.inode == first.inode);
+	CHECK(RgfxShadowOfFile(url, first, ofBase) == nil && RgfxShadowOfFile(url, second, ofBase) == nil &&
+	      RgfxShadowOfFile([NSURL fileURLWithPath:link], second, ofBase) == nil && asked == 2);
+	unlink(link.fileSystemRepresentation);
+
+	// A Core Image kernel library's extern functions.
+	id<MTLLibrary> externLibrary = RgfxShadowOfFile([NSURL fileURLWithPath:@(kernels)], ofFileAt(kernels), ofBase);
+	NSArray<NSString *> *externs = [(id<RgfxMetalLibraryInternals>)externLibrary externFunctionNames];
+	CHECK(externs.count == 2 && [externs containsObject:@"swap_red_blue"]);
+	CHECK([(id<RgfxMetalLibraryInternals>)externLibrary newExternFunctionWithName:@"swap_red_blue"].functionType ==
+	      kRgfxFunctionTypeExtern);
+
+	// Rewritten while Metal makes it, refused by Metal, answered by a library of ours, and gone.
+	auto another = [&](const char *name, NSData *bytes) {
+		NSString *at = [path stringByAppendingFormat:@".%s", name];
+		CHECK([bytes writeToFile:at atomically:NO]);
+		return at;
+	};
+	NSString *changing = another("changing", stitchable);
+	__block id<MTLLibrary> changed = nil;
+	CHECK(RgfxShadowOfFile([NSURL fileURLWithPath:changing], ofFileAt(changing.fileSystemRepresentation),
+	                       ^id<MTLLibrary>(NSURL *at, NSError *__autoreleasing *e) {
+		                       changed = ofBase(at, e);
+		                       [kernel writeToFile:changing atomically:NO];
+		                       return changed;
+	                       }) == nil &&
+	      changed != nil);
+	NSString *refused = another("refused", [NSData dataWithBytes:"no library at all" length:17]);
+	asked = 0;
+	CHECK(RgfxShadowOfFile([NSURL fileURLWithPath:refused], ofFileAt(refused.fileSystemRepresentation), ofBase) == nil &&
+	      asked == 1);
+	NSString *own = another("own", stitchable);
+	uint32_t status = 0;
+	RgfxLibrary *ours = [RgfxLibrary libraryWithData:stitchable.bytes
+	                                          length:stitchable.length
+	                                             key:nullptr
+	                                          device:nil
+	                                      serializer:&fx.ser
+	                                          status:&status];
+	const RgfxFileIdentity ownFile = ofFileAt(own.fileSystemRepresentation);
+	CHECK(ours != nil && RgfxShadowOfFile([NSURL fileURLWithPath:own], ownFile, ^id<MTLLibrary>(NSURL *, NSError *__autoreleasing *) {
+		                     return ours;
+	                     }) == nil);
+	asked = 0;
+	for (NSString *made in @[ path, changing, refused, own ])
+		CHECK([NSFileManager.defaultManager removeItemAtPath:made error:nil]);
+	CHECK(RgfxShadowOfFile([NSURL fileURLWithPath:own], ownFile, ofBase) == nil && asked == 0);
+}
+
 // A library of a function array (newLibraryWithFunctionArray:error:, SPI) holds the functions
 // given, as both x86 Macs make it (oracle_bundle libforms2 and libforms3): each by its name, the
 // very object given, whatever constants or descriptor ask for it, Metal's error for a name it
@@ -30485,6 +30602,7 @@ int main(int argc, char **argv)
 		test_source_compiles_through_metals_frontend();
 		test_function_array_library_holds_the_functions();
 		test_library_file_urls_as_metal();
+		test_shadow_of_a_file();
 		test_package_libraries_answer_metals_refusals();
 		test_stitched_libraries_in_archives();
 		test_descriptors_before_macos_15();

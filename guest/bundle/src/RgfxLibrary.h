@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "RgfxAirArguments.hpp"
+#include "RgfxLibraryKey.hpp"
 
 class RgfxRegion;
 class RgfxSerializer;
@@ -220,6 +221,22 @@ id<MTLLibrary> _Nullable RgfxCompileOverMetal(RgfxCompileBlock compile, RgfxLibr
 id<MTLLibrary> _Nullable RgfxLibraryOverMetal(RgfxCompileBlock make, RgfxLibraryMaker makeLibrary,
                                               NSString *creator,
                                               NSError *__autoreleasing _Nullable *_Nullable error);
+
+#ifdef __cplusplus
+/// The shadow of a library read from the file `file` at `url`, made from the file itself by `make`,
+/// the base device class's `newLibraryWithURL:error:`, which hashes none of it: over the bytes,
+/// `newLibraryWithData:error:` hashes them all, 137 to 177 ms for the 76 MB library of MPS's kernels
+/// over n-dimensional arrays, in each process that stitches one, and over the file 1 to 2 ms
+/// (measured: a guest of macOS 26.7.2 on a Radeon 780M; one of arm64 macOS 27.3, its library 87 MB,
+/// 55 to 65 and 2 to 17 ms). nil, for the caller to make it over the bytes, where the file at `url`
+/// is another than `file` before or after the make, where one was made in this process of another
+/// file at its path (while that library lives, Metal answers it for the path, whatever the path
+/// holds by then; measured: macOS 27, the M3 Max), and where Metal refuses the file or answers a
+/// library of ours, its form calling the device's own. `make` is given the file's path with no link in it, the one a file is known by here.
+typedef id<MTLLibrary> _Nullable (^RgfxFileLibraryBlock)(NSURL *file,
+                                                         NSError *__autoreleasing _Nullable *_Nullable error);
+id<MTLLibrary> _Nullable RgfxShadowOfFile(NSURL *url, const RgfxFileIdentity &file, RgfxFileLibraryBlock make);
+#endif
 
 /// A stitched library of a descriptor (`newLibraryWithStitchedDescriptor:` and Metal's other
 /// descriptor entry points), by `stitch`, Metal's own, over a copy of `descriptor` whose functions
