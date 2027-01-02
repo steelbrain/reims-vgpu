@@ -1694,20 +1694,25 @@ constexpr size_t kHevcSps = 0x320, kHevcSpsSubLayers = 0x004, kHevcSpsReorder = 
 constexpr size_t kHevcField3cc = 0x3cc, kHevcField42c = 0x42c;
 
 // Whether the plug-in's HEVC stream codes frames out of display order, as the SPS an IRAP
-// picture's parameters `P` name says (kHevcSps): its highest sub-layer's reorder count above 0,
-// or no SPS the driver reads, where it takes the plug-in's frames in the order they come, at
-// their places, as a stream that may reorder.
-bool hevcReorders(const uint8_t *P)
+// picture's parameters `P` name says (kHevcSps): its highest sub-layer's reorder count above 0.
+// Where they name no SPS the driver reads, the stream goes on as `order` had it: the host writes
+// what it is told into the stream's own SPS, and a stream whose SPS changes under way has a second
+// format description, which an app with one decoder for the stream stops at. At the first frame it
+// is then a stream that may reorder, its frames taken as they come, at their places.
+bool hevcReorders(const uint8_t *P, const EncodeOrder &order)
 {
 	const uint8_t *sps = (const uint8_t *)u64At(P, kHevcSps);
 	const uint32_t top = sps ? u32At(sps, kHevcSpsSubLayers) : 7;
-	return top > 6 || u32At(sps, kHevcSpsReorder + 4 * top) > 0;
+	if (top > 6)
+		return !order.decided || order.reordered;
+	return u32At(sps, kHevcSpsReorder + 4 * top) > 0;
 }
 
-// Logs, once a context, at its first frame, whether its HEVC frames go in the order they are coded
-// (decideOrder) and what decided it: the host's answer (RGFX_VIDEO_ENCODE_CAP_REORDERED), and the
-// SPS command parameters `P` name (hevcReorders): whether they name one, its highest sub-layer and
-// that sub-layer's reorder count; with the picture's NAL type and order count.
+// Logs, at a context's first frame and at a keyframe that changes it, whether its HEVC frames go
+// in the order they are coded (decideOrder) and what decided it: the host's answer
+// (RGFX_VIDEO_ENCODE_CAP_REORDERED), and the SPS command parameters `P` name (hevcReorders):
+// whether they name one, its highest sub-layer and that sub-layer's reorder count; with the
+// picture's NAL type and order count.
 void hevcOrderSaid(const Context *context, const uint8_t *P)
 {
 	const uint8_t *sps = (const uint8_t *)u64At(P, kHevcSps);
@@ -1800,10 +1805,11 @@ void *encodeHevcFrame(Context *context, const uint8_t *P)
 	e.inPlace = hevcCodesAgain(context->hevc_last, poc, id, e.forceKeyframe);
 	// A stream that codes frames out of display order (hevcReorders) sends each at its place, the
 	// order count after its keyframe's; another counts its frames.
-	const bool first = !context->order.decided;
+	const bool first = !context->order.decided, before = context->order.reordered;
 	if (e.forceKeyframe || first)
-		decideOrder(context->order, RGFX_VIDEO_CODEC_HEVC, hevcReorders(P), context->frames);
-	if (first)
+		decideOrder(context->order, RGFX_VIDEO_CODEC_HEVC, hevcReorders(P, context->order),
+		            context->frames);
+	if (first || context->order.reordered != before)
 		hevcOrderSaid(context, P);
 	if (context->order.reordered) {
 		e.settings.flags |= RGFX_VIDEO_ENCODE_REORDERED;

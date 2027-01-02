@@ -3036,14 +3036,15 @@ void checkHevcCodesAgain()
 }
 
 // An HEVC stream the plug-in may code out of display order, as the SPS its IRAP pictures name says
-// (its highest sub-layer's sps_max_num_reorder_pics above 0, or no SPS named), is sent in the
-// order it is coded to a host that takes it so (RGFX_VIDEO_ENCODE_CAP_REORDERED): each frame
-// marked RGFX_VIDEO_ENCODE_REORDERED, at its place in display order, its order count's distance
-// past its keyframe's; an IRAP picture (IDR or CRA, whose count goes on) after every frame sent;
-// a frame coded again in place at its own place. Sent as before, unmarked and counting up
+// (its highest sub-layer's sps_max_num_reorder_pics above 0, or none named at its first frame),
+// is sent in the order it is coded to a host that takes it so (RGFX_VIDEO_ENCODE_CAP_REORDERED):
+// each frame marked RGFX_VIDEO_ENCODE_REORDERED, at its place in display order, its order count's
+// distance past its keyframe's; an IRAP picture (IDR or CRA, whose count goes on) after every frame
+// sent; a frame coded again in place at its own place. Sent as before, unmarked and counting up
 // whatever their order counts: a stream whose SPS says no frame is reordered, and every stream to
 // a host without the flag. A stream that turns to coding order at an IRAP picture goes on from
-// the frames sent before it.
+// the frames sent before it, and one whose later IRAP picture names no SPS stays as it was, so the
+// host writes the same SPS again.
 void checkHevcEncodeInCodingOrder()
 {
 	g_hostEncodes = true;
@@ -3110,6 +3111,18 @@ void checkHevcEncodeInCodingOrder()
 	stream("a stream of no SPS named", {{kIdr, 0, 30, 0, 0, 0, true, false},
 	                                    {kTrailR, 2, 30, 0, 0, 2, true, false},
 	                                    {kTrailN, 1, 30, 0, 0, 1, true, false}});
+	stream("a stream in display order that names its SPS once",
+	       {{kIdr, 0, 30, 1, 0, 0, false, false},
+	        {kTrailR, 1, 30, 0, 0, 1, false, false},
+	        {kIdr, 0, 30, 0, 0, 2, false, false},
+	        {kTrailR, 1, 30, 0, 0, 3, false, false}});
+	stream("a stream that reorders and names its SPS once",
+	       {{kIdr, 0, 30, 1, 1, 0, true, false},
+	        {kTrailR, 2, 30, 0, 0, 2, true, false},
+	        {kTrailN, 1, 30, 0, 0, 1, true, false},
+	        {kIdr, 0, 30, 0, 0, 3, true, false},
+	        {kTrailR, 2, 30, 0, 0, 5, true, false},
+	        {kTrailN, 1, 30, 0, 0, 4, true, false}});
 	// A stream in display order, then from its second IDR picture one that reorders.
 	stream("a stream that turns to coding order", {{kIdr, 0, 30, 1, 0, 0, false, false},
 	                                                {kTrailR, 2, 30, 0, 0, 1, false, false},

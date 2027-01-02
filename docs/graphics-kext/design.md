@@ -1265,7 +1265,10 @@ It was built in stages, which the sections are named after:
       (`h264Reorders`: POC type 0, and no `bitstream_restriction_flag` or a
       `max_num_reorder_frames` above 0), and the plug-in's own SPS, which an
       IRAP picture's command names (`hevcReorders`: its highest sub-layer's
-      `sps_max_num_reorder_pics` above 0, or no SPS named). Where the stream
+      `sps_max_num_reorder_pics` above 0; a command that names none leaves the
+      stream as it was, and at its first frame as one that may reorder, since
+      the host's SPS says the same and a changed one is a second format
+      description in the app's stream). Where the stream
       reorders and the host takes frames so
       (`RGFX_VIDEO_ENCODE_CAP_REORDERED`), the driver sends each frame with
       `RGFX_VIDEO_ENCODE_REORDERED` and its place in display order as its
