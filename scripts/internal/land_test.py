@@ -251,6 +251,35 @@ class FixBranch(Origin):
         return self.said
 
 
+class Strays(FixBranch):
+    """What macOS writes beside a file on a network volume is no part of a change."""
+
+    STRAY = "crates/reims-vgpu/src/._lib.rs"
+
+    def add_by_name(self):
+        path = self.main / self.STRAY
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0\5\x16\7\0\2\0\0Mac OS X        \xd7\xff")
+        self.git("add", "-f", "--", self.STRAY)
+        self.git("commit", "-q", "-m", ":new: Give two")
+
+    def test_a_branch_that_adds_one_is_refused_by_its_name(self):
+        self.add_by_name()
+        self.assertIn(self.STRAY, self.refused("fix"))
+        self.assertIn(self.STRAY, self.refused("--dry-run", "fix"))
+        self.assertIn(self.STRAY, self.refused("--leg", "lints", "fix"))
+
+    def test_one_that_a_later_commit_took_out_again_lands(self):
+        self.add_by_name()
+        self.git("rm", "-q", "--", self.STRAY)
+        self.commit(":new: Write two", {LIBRARY: FIXED})
+        self.lands("fix")
+
+    def test_a_name_that_only_holds_the_sign_is_no_stray(self):
+        self.assertEqual([n for n in ("a/._b.rs", "._b", ".DS_Store", "a/.DS_Store", "a._b", "a/b._c", "a/.b") if
+                          land.STRAY.search(n)], ["a/._b.rs", "._b", ".DS_Store", "a/.DS_Store"])
+
+
 class Fixes(FixBranch):
     """A `:bug:` commit of product code has a test in its branch, or says why not."""
 

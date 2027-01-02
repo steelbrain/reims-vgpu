@@ -18,7 +18,7 @@ and moves origin's development and master to it.
    refused, but where the fix's message has a line `No test: WHY`, which the landing prints. So is a
    fix without a line that says what keeps its kind from coming back, `Guard: ...`, in its message or a
    later commit's of its branch. So is a landing with a commit that names one of QEMU's its tip's does not
-   hold.
+   hold, and one that adds a file macOS writes by itself (`._*`, `.DS_Store`).
 3. The cheap legs run first, together. One red stops the landing there.
 4. The other legs run together. The first red cancels the rest. A GPU leg whose few failing tests
    pass when run once more, by themselves on the card, is green, but not where one's process died by a
@@ -287,7 +287,7 @@ CI_SKIP = re.compile(r"\[(ci skip|skip ci|no ci|skip actions|actions skip)\]|^sk
 
 
 def git(*args, cwd=None, check=True):
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL)
     if check and r.returncode != 0:
         stop(f"git {' '.join(args)}: {r.stderr.strip() or r.stdout.strip()}")
     return r.stdout.strip() if check else r
@@ -1330,6 +1330,19 @@ def refuse_empty(repo, main, base, branches):
             stop(f"{branch}, at {commit[:12]}, adds nothing to {base[:12]}: was it moved? Leave it out, or put it back")
 
 
+# What macOS writes beside a file it edits on a network volume, and in a folder that Finder shows.
+STRAY = re.compile(r"(^|/)(\._[^/]*|\.DS_Store)$")
+
+
+def refuse_strays(repo, base, tip):
+    """Stops where TIP has a file that BASE hasn't and macOS wrote by itself: it is nobody's work. .gitignore names them,
+    but a file that is added by its name, or by a script, is committed all the same."""
+    added = git("diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", base, tip, cwd=repo).split("\0")
+    strays = [path for path in added if STRAY.search(path)]
+    if strays:
+        stop("macOS wrote these by itself, and they are in the branch: take them out of it\n  " + "\n  ".join(strays))
+
+
 def not_its_own(main, out):
     """Why the worktree in the landing's directory OUT is not as freeze() made it, on the landing's branch; None
     where it is, or where none is there."""
@@ -1774,6 +1787,7 @@ def legs_alone(repo, main_checkout, url, options):
     out, base = freeze(repo, main_checkout, url, [commit], base)
     landing = Landing(repo, out, options, base)
     say(f"{landing.head()} on {base[:12]}, {out}")
+    refuse_strays(main_checkout, base, landing.head())
     landing.runtime = runtime(main_checkout, landing.head())
     plan = Plan(landing.tree, base, landing.head())
     plan.legs = [name for name in LEGS if name in options.leg]
@@ -1833,6 +1847,7 @@ def call():
             pairs = [(git("merge-base", head, b, cwd=repo), b) for b in o.branches]
         for base, tip in pairs:
             print(f"== {base}..{tip}")
+            refuse_strays(repo, base, tip)
             Plan(repo, base, tip).show(repo)
             own = own_commits(repo, base, [tip])
             for text, why in fixes_without_tests(own):
@@ -1864,6 +1879,7 @@ def call():
     landing = Landing(repo, out, o, base)
     tree = landing.tree
     say(f"frozen: {landing.head()} on {base[:12]}, {out}")
+    refuse_strays(main_checkout, base, landing.head())
     plan = Plan(tree, base, landing.head())
     refuse_skip(tree, plan)
     qemu_on_the_way(main_checkout, tree, base, landing.head())
