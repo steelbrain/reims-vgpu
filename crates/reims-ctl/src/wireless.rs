@@ -207,8 +207,6 @@ fn old_qemu() -> String {
 pub enum Refusal {
     /// The host is neither Linux nor Windows.
     OtherHost,
-    /// The VM is an arm64 one on a Windows host, where none has run with it.
-    Arm64,
     /// The VM is on VMware SVGA, whose OpenCore image has none of reims-vgpu's macOS drivers: the
     /// Wi-Fi card's is one of them, and RgfxGate, another, is what has macOS take the Bluetooth
     /// adapter as it is.
@@ -225,12 +223,6 @@ impl std::fmt::Display for Refusal {
         match self {
             Refusal::OtherHost => {
                 write!(f, "{GIVES}, and only Linux and Windows hosts have it yet")
-            }
-            Refusal::Arm64 => {
-                write!(
-                    f,
-                    "{GIVES}, and on a Windows host only x86-64 VMs have it yet"
-                )
             }
             Refusal::VmwareSvga => write!(
                 f,
@@ -423,11 +415,8 @@ fn halves_with(
     asks: &Asks,
 ) -> Result<Halves, Refusal> {
     let windows = host.os == Os::Windows;
-    if !gives_wireless(profile, host.os) {
-        return Err(match windows {
-            true => Refusal::Arm64,
-            false => Refusal::OtherHost,
-        });
+    if !gives_wireless(host.os) {
+        return Err(Refusal::OtherHost);
     }
     if graphics != Graphics::ReimsVgpu {
         return Err(Refusal::VmwareSvga);
@@ -448,11 +437,11 @@ fn halves_with(
         radio(asks.nmcli, asks.under_manager)
     };
     let bluetooth = || {
-        if profile == Profile::VmappleArm64 {
-            return Err(NoBluetooth::Arm64);
-        }
         if windows {
             return Err(NoBluetooth::Windows);
+        }
+        if profile == Profile::VmappleArm64 {
+            return Err(NoBluetooth::Arm64);
         }
         if !(asks.adapter)() {
             return Err(NoBluetooth::NoAdapter);
@@ -474,13 +463,9 @@ fn halves_with(
     })
 }
 
-/// Whether a host of `os` gives a VM of `profile` any of its wireless.
-pub fn gives_wireless(profile: Profile, os: Os) -> bool {
-    match os {
-        Os::Linux => true,
-        Os::Windows => profile == Profile::Q35X86_64,
-        Os::Mac | Os::Other => false,
-    }
+/// Whether a host of `os` gives a VM any of its wireless.
+pub fn gives_wireless(os: Os) -> bool {
+    matches!(os, Os::Linux | Os::Windows)
 }
 
 /// What a VM of `profile` with wireless on has of a host of `os`, as its summary says it.

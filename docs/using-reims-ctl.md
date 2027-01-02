@@ -207,7 +207,7 @@ after the change.
 
 On a Linux host, a VM can use your computer's Wi-Fi, and an x86-64 one its Bluetooth, and AirDrop
 and AirPlay to the VM where the Wi-Fi card can do them and, for now, your computer doesn't use that
-card itself. On a Windows host, an x86-64 VM can use your PC's Wi-Fi. See [wireless.md](wireless.md).
+card itself. On a Windows host, a VM can use your PC's Wi-Fi. See [wireless.md](wireless.md).
 
 On a Linux or Windows host, a VM can use your computer's USB devices: `reims-ctl usb` lists them, and
 `reims-ctl usb mac --add NUMBER` gives the VM one. Linux lets only root use most of them until a udev

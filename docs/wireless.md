@@ -1,7 +1,7 @@
 # Wi-Fi and Bluetooth in a VM
 
 On a Linux host, an Intel Mac VM can use your computer's own Wi-Fi and Bluetooth, and an Apple
-silicon VM its Wi-Fi. Your computer goes on using both. An Intel Mac VM on a Windows host can have
+silicon VM its Wi-Fi. Your computer goes on using both. On a Windows host a VM of either kind can have
 Wi-Fi too, which we've tried less ([below](#on-a-windows-host)):
 
 ```sh
@@ -14,8 +14,7 @@ If Wi-Fi, Bluetooth or AirDrop doesn't work in your VM, [send us a report](#send
 
 An Apple silicon VM has these limits for now:
 
-- On a Mac it has no Wi-Fi card, and is online over its wired network. On a Windows host `reims-ctl`
-  refuses `--wireless` for it, as nobody has tried it there yet.
+- On a Mac it has no Wi-Fi card, and is online over its wired network.
 - It has no Bluetooth.
 - macOS doesn't show the Wi-Fi icon in the menu bar at first. To see it, open System Settings > Menu
   Bar and tick Wi-Fi. You can also choose a network in System Settings > Wi-Fi.
@@ -103,16 +102,15 @@ An older reims-vgpu knows fewer releases. One from before December 25, 2026 has 
 
 ## On a Windows host
 
-On a Windows host, the same command gives an Intel Mac VM a Wi-Fi card that uses your PC's Wi-Fi,
-through Windows' own Wi-Fi service. Bluetooth stays with your PC, and an Apple silicon VM can't have
-wireless yet.
+On a Windows host, the same command gives a VM a Wi-Fi card that uses your PC's Wi-Fi, through Windows'
+own Wi-Fi service. Bluetooth stays with your PC.
 
 **We've joined one real Wi-Fi network from a VM on Windows**, a WPA2 one, with macOS 26.7.2 on a
 Windows 11 PC with a Broadcom card. It joined with the right password, passed data both ways, was
-refused with a wrong password, and joined again after leaving. In macOS 15.8.2 we've tried simulated
-networks only. If macOS can't join a network, connect the PC to it in Windows. The VM is made to show
-the connection your PC has, but we haven't tried that on a PC yet. The VM stays online over its wired
-network meanwhile.
+refused with a wrong password, and joined again after leaving. In macOS 15.8.2, and in an Apple
+silicon VM with macOS 27.3, we've tried simulated networks only. If macOS can't join a network,
+connect the PC to it in Windows. The VM is made to show the connection your PC has, but we haven't
+tried that on a PC yet. The VM stays online over its wired network meanwhile.
 
 Wi-Fi networks tell where a PC is, so Windows 11, from version 24H2 on, shows them only to programs
 that may use your location. Windows may ask whether QEMU, which runs the VM, may use it. It didn't

@@ -1667,7 +1667,7 @@ pub struct Settings {
     /// where NetworkManager runs it; Bluetooth in x86-64 VMs, once the sharing service is installed
     /// (reims-ctl bluetooth-sharing install), and with it AirDrop in macOS 11.7.11, 12.7.6, 13.7.8,
     /// 14.8.9, 14.8.10, 15.8.2, 15.8.5, 26.6.2 and 26.7.2, where the Wi-Fi card can do it. Windows
-    /// hosts: x86-64 VMs only, Wi-Fi only, in macOS 15 and 26
+    /// hosts: Wi-Fi only, in macOS 15 and 26, or in an arm64 VM's releases above
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub wireless: Option<bool>,
     /// Forward this port on 127.0.0.1 to the guest's SSH port; 0 for none

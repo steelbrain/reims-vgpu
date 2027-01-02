@@ -295,9 +295,6 @@ fn vms_that_cannot_have_it_are_refused() {
         let svga = halves_with(Profile::Q35X86_64, graphics, true, host, &asks);
         assert_eq!(svga, Err(Refusal::VmwareSvga));
     }
-    let (arm64, graphics) = (Profile::VmappleArm64, Graphics::ReimsVgpu);
-    let on_windows = halves_with(arm64, graphics, true, WINDOWS, &asks);
-    assert_eq!(on_windows, Err(Refusal::Arm64));
     assert_eq!(
         Refusal::VmwareSvga.to_string(),
         "wireless gives a VM this host's Wi-Fi and Bluetooth through reims-vgpu's macOS drivers, \
@@ -458,7 +455,10 @@ fn on_windows(adapters: Result<u32, u32>, network: bool, takes: bool) -> Halves 
         },
     };
     let graphics = Graphics::ReimsVgpu;
-    halves_with(Profile::Q35X86_64, graphics, network, WINDOWS, &asks).unwrap()
+    let of = |profile| halves_with(profile, graphics, network, WINDOWS, &asks).unwrap();
+    let given = of(Profile::Q35X86_64);
+    assert_eq!(of(Profile::VmappleArm64), given, "an arm64 VM");
+    given
 }
 
 /// A Windows host whose service lists an adapter gives its Wi-Fi alone; that there is no Bluetooth

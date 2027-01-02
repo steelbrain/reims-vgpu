@@ -3149,7 +3149,7 @@ impl App {
         .tip(SSH_PORT_TIP)
         .hide_if("bridged", "yes")
         .show_if("network", &["yes"])]);
-        if crate::wireless::gives_wireless(profile, self.host.os) {
+        if crate::wireless::gives_wireless(self.host.os) {
             fields.push(wireless_field(false, self.host.os));
         }
         // Last, as hardly anyone gives one.
@@ -3408,7 +3408,7 @@ impl App {
                 .placeholder(crate::vm::QEMU_SERIAL),
             );
         }
-        if crate::wireless::gives_wireless(c.profile, self.host.os) || c.wireless {
+        if crate::wireless::gives_wireless(self.host.os) || c.wireless {
             fields.push(wireless_field(c.wireless, self.host.os));
         }
         if let Some(q) = &c.q35 {
@@ -4565,9 +4565,10 @@ fn bridged_field(on: bool, os: Os) -> Option<Field> {
 fn wireless_field(on: bool, os: Os) -> Field {
     let help = match os {
         Os::Windows => {
-            "This host's Wi-Fi, which the host goes on using, in macOS 15 and 26. Windows may ask \
-             whether QEMU, which runs the VM, may use your location: without a yes, macOS finds no \
-             networks. Bluetooth stays the host's own."
+            "This host's Wi-Fi, which the host goes on using, in macOS 15 and 26, or in \
+             an arm64 VM's 14.6.1, 15.6.1, 26.6.2, 27.3 and 27.3.1. Windows may ask whether QEMU, \
+             which runs the VM, may use your location: without a yes, macOS finds no networks. \
+             Bluetooth stays the host's own."
         }
         _ => {
             "This host's Wi-Fi and Bluetooth, which the host goes on using: Wi-Fi in macOS 11 to \

@@ -647,7 +647,7 @@ work. On Linux, a kernel of version 5.16 or later is needed.
 With wireless on, a VM uses your computer's own Wi-Fi and Bluetooth ([Wi-Fi and Bluetooth in a
 VM](wireless.md)):
 
-- It works on Linux hosts. On Windows hosts, Intel Mac guests can have Wi-Fi but no Bluetooth, and
+- It works on Linux hosts. On Windows hosts, guests can have Wi-Fi but no Bluetooth, and
   we've tried it on [one real network with one card](wireless.md#on-a-windows-host). On a Mac, a VM
   has no Wi-Fi card.
 - On a Windows host, a failed Wi-Fi join from macOS once left the PC's own Wi-Fi unable to find
