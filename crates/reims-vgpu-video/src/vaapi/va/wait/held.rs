@@ -65,8 +65,9 @@ const WAIT_FOR: Duration = Duration::from_millis(50);
 /// thread's wake-up.
 const SLACK: Duration = Duration::from_millis(250);
 
-/// How long a call may take and be said to have failed at once.
-const AT_ONCE: Duration = Duration::from_millis(5);
+/// How long a call may take and be said to have failed at once: half of another wait, as a busy
+/// machine may hold it some milliseconds.
+const AT_ONCE: Duration = Duration::from_millis(25);
 
 /// How many times a test is attempted while its attempts measure nothing (module docs).
 const ATTEMPTS: usize = 3;

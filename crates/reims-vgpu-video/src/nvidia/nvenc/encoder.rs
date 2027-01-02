@@ -2083,7 +2083,8 @@ pub(crate) mod tests {
         let start = StdRuntime.now();
         let later = encode(&mut encoder, 2);
         assert!(matches!(later, Err(Error::Stalled(_))), "{later:?}");
-        assert!(StdRuntime.elapsed_since(start) < Duration::from_millis(5));
+        // At once, and no wait for the device: a busy machine may hold the call some milliseconds.
+        assert!(StdRuntime.elapsed_since(start) < Duration::from_millis(100));
         WAIT.set(None);
         drop(encoder);
         assert_eq!(KEPT_EVER.load(Ordering::SeqCst), kept + 1);

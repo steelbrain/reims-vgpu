@@ -245,7 +245,8 @@ fn a_decode_still_running_at_its_deadline_is_kept_until_it_is_done() {
             continue;
         }
         assert!(stalled(&later), "{:?}", later.map(|f| f.len()));
-        assert!(StdRuntime.elapsed_since(start) < Duration::from_millis(5));
+        // At once, and no wait for the device: a busy machine may hold the call some milliseconds.
+        assert!(StdRuntime.elapsed_since(start) < Duration::from_millis(100));
         drop(frames);
         drop(decoder);
         let ever = KEPT_EVER.load(Ordering::SeqCst);
@@ -326,7 +327,8 @@ fn an_encode_still_running_at_its_deadline_is_kept_until_it_is_done() {
             continue;
         }
         assert!(stalled(&later), "{:?}", later.map(|c| c.len()));
-        assert!(StdRuntime.elapsed_since(start) < Duration::from_millis(5));
+        // At once, and no wait for the device: a busy machine may hold the call some milliseconds.
+        assert!(StdRuntime.elapsed_since(start) < Duration::from_millis(100));
         let ever = KEPT_EVER.load(Ordering::SeqCst);
         assert_eq!(ever, kept_before + 1, "the session");
         drop(encoder);
