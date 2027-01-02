@@ -98,6 +98,9 @@ starts none.
   up the job's `lane=` label and refuses one that isn't LANE's. Take the id from
   potluck's own answer, the field `job` of `dispatch.sh --json` (`--sent FILE`
   reads it there): a refusal's text names the job that is in the way.
+- Release a workspace with `scripts/internal/release.py WORKSPACE`, never with
+  `potluck release`, which removes the build that the Windows machine's next
+  ones start from as readily.
 - A job that asks for no `--gpu` finds no Vulkan driver and no CUDA card, as
   `dispatch.sh` starts it, so a test in it that needs a card fails at once. A
   card that no job may touch is one value of git's `land.never-gpu`: a job with

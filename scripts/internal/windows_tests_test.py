@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """windows-tests.sh: what a job says of the files its tests leave behind, and how the kept build that jobs start
-from is renewed. Stand-ins for the Windows machine's own tools come first on the PATH, as they do there. xtask's
+from is renewed and kept. Stand-ins for the Windows machine's own tools come first on the PATH, as they do there. xtask's
 tests run it."""
 
 import os
@@ -164,6 +164,7 @@ class Renewed(unittest.TestCase):
                     why) echo "running on a machine in workspace new-w2 for 1s" ;;
                     wait) cat "$ROOT/$4" ;;
                     hold) echo "$2 $3" >> "$ROOT/held" ;;
+                    release) echo "$2" >> "$ROOT/gone" ;;
                     esac""",
                 tree / "scripts/internal/dispatch.sh": """case " $* " in *" --job build "*) j=build ;; *) j=test ;; esac
                     echo "$*" > "$ROOT/$j.words"; echo "{\\"job\\":\\"$j\\"}\"""",
@@ -182,6 +183,11 @@ class Renewed(unittest.TestCase):
                                  capture_output=True, text=True)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             held = root / "held"
+            # What release.py then does with the workspace and another.
+            (tree / "scripts/internal/release.py").write_bytes((HERE / "release.py").read_bytes())
+            self.released = subprocess.run([sys.executable, "-I", "scripts/internal/release.py", "new-w2", "old-w1"],
+                                           cwd=tree, env=env, capture_output=True, text=True)
+            self.gone = (root / "gone").read_text().split()
             return (ran.stdout.splitlines()[-1], (root / "test.words").read_text(),
                     held.read_text().splitlines() if held.exists() else [])
 
@@ -191,6 +197,14 @@ class Renewed(unittest.TestCase):
         self.assertIn("--job test --publish -p", words)
         self.assertEqual(held, ["old-w1 30m"])
         self.assertNotIn("FROM NOTHING", said)
+
+    def test_a_published_base_is_not_released(self):
+        """A run's last words named the command that ends its workspace's hold, and the workspace was the base."""
+        self.after(build=self.SEEDED, test=self.PUBLISHED)
+        self.assertEqual((self.released.returncode, self.gone), (1, ["old-w1"]))
+        self.assertIn("release: refused: new-w2 is the build that", self.released.stderr)
+        self.after(build=self.SEEDED, landed=False)
+        self.assertEqual((self.released.returncode, self.gone), (0, ["new-w2", "old-w1"]))
 
     def test_any_other_run_keeps_the_base_it_started_from(self):
         for words, landed in (((), False), (("-p", "reims-vgpu-video"), True)):

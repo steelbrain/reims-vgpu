@@ -39,7 +39,9 @@
 # its workspace as the next base once its tests ended, whatever they found, as the build has passed; it is
 # held for 24 hours, the longest that potluck holds, and the base before it for 30 minutes more, for a
 # job that still copies it. Any other run holds the base it started from for another 24 hours. A run
-# whose build found no base to start from says why in its last line.
+# whose build found no base to start from says why in its last line. release.py, which ends the hold of a
+# workspace, refuses the base, whose name a run that publishes one keeps in git's configuration
+# (land.windows-base).
 #
 # Environment: PRIORITY (the jobs' potluck priority, default 4), LANE (their `lane` label, default
 # windows-tests), BUILD_RAM and TEST_RAM (GiB each job reserves, its commit charge's limit on
@@ -344,7 +346,7 @@ wait_job "$test" "$out/$head-test.log"
 rc=$?
 results "$out/$head-test.log"
 potluck why "$test" 2>&1 | grep -E 'peak memory'
-echo "windows-tests: exit $rc; workspace $workspace held for $hold (potluck release $workspace ends it)"
+echo "windows-tests: exit $rc; workspace $workspace held for $hold (scripts/internal/release.py $workspace ends it)"
 
 # hold WORKSPACE DURATION WHAT: from now, longer or shorter than it was held.
 hold() { potluck hold "$1" "$2" > /dev/null 2>&1 || echo "windows-tests: $3, $1, could not be held for $2" >&2; }
@@ -352,6 +354,8 @@ base=$(sed -n 's/^mini-base: seeded from \([^ ]*\) .*/\1/p' "$out/$head-build.lo
 none=$(sed -n 's/^mini-base: \(.*\): a fresh build$/\1/p' "$out/$head-build.log" | tail -1)
 if grep -q "^mini-base: published $workspace:" "$out/$head-test.log"; then
   next="the next base is this run's, $workspace"
+  # release.py refuses it from now on.
+  git config land.windows-base "$workspace" || echo "windows-tests: the base's name could not be kept: don't release $workspace" >&2
   [ -z "$base" ] || hold "$base" 30m "the base before"
 else
   next="run this script on development's tip, with no arguments, to publish one"

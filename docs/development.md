@@ -82,6 +82,9 @@ scripts/internal/           what developing the project runs
   cancel.py                 cancels jobs of the lane that it is given, and
                             refuses any other's (cancel_test.py is its test,
                             as land.py's)
+  release.py                ends workspaces' holds, but not that of the
+                            build that the Windows machine's start from
+                            (windows_tests_test.py tests it)
   mac-lints.sh              clippy for the Mac, and reims-ctl's
                             lints for the Mac, Windows and arm64 Linux, on Linux
   conformance.sh            the video decoders' conformance suite in a job,
