@@ -528,9 +528,9 @@ impl NvencEncoder {
     /// parameters as changed since, whose first frame is an IDR picture; one
     /// not made is made at the next call. The late one is let go of first, so
     /// that a full GPU has its memory for the new one; where NVENC may split
-    /// its frames, that has no state buffer (module doc). A session stopped by
-    /// another's late picture on its GPU's context is made again at once, on
-    /// the context its GPU's source has now.
+    /// its frames, that has no state buffer (module doc). Where the GPU's
+    /// source has another context by now, the session is made again there at
+    /// once, whosever picture is late.
     pub fn renew(&mut self) -> Result<(), Error> {
         let Err(stalled) = self.session.check_not_stalled() else {
             return Ok(());
@@ -2216,8 +2216,8 @@ pub(crate) mod tests {
     /// past the deadline even on hosts that wake a short timed wait late.
     ///
     /// Meanwhile the session's context is stuck, apart from the GPU's others: a call on it fails at
-    /// once, and another session on it is made again on the context that takes its place, where it
-    /// codes its next frames.
+    /// once. The session is made again on the context that takes its place, and so is another that
+    /// shared it, where each codes its next frames.
     #[test]
     #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
     fn a_lock_past_its_deadline_stalls_the_session_until_nvenc_is_done() -> Result<(), Error> {
@@ -2253,6 +2253,8 @@ pub(crate) mod tests {
         };
         assert_eq!(encode(&mut encoder, 0)??.index, 0);
         assert_eq!(encode(&mut beside, 0)??.index, 0);
+        // Where a run that stands was, in what is printed as it is ended.
+        eprintln!("both sessions coded a frame");
         let slow = Schedule::new().with(Point::EncodeWait, 0, Duration::from_secs(3));
         let _slow = video_delay::install(slow, Arc::clone(crate::nvidia::wait::runtime()));
         WAIT.set(Some(Duration::from_micros(100)));
@@ -2267,13 +2269,17 @@ pub(crate) mod tests {
         WAIT.set(None);
         assert!(gpu.is_stuck() && matches!(gpu.push(), Err(Error::Stalled(_))));
         assert!(primary.push().is_ok(), "the GPU's other context is stuck");
-        assert!(matches!(encoder.renew(), Err(Error::Stalled(_))));
         let refused = encode(&mut beside, 1);
         assert!(matches!(refused, Err(Error::Stalled(_))), "{refused:?}");
-        beside.renew()?;
-        assert!(!Arc::ptr_eq(&beside.session.gpu, &gpu) && gpu.is_stuck());
-        let again = encode(&mut beside, 1)??;
-        assert_eq!((again.index, again.picture_type), (1, PictureType::Idr));
+        eprintln!("the context is stuck");
+        for encoder in [&mut beside, &mut encoder] {
+            encoder.renew()?;
+            eprintln!("a session made again");
+            assert!(!Arc::ptr_eq(&encoder.session.gpu, &gpu) && gpu.is_stuck());
+            let again = encode(encoder, 1)??;
+            assert_eq!((again.index, again.picture_type), (1, PictureType::Idr));
+        }
+        eprintln!("both go on");
         drop(encoder);
         // The late session, and the one beside it, which its context could not destroy meanwhile.
         assert_eq!(KEPT_EVER.load(Ordering::SeqCst), kept + 2);
@@ -2282,6 +2288,7 @@ pub(crate) mod tests {
             "the session is still kept"
         );
         assert!(!gpu.is_stuck(), "its picture is done");
+        eprintln!("the late one is gone");
         Ok(())
     }
 

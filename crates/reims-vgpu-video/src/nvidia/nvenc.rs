@@ -365,6 +365,11 @@ impl Session {
         Ok(())
     }
 
+    /// Whether its GPU's context is stuck, by a lock of its own or another's.
+    fn is_on_a_stuck_one(&self) -> bool {
+        !self.gone && self.gpu.is_stuck()
+    }
+
     /// Whether its GPU's context is stuck, and not by a lock of its own.
     fn is_beside_a_late_one(&self) -> bool {
         !self.gone && self.stuck.borrow().is_none() && self.gpu.is_stuck()
@@ -372,11 +377,12 @@ impl Session {
 
     /// Whether another session may take a stalled one's place: a lock of the
     /// session's passed its deadline and has returned since, or never will be
-    /// made; or it is another session's that keeps the context, and the other
-    /// place is on another context (`crate::nvidia::on_demand`).
+    /// made; or the other place is on another context than the one a late
+    /// lock keeps, its own or another session's (`crate::nvidia::on_demand`).
     fn late_work_done(&self) -> bool {
         self.gone
             || self.is_beside_a_late_one()
+            || (self.is_on_a_stuck_one() && self.source.is_opened_again())
             || (self.stuck.borrow().as_ref()).is_some_and(|(_, locking)| locking.is_given())
     }
 
@@ -840,6 +846,8 @@ impl Session {
             Ok(lock) => lock,
             Err(_) => {
                 *self.stuck.borrow_mut() = Some((output, locking));
+                // The GPU's owner learns of it now, whether or not it is used again.
+                self.source.look_for_a_stuck_one();
                 Err(Error::Stalled("NVENC's picture in time".to_owned()))
             }
         }

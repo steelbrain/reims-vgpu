@@ -831,6 +831,10 @@ impl<P: Platform> GraphicsVideo<P> for Shared<P> {
         self.0.encodes_on.give_back_by(move || to_encodes());
     }
 
+    fn on_encodes_refused(&self, refused: Box<dyn Fn() + Send + Sync>) {
+        self.0.encodes_on.on_no_more(refused);
+    }
+
     /// NVDEC's decoders land in any memory: by the GPU, into its view registered with CUDA, or
     /// by the CPU.
     fn guest_decodes(&self) -> bool {

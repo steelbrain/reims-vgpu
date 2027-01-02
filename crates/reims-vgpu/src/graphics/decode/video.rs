@@ -202,6 +202,10 @@ pub trait GraphicsVideo<P: Platform>: Send + Sync {
     fn on_later_codec(&self, _found: LaterCodec) -> bool {
         false
     }
+    /// Has `refused` called, from any thread, where the hardware leaves encodes unfinished again and
+    /// again, and the encode entries of [`Self::caps`], all behind its decode entries, are not to
+    /// be taken any more. An arm that finds no such thing, the default, never calls it.
+    fn on_encodes_refused(&self, _refused: Box<dyn Fn() + Send + Sync>) {}
     /// Has `gives` called, from any thread, each time the GPU has no memory left for what the
     /// hardware video makes: it gives back what the device can do without of the GPU's memory, and
     /// says what, for the log. An arm that asks for none so, the default, drops it.

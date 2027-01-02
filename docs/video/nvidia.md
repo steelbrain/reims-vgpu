@@ -751,23 +751,27 @@ unmapped, freed or destroyed until it has. Once the GPU is found done with
 a decoder's late work, the session makes another decoder at the stream's
 next picture that may start afresh: H.264's IDR picture, HEVC's IRAP
 picture, VP9's key frame, AV1's shown key frame (`Accelerator::renew`,
-`src/codec`); once NVENC is done with an encoder's, another session takes
-its place at the next frame, which is an IDR picture
-(`NvencEncoder::renew`). Until then each picture fails as above.
+`src/codec`), and until then each picture fails as above. An encoder's next
+frame is coded by another session on another context, as an IDR picture,
+whether or not NVENC is done with the late one (`NvencEncoder::renew`).
 
 **A picture that is never finished** keeps more than its own session. In a
-user's report (an RTX 4090, driver 595.112, a 3840x2160 encode) no session's
+user's report (an RTX 4090, driver 595.112, a 3840x2160 encode, U49) no session's
 first picture was ever done, and minutes later a free of device memory and the
 end of an import stood on the same context, and then every decode (**read**
 from its log). So past an encode's deadline its CUDA context counts as stuck
 until the lock returns (`cuda.rs`, `Late`):
 
 - no call of the module's enters it any more (`Gpu::push` fails): what was to
-  be freed on it is left there, with what owns it;
-- the next use of its `OnDemand` opens another context beside it, and a
-  session it stopped that had no late picture of its own is made again there;
-- with two contexts stuck at once none is opened, and each later encode fails
-  at once, so that what a hung encoder keeps of the GPU's memory is bounded;
+  be freed on it is left there, with what owns it, and another session on it is
+  destroyed once the lock returned, if it does (`nvenc.rs`, `Beside`);
+- the next use of its `OnDemand` opens another context beside it, and each
+  session on the stuck one is made again there at its next frame;
+- with a second context stuck too none is opened, and each later encode fails
+  at once, so that what a hung encoder keeps of the GPU's memory is bounded.
+  The guest's video caps then list no encoder (`drop_encodes`,
+  `crates/reims-vgpu/src/graphics.rs`), and macOS encodes in software in each
+  process that reads them from then on, until the VM restarts;
 - the process's exit does not wait for the call (`Calls::answer_by`, the exit
   gate's `Waiver`), and the host ends it beside no destructor.
 

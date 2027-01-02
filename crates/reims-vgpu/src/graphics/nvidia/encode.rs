@@ -50,8 +50,8 @@
 //!   each IDR picture (the crate's `repeatSPSPPS`), so it is written as it comes. One that does
 //!   not fit the capacity is not written, and the next frame is made an IDR picture, as it is
 //!   after one that could not be read from NVENC. A frame NVENC does not finish within the
-//!   arm's wait fails, and so does each after it until NVENC is done with it: the next one then
-//!   starts a session again, as an IDR picture (`NvencEncoder::renew`).
+//!   arm's wait fails, and the next one starts a session again on another CUDA context, as an IDR
+//!   picture (`NvencEncoder::renew`).
 //! - **VideoToolbox's paravirtual encoders** ([`guest`]) take the same preset and tuning of the
 //!   device's quality ([`speed_of`]), and their frames reach NVENC the same two ways
 //!   ([`Fills::encode_filled`]).

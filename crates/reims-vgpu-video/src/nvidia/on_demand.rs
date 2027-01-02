@@ -27,7 +27,8 @@
 //! - **A context that is stuck** (`crate::nvidia::cuda`: work on it ran past its deadline, and calls
 //!   on it may wait for that work) is no one's any more but its leases' holders': the next use has
 //!   another opened beside it. Each such context keeps its memory until its work ends, if it ever
-//!   does, so there are [`MOST_STUCK`] at most at once, past which an open fails.
+//!   does, so there are [`MOST_STUCK`] at most at once, past which an open fails, and who waits for
+//!   that is told ([`OnDemand::on_no_more`]).
 //! - **Two of them.** NVENC's sessions have a context of their own ([`OnDemand::apart`]), opened by
 //!   the first, beside the one NVDEC's have: a picture NVENC never finishes stops no decode.
 //! - **A limit.** A session a guest's app keeps open without using it, a paused video's, holds its
@@ -66,6 +67,9 @@ type Opens<T> = Box<dyn Fn() -> Result<T, Error> + Send + Sync>;
 /// Drops what holds the GPU but its leases.
 type Empties<T> = Box<dyn Fn(&Arc<T>) + Send + Sync>;
 
+/// Told that no more contexts are opened ([`OnDemand::on_no_more`]).
+type NoMore = Box<dyn Fn() + Send + Sync>;
+
 /// How many stuck contexts there may be at once (module doc): a program whose first session lost a
 /// picture makes another, and where that loses one too, the GPU does not encode what it asks for.
 /// Ours.
@@ -77,6 +81,8 @@ struct Shared<T> {
     before_let_go: Empties<T>,
     /// Whether an open GPU's context is stuck (module doc).
     is_stuck: fn(&T) -> bool,
+    /// Who is told that there are [`MOST_STUCK`] stuck contexts.
+    no_more: Mutex<Option<NoMore>>,
     /// What gives some of the GPU's memory back where it is full.
     room: Arc<Room>,
     state: Mutex<State<T>>,
@@ -191,6 +197,7 @@ impl<T: Send + Sync + 'static> OnDemand<T> {
             open,
             before_let_go,
             is_stuck,
+            no_more: Mutex::new(None),
             room,
             state: Mutex::new(State {
                 gpu: gpu.map_or(Held::Closed, Held::Open),
@@ -234,6 +241,12 @@ impl<T: Send + Sync + 'static> OnDemand<T> {
     /// the log (`crate::nvidia::room`).
     pub fn give_back_by(&self, gives: impl Fn() -> String + Send + Sync + 'static) {
         self.shared.room.give_back_by(Box::new(gives));
+    }
+
+    /// Has `told` called, from any thread, each time a context is found stuck with as many stuck
+    /// beside it as there may be: none is opened from then on, until the work on one ends.
+    pub fn on_no_more(&self, told: impl Fn() + Send + Sync + 'static) {
+        *self.shared.no_more.lock() = Some(Box::new(told));
     }
 
     /// Has the context stay open for `linger` after its last lease from now on, for a test.
@@ -294,11 +307,16 @@ impl<T: Send + Sync + 'static> Shared<T> {
             );
             // With no lock held, as it may be stuck no more, and its last.
             drop(stuck);
+            if self.stuck_now() >= MOST_STUCK
+                && let Some(told) = &*self.no_more.lock()
+            {
+                told();
+            }
         }
     }
 
-    /// `Err` where there are as many stuck contexts as there may be (module doc).
-    fn check_stuck(&self) -> Result<(), Error> {
+    /// How many contexts are stuck that others took the places of.
+    fn stuck_now(&self) -> usize {
         let mut held = Vec::new();
         let mut state = self.state.lock();
         state.stuck.retain(|gpu| {
@@ -309,6 +327,12 @@ impl<T: Send + Sync + 'static> Shared<T> {
         });
         let stuck = state.stuck.len();
         drop(state);
+        stuck
+    }
+
+    /// `Err` where there are as many stuck contexts as there may be (module doc).
+    fn check_stuck(&self) -> Result<(), Error> {
+        let stuck = self.stuck_now();
         if stuck >= MOST_STUCK {
             return Err(Error::Stalled(format!(
                 "the GPU's work on {stuck} contexts in time, and none is opened beside them"
@@ -578,6 +602,19 @@ impl GpuSource {
         match self {
             Self::Held(gpu) => Ok(Arc::clone(gpu)),
             Self::Leased(lease) => lease.gpu(),
+        }
+    }
+
+    /// Whether the GPU, once its context was found stuck, is had again on another: a leased one.
+    pub(crate) fn is_opened_again(&self) -> bool {
+        matches!(self, Self::Leased(_))
+    }
+
+    /// Has the leased GPU's owner look whether its context is stuck (module doc), before the next
+    /// use of it does.
+    pub(crate) fn look_for_a_stuck_one(&self) {
+        if let Self::Leased(lease) = self {
+            drop(lease.shared.past_stuck());
         }
     }
 

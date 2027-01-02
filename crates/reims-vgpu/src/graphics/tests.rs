@@ -17827,6 +17827,32 @@ fn a_codec_found_later_is_added_to_the_written_caps() {
     assert_eq!(read(), want);
 }
 
+/// Once the hardware finishes no encode, the caps a guest's process reads list the decoders alone,
+/// as they were.
+#[test]
+fn encodes_the_hardware_never_finishes_are_dropped_from_the_written_caps() {
+    let region = Region::new(reims_vgpu_graphics::REGION_SIZE as usize).unwrap();
+    let mut written = video_caps(&CapsVideo);
+    written.codec_count = 3;
+    for (slot, codec) in written.codecs[1..3]
+        .iter_mut()
+        .zip([RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_CODEC_HEVC])
+    {
+        (slot.codec, slot.direction) = (codec, RGFX_VIDEO_ENCODE);
+    }
+    region.write(RGFX_VIDEO_CAPS_OFFSET, written.as_bytes());
+    for _ in 0..2 {
+        drop_encodes(&region, &written);
+        let bytes = region.read(RGFX_VIDEO_CAPS_OFFSET, size_of::<RgfxVideoCaps>());
+        let read = RgfxVideoCaps::read_from_bytes(&bytes.unwrap()).unwrap();
+        let want = RgfxVideoCaps {
+            codec_count: 1,
+            ..written
+        };
+        assert_eq!(read, want);
+    }
+}
+
 /// The display's scale goes to the guest in 120ths of a pixel a point, rounded to nearest, and as
 /// 0 where the window's backing scale is not a positive number
 #[test]

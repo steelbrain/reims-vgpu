@@ -535,9 +535,9 @@ fn a_guest_encoders_frames_code_alike_from_the_cpu_and_the_gpu_and_decode_back()
 
 /// On the NVIDIA host, a guest encoder whose frame 1 NVENC answers 6 s after it began, past the
 /// arm's 5 s wait (`DEVICE_WAIT`): that frame fails, and frame 2, sent while NVENC still has it,
-/// is refused at once, before any copy of it. Frame 3, sent once NVENC is done, is a sync sample
-/// of the stream the configuration record already describes. Frame 4 is late again, and the
-/// guest's session closes then: the memory NVENC reads it from is held until NVENC is done.
+/// is a sync sample of the stream the configuration record already describes, coded on another
+/// CUDA context, and frame 3 one after it. Frame 4 is late again, and the guest's session closes
+/// then: the memory NVENC reads it from is held until NVENC is done.
 #[test]
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
 fn a_guest_encoder_starts_again_after_a_late_frame_and_holds_its_memory() {
@@ -575,10 +575,6 @@ fn a_guest_encoder_starts_again_after_a_late_frame_and_holds_its_memory() {
                 .expect("a guest encoder");
         let delays = video_delay::install(Schedule::new(), Arc::clone(&runtime));
         for n in 0..5usize {
-            if n == 3 {
-                // Frame 1's encode is answered about 1 s after its frame failed.
-                std::thread::sleep(Duration::from_secs(2));
-            }
             match n {
                 1 => delays.delay_next(Point::EncodeWait, Duration::from_secs(6)),
                 4 => delays.delay_next(Point::EncodeWait, Duration::from_secs(7)),
@@ -609,17 +605,18 @@ fn a_guest_encoder_starts_again_after_a_late_frame_and_holds_its_memory() {
             let coded = guest.encode(&source, &frame);
             let said = format!("frame {n}: {coded:?}");
             let expected = match (n, coded.as_deref()) {
-                (0 | 3, Ok([Ok(s)])) => {
-                    s.id == frame.id && s.is_sync && s.configuration.is_some() == (n == 0)
+                (0 | 2 | 3, Ok([Ok(s)])) => {
+                    s.id == frame.id
+                        && s.is_sync == (n != 3)
+                        && s.configuration.is_some() == (n == 0)
                 }
                 (1 | 4, Ok([Err(failed)])) => failed.id == frame.id,
-                (2, Err(VideoError::Malfunction(_))) => true,
                 _ => false,
             };
             assert!(expected, "{said}");
         }
         let filler = guest.fills.filler.as_ref().expect("the filler");
-        assert_eq!(filler.filled(), 4, "frame 2 alone not copied");
+        assert_eq!(filler.filled(), 5, "a frame not copied");
         let input = filler.input().expect("its input");
         drop(guest);
         assert_eq!(input.strong_count(), 1, "NVENC still has frame 4's memory");

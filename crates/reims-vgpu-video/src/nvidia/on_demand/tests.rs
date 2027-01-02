@@ -118,18 +118,26 @@ fn a_context_is_open_while_leased_and_goes_after_the_last_lease() {
 
 /// A stuck context is its holders' alone: the same lease's next use, and another's, have one opened
 /// beside it, and what it held goes as its last holder does. Past [`MOST_STUCK`] of them an open
-/// fails at once, and one whose work ended after all makes room for another.
+/// fails at once, which is told once, and one whose work ended after all makes room for another.
 #[test]
 fn another_context_takes_a_stuck_ones_place() {
     let host = Arc::new(Host::default());
     let gpu = on_demand(&host, SHORT, |_| {});
+    let told = Arc::new(AtomicUsize::new(0));
+    let telling = Arc::clone(&told);
+    gpu.on_no_more(move || {
+        telling.fetch_add(1, Ordering::SeqCst);
+    });
+    let told = || told.load(Ordering::SeqCst);
     let lease = gpu.lease();
     let first = lease.gpu().expect("open");
+    assert_eq!(gpu.shared.stuck_now(), 0);
     first.gets_stuck(true);
     let second = lease.gpu().expect("another beside it");
     assert!(!Arc::ptr_eq(&first, &second));
     let other = gpu.lease();
     assert!(Arc::ptr_eq(&other.gpu().expect("open"), &second));
+    assert_eq!((gpu.shared.stuck_now(), told()), (1, 0));
     second.gets_stuck(true);
     let tried = host.tried.load(Ordering::SeqCst);
     for lease in [&lease, &other, &gpu.lease()] {
@@ -137,6 +145,7 @@ fn another_context_takes_a_stuck_ones_place() {
         assert!(matches!(refused.err(), Some(Error::Stalled(_))));
     }
     assert_eq!(host.tried.load(Ordering::SeqCst), tried, "opened a third");
+    assert_eq!(told(), 1, "no one is told that none is opened");
     first.gets_stuck(false);
     drop(first);
     let third = other.gpu().expect("another, the first's work done");

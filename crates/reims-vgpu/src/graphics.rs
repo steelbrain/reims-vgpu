@@ -1414,6 +1414,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                         set_later_codec(&region, caps, found);
                     }
                 }));
+                let from = Arc::downgrade(&region);
+                video.on_encodes_refused(Box::new(move || {
+                    if let Some(region) = from.upgrade() {
+                        drop_encodes(&region, &caps);
+                    }
+                }));
                 // VideoToolbox's decoders are listed where the arm lands their pictures in the
                 // surfaces the guest lends: each session decodes on the arm.
                 // Its encoders, where the arm encodes the source frames the guest lends.
@@ -9742,6 +9748,29 @@ fn set_later_codec(region: &Region, written: RgfxVideoCaps, found: Option<&Encod
     caps.codec_count += 1;
     let count = std::mem::offset_of!(RgfxVideoCaps, codec_count) as u64;
     region.write(RGFX_VIDEO_CAPS_OFFSET + count, caps.codec_count.as_bytes());
+}
+
+/// Has the video caps in `region`, `written` as the video opened, list no encoder any more, as the
+/// hardware finishes no encode: a guest's process that reads them from then on takes macOS's own
+/// software encoder, as on a host that never had one. The decode entries come first
+/// ([`GraphicsVideo::on_encodes_refused`]), so the count alone changes.
+fn drop_encodes(region: &Region, written: &RgfxVideoCaps) {
+    let decodes = (written.codecs.iter())
+        .take(written.codec_count as usize)
+        .take_while(|c| c.direction != RGFX_VIDEO_ENCODE)
+        .count();
+    let count = u32::try_from(decodes).unwrap_or(0);
+    region.write(
+        RGFX_VIDEO_CAPS_OFFSET + std::mem::offset_of!(RgfxVideoCaps, codec_count) as u64,
+        count.as_bytes(),
+    );
+    if first_time!() {
+        log::error!(
+            "hardware video: the GPU finished no picture of two encode sessions: the guest is told \
+             of no encoder from here on, and macOS encodes in software in each program started \
+             from now on, until the VM restarts"
+        );
+    }
 }
 
 #[cfg(test)]

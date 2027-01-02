@@ -1262,12 +1262,12 @@ pub(super) fn within_10_s(mut ready: impl FnMut() -> bool) -> bool {
     })
 }
 
-/// [`a_late_frame_starts_the_session_again_once_nvenc_is_done`] on the rt platform, whose
+/// [`a_late_frames_session_goes_on_before_nvenc_is_done_with_it`] on the rt platform, whose
 /// exported buffers CUDA imports (`fill`'s module doc), of an H.264 and an HEVC session. The rt
 /// device must be of a GPU the arm runs on (`video_choice::tested_gpu::check_rt`).
 #[test]
 #[ignore = "needs an NVIDIA GPU: run on the NVIDIA host"]
-fn a_late_frame_starts_the_session_again_once_nvenc_is_done_on_rt() {
+fn a_late_frames_session_goes_on_before_nvenc_is_done_with_it_on_rt() {
     use reims_vgpu_vulkan::RtPlatform;
 
     let platform = crate::rt_test_end::platform();
@@ -1283,7 +1283,7 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done_on_rt() {
             (RGFX_VIDEO_CODEC_H264, RGFX_VIDEO_H264_HIGH),
             (RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_HEVC_MAIN),
         ] {
-            a_late_frame_starts_the_session_again_once_nvenc_is_done(
+            a_late_frames_session_goes_on_before_nvenc_is_done_with_it(
                 &device, &video, codec, profile,
             );
         }
@@ -1291,13 +1291,13 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done_on_rt() {
 }
 
 /// A session whose frame 1 NVENC answers 6 s after it began, past the arm's 5 s wait
-/// (`DEVICE_WAIT`): that frame fails, and frame 2, sent while NVENC still has it, fails at once,
-/// before any copy of it. Frame 3, sent once NVENC is done, is an IDR picture with its parameter
-/// sets, at the QP frame 2's settings gave, and frame 4 a P picture after it. The frames the
-/// guest got decode back on NVDEC to pictures that reach [`LEAST_PSNR`], and the GPU goes on
-/// writing the session's frames. Frame 5 is late again, and the guest closes the session then:
-/// the memory NVENC reads it from is held until NVENC is done.
-fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
+/// (`DEVICE_WAIT`): that frame fails, and frame 2, sent while NVENC still has it, is an IDR picture
+/// with its parameter sets, at the QP its settings give, coded on another CUDA context; frames 3
+/// and 4 are P pictures after it. The frames the guest got decode back on NVDEC to pictures that
+/// reach [`LEAST_PSNR`], and the GPU goes on writing the session's frames. Frame 5 is late again,
+/// and the guest closes the session then. The memory NVENC reads each late frame from is held
+/// until NVENC is done, and is then let go of.
+fn a_late_frames_session_goes_on_before_nvenc_is_done_with_it<P: Platform>(
     device: &P::Device,
     video: &super::super::NvidiaVideo<P>,
     codec: u32,
@@ -1355,10 +1355,15 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
     };
     let delays = video_delay::install(Schedule::new(), Arc::clone(&video.runtime));
     let mut units = Vec::new();
+    let input_of = |encoder: &NvencHostEncoder<P>| {
+        let filler = encoder.fills.filler.as_ref().expect("the session's filler");
+        filler.input().expect("its input")
+    };
+    let mut late_input = std::sync::Weak::new();
     for n in 0..6u64 {
-        if n == 3 {
-            // Frame 1's encode is answered about 1 s after its frame failed.
-            std::thread::sleep(Duration::from_secs(2));
+        if n == 2 {
+            late_input = input_of(&encoder.lock());
+            assert!(late_input.strong_count() > 0, "frame 1's memory is gone");
         }
         // Each frame is answered before the next is sent.
         match n {
@@ -1403,13 +1408,14 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
         };
         let r = RgfxVideoEncodeResult::read_from_bytes(result_bytes).expect("a result");
         let what = format!("codec {codec} frame {n}, in {took:?}: {r:?}");
-        if matches!(n, 1 | 2 | 5) {
+        let late = matches!(n, 1 | 5);
+        assert_eq!(took.as_secs() >= 4, late, "{what}");
+        if late {
             assert_eq!(r.status, RGFX_VIDEO_ENCODE_FAILED, "{what}");
-            assert_eq!(took.as_secs() >= 4, n != 2, "{what}");
             continue;
         }
         assert_eq!(r.status, RGFX_VIDEO_ENCODE_OK, "{what}");
-        let (flags, picture_type) = if n == 4 {
+        let (flags, picture_type) = if n > 2 {
             (0, RGFX_VIDEO_PICTURE_P)
         } else {
             (
@@ -1432,13 +1438,13 @@ fn a_late_frame_starts_the_session_again_once_nvenc_is_done<P: Platform>(
     let (filled, input) = {
         let encoder = encoder.lock();
         let filler = encoder.fills.filler.as_ref().expect("the session's filler");
-        (filler.filled(), filler.input().expect("its input"))
+        (filler.filled(), input_of(&encoder))
     };
-    assert_eq!(filled, 5, "frame 2 alone not copied");
+    assert_eq!(filled, 6, "a frame not copied");
     drop(encoder);
     assert_eq!(input.strong_count(), 1, "NVENC still has frame 5's memory");
     assert!(
-        within_10_s(|| input.strong_count() == 0),
+        within_10_s(|| input.strong_count() == 0 && late_input.strong_count() == 0),
         "the memory is still held"
     );
     let of_codec = if codec == RGFX_VIDEO_CODEC_H264 {
