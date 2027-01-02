@@ -1483,6 +1483,60 @@ on the 13900H, at 20.1 W where they drew 16.8 to 19.5 W but for one of 23.8 W.
 On the 8745H the cold costs stay: the guest's 2 ms wake took 22 µs and its
 CPUID after 2 ms 4.1 µs.
 
+### Linux hosts: short command buffers one after another
+
+An app that commits a command buffer, waits for it and only then makes the
+next leaves the GPU idle in between. On a card whose clock follows its load,
+that gap costs more than its own length, because the card also runs the
+buffers at a low clock.
+
+**Measured** 2027-01-02 on a Radeon RX 7900 XTX (radv, Mesa 26.3.2) with an
+x86-64 macOS 26.7.2 guest (`jobs 217417` and `217851`), at the card's own
+settings and beside other jobs on the host. Each buffer is one compute
+dispatch of 65,536 threads that run a fixed number of integer rounds. They
+went one at a time, by `waitUntilCompleted` or from the completed handler of
+the one before, or with eight committed ahead. 5000 or 8000 buffers went to a
+run, each run twice, in opposite orders. The gap is the period less the GPU's
+run.
+
+| rounds | run, one at a time | gap | GPU busy | run, eight ahead |
+|---|---|---|---|---|
+| 1600 | 156 to 157 µs | 159 to 196 µs | 44 to 50% | 84 to 86 µs |
+| 6400 | 515 to 523 µs | 204 to 242 µs | 68 to 72% | 252 to 261 µs |
+| 7500 | 604 to 611 µs | 210 to 281 µs, once 381 µs | 61 to 74% | 295 to 297 µs |
+| 9000 | 588 to 696 µs | 187 to 276 µs | 72 to 76% | 341 to 342 µs |
+| 12000 | 688 to 863 µs | 214 to 303 µs | 74 to 76% | 423 µs |
+
+- **The clock keeps the card about 76% busy.** At 6400 rounds and below it
+  stayed at about 1225 MHz, its floor under load. With longer buffers it rose
+  only as far as left the card 76% busy, to 1900 MHz at most. Eight ahead, at
+  98% busy, it was near 3000 MHz.
+- **So a gap costs about four times its length** (calculated from that
+  share). The clock leaves its floor once the gap is shorter than 0.32 times
+  the buffer's run at the floor: 50 µs at 1600 rounds, 165 µs at 6400, 225 µs
+  at 9000 and 285 µs at 12000. From there to the full clock the period is
+  about 4.2 times the gap. The runs at 9000 and 12000 rounds in which the
+  clock was up most of the time are within 3% of it.
+- **The gap is not one number.** The same run at 9000 rounds had a gap of
+  276 µs and, 45 s later, of 187 µs. A change worth 20 µs shows only over
+  several boots, old and new alternated.
+
+Where the gap goes, as means at 6400 rounds waited for one at a time
+(`REIMS_VGPU_LOG` with `reims_vgpu::trip=debug`, which did not slow the runs
+measurably):
+
+| part | time |
+|---|---|
+| the driver and the card: the GPU's end until it is seen, 20 µs; the runtime's hand-over until the GPU starts, 66 µs, of it 27 µs in `vkQueueSubmit2` | 85 µs |
+| the guest and the crossings: the interrupt to the app's next buffer, 55 µs; its encoding and post, 7 µs; the post until the library takes it, 10 µs | 72 µs |
+| the library: the completion's way down, 6 µs; the next buffer's way up to the runtime's commit, 30 µs, with the runtime's calls made there | 35 µs |
+| metal2vulkan's runtime: its submit thread's wake, and its handlers | 10 µs |
+
+The guest's 55 µs holds two thread wakes in a row (read): the interrupt wakes
+the process's completion thread, which takes the record and then wakes the
+waiting thread, or the queue's completion queue where the buffer has a
+handler.
+
 ### Linux hosts: beside a build
 
 A guest's frame rate beside a build is its vCPUs' share of the CPU. `reims-ctl`
