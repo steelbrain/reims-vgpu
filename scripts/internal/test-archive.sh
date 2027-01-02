@@ -16,7 +16,8 @@
 # run after the tests on each card of VENDOR (10de), in the same job. --alone has the tests that make an rt
 # device run once more in a job of their own on that card, a Radeon, with the machine to itself: one at a time,
 # each from the card's lowest clock (at-rest.sh). Work beside them keeps the clock up, and some faults show only
-# from rest (docs/lessons.md). It runs from a clean
+# from rest (docs/lessons.md). While that job waits it keeps others from the machine, so it waits for none that a
+# landing's check waits for or runs on. It runs from a clean
 # checkout, at its HEAD, prints each card's result and fails where the build or a card's tests did.
 # A test that lacks what it needs on a card says so (`skipped: WHY`, `WHY: skipped`, `WHY; unchecked`)
 # and passes: the result has how many did, and the reasons. One whose process died by a signal is
@@ -260,7 +261,7 @@ usage() {
   exit 2
 }
 build_on= repeat=
-cards=() ignored=() alone=()
+cards=() ignored=() alone=() whole=()
 while [ $# -gt 0 ]; do
   case $1 in
     --build-on) build_on=${2:-}; shift; shift || usage ;;
@@ -293,10 +294,13 @@ common=(--json --kill-on-stall --without-submodule vendor/qemu --priority "${PRI
 script=scripts/internal/test-archive.sh
 
 # send NAME PLACE DISPATCH-ARGS...: dispatches a job to PLACE (NODE, CARD/NODE or CARD), and leaves its
-# id in $id and what the dispatch said in $out/NAME.json. 64 where a lane holds the machine (hold.py) or measures time there.
+# id in $id and what the dispatch said in $out/NAME.json. 64 where a lane holds the machine (hold.py) or measures time there,
+# and for a job that wants the machine to itself, where a landing's check waits or runs.
 send() {
   local name=$1 place=$2 on=(--on linux)
   shift 2
+  landing "$place" > "$out/$name.err"
+  [ ! -s "$out/$name.err" ] || return 64
   case $place in *:*) on+=(--gpu "${place%%/*}") ;; esac
   case $place in
     */*) on+=(--on "node=${place#*/}") ;;
@@ -410,9 +414,25 @@ job() {
   return $state
 }
 
-# held PLACE: who else than this run's lane holds its machine.
+# held PLACE: who else than this run's lane holds its machine, or the check that a job for the whole of it gives way to.
 held() {
   ! git config land.hold > /dev/null || scripts/internal/hold.py --against "${1##*/}" "${LANE:-test-archive}"
+  landing "$1"
+}
+
+# landing PLACE: the check of a landing that waits or runs on its machine, where this job wants that to itself.
+landing() {
+  [ ${#whole[@]} = 0 ] || potluck status --json 2> /dev/null | python3 -I -c '
+import json, sys
+place, own = sys.argv[1:]
+try:
+    status = json.load(sys.stdin)
+except ValueError:
+    sys.exit()
+for job in status["queued"] + status["running"]:
+    lane = (job["spec"].get("labels") or {}).get("lane", "")
+    if lane.startswith("land-") and lane != own and place in (job.get("node"), (job["spec"].get("on") or {}).get("node")):
+        sys.exit(print("its machine is left to", lane, job["id"]))' "${1##*/}" "${LANE:-test-archive}"
 }
 
 # gave_way NAME: why the job NAME was not run to its end where it gave way to the machine's owner.

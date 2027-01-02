@@ -200,6 +200,44 @@ echo "job $2 is running"
         self.assertIn("is taken back: later is held by lane early", ran.stdout + ran.stderr)
         self.assertEqual((said / "asked").read_text().count("cancel "), 1)
 
+    def test_a_job_for_a_whole_machine_gives_way_to_a_landings_check(self):
+        """The tests at rest waited for two machines to empty, and while they did nothing else began there (2027-01-02)."""
+        self.put(self.root / "bin/potluck", """#!/bin/sh
+echo "$*" >> "$SAID/asked"
+case $1 in
+  wait) echo "     Summary [ 1.000s] 1 test run: 1 passed, 0 skipped" ;;
+  why) grep -qa -- --exclusive "$SAID/${2#j-}.sent" && [ ! -e "$SAID/empty" ] && { echo "job $2 is queued"; exit 0; }
+    echo "job $2 is running" ;;
+  status) checks= sent=$(grep -la -- --exclusive "$SAID"/*.sent 2> /dev/null | wc -l)
+    # A check waits there at first, which ends, and one runs there once the whole machine's job waits.
+    echo >> "$SAID/looks"
+    looks=$(wc -l < "$SAID/looks")
+    if [ "$looks" -lt 6 ]; then checks='{"id": "c-1", "spec": {"on": {"node": "b"}, "labels": {"lane": "land-ctl-tests"}}}'
+    elif [ "$sent" -gt 0 ] && [ ! -e "$SAID/empty" ]; then
+      checks='{"id": "c-2", "node": "b", "spec": {"on": {}, "labels": {"lane": "land-lints"}}}'
+      ! grep -q '^cancel' "$SAID/asked" || : > "$SAID/empty"
+    fi
+    own=$(for job in "$SAID"/*.sent; do job=${job##*/}
+      printf ', {"id": "j-%s", "node": "b", "spec": {"on": {}, "labels": {"lane": "land-tests-at-rest"}}}' "${job%.sent}"; done)
+    own=${own#, }
+    printf '{"queued": [%s], "running": [%s]}\n' "$checks" "$own" ;;
+esac
+exit 0
+""")
+        said = self.root / "said"
+        said.mkdir()
+        ran = subprocess.run([self.main / "scripts/internal/test-archive.sh", "--build-on", "b", "--alone", "1002:1900/b"],
+                             env={**self.env, "ASKS_AGAIN": "0", "LOOKS_AGAIN": "0", "LANE": "land-tests-at-rest"},
+                             capture_output=True, text=True, cwd=self.main, timeout=60)
+        told = ran.stdout + ran.stderr
+        self.assertEqual(ran.returncode, 0, told)
+        self.assertIn("1-1002-1900-b: waits: its machine is left to land-ctl-tests c-1", told)
+        self.assertRegex(told, r"job j-\d+ is taken back: its machine is left to land-lints c-2")
+        self.assertEqual((said / "asked").read_text().count("cancel "), 1)
+        sent = [x.read_bytes().split(b"\0") for x in said.glob("*.sent")]
+        # The build, which shares its machine, waits for nobody.
+        self.assertEqual(sorted(b"--exclusive" in x for x in sent), [False, True, True])
+
     def test_a_machine_that_was_let_go_is_asked_again(self):
         """A card's tests waited for a full machine, and never went to the one that a lane had let go (2027-01-02)."""
         self.put(self.main / "scripts/internal/dispatch.sh", DISPATCH.replace("echo '", """

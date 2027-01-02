@@ -979,7 +979,7 @@ class Place(Origin):
 
     def place(self, reserved, queued):
         """Its name, and whether it has room, with RESERVED of each one's 100 GiB in use and QUEUED (its number,
-        GiB, priority, and whether it asks for the machine to itself)."""
+        GiB, priority, whether it asks for the machine to itself, and its lane if it has one)."""
         words, room = self.asked(reserved, queued, lambda: land.place("linux", 8, self.main))
         return words[0].removeprefix("node="), room
 
@@ -988,9 +988,10 @@ class Place(Origin):
                              "ram_reserved_mib": ram * 1024, "facts": {"node": f"n{n}", "os": "linux", "gpus": []}}
                             for n, ram in enumerate(reserved)],
                   "running": [*running],
-                  "queued": [{"spec": {"on": {"node": f"n{n}"} if n < 2 else {}, "workspace": f"n{n}-w7" if n == 2 else None, "labels": {},
+                  "queued": [{"spec": {"on": {"node": f"n{n}"} if n < 2 else {}, "workspace": f"n{n}-w7" if n == 2 else None,
+                                       "labels": {"lane": lane[0]} if lane else {},
                                        "priority": priority, "request": {"ram_mib": ram * 1024, "exclusive": alone}}}
-                             for n, ram, priority, alone in queued]}
+                             for n, ram, priority, alone, *lane in queued]}
         said = types.SimpleNamespace(stdout=json.dumps(status))
         run = subprocess.run
         with mock.patch.object(subprocess, "run", lambda c, **k: said if c[0] == "potluck" else run(c, **k)):
@@ -998,6 +999,14 @@ class Place(Origin):
 
     def test_the_first_with_room_takes_it(self):
         self.assertEqual(self.place([99, 90, 0], [(1, 50, 5, False)]), ("n1", True))
+
+    def test_the_landings_own_tests_at_rest_keep_no_check_from_a_machine(self):
+        """They waited for two of the three machines, and the next landing's checks queued on the third alone."""
+        waits = lambda *lane: [(n, 5, 5, True, *lane) for n in range(2)]
+        asked = lambda *lane: self.asked([0, 0, 0], waits(*lane), lambda: land.machines_of("linux", self.main))
+        self.assertEqual(asked("apps"), [["node=n2"]])
+        self.assertEqual(asked("land-tests-at-rest"), [["node=n0"], ["node=n1"], ["node=n2"]])
+        self.assertEqual(self.place([0, 0, 0], waits("land-tests-at-rest")), ("n0", True))
 
     def test_one_that_refused_is_left_out_where_there_is_another(self):
         place = lambda *full: self.asked([0, 0, 0], [], lambda: land.place("linux", 8, self.main, full=full))[0]

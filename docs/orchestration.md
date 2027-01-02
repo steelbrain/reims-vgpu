@@ -53,7 +53,9 @@ starts none.
 - **The Windows host's tests and `tests-at-rest` run behind the push**, and nothing
   waits for them, so a red one is easily missed. The second has the tests that make
   an rt device run one at a time from a card's lowest clock, on a machine that must
-  be empty (`land.atrest` in git's configuration). The landing keeps a record that
+  be empty (`land.atrest` in git's configuration). A job that waits for that lets few
+  others begin there, so it isn't sent, or is taken back, while a landing's check waits
+  for that machine or runs on it. The landing keeps a record that
   it owes each until it ends green. The next push is refused while such a run ended red, or never
   ended, and nobody said why: read it, then name it with `--behind TIP=WHY`, what
   it found and who mends it. The mend need not be in yet, so it holds nothing up.
