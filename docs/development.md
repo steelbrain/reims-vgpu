@@ -338,8 +338,8 @@ GitHub runs nothing for a push whose last commit's message holds `[ci skip]`, as
 do. A new run of a pull request, or one started by hand on another branch, cancels that ref's run
 in progress; on `master` a new run waits for the one in progress to end. So that a step that stands
 does not hold the next run for long, a job ends at about three times the time it usually takes
-(`timeout-minutes`), and a test after five minutes, by its name (`.config/nextest.toml`,
-`.config/nextest-ctl.toml`).
+(`timeout-minutes`), and a stuck test at its own limit, by its name, as in every other run: five
+minutes, and twelve for a few and for reims-ctl's (`.config/nextest.toml`, `.config/nextest-ctl.toml`).
 
 | job | what it runs |
 |---|---|

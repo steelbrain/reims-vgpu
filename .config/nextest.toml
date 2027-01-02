@@ -4,6 +4,34 @@
 # in its own order. A filter that names a package or binary the workspace no longer has fails every
 # nextest run, so a rename updates this file too.
 
+# A test that runs past five minutes is ended and fails by its name, in every profile, so a stuck one
+# neither holds its job's machine, memory and GPU to the job's limit nor leaves a run with no name to
+# look for: one that waited for work no GPU was to do stood for 11 minutes with 10 GiB reserved, and five
+# legs of a landing behind it (2027-01-02). Five minutes is three times the slowest test but for those
+# below: 95 s on an Intel UHD 630 under Windows, where the tests take longest. One that stays inside the
+# driver may not die: on an RTX 3090 (driver 620.70.06, 2026-12-02), seven GPU tests in flight stalled
+# together, and the leg was killed at its limit with six processes that would not (job 80466).
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# Three times as long for those that take longer as they took: 232 s on that machine, where the first
+# takes 55 s on Linux, and 120 s on GitHub's macOS runner, each of the landing script's tests being
+# landings of stand-ins.
+[[profile.default.overrides]]
+filter = '''
+    test(=graphics::decode::own_copy::tests::each_buffer_finds_what_those_before_it_drew_in_every_order)
+  | (package(xtask) & test(/^land::/))
+'''
+slow-timeout = { period = "60s", terminate-after = 12 }
+
+# The measurements and the long fuzz runs, all ignored, run for as long as whoever starts them asks.
+[[profile.default.overrides]]
+filter = '''
+    test(/_costs?((_on)?_vulkan)?$/)
+  | (package(reims-vgpu-video) & test(/(^|::)(measure_\w+|(streams|records|samples|messages)_long)$/))
+'''
+slow-timeout = "60s"
+
 # The `vaapi` module's tests of the GPU held (`vaapi::va::spin`, `va::wait::gpu`, `va::wait::held`),
 # opt-in (`#[ignore]`) and run on the VA-API host with `--run-ignored only`, each alone. Each
 # holds the GPU's ring with a spin of its own and times the display's calls against it, so a
@@ -50,14 +78,6 @@ vulkan-devices = { max-threads = 3 }
 # its session (NV_ENC_ERR_INCOMPATIBLE_CLIENT_KEY) and passed alone (an RTX 2080, 2026-12-23,
 # job 115185).
 nvenc-sessions = { max-threads = 3 }
-
-# The NVIDIA legs end a test that runs past five minutes, so a stuck test fails the leg by name
-# instead of holding it to the job's limit. On an RTX 3090 (driver 620.70.06, 2026-12-02), seven
-# GPU tests in flight stalled together after 2,033 had passed, and the leg was killed at its
-# 10-minute limit with six processes that would not die (job 80466). A test that stays inside the
-# driver may still not die: the timeout bounds the leg, not the driver.
-[profile.nvidia]
-slow-timeout = { period = "60s", terminate-after = 5 }
 
 # The tests that make an rt device: the Vulkan crate's but core's and the recorder's not named
 # on_vulkan, reims-vgpu's named on_vulkan or on_rt_, and the C API's. In a run on Linux with no
@@ -129,11 +149,7 @@ default-filter = '''
 # 3,439 tests that are not ignored failed, each of them one of these. CI runs these with the
 # profile's filter turned over (`--profile ci --ignore-default-filter -E 'not default()'`) on
 # Mesa's lavapipe, in a job of its own.
-#
-# A test that runs past five minutes is ended and fails by its name, as on the NVIDIA legs, where it
-# would hold the job to its limit of two hours and the next commits' runs behind it.
 [profile.ci]
-slow-timeout = { period = "60s", terminate-after = 5 }
 default-filter = '''
     not (
         (package(reims-vgpu-vulkan) & !(binary_id(reims-vgpu-vulkan)

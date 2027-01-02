@@ -251,6 +251,23 @@ class Profile(unittest.TestCase):
         self.assertEqual(asks, set(names))
 
 
+class Limits(unittest.TestCase):
+    """A stuck test ends and is named, in each run of a landing's and of GitHub's."""
+
+    def test_every_profile_ends_a_stuck_test(self):
+        for name in ("nextest.toml", "nextest-ctl.toml"):
+            # Not with tomllib, which a Mac's own Python 3.9 lacks. Each table's name, and what it sets.
+            text = (HERE.parent.parent / ".config" / name).read_text()
+            tables = re.findall(r"^(\[+[\w.-]+\]+)$(.*?)(?=^\[|\Z)", text, re.MULTILINE | re.DOTALL)
+            limits = {}
+            for table, sets in tables:
+                limits.setdefault(table, []).extend(re.findall(r"^slow-timeout = (.*)$", sets, re.MULTILINE))
+            self.assertRegex(" ".join(limits["[profile.default]"]), r"^\{ period = \"60s\", terminate-after = \d+ \}$")
+            # A profile without one of its own has default's.
+            own = [table for table in limits if limits[table] and re.match(r"\[profile\.(?!default\])", table)]
+            self.assertEqual(own, [], name)
+
+
 @unittest.skipIf(sys.platform != "linux", "the jobs run on Linux")
 class Copied(unittest.TestCase):
     """What a card's job says of an archive on a share that FINDMNT stands in for."""
