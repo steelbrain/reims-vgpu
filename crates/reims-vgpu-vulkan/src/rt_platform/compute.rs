@@ -669,7 +669,7 @@ mod tests {
         ComputePassDesc, FullComputePipelineDesc, HeapDesc, OptionSet, SamplerDesc, TextureDesc,
     };
     use crate::rt_platform::unbuilt::RtRefusal;
-    use crate::rt_platform::{RtBuffer, RtCommandBuffer, RtComputePipeline, RtQueue};
+    use crate::rt_platform::{RtBuffer, RtCommandBuffer, RtComputePipeline, RtDevice, RtQueue};
 
     const ADD: &[u8] = include_bytes!("../../../../tests/shaders/compute_add.metallib");
     const TGMEM: &[u8] = include_bytes!("../../../../tests/shaders/compute_tgmem.metallib");
@@ -2238,5 +2238,192 @@ mod tests {
         assert_eq!(apart, no_heap, "buffers side by side");
         let over = barriers_between(&placed(0, 0x200), &placed(0x100, 16));
         assert_eq!(over, no_heap + 1, "one over the other's bytes");
+    }
+
+    /// A kernel as long as its caller asks, in `tests/shaders/compute_rounds.metal`, and a queue of
+    /// its own to measure it on.
+    struct Rounds {
+        device: RtObj<RtDevice>,
+        state: RtObj<RtComputePipeline>,
+        measures: RtObj<RtQueue>,
+        /// Dropped last, as it waits for its device's end.
+        _platform: RtPlatform,
+    }
+
+    /// Dispatches of [`Rounds`]' kernel: the buffer they write, how many, the threads of each and
+    /// the rounds of a thread.
+    type Work<'a> = (&'a RtObj<RtBuffer>, usize, u32, u32);
+
+    impl Rounds {
+        fn new() -> Rounds {
+            const ROUNDS: &[u8] =
+                include_bytes!("../../../../tests/shaders/compute_rounds.metallib");
+            let platform = RtPlatform::new();
+            let device = platform.system_default_device();
+            let device = device.expect("an rt device on the GPU it holds");
+            let state = Rounds::state(&device, ROUNDS, "rounds");
+            let measures = device.new_command_queue().expect("a command queue");
+            let made = Rounds {
+                device,
+                state,
+                measures,
+                _platform: platform,
+            };
+            // The state is compiled by its first dispatch, a wait no measure is to hold.
+            made.ran(&made.measures, &[(&made.buffer(64), 1, 64, 1)], Vec::new());
+            made
+        }
+
+        /// The state of kernel `name` of `metallib`.
+        fn state(
+            device: &RtObj<RtDevice>,
+            metallib: &'static [u8],
+            name: &str,
+        ) -> RtObj<RtComputePipeline> {
+            let library = device.new_library(metallib);
+            let library = library.expect("a metallib").expect("a library");
+            let function = library.new_function(name);
+            let function = function.expect("a function of the table");
+            let state = device.new_compute_pipeline_state_for_function(Some(&function));
+            state.expect("a compute state").expect("a compute state")
+        }
+
+        fn queue(&self) -> RtObj<RtQueue> {
+            self.device.new_command_queue().expect("a command queue")
+        }
+
+        fn buffer(&self, words: u32) -> RtObj<RtBuffer> {
+            let made = self.device.new_buffer_of_length(4 * u64::from(words), 0);
+            made.expect("a buffer")
+        }
+
+        /// `work`, in threadgroups of 64, and then the commands `then` in one command buffer of
+        /// `queue`: how long it took, and how many places it was cut at.
+        #[allow(clippy::disallowed_methods)] // a measurement of the GPU's work
+        fn ran(
+            &self,
+            queue: &RtObj<RtQueue>,
+            work: &[Work<'_>],
+            then: Vec<ComputeCmd<'_, RtPlatform>>,
+        ) -> (Duration, u64) {
+            let cuts = || {
+                let metrics = crate::rt_platform::device::metrics().expect("rt's metrics");
+                metrics.jobs_within_command_buffers
+            };
+            let counts: Vec<_> = (work.iter())
+                .map(|&(.., rounds)| {
+                    let count = self.buffer(1);
+                    // SAFETY: the Shared buffer's contents are mapped, a word long, and no command
+                    // uses it.
+                    unsafe { count.contents().as_ptr::<u32>().write(rounds) };
+                    count
+                })
+                .collect();
+            let bound: Vec<_> = (work.iter().zip(&counts))
+                .map(|(&(out, ..), count)| [Some(out), Some(count)])
+                .collect();
+            let mut cmds = vec![ComputeCmd::SetComputePipelineState {
+                state: Some(&self.state),
+            }];
+            for (&(_, dispatches, threads, _), bound) in work.iter().zip(&bound) {
+                cmds.push(bind(bound));
+                cmds.extend((0..dispatches).map(|_| ComputeCmd::DispatchThreads {
+                    threads_per_grid: MtlSize::new(u64::from(threads), 1, 1),
+                    threads_per_threadgroup: MtlSize::new(64, 1, 1),
+                }));
+            }
+            cmds.extend(then);
+            let (before, since) = (cuts(), std::time::Instant::now());
+            assert_eq!(run(queue, None, cmds), CommandBufferStatus::COMPLETED);
+            (since.elapsed(), cuts() - before)
+        }
+
+        /// The rounds of a thread, a power of two, at which `dispatches` of `threads` take 100 ms in
+        /// one command buffer, far below what any driver stops: three times in a row, as one time may
+        /// hold a wait of a busy machine's.
+        fn long(&self, dispatches: usize, threads: u32) -> u32 {
+            const LONG: Duration = Duration::from_millis(100);
+            let out = self.buffer(threads);
+            (4..30)
+                .map(|log2| 1u32 << log2)
+                .find(|&rounds| {
+                    let work = [(&out, dispatches, threads, rounds)];
+                    (0..3).all(|_| self.ran(&self.measures, &work, Vec::new()).0 >= LONG)
+                })
+                .expect("work of 100 ms on this GPU")
+        }
+    }
+
+    /// A command buffer whose dispatches take the GPU longer than a kernel job should goes in
+    /// several, as Linux's amdgpu and Windows take the GPU away behind a job of 2 s: two halves that
+    /// each ran by themselves, a few short command buffers, then both halves in one, as a program
+    /// did whose work ended so. It is one command buffer to the guest, and its words are the
+    /// halves'. Its queue's jobs are cut by what the queue's own command buffers took, as in a VM.
+    #[test]
+    fn a_long_command_buffer_goes_in_several_kernel_jobs_on_vulkan() {
+        /// The dispatches of a half, and the threads of each.
+        const DISPATCHES: usize = 16;
+        const THREADS: u32 = 1 << 16;
+        let kernel = Rounds::new();
+        let rounds = kernel.long(DISPATCHES, THREADS);
+        let (a, b) = (kernel.buffer(THREADS), kernel.buffer(THREADS));
+        let few = THREADS.try_into().expect("a few threads");
+        let queue = kernel.queue();
+        let halves = [&a, &b].map(|half| (half, DISPATCHES, THREADS, rounds));
+        kernel.ran(&queue, &halves[..1], Vec::new());
+        kernel.ran(&queue, &halves[1..], Vec::new());
+        let alone = words(&a, few);
+        assert!(alone == words(&b, few), "the halves differ");
+        for _ in 0..5 {
+            kernel.ran(&queue, &[(&a, 1, THREADS, 1)], Vec::new());
+        }
+        for made in [&a, &b] {
+            // SAFETY: the Shared buffer's contents are mapped, as long, and no command uses it.
+            unsafe { made.contents().as_ptr::<u32>().write_bytes(0, few) };
+        }
+        let (took, cut) = kernel.ran(&queue, &halves, Vec::new());
+        println!("{rounds} rounds: {took:?}, cut at {cut} places");
+        assert!(words(&a, few) == alone, "other words in the first half");
+        assert!(words(&b, few) == alone, "other words in the second half");
+        // KosmicKrisp gives a command buffer one GPU time as its start and its end (measured on an
+        // M3 Max), so rt learns no length of its work there, and a job takes 64 dispatches.
+        if !cfg!(target_os = "macos") {
+            assert!(cut >= 1, "{took:?} in one kernel job");
+        }
+    }
+
+    /// 20,000 short dispatches share their kernel jobs behind a few long ones, in a queue whose
+    /// command buffers held long ones alone before. Its jobs hold a dispatch each at first, and
+    /// twice as many behind every 64 jobs of the command buffer, so they are 530 to 910, whether a
+    /// command buffer with the short ones' state completed before or not. A job for each dispatch
+    /// would take the host's memory and time, as each is a command buffer of Vulkan's. Each dispatch
+    /// counts on from the one before, across the jobs too.
+    #[test]
+    fn short_dispatches_behind_long_ones_share_their_kernel_jobs_on_vulkan() {
+        const INC: &[u8] = include_bytes!("../../../../tests/shaders/compute_inc.metallib");
+        const SHORT: u32 = 20_000;
+        const LONG: usize = 4;
+        const THREADS: u32 = 1 << 16;
+        let kernel = Rounds::new();
+        let inc = Rounds::state(&kernel.device, INC, "inc_k");
+        let rounds = kernel.long(1, THREADS);
+        let long = kernel.buffer(THREADS);
+        for told in [false, true] {
+            let queue = kernel.queue();
+            for _ in 0..LONG {
+                kernel.ran(&queue, &[(&long, 1, THREADS, rounds)], Vec::new());
+            }
+            let counter = kernel.buffer(16);
+            let bound = [Some(&counter)];
+            let mut short = vec![
+                ComputeCmd::SetComputePipelineState { state: Some(&inc) },
+                bind(&bound),
+            ];
+            short.extend((0..SHORT).map(|_| threads(1)));
+            let (took, cut) = kernel.ran(&queue, &[(&long, LONG, THREADS, rounds)], short);
+            println!("told of {told}: {took:?}, cut at {cut} places");
+            assert_eq!(words(&counter, 1), [SHORT], "the short dispatches that ran");
+            assert!(cut <= 1000, "{SHORT} short dispatches cut at {cut} places");
+        }
     }
 }

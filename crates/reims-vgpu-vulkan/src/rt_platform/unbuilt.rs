@@ -88,9 +88,8 @@ pub enum Unbuilt {
     /// Render commands rt has no form of: tile dispatches, and the private settings of other than
     /// Metal's default rt has none of (`super::render`). Each encodes nothing.
     RenderCommand,
-    /// A copy between a buffer and a texture with blit options other than one plane of depth and
-    /// stencil (`MTLBlitOption`: PVRTC rows, or more than one option), which rt has no form of. It
-    /// encodes nothing.
+    /// A copy between a buffer and a texture with more than one blit option (`MTLBlitOption`),
+    /// which rt has no form of. It encodes nothing.
     Blit,
     /// A render pass's sample positions, other than the default ones, where rt takes none of them:
     /// in a pass that resolves its depth attachment, on a device that has no programmable ones, or

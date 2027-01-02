@@ -182,6 +182,8 @@ counts! {
     "rt-managed-copy-bytes" managed_bytes_captured;
     "rt-bytes-copied" bytes_copied;
     "rt-held-for-room" held_for_room, degrades;
+    // The guest's command buffers and the host's: each is one submission, whatever it is cut into.
+    "rt-jobs-within-command-buffers" jobs_within_command_buffers;
     "rt-cache-writes-dropped" cache_writes_dropped, degrades;
     "rt-cache-bytes-written" cache_bytes_written;
     "rt-translations" translations;
@@ -280,8 +282,9 @@ counts! {
     "rt-resolves" resolves;
     "rt-resolve-copies" resolve_copies, degrades;
     "rt-resolve-copy-bytes" resolve_copy_bytes;
-    // An ASTC, ETC2 or EAC texture the device has no format of, or no Vulkan format is of: its blocks
-    // and an image of plain texels, where Metal's sampler reads the blocks (docs/accuracy-ledger.md).
+    // An ASTC, ETC2, EAC or PVRTC texture the device has no format of, or no Vulkan format is of: its
+    // blocks and an image of plain texels, where Metal's sampler reads the blocks
+    // (docs/accuracy-ledger.md).
     "rt-texture-unpacks" texture_unpacks, degrades;
     "rt-aside-copies" aside_copies, degrades;
     "rt-aside-copy-bytes" aside_copy_bytes;

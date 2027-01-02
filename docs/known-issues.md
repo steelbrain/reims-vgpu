@@ -905,7 +905,8 @@ reflections. To get it, run `reims-ctl update`, then shut the VM down and start 
 macOS 27.3, two buildings in Berlin that were all black from close up in the map view on an NVIDIA
 RTX 2080 are drawn in full with it, and an AMD Radeon 780M draws them in full too. An unpacked
 texture takes several times the memory on your graphics card, so an app with many of them fills the
-card sooner. ASTC textures in HDR are still missing.
+card sooner. PVRTC textures, and ASTC ones in HDR, are unpacked from the nightly release of January 3
+on. To get that before the next weekly release, run `reims-ctl update --channel nightly`.
 
 A game made with Godot and exported for Apple silicon alone carries ETC2 textures, so with an older
 release it can start with textures missing. One exported for both kinds of Mac, as Godot's export
@@ -1346,8 +1347,23 @@ from a shop, and not on macOS 12.
 If the VM's picture stands still and its window's title says "the GPU has stopped, the VM runs on",
 the host's GPU driver gave up on the GPU's work and took the GPU away from the VM. Drivers do this
 when a piece of work runs too long, after 2 seconds on AMD and on Windows, or when the GPU has a
-fault. One very long shader in the guest can cause it, on a web page for example, and so can a
-fault in our own work or in another program on the host.
+fault. A fault in our own work can cause it, and so can another program on the host.
+
+Long work of a program in the guest can cause it too. macOS lets a program give the GPU many seconds
+of work at once. From the nightly release of January 3 on, our virtual GPU hands such work to the
+driver in parts of about a tenth of a second. That doesn't help in these cases:
+
+- one shader run that takes over 2 seconds by itself, where it draws or where the GPU itself works
+  out how much it has to do (an indirect dispatch);
+- the first runs of a new and very slow compute shader, as we don't know yet how long it takes. It
+  goes in parts of 64 runs until then, which is too much if each takes more than about 30
+  milliseconds. It stays at 64 in a program that makes a new command queue for each piece of work, or
+  whose long work always waits for an event first;
+- a shader that suddenly takes many times longer than before at the same size, because of the data it
+  works on.
+
+On a Mac host, all work goes in parts of 64 runs, because the driver there doesn't say how long work
+took.
 
 macOS runs on without a picture: its disk, network and sound still work, but nothing is drawn in
 the VM any more. `reims-ctl stop NAME` shuts macOS down, and `reims-ctl start NAME` brings the

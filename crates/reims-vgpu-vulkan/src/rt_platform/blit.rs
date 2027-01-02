@@ -37,8 +37,11 @@
 //!   (`optimizeIndirectCommandBuffer:withRange:`) and a synchronize of one are rt's, which record
 //!   nothing. A range past the buffer's commands is rt's refusal of Metal's
 //!   (`Refusal::CommandRange`), counted (`rt-refused-metal`), and so is one past 32 bits.
-//! - **Unbuilt**: a copy between a buffer and a texture with blit options other than one plane's
-//!   (`MTLBlitOptionRowLinearPVRTC`, as rt makes no PVRTC texture, or more than one option)
+//! - **A PVRTC texture's blocks** lie in the buffer row by row, with
+//!   `MTLBlitOptionRowLinearPVRTC` and without it, as Metal copies them without its validation
+//!   layer, which stops the copies without the option. Any other colour's copy ignores the option.
+//!   rt refuses rows 0 bytes apart.
+//! - **Unbuilt**: a copy between a buffer and a texture with more than one blit option
 //!   ([`Unbuilt::Blit`]). It encodes nothing, counted.
 //! - **Its names for a lost device's lines** (`super::fault`'s docs, "The command buffers in
 //!   flight"): its kind, and, in a command buffer of the host's own, what its copies read and what
@@ -424,13 +427,17 @@ const DEPTH_FROM_DEPTH_STENCIL: u64 = 1 << 0;
 /// `MTLBlitOptionStencilFromDepthStencil`.
 const STENCIL_FROM_DEPTH_STENCIL: u64 = 1 << 1;
 
-/// rt's option of a copy between a buffer and a texture of `MTLBlitOption` `options`: none, or
-/// one plane of depth and stencil; [`Unbuilt::Blit`] for any other.
+/// `MTLBlitOptionRowLinearPVRTC`.
+const ROW_LINEAR_PVRTC: u64 = 1 << 2;
+
+/// rt's option of a copy between a buffer and a texture of `MTLBlitOption` `options`: none, one
+/// plane of depth and stencil, or PVRTC's rows; [`Unbuilt::Blit`] for more than one.
 fn blit_option(options: u64) -> Result<rt::BlitOption, Stop> {
     match options {
         0 => Ok(rt::BlitOption::None),
         DEPTH_FROM_DEPTH_STENCIL => Ok(rt::BlitOption::DepthFromDepthStencil),
         STENCIL_FROM_DEPTH_STENCIL => Ok(rt::BlitOption::StencilFromDepthStencil),
+        ROW_LINEAR_PVRTC => Ok(rt::BlitOption::RowLinearPVRTC),
         _ => Err(Stop::Unbuilt(Unbuilt::Blit)),
     }
 }
@@ -1504,9 +1511,9 @@ mod tests {
     /// Copies between a buffer and a `Depth32Float_Stencil8` texture of one plane's blit option
     /// move that plane alone: after a pass clears the depth to 0.25 and the stencil to 0x5a, the
     /// depth reads back as 0.25, 4 bytes a texel, and the stencil as 0x5a, 1 byte a texel; a
-    /// stencil written from a buffer reads back as written, the depth unchanged. A copy into the
-    /// float depth is rt's gap, and one of `MTLBlitOptionRowLinearPVRTC` unbuilt, each counted and
-    /// copying nothing.
+    /// stencil written from a buffer reads back as written, the depth unchanged. A copy of
+    /// `MTLBlitOptionRowLinearPVRTC`, which names no plane of the two, is rt's gap, and one of both
+    /// planes unbuilt, each counted and copying nothing.
     #[test]
     fn plane_copies_on_vulkan() {
         use crate::core::platform::render::{RenderCmd, RenderEncoder as _};
@@ -1590,20 +1597,129 @@ mod tests {
         assert_eq!((counted(gap), counted(unbuilt)), before);
 
         // A depth in, the device's copy into the depth plane (a value within [0, 1] kept exactly
-        // on every device); then PVRTC rows: not copied, counted.
+        // on every device); then PVRTC rows and both planes: not copied, counted.
         let half: Vec<u8> = (0..16).flat_map(|_| 0.5f32.to_le_bytes()).collect();
         let depth_in = buffer(&half);
         let (depth_out, stencil_out) = (buffer(&[0xee; 64]), buffer(&[0xee; 16]));
         let cmds = vec![
             plane(true, &depth_in, &both, depth),
-            plane(true, &stencil_in, &both, (4, 1 << 2)),
+            plane(true, &stencil_in, &both, (4, ROW_LINEAR_PVRTC)),
+            plane(
+                true,
+                &stencil_in,
+                &both,
+                (4, DEPTH_FROM_DEPTH_STENCIL | STENCIL_FROM_DEPTH_STENCIL),
+            ),
             plane(false, &depth_out, &both, depth),
             plane(false, &stencil_out, &both, stencil),
         ];
         assert_eq!(blit(&queue, cmds), done);
         assert_eq!(read(&depth_out, 64), half);
         assert_eq!(read(&stencil_out, 16), written);
-        assert_eq!((counted(gap), counted(unbuilt)), (before.0, before.1 + 1));
+        assert_eq!(
+            (counted(gap), counted(unbuilt)),
+            (before.0 + 1, before.1 + 1)
+        );
+    }
+
+    /// A PVRTC texture's blocks go from a buffer into a level and out of it again row by row, with
+    /// `MTLBlitOptionRowLinearPVRTC` and without it, whole levels and a part of one, in a format of
+    /// 2 and one of 4 bits a texel. Nothing is refused.
+    #[test]
+    fn a_pvrtc_texture_s_blocks_copy_in_and_out_by_rows_on_vulkan() {
+        const SIDE: u64 = 32;
+        let platform = RtPlatform::new();
+        let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
+        let queue = device.new_command_queue().expect("a command queue");
+        let done = CommandBufferStatus::COMPLETED;
+        let before = refusals();
+        // `PVRTC_RGB_2BPP`, of blocks of 8 x 4 texels, and `PVRTC_RGBA_4BPP_sRGB`, of 4 x 4.
+        for (pixel_format, wide) in [(160, 8), (167, 4)] {
+            let texture = device.new_texture(&platform.texture_descriptor(&TextureDesc {
+                pixel_format,
+                width: SIDE,
+                height: SIDE,
+                mipmap_level_count: 2,
+                resource_options: Some(0x20),
+                ..TextureDesc::default()
+            }));
+            let texture = texture.expect("a PVRTC texture");
+            // Between `buffer` at 0, rows of blocks `row` bytes apart, and `size` texels at
+            // `origin` of `level`.
+            let moved = |up: bool,
+                         buffer: &RtObj<RtBuffer>,
+                         (level, origin, size): (u64, [u64; 2], [u64; 2]),
+                         row: u64,
+                         options: Option<u64>| {
+                let origin = MtlOrigin {
+                    x: origin[0],
+                    y: origin[1],
+                    z: 0,
+                };
+                let size = MtlSize::new(size[0], size[1], 1);
+                let image = row * size.height / 4;
+                let cmd = if up {
+                    BlitCmd::CopyBufferToTexture {
+                        source_buffer: Some(buffer),
+                        source_offset: 0,
+                        source_bytes_per_row: row,
+                        source_bytes_per_image: image,
+                        source_size: size,
+                        destination_texture: Some(&texture),
+                        destination_slice: 0,
+                        destination_level: level,
+                        destination_origin: origin,
+                        options,
+                    }
+                } else {
+                    BlitCmd::CopyTextureToBuffer {
+                        source_texture: Some(&texture),
+                        source_slice: 0,
+                        source_level: level,
+                        source_origin: origin,
+                        source_size: size,
+                        destination_buffer: Some(buffer),
+                        destination_offset: 0,
+                        destination_bytes_per_row: row,
+                        destination_bytes_per_image: image,
+                        options,
+                    }
+                };
+                assert_eq!(blit(&queue, vec![cmd]), done);
+            };
+            let buffer = |bytes: &[u8]| {
+                let made = device.new_buffer_of_length(bytes.len().to_u64(), 0);
+                let made = made.expect("a buffer");
+                write(&made, bytes);
+                made
+            };
+            let linear = Some(ROW_LINEAR_PVRTC);
+            for (level, side) in [(0, SIDE), (1, SIDE / 2)] {
+                let row = side / wide * 8;
+                let length = usize::try_from(row * side / 4).expect("a small level");
+                let blocks: Vec<u8> = (0..length).map(|i| (i * 37 + 11) as u8).collect();
+                let whole = (level, [0, 0], [side, side]);
+                for (into, out) in [(linear, None), (None, linear)] {
+                    moved(true, &buffer(&vec![0; length]), whole, row, None);
+                    moved(true, &buffer(&blocks), whole, row, into);
+                    let read_back = buffer(&vec![0xee; length]);
+                    moved(false, &read_back, whole, row, out);
+                    assert_eq!(
+                        read(&read_back, length),
+                        blocks,
+                        "{pixel_format}, level {level}"
+                    );
+                }
+            }
+            // The two blocks from block (1, 2) of level 0 on, each in a row of its own.
+            let part = (0, [wide, 8], [wide, 8]);
+            let two: Vec<u8> = (0..16).map(|i| 0xa0 + i).collect();
+            moved(true, &buffer(&two), part, 8, linear);
+            let read_back = buffer(&[0xee; 16]);
+            moved(false, &read_back, part, 8, linear);
+            assert_eq!(read(&read_back, 16), two, "{pixel_format}, a part");
+        }
+        assert_eq!(refusals(), before);
     }
 
     /// A buffer's bytes go into the samples of a multisampled `R8Uint` texture and out of them, at
@@ -2003,7 +2119,7 @@ mod tests {
                 destination_slice: 0,
                 destination_level: 0,
                 destination_origin: MtlOrigin::default(),
-                options: Some(4),
+                options: Some(DEPTH_FROM_DEPTH_STENCIL | STENCIL_FROM_DEPTH_STENCIL),
             },
             BlitCmd::CopyBufferToTexture {
                 source_buffer: None,

@@ -608,8 +608,8 @@ process at every other (compressed, depth and stencil, else MTLPixelFormatInvali
 are depth on AMD, Invalid on Intel); ours does the same, D24S8 as Intel. The M3 Max answers 175
 values and ends at others; an arm64 guest's device answers as it does (Q34). Our device makes the packed formats (m2v),
 which no x86 Mac does, and ASTC, ETC2 and EAC where the host's GPU has them (ASTC and ETC2 on Intel's Iris Xe and UHD 770, neither
-on NVIDIA or AMD). Elsewhere the runtime unpacks ETC2, EAC and ASTC of 8 bits a channel into plain
-texels (docs/accuracy-ledger.md, "The device's own answers"), and refuses the rest. With no Apple family claimed, frameworks
+on NVIDIA or AMD). Elsewhere the runtime unpacks them, and PVRTC and ASTC HDR on every host, into plain
+texels (docs/accuracy-ledger.md, "The device's own answers"). With no Apple family claimed, frameworks
 should not ask for them, but an arm64 guest's Maps makes ASTC 8x8 textures all the same.
 
 **Relaxation: none** for performance. One answer helps the host, and the lane gives it, as a
