@@ -27,7 +27,8 @@
 //! destroyed then. A call on a call thread that has not returned is left
 //! to return there: nothing it holds (the handle it runs on, the memory it
 //! reads or writes) is used, unmapped, freed or destroyed until it has
-//! ([`Unreturned`]).
+//! ([`Unreturned`]), and the process's exit does not wait for it
+//! ([`Calls::answer_by`]).
 //!
 //! The waits run on the clock of the runtime the backend was opened with,
 //! the process's first ([`use_runtime`]), and the work kept is asked after
@@ -41,7 +42,9 @@ pub(crate) use crate::core::device_wait::Unfinished;
 use crate::core::device_wait::{self, DEVICE_WAIT, Lingering};
 #[cfg(not(test))]
 use crate::core::runtime::StdRuntime;
-use crate::core::runtime::{Answer, Bell, MonoTime, Runtime, Unanswered, answer, park_for_good};
+use crate::core::runtime::{
+    Answer, Bell, GiveUp, MonoTime, Runtime, Unanswered, answer, park_for_good,
+};
 use crate::core::sync::Mutex;
 
 /// The runtime the crate's waits run on: the first the backend was opened
@@ -163,6 +166,10 @@ struct Next {
     /// another. An order not yet taken is replaced by the next, and its
     /// answer is then that none is to come.
     call: Option<Box<dyn FnOnce() + Send>>,
+    /// Whether the process's exit is not to wait for the call ordered last.
+    unawaited: bool,
+    /// What gives up the exit's wait for the call the thread is in.
+    at: Option<GiveUp>,
     /// Set as the [`Calls`] drops.
     ending: bool,
 }
@@ -187,15 +194,56 @@ impl Calls {
     }
 
     /// Orders `call` made on the thread: its answer, which the caller waits
-    /// for until the deadline ([`answer_by`]).
+    /// for until the deadline ([`Self::answer_by`]).
     pub(crate) fn call<T: Send + 'static>(
         &self,
         call: impl FnOnce() -> T + Send + 'static,
     ) -> Answer<T> {
+        self.order(call, false)
+    }
+
+    /// [`Self::call`] of what no one waits for, the process's exit neither: the end of work past
+    /// its deadline, whose own calls may wait for the GPU as long.
+    pub(crate) fn finish<T: Send + 'static>(
+        &self,
+        call: impl FnOnce() -> T + Send + 'static,
+    ) -> Answer<T> {
+        self.order(call, true)
+    }
+
+    fn order<T: Send + 'static>(
+        &self,
+        call: impl FnOnce() -> T + Send + 'static,
+        unawaited: bool,
+    ) -> Answer<T> {
         let (answerer, answer) = answer();
-        self.shared.next.lock().call = Some(Box::new(move || answerer.give(call())));
+        {
+            let mut next = self.shared.next.lock();
+            next.call = Some(Box::new(move || answerer.give(call())));
+            next.unawaited = unawaited;
+        }
         self.shared.bell.ring();
         answer
+    }
+
+    /// The answer of the call ordered last, waited for until `deadline`: `Err` past it, and where
+    /// none is to come. Past it the process's exit waits for the call no more: it may be one the
+    /// driver never ends.
+    pub(crate) fn answer_by<T>(
+        &self,
+        answer: &Answer<T>,
+        deadline: MonoTime,
+    ) -> Result<T, Unanswered> {
+        let answered = answer_by(answer, deadline);
+        if matches!(answered, Err(Unanswered::TimedOut)) {
+            let given_up = {
+                let mut next = self.shared.next.lock();
+                next.unawaited = true;
+                next.at.clone()
+            };
+            given_up.unwrap_or_default().now();
+        }
+        answered
     }
 }
 
@@ -219,10 +267,20 @@ fn run_calls(shared: &CallsShared) {
         });
         match call {
             Some(Some(call)) => {
-                let Some(_step) = runtime().exit_step() else {
+                let Some(step) = runtime().exit_step() else {
                     park_for_good()
                 };
+                let give_up = step.give_up();
+                let unawaited = {
+                    let mut next = shared.next.lock();
+                    next.at = Some(give_up.clone());
+                    next.unawaited
+                };
+                if unawaited {
+                    give_up.now();
+                }
                 call();
+                shared.next.lock().at = None;
             }
             Some(None) | None => return,
         }
@@ -231,7 +289,7 @@ fn run_calls(shared: &CallsShared) {
 
 /// `answer`'s answer, waited for until `deadline`: `Err` past it, and where
 /// none is to come.
-pub(crate) fn answer_by<T>(answer: &Answer<T>, deadline: MonoTime) -> Result<T, Unanswered> {
+fn answer_by<T>(answer: &Answer<T>, deadline: MonoTime) -> Result<T, Unanswered> {
     answer.wait_until(&**runtime(), deadline)
 }
 
@@ -402,6 +460,31 @@ pub(crate) mod tests {
         release.send(()).expect("the call waits");
         assert!(within_5_s(|| shared.strong_count() == 0));
         assert!(returned(&answer));
+    }
+
+    /// A call past its deadline has its step of the exit gate given up, so that the process's exit
+    /// does not wait for a call the driver never ends; so has each call ordered behind it, as the
+    /// thread reaches it, and the end of what it held. A call in time has not.
+    #[test]
+    fn the_exit_waits_for_no_call_past_its_deadline() {
+        use crate::vaapi::gated::GIVEN_UP;
+        let given_up = || GIVEN_UP.load(Ordering::SeqCst);
+        let calls = Calls::start("test-calls").expect("a thread");
+        // Other tests of a process that runs several may give steps up beside this one.
+        let before = given_up();
+        let in_time = calls.call(|| 1);
+        assert_eq!(calls.answer_by(&in_time, MonoTime::END), Ok(1));
+        let (release, inside, call) = held(());
+        let stands = calls.call(call);
+        assert!(in_the_call(&inside), "the call never began");
+        let late = calls.answer_by(&stands, soon());
+        assert_eq!(late.err(), Some(Unanswered::TimedOut));
+        let first = given_up();
+        assert!(first > before, "the exit still waits for the call");
+        let end = calls.finish(|| 2);
+        release.send(()).expect("the call waits");
+        assert_eq!(answer_by(&end, MonoTime::END), Ok(2));
+        assert!(given_up() > first, "the exit waits for the end");
     }
 
     /// The child's role in

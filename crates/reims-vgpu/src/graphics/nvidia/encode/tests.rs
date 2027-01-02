@@ -125,7 +125,7 @@ fn a_frame_after_one_the_guest_did_not_get_starts_afresh() {
         })
     };
     let mut key_next = false;
-    let mut out = [0; 16];
+    let mut out = vec![0; 16];
 
     assert!(finish_frame(&mut key_next, unread(), &mut out).is_err());
     assert!(key_next, "after an access unit that could not be read");
@@ -135,7 +135,7 @@ fn a_frame_after_one_the_guest_did_not_get_starts_afresh() {
     assert_eq!(out, [7; 16]);
     assert!(!key_next, "after one the guest got");
 
-    let big = finish_frame(&mut key_next, packet(), &mut out[..8]).expect("its size");
+    let big = finish_frame(&mut key_next, packet(), &mut vec![0; 8]).expect("its size");
     assert!(big.overflow);
     assert!(key_next, "after one that did not fit");
 }

@@ -25,11 +25,21 @@
 //!   thread may read it in place.
 //! - **An end** ([`Drop`]) closes the encode thread's queue and waits up to [`TEARDOWN_WAIT`] for
 //!   the last value: the thread finishes every frame it was given first.
+//! - **A frame that never comes back** ([`ENCODE_WAIT`]). The backend bounds its own waits for its
+//!   hardware, but a call into its driver may stand for good, whatever it waits for. So another
+//!   thread of the session (`reims-vgpu.graphics-video-watch`) looks at how long the encode thread
+//!   is at a frame. Past the bound, and [`AWAKE`] beside it, the session is lost: every frame it holds is answered as one the
+//!   encode failed, and so is each later one at once, so the guest's app gets its error and makes
+//!   another session or encodes by itself. The encode thread is left where it stands, with the one
+//!   frame's source and buffers, writes nothing more into the guest's ([`Frames::answer`],
+//!   [`AccessUnit::put`]), and neither the session's end nor the process's exit waits for it. Where
+//!   the call returns after all, the thread lets go of it all and ends.
 //!
 //! The session logs the first frame of each result at `info` ("hardware video: ..."), and its
 //! counts and its frames' times at its end.
 
-use std::sync::{Arc, mpsc};
+use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::Duration;
 
 use reims_vgpu_graphics::ops::video::{
@@ -46,7 +56,8 @@ use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_HEVC_MAIN_10, RgfxVideoCodecCaps, RgfxVideoEncodeCaps,
 };
 use reims_vgpu_video::codec::encode::{FrameRate, Profile, RateControl};
-use reims_vgpu_video::core::runtime::{MonoTime, Runtime};
+use reims_vgpu_video::core::device_wait::DEVICE_WAIT;
+use reims_vgpu_video::core::runtime::{Bell, MonoTime, Runtime};
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
@@ -54,7 +65,7 @@ use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::raise::{Raise, RaiseResult};
-use reims_vgpu_vulkan::core::sync::Mutex;
+use reims_vgpu_vulkan::core::sync::{Mutex, MutexGuard};
 use reims_vgpu_vulkan::core::work::standby;
 use zerocopy::IntoBytes;
 
@@ -96,15 +107,30 @@ pub(crate) trait HostEncoder<P: Platform>: Send + 'static {
 
     /// Encodes the next frame taken, in display order, from `source`'s planes, with the settings
     /// it carries applied from it on, and writes its access unit, NAL units in Annex-B form, its
-    /// keyframe's parameter sets before its slices, at the front of `out` where it fits there;
-    /// where it does not, writes nothing of it. Answers what came of it; `Err` where the hardware
-    /// did not encode it, which the session logs.
+    /// keyframe's parameter sets before its slices, into `out` where it fits there. Answers what
+    /// came of it; `Err` where the hardware did not encode it, which the session logs.
     fn encode(
         &mut self,
         frame: &EncodeFrame,
         source: &mut FrameSource<'_, P>,
-        out: &mut [u8],
+        out: &mut dyn AccessUnit,
     ) -> Result<Encoded, BackendError>;
+}
+
+/// Where a frame's access unit goes ([`HostEncoder::encode`]).
+pub(crate) trait AccessUnit {
+    /// Writes `unit`, the frame's whole, and answers whether it fits: nothing is written of one
+    /// that does not, nor of a frame whose session was lost meanwhile (the module docs).
+    fn put(&mut self, unit: &[u8]) -> bool;
+}
+
+/// A test's own memory.
+#[cfg(test)]
+impl AccessUnit for Vec<u8> {
+    fn put(&mut self, unit: &[u8]) -> bool {
+        let to = self.get_mut(..unit.len());
+        to.map(|to| to.copy_from_slice(unit)).is_some()
+    }
 }
 
 /// An encoder a test reaches into while its session has it.
@@ -118,7 +144,7 @@ impl<P: Platform, E: HostEncoder<P>> HostEncoder<P> for Arc<Mutex<E>> {
         &mut self,
         frame: &EncodeFrame,
         source: &mut FrameSource<'_, P>,
-        out: &mut [u8],
+        out: &mut dyn AccessUnit,
     ) -> Result<Encoded, BackendError> {
         self.lock().encode(frame, source, out)
     }
@@ -728,14 +754,290 @@ impl<P: Platform> Out<P> {
     }
 }
 
+impl<P: Platform> Out<P> {
+    /// Writes `result`, the frame's.
+    fn write_result(&self, result: &RgfxVideoEncodeResult) {
+        // SAFETY: the result's 32 bytes from `result_at` lie in its Shared buffer's host bytes
+        // (the op's check), which this holds, apart from the access unit's; the guest reads them
+        // once the frame's value is signalled, which comes after.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                result.as_bytes().as_ptr(),
+                self.result_at.as_ptr::<u8>(),
+                size_of::<RgfxVideoEncodeResult>(),
+            );
+        }
+    }
+}
+
+/// How long the encode thread may be at one frame, or at its encoder's end, before the session is
+/// lost (the module docs): twice what a backend waits for its hardware's work on one
+/// ([`DEVICE_WAIT`]), as a frame may make its encoder first, which waits for memory and for the
+/// GPU's context. Ours.
+const ENCODE_WAIT: Duration = Duration::from_secs(2 * DEVICE_WAIT.as_secs());
+
+/// How long the encode thread has past [`ENCODE_WAIT`], from when its watch sees it late: where the
+/// host slept meanwhile, which the clock counts, a frame that was coding then ends well within it.
+/// Ours.
+const AWAKE: Duration = Duration::from_secs(1);
+
+// The session's end waits for its last frame's answer, which a lost one has by then.
+const _: () = assert!(ENCODE_WAIT.as_nanos() + AWAKE.as_nanos() < TEARDOWN_WAIT.as_nanos());
+
 /// One encode's work for the encode thread.
 struct Job<P: Platform> {
     value: u64,
     frame: EncodeFrame,
     source: Source<P>,
-    out: Out<P>,
     /// When the session took the encode, on the session's clock ([`Counts::waited`]).
     taken: MonoTime,
+}
+
+/// A session's frames not answered yet, which the guest's thread, the encode thread and the one
+/// that watches it share (the module docs).
+struct Frames<P: Platform> {
+    clock: Arc<dyn Runtime>,
+    event: P::SharedEvent,
+    /// The last value signalled: two threads may answer frames as a session is lost, and the event
+    /// only ever goes on.
+    signalled: Mutex<u64>,
+    state: Mutex<Unanswered<P>>,
+    /// Rung as the encode thread has something to do.
+    work: Bell,
+    /// Rung as a frame is answered, as the session is lost and as the encode thread ends.
+    answered: Bell,
+    /// Rung as the encode thread is at something while the watch rests, and as it ends.
+    watch: Bell,
+}
+
+/// What [`Frames`] guards.
+struct Unanswered<P: Platform> {
+    /// Each frame's value and where its answer goes, the oldest first.
+    outs: VecDeque<(u64, Out<P>)>,
+    /// Those the encode thread has not taken.
+    jobs: VecDeque<Job<P>>,
+    /// Since when the encode thread is at the oldest, or at its encoder's end, and what gives its
+    /// step of the exit gate up.
+    at: Option<(MonoTime, Option<reims_vgpu_vulkan::exit_gate::Waiver>)>,
+    /// The watch waits for no time: it is rung as the thread is at something.
+    watch_rests: bool,
+    /// No frame comes after those there are: the session ends.
+    closed: bool,
+    /// The encode thread stands (the module docs).
+    lost: bool,
+    /// The encode thread let go of its encoder.
+    ended: bool,
+}
+
+impl<P: Platform> Frames<P> {
+    fn new(clock: Arc<dyn Runtime>, event: P::SharedEvent) -> Self {
+        Self {
+            clock,
+            event,
+            signalled: Mutex::new(0),
+            state: Mutex::new(Unanswered {
+                outs: VecDeque::new(),
+                jobs: VecDeque::new(),
+                at: None,
+                watch_rests: false,
+                closed: false,
+                lost: false,
+                ended: false,
+            }),
+            work: Bell::new(),
+            answered: Bell::new(),
+            watch: Bell::new(),
+        }
+    }
+
+    /// Signals `value`, its frame answered, all it held let go of.
+    fn signal(&self, value: u64) {
+        let mut signalled = self.signalled.lock();
+        if *signalled < value {
+            *signalled = value;
+            self.event.set_signaled_value(value);
+        }
+        drop(signalled);
+        self.answered.ring();
+    }
+
+    /// Takes `job` for the encode thread, its answer to go to `out`, once it holds [`QUEUED`]
+    /// beside the one it is at, at most. Of a lost session the frame is answered here.
+    fn take(&self, job: Job<P>, out: Out<P>) {
+        let value = job.value;
+        let mut job = Some((job, out));
+        self.answered.wait(&*self.clock, || {
+            let mut state = self.state.lock();
+            if state.lost {
+                return Some(());
+            }
+            if state.outs.len() > QUEUED {
+                return None;
+            }
+            if let Some((job, out)) = job.take() {
+                state.outs.push_back((value, out));
+                state.jobs.push_back(job);
+            }
+            Some(())
+        });
+        match job {
+            None => self.work.ring(),
+            Some((job, out)) => {
+                out.write_result(&failed());
+                drop((job, out));
+                self.signal(value);
+            }
+        }
+    }
+
+    /// The encode thread's next frame; `None` once there is none to come, and where the session
+    /// was lost.
+    fn next(&self) -> Option<Job<P>> {
+        let next = self.work.wait(&*self.clock, || {
+            let mut state = self.state.lock();
+            match state.jobs.pop_front() {
+                Some(job) => Some(Some(job)),
+                None => (state.closed || state.lost).then_some(None),
+            }
+        });
+        next.flatten()
+    }
+
+    /// The encode thread is at its next frame, or at its encoder's end, from now, in `step`.
+    fn begin(&self, step: &reims_vgpu_vulkan::exit_gate::Step) {
+        let rests = {
+            let mut state = self.state.lock();
+            let waiver = step.waiver();
+            // Nothing watches the thread of a lost session any more.
+            if let (true, Some(waiver)) = (state.lost, &waiver) {
+                waiver.give_up();
+            }
+            state.at = Some((self.clock.now(), waiver));
+            state.watch_rests
+        };
+        if rests {
+            self.watch.ring();
+        }
+    }
+
+    /// Answers the frame of `value` with `result`, which the guest reads once [`Self::signal`] is
+    /// told of it, after what this gives back went. `None`, and nothing written, where the session
+    /// was lost, which answered it.
+    fn answer(&self, value: u64, result: &RgfxVideoEncodeResult) -> Option<Out<P>> {
+        let mut state = self.state.lock();
+        if state.lost {
+            return None;
+        }
+        state.at = None;
+        let (_, out) = state.outs.pop_front_if(|(oldest, _)| *oldest == value)?;
+        out.write_result(result);
+        Some(out)
+    }
+
+    /// The encode thread let go of its encoder.
+    fn end(&self) {
+        {
+            let mut state = self.state.lock();
+            state.at = None;
+            state.ended = true;
+        }
+        self.answered.ring();
+        self.watch.ring();
+    }
+
+    /// The watch of the encode thread (the module docs), until it ends or the session is lost: the
+    /// frames that lost it, answered.
+    fn watch(&self) -> Option<usize> {
+        // What the thread was at, by when it began, as it was seen late, and until when it has.
+        let mut late: Option<(MonoTime, MonoTime)> = None;
+        loop {
+            let until = {
+                let mut state = self.state.lock();
+                if state.ended {
+                    return None;
+                }
+                let now = self.clock.now();
+                let since = state.at.as_ref().map(|(since, _)| *since);
+                let until = match (since, late) {
+                    (None, _) => None,
+                    (Some(since), Some((seen, until))) if since == seen => {
+                        if now >= until {
+                            return Some(self.lose(state));
+                        }
+                        Some(until)
+                    }
+                    (Some(since), _) if now >= since.saturating_add(ENCODE_WAIT) => {
+                        let until = now.saturating_add(AWAKE);
+                        late = Some((since, until));
+                        Some(until)
+                    }
+                    (Some(since), _) => Some(since.saturating_add(ENCODE_WAIT)),
+                };
+                state.watch_rests = until.is_none();
+                until
+            };
+            // Past its time the thread may be at another frame, or at none.
+            self.watch
+                .wait_until(&*self.clock, until.unwrap_or(MonoTime::END), || {
+                    let state = self.state.lock();
+                    (state.ended || (state.watch_rests && state.at.is_some())).then_some(())
+                });
+        }
+    }
+
+    /// The session of `state` is lost: answers every frame it holds as failed, and says how many.
+    fn lose(&self, mut state: MutexGuard<'_, Unanswered<P>>) -> usize {
+        state.lost = true;
+        let outs = std::mem::take(&mut state.outs);
+        let jobs = std::mem::take(&mut state.jobs);
+        let at = state.at.take();
+        drop(state);
+        if let Some((_, Some(waiver))) = at {
+            waiver.give_up();
+        }
+        let (lost, last) = (outs.len(), outs.back().map(|(value, _)| *value));
+        for (_, out) in &outs {
+            out.write_result(&failed());
+        }
+        drop((outs, jobs));
+        if let Some(last) = last {
+            self.signal(last);
+        }
+        self.answered.ring();
+        lost
+    }
+}
+
+/// The result of a frame the hardware did not encode.
+fn failed() -> RgfxVideoEncodeResult {
+    RgfxVideoEncodeResult {
+        status: RGFX_VIDEO_ENCODE_FAILED,
+        ..RgfxVideoEncodeResult::default()
+    }
+}
+
+/// The capacity of the frame `value`'s access unit, the oldest not answered.
+struct Capacity<'a, P: Platform> {
+    frames: &'a Frames<P>,
+    value: u64,
+}
+
+impl<P: Platform> AccessUnit for Capacity<'_, P> {
+    fn put(&mut self, unit: &[u8]) -> bool {
+        let state = self.frames.state.lock();
+        let Some((_, out)) = state.outs.front().filter(|(value, _)| *value == self.value) else {
+            return false;
+        };
+        if unit.len() > out.capacity {
+            return false;
+        }
+        // SAFETY: the capacity's bytes from `at` lie in the bitstream's Shared buffer's host bytes
+        // (the op's check), which `out` holds until the signal, and nothing else reads or writes
+        // them until then: the guest's command buffer waits for the signal, the result lies apart,
+        // and a session lost meanwhile took the frame out under the lock held here.
+        unsafe { std::ptr::copy_nonoverlapping(unit.as_ptr(), out.at.as_ptr::<u8>(), unit.len()) };
+        true
+    }
 }
 
 /// What became of a frame, which the session counts.
@@ -817,16 +1119,14 @@ pub(crate) struct HostEncodeSession<P: Platform> {
     /// The clock the frames' times are read on.
     clock: Arc<dyn Runtime>,
     checks: Box<dyn EncodeChecks>,
-    state: Mutex<State<P>>,
-    event: P::SharedEvent,
+    state: Mutex<State>,
+    frames: Arc<Frames<P>>,
     counts: Arc<Mutex<Counts>>,
     thread: Option<standby::Running>,
 }
 
-/// The encode thread's queue, the last value an encode answered, and the settings in force: the
-/// last the guest sent.
-struct State<P: Platform> {
-    jobs: Option<mpsc::SyncSender<Job<P>>>,
+/// The last value an encode answered, and the settings in force: the last the guest sent.
+struct State {
     value: u64,
     settings: Option<RgfxVideoEncodeSettings>,
     /// The encode thread was sent no frame since the settings came: the next one carries them.
@@ -853,19 +1153,25 @@ impl<P: Platform> HostEncodeSession<P> {
             return None;
         };
         let checks = encoder.checks();
-        let (jobs, taken) = mpsc::sync_channel(QUEUED);
         let counts = Arc::new(Mutex::new(Counts::default()));
         let stage = Stage::new(device.clone_ref());
-        let thread = {
-            let (event, counts, clock) =
-                (event.clone_ref(), Arc::clone(&counts), Arc::clone(&clock));
-            crate::singleton::start_waited("reims-vgpu.graphics-video-encode", move || {
-                encode_frames(&taken, encoder, stage, &*clock, &event, &counts, name)
+        let frames = Arc::new(Frames::<P>::new(Arc::clone(&clock), event));
+        let watched = {
+            let (frames, counts) = (Arc::clone(&frames), Arc::clone(&counts));
+            crate::singleton::start_waited("reims-vgpu.graphics-video-watch", move || {
+                watch_frames(&frames, &counts, name);
             })
         };
+        let thread = watched.and_then(|_watch| {
+            let (frames, counts) = (Arc::clone(&frames), Arc::clone(&counts));
+            crate::singleton::start_waited("reims-vgpu.graphics-video-encode", move || {
+                encode_frames(&frames, encoder, stage, &counts, name);
+            })
+        });
         let thread = match thread {
             Ok(thread) => thread,
             Err(error) => {
+                frames.end();
                 log::warn!("hardware video: {name}: no encode thread for a session ({error})");
                 return None;
             }
@@ -877,12 +1183,11 @@ impl<P: Platform> HostEncodeSession<P> {
             clock,
             checks,
             state: Mutex::new(State {
-                jobs: Some(jobs),
                 value: 0,
                 settings: None,
                 unsent: false,
             }),
-            event,
+            frames,
             counts,
             thread: Some(thread),
         })
@@ -891,7 +1196,7 @@ impl<P: Platform> HostEncodeSession<P> {
 
 impl<P: Platform> GraphicsVideoSession<P> for HostEncodeSession<P> {
     fn event(&self) -> EventRef<'_, P> {
-        EventRef::Shared(&self.event)
+        EventRef::Shared(&self.frames.event)
     }
 
     fn codec(&self) -> u32 {
@@ -931,13 +1236,9 @@ impl<P: Platform> GraphicsVideoSession<P> for HostEncodeSession<P> {
             value,
             frame,
             source,
-            out,
             taken: self.clock.now(),
         };
-        let sent = (state.jobs.as_ref()).is_some_and(|jobs| jobs.send(job).is_ok());
-        if !sent {
-            return Err(encode_fault("the session's encode thread is gone"));
-        }
+        self.frames.take(job, out);
         state.value = value;
         state.unsent = false;
         Ok(value)
@@ -946,20 +1247,26 @@ impl<P: Platform> GraphicsVideoSession<P> for HostEncodeSession<P> {
 
 impl<P: Platform> Drop for HostEncodeSession<P> {
     fn drop(&mut self) {
-        let last = {
-            let mut state = self.state.lock();
-            drop(state.jobs.take());
-            state.value
-        };
+        let last = self.state.lock().value;
+        self.frames.state.lock().closed = true;
+        self.frames.work.ring();
         let millis = u64::try_from(TEARDOWN_WAIT.as_millis()).unwrap_or(u64::MAX);
-        let done = last == 0 || self.event.wait_until_signaled_value(last, millis);
+        let done = last == 0 || self.frames.event.wait_until_signaled_value(last, millis);
+        // Then for its encoder's end, which the watch bounds as it does a frame.
+        let ended = done
+            && self.frames.answered.wait(&*self.clock, || {
+                let state = self.frames.state.lock();
+                (state.ended || state.lost).then_some(state.ended)
+            }) == Some(true);
         let name = self.name;
         match self.thread.take() {
-            Some(thread) if done => {
+            Some(thread) if ended => {
                 if thread.join().is_err() {
                     log::error!("hardware video: {name}: an encode session's thread panicked");
                 }
             }
+            // Lost, which the log said: its thread is left where it stands.
+            Some(_) if done => {}
             Some(_) => log::error!(
                 "hardware video: {name}: an encode session's last frame was not done within \
                  {TEARDOWN_WAIT:?}"
@@ -985,31 +1292,44 @@ impl<P: Platform> Drop for HostEncodeSession<P> {
     }
 }
 
+/// The watch of a session's encode thread ([`Frames::watch`]), which says what it lost.
+fn watch_frames<P: Platform>(frames: &Frames<P>, counts: &Mutex<Counts>, name: &'static str) {
+    let Some(lost) = frames.watch() else { return };
+    if let Some(failed) = counts.lock().frames.last_mut() {
+        *failed += lost as u64;
+    }
+    log::error!(
+        "hardware video: {name}: an encode session's thread is at one frame, or at its encoder's end, \
+         for more than {ENCODE_WAIT:?}: the session is lost, {lost} frames of it failed, and each \
+         later one fails at once"
+    );
+}
+
 /// The encode thread: encodes each frame, in the order taken, writes its result, and signals its
 /// value.
 fn encode_frames<P: Platform>(
-    jobs: &mpsc::Receiver<Job<P>>,
+    frames: &Frames<P>,
     mut encoder: Box<dyn HostEncoder<P>>,
     mut stage: Stage<P>,
-    clock: &dyn Runtime,
-    event: &P::SharedEvent,
     counts: &Mutex<Counts>,
     name: &'static str,
 ) {
-    for job in jobs {
+    let clock = &*frames.clock;
+    while let Some(job) = frames.next() {
         // A step of the exit gate's, as a picture's landing is (`land_pictures`).
-        let Some(_step) = reims_vgpu_vulkan::exit_gate::step() else {
+        let Some(step) = reims_vgpu_vulkan::exit_gate::step() else {
             reims_vgpu_vulkan::exit_gate::stay()
         };
+        frames.begin(&step);
         let Job {
             value,
             frame,
             source,
-            out,
             taken,
         } = job;
         let began = clock.now();
-        let encoded = encode_frame(&mut *encoder, &frame, &source, &out, &mut stage, clock);
+        let mut out = Capacity { frames, value };
+        let encoded = encode_frame(&mut *encoder, &frame, &source, &mut out, &mut stage, clock);
         let (outcome, result, staged) = match encoded {
             Ok((encoded, staged)) => {
                 let outcome = if encoded.overflow {
@@ -1027,23 +1347,17 @@ fn encode_frames<P: Platform>(
                         "hardware video: {name}: a frame was not encoded: {error}"
                     );
                 }
-                let result = RgfxVideoEncodeResult {
-                    status: RGFX_VIDEO_ENCODE_FAILED,
-                    ..RgfxVideoEncodeResult::default()
-                };
-                (Outcome::Failed, result, None)
+                (Outcome::Failed, failed(), None)
             }
         };
         let took = clock.elapsed_since(began);
-        // SAFETY: the result's 32 bytes from `result_at` lie in its Shared buffer's host bytes
-        // (the op's check), which `out` holds, apart from the access unit's (the session's).
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                result.as_bytes().as_ptr(),
-                out.result_at.as_ptr::<u8>(),
-                size_of::<RgfxVideoEncodeResult>(),
+        let Some(out) = frames.answer(value, &result) else {
+            log::warn!(
+                "hardware video: {name}: the call an encode session was lost in returned after {} s",
+                took.as_secs()
             );
-        }
+            break;
+        };
         {
             let mut counts = counts.lock();
             if let Some(i) = Outcome::ALL.iter().position(|o| *o == outcome) {
@@ -1065,15 +1379,17 @@ fn encode_frames<P: Platform>(
         }
         // The holds go, and the brackets end, before the guest may read them.
         drop((source, out));
-        event.set_signaled_value(value);
+        frames.signal(value);
     }
     // The encoder's end calls the driver, so it is a step too: none past the process' exit, which
     // frees all it holds and may join this thread.
-    if let Some(_step) = reims_vgpu_vulkan::exit_gate::step() {
+    if let Some(step) = reims_vgpu_vulkan::exit_gate::step() {
+        frames.begin(&step);
         drop(encoder);
     } else {
         std::mem::forget(encoder);
     }
+    frames.end();
 }
 
 /// Encodes `frame` from `source` into `out`, and answers what came of it and, where a plane was
@@ -1082,7 +1398,7 @@ fn encode_frame<P: Platform>(
     encoder: &mut dyn HostEncoder<P>,
     frame: &EncodeFrame,
     source: &Source<P>,
-    out: &Out<P>,
+    out: &mut dyn AccessUnit,
     stage: &mut Stage<P>,
     clock: &dyn Runtime,
 ) -> Result<(Encoded, Option<Duration>), BackendError> {
@@ -1093,11 +1409,7 @@ fn encode_frame<P: Platform>(
         clock,
         staging: Duration::ZERO,
     };
-    // SAFETY: the capacity's bytes from `at` lie in the bitstream's Shared buffer's host bytes
-    // (the op's check), which `out` holds until the signal, and nothing else reads or writes them
-    // until then: the guest's command buffer waits for the signal, and the result lies apart.
-    let bytes = unsafe { std::slice::from_raw_parts_mut(out.at.as_ptr::<u8>(), out.capacity) };
-    let encoded = encoder.encode(frame, &mut source, bytes)?;
+    let encoded = encoder.encode(frame, &mut source, out)?;
     Ok((encoded, source.staged()))
 }
 

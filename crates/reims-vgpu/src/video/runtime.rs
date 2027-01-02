@@ -18,7 +18,8 @@
 //! - **A step** around a thread's job ([`Runtime::exit_step_at`]) is a step of the library's exit
 //!   gate ([`reims_vgpu_vulkan::exit_gate`]), begun at the site the video crate names, its job's
 //!   own call: the process's exit waits for the calls into the hardware's libraries in progress,
-//!   names where each began, and refuses the next. The gate's hook is registered again
+//!   names where each began, and refuses the next. One the video crate gives up, its thread in a
+//!   call a driver may never end, is waited for no more (`exit_gate::Waiver`). The gate's hook is registered again
 //!   as a video crate loads a driver ([`Runtime::arm_exit`]: a VA display's, as it opens, and the
 //!   NVIDIA arm's libraries, as each loads and as `cuInit` runs), so it runs before that driver's
 //!   exit-time destructors.
@@ -75,7 +76,12 @@ impl<P: Platform> Runtime for PlatformRuntime<P> {
 
     fn exit_step_at(&self, site: &'static Location<'static>) -> Option<ExitStep> {
         let step = reims_vgpu_vulkan::exit_gate::step_at(site)?;
-        Some(ExitStep::of(Box::new(step)))
+        let waiver = step.waiver();
+        Some(ExitStep::of(Box::new(step)).given_up_by(move || {
+            if let Some(waiver) = waiver {
+                waiver.give_up();
+            }
+        }))
     }
 
     fn arm_exit(&self) {

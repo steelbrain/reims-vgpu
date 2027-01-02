@@ -3357,9 +3357,9 @@ mod stage_pages;
 // The arms' side of an encode session, which the VA-API and NVENC arms drive.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use encode::{
-    EncodeChecks, EncodeFrame, EncodeSource, Encoded, FrameSource, HostEncodeSession, HostEncoder,
-    Limits, MadeEncoder, encode_entry, encode_profile, frame_rate_of, rate_of, source_format,
-    wire_profile,
+    AccessUnit, EncodeChecks, EncodeFrame, EncodeSource, Encoded, FrameSource, HostEncodeSession,
+    HostEncoder, Limits, MadeEncoder, encode_entry, encode_profile, frame_rate_of, rate_of,
+    source_format, wire_profile,
 };
 
 #[cfg(test)]

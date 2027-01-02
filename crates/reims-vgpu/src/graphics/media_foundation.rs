@@ -62,8 +62,9 @@ use reims_vgpu_vulkan::os::{HelperProcess, HelperWork, ask_helper};
 use super::decode::{EncodeEntry, GraphicsVideoSession, LaterCodec};
 use super::vaapi::{Kept, State, checks_directory, settings_of};
 use super::video_host::{
-    BackendError, EncodeChecks, EncodeFrame, Encoded, FrameSource, HostEncodeSession, HostEncoder,
-    Limits, MadeEncoder, SourcePlane, encode_entry, encode_profile, source_format, wire_profile,
+    AccessUnit, BackendError, EncodeChecks, EncodeFrame, Encoded, FrameSource, HostEncodeSession,
+    HostEncoder, Limits, MadeEncoder, SourcePlane, encode_entry, encode_profile, source_format,
+    wire_profile,
 };
 
 /// The backend's name in the log lines.
@@ -476,7 +477,7 @@ impl HostH264 {
         &mut self,
         frame: &EncodeFrame,
         source: &mut FrameSource<'_, P>,
-        out: &mut [u8],
+        out: &mut dyn AccessUnit,
     ) -> Result<Option<Encoded>, BackendError> {
         if frame.in_place {
             return Err(
@@ -531,11 +532,7 @@ impl HostH264 {
         let qp = if key { qps.0 } else { qps.1 };
         let qp = u8::try_from(qp).unwrap_or(u8::MAX);
         let picture = encoder.encode_at(frame.frame_index, planes, qp, key, &mut self.written)?;
-        let fits = out.get_mut(..self.written.len());
-        self.key_next = fits.is_none();
-        if let Some(to) = fits {
-            to.copy_from_slice(&self.written);
-        }
+        self.key_next = !out.put(&self.written);
         Ok(Some(Encoded {
             size: self.written.len() as u64,
             overflow: self.key_next,
@@ -560,7 +557,7 @@ impl<P: Platform> HostEncoder<P> for HostH264 {
         &mut self,
         frame: &EncodeFrame,
         source: &mut FrameSource<'_, P>,
-        out: &mut [u8],
+        out: &mut dyn AccessUnit,
     ) -> Result<Encoded, BackendError> {
         let encoded = self.encode_from(frame, source, out);
         if let Err(why) = &encoded {

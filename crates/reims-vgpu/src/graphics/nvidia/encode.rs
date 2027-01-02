@@ -77,7 +77,7 @@ use reims_vgpu_video::nvidia::{
 use reims_vgpu_vulkan::core::platform::Platform;
 
 use super::super::video_host::{
-    BackendError, EncodeChecks, EncodeFrame, Encoded, FrameSource, HostEncoder, Limits,
+    AccessUnit, BackendError, EncodeChecks, EncodeFrame, Encoded, FrameSource, HostEncoder, Limits,
     MadeEncoder, OutputPlane, encode_entry, encode_profile, frame_rate_of, rate_of, source_format,
     wire_profile,
 };
@@ -442,7 +442,7 @@ impl<P: Platform> NvencHostEncoder<P> {
         &mut self,
         frame: &EncodeFrame,
         source: &mut FrameSource<'_, P>,
-        out: &mut [u8],
+        out: &mut dyn AccessUnit,
     ) -> Result<Encoded, BackendError> {
         let (index, in_place) = (frame.frame_index, frame.in_place);
         if !in_place
@@ -532,7 +532,7 @@ impl<P: Platform> HostEncoder<P> for NvencHostEncoder<P> {
         &mut self,
         frame: &EncodeFrame,
         source: &mut FrameSource<'_, P>,
-        out: &mut [u8],
+        out: &mut dyn AccessUnit,
     ) -> Result<Encoded, BackendError> {
         let encoded = self.encode_into(frame, source, out);
         // The guest dropped the frame this one was to replace: the next frame is coded from
@@ -552,7 +552,7 @@ impl<P: Platform> HostEncoder<P> for NvencHostEncoder<P> {
 fn finish_frame(
     key_next: &mut bool,
     bitstream: Bitstream,
-    out: &mut [u8],
+    out: &mut dyn AccessUnit,
 ) -> Result<Encoded, BackendError> {
     // NVENC took the frame, which is in its references: where the guest does not get it, one that
     // did not fit or whose access unit could not be read, the next one predicts from nothing.
@@ -572,13 +572,8 @@ fn finish_frame(
             PictureType::Bidirectional => RGFX_VIDEO_PICTURE_B,
         },
     };
-    match out.get_mut(..packet.data.len()) {
-        Some(to) => {
-            to.copy_from_slice(&packet.data);
-            *key_next = false;
-        }
-        None => encoded.overflow = true,
-    }
+    encoded.overflow = !out.put(&packet.data);
+    *key_next = encoded.overflow;
     Ok(encoded)
 }
 

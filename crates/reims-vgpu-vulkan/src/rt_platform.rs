@@ -226,6 +226,11 @@ pub struct Listener;
 /// The log target of the platform's lines.
 const TARGET: &str = "reims_vgpu_vulkan::rt_platform";
 
+/// How long the let-go of the process's device ([`RtPlatform::let_go_of_device`]) waits for its
+/// handles beside a step given up (`exit_gate::Waiver`): that step's thread may hold some for good,
+/// and the rest go well within this. Ours.
+const BESIDE_GIVEN_UP: Duration = Duration::from_millis(500);
+
 /// How often the let-go of the process's device looks at the handles held of it
 /// ([`RtPlatform::let_go_of_device`]).
 pub const POLL: Duration = Duration::from_millis(1);
@@ -431,7 +436,8 @@ impl RtPlatform {
     /// process exits (the type's docs). In order, each wait ending by `bound`:
     /// - it waits for every handle beyond the platform's own to go (an object, a command buffer
     ///   still running, a thread that holds one, the pool's source of blocks), looking every
-    ///   [`POLL`]. Where one outlives the wait, nothing goes, and `Err` says how many still held
+    ///   [`POLL`], for [`BESIDE_GIVEN_UP`] at most where a thread stands in a driver's call that
+    ///   was given up. Where one outlives the wait, nothing goes, and `Err` says how many still held
     ///   it, with where each was taken in a build that counts them ([`holders`]);
     /// - it gives the device's gauges to the counts line's highest (`device::note_gauges`), as
     ///   they are with every handle but the platform's gone: rt's teardown sets them to zero, and
@@ -458,7 +464,8 @@ impl RtPlatform {
         if crate::exit_gate::closed() {
             return Ok(());
         }
-        let until = self.clock.now_mono().saturating_add(bound);
+        let began = self.clock.now_mono();
+        let until = began.saturating_add(bound);
         // Counted under the slot's lock, and to the return, once the device is torn down or among
         // the unended: the exit's quiesce finds the device in one of the three.
         let (device, _letting_go) = loop {
@@ -472,7 +479,10 @@ impl RtPlatform {
             {
                 break (device, LettingGo::new(&self.letting_go));
             }
-            if self.clock.now_mono() >= until {
+            let now = self.clock.now_mono();
+            let stands = crate::exit_gate::steps_given_up() > 0
+                && now >= began.saturating_add(BESIDE_GIVEN_UP);
+            if stands || now >= until {
                 let named = match slot.as_ref() {
                     Some(Ok(device)) => holders::named(device),
                     Some(Err(_)) | None => String::new(),

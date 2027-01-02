@@ -820,7 +820,7 @@ impl Session {
             return locks::lock_now(call, self.encoder, &self.gpu, output);
         };
         let locking = locks.lock(call, output);
-        match wait::answer_by(&locking, wait::deadline()) {
+        match locks.answer_by(&locking) {
             Ok(lock) => lock,
             Err(_) => {
                 *self.stuck.borrow_mut() = Some((output, locking));

@@ -1580,7 +1580,7 @@ impl Picture {
                     copies,
                 };
                 let copying = caller.call(move || order.make());
-                match wait::answer_by(&copying, deadline) {
+                match caller.answer_by(&copying, deadline) {
                     Ok(copied) => copied,
                     Err(Unanswered::Gone) => Err(Error::Unsupported(
                         "the decoder's call thread made no copy".to_owned(),

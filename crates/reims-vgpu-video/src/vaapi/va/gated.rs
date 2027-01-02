@@ -25,6 +25,9 @@ use crate::core::sync::{Condvar, MutexGuard};
 static CLOSED: AtomicBool = AtomicBool::new(false);
 static IN_PROGRESS: AtomicUsize = AtomicUsize::new(0);
 
+/// How often a step was given up ([`crate::core::runtime::GiveUp`]), process-wide, ever.
+pub(crate) static GIVEN_UP: AtomicUsize = AtomicUsize::new(0);
+
 /// std's threads and clock, and the stand-in gate's steps.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct GatedRuntime;
@@ -78,7 +81,9 @@ impl Runtime for GatedRuntime {
             IN_PROGRESS.fetch_sub(1, Ordering::SeqCst);
             return None;
         }
-        Some(ExitStep::of(Box::new(InProgress)))
+        Some(ExitStep::of(Box::new(InProgress)).given_up_by(|| {
+            GIVEN_UP.fetch_add(1, Ordering::SeqCst);
+        }))
     }
 
     fn arm_exit(&self) {

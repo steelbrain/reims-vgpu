@@ -158,18 +158,50 @@ impl dyn Runtime + '_ {
 
 /// A step of the host's exit gate ([`Runtime::exit_step_at`]), ended as it drops, on its thread.
 #[derive(Default)]
-pub struct ExitStep(Option<Box<dyn std::any::Any>>);
+pub struct ExitStep {
+    guard: Option<Box<dyn std::any::Any>>,
+    given_up: GiveUp,
+}
+
+/// Has the host's exit wait no more for a step whose thread stands in a driver's call that may
+/// never return ([`ExitStep::give_up`]), from any thread. It does nothing once the step has ended.
+#[derive(Clone, Default)]
+pub struct GiveUp(Option<Arc<dyn Fn() + Send + Sync>>);
+
+impl GiveUp {
+    /// Gives the step up.
+    pub fn now(&self) {
+        if let Some(give_up) = &self.0 {
+            give_up();
+        }
+    }
+}
 
 impl ExitStep {
     /// The step `guard` holds until it drops.
     pub fn of(guard: Box<dyn std::any::Any>) -> Self {
-        Self(Some(guard))
+        Self {
+            guard: Some(guard),
+            given_up: GiveUp::default(),
+        }
+    }
+
+    /// The step, which `gives_up` gives up.
+    #[must_use]
+    pub fn given_up_by(mut self, gives_up: impl Fn() + Send + Sync + 'static) -> Self {
+        self.given_up = GiveUp(Some(Arc::new(gives_up)));
+        self
+    }
+
+    /// What gives the step up, for another thread to have.
+    pub fn give_up(&self) -> GiveUp {
+        self.given_up.clone()
     }
 }
 
 impl std::fmt::Debug for ExitStep {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.is_some() {
+        f.write_str(if self.guard.is_some() {
             "ExitStep"
         } else {
             "ExitStep(none)"

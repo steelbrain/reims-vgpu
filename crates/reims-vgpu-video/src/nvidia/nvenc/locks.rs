@@ -156,11 +156,17 @@ impl Locks {
         })
     }
 
+    /// The answer of the lock ordered last, waited for until the deadline
+    /// (`crate::nvidia::wait`'s [`Calls::answer_by`]).
+    pub(super) fn answer_by(&self, locking: &Locking) -> Result<Result<Lock, Error>, Unanswered> {
+        self.calls.answer_by(locking, wait::deadline())
+    }
+
     /// Gives the thread the stalled session to finish once its lock
     /// returns (module docs): the record of it that `crate::nvidia::wait`'s list
     /// keeps until the thread has destroyed it.
     pub(super) fn finish(self, finishing: Finishing) -> Unreturned<()> {
-        let finished = self.calls.call(move || finishing.finish());
+        let finished = self.calls.finish(move || finishing.finish());
         Unreturned::new(finished, Vec::new())
     }
 }

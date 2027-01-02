@@ -89,9 +89,9 @@ use reims_vgpu_vulkan::core::platform::Platform;
 
 use super::super::decode::{GuestEncoder, GuestSource, running_takes};
 use super::super::video_host::{
-    BackendError, EncodeChecks, EncodeFrame, EncodeSource, Encoded, FrameSource, HostEncoder,
-    Limits, MadeEncoder, OutputPlane, QUALITY_ADJUSTED_CODE, SourcePlane, encode_entry,
-    encode_profile, frame_rate_of, rate_of, source_format, wire_profile,
+    AccessUnit, BackendError, EncodeChecks, EncodeFrame, EncodeSource, Encoded, FrameSource,
+    HostEncoder, Limits, MadeEncoder, OutputPlane, QUALITY_ADJUSTED_CODE, SourcePlane,
+    encode_entry, encode_profile, frame_rate_of, rate_of, source_format, wire_profile,
 };
 use super::super::vt_encode::{
     buffer_planes, encoders_of, host_planes, quality_percent, source_planes,
@@ -441,7 +441,7 @@ impl<P: Platform> VaEncoder<P> {
         &mut self,
         frame: &EncodeFrame,
         source: &mut FrameSource<'_, P>,
-        out: &mut [u8],
+        out: &mut dyn AccessUnit,
     ) -> Result<Encoded, BackendError> {
         let input = self.taken(frame)?;
         if let Some(encoded) = self.filled(&input, source, out, frame.in_place)? {
@@ -489,7 +489,7 @@ impl<P: Platform> VaEncoder<P> {
         &mut self,
         input: &InputFrame<'_>,
         source: &FrameSource<'_, P>,
-        out: &mut [u8],
+        out: &mut dyn AccessUnit,
         in_place: bool,
     ) -> Result<Option<Encoded>, BackendError> {
         let encoder = self.made.get()?;
@@ -511,7 +511,7 @@ impl<P: Platform> VaEncoder<P> {
         &mut self,
         input: &InputFrame<'_>,
         source: &EncodeSource,
-        out: &mut [u8],
+        out: &mut dyn AccessUnit,
         in_place: bool,
     ) -> Result<Encoded, BackendError> {
         let encoder = self.made.get()?;
@@ -532,7 +532,7 @@ impl<P: Platform> VaEncoder<P> {
     fn finish_coded(
         &mut self,
         mut coded: Vec<Coded<reims_vgpu_video::vaapi::Error>>,
-        out: &mut [u8],
+        out: &mut dyn AccessUnit,
     ) -> Result<Encoded, BackendError> {
         let encoder = self.made.get()?;
         said_quality(encoder, &mut self.quality_said);
@@ -561,17 +561,10 @@ impl<P: Platform> VaEncoder<P> {
                 FrameType::B => RGFX_VIDEO_PICTURE_B,
             },
         };
-        match out.get_mut(..au.len()) {
-            Some(to) => {
-                to.copy_from_slice(&au);
-                self.key_next = false;
-            }
-            None => {
-                // The frame is in the encoder's references: the next one starts afresh.
-                encoded.overflow = true;
-                self.key_next = true;
-            }
-        }
+        // Of one that does not fit, the frame is in the encoder's references: the next one starts
+        // afresh.
+        encoded.overflow = !out.put(&au);
+        self.key_next = encoded.overflow;
         Ok(encoded)
     }
 
@@ -593,7 +586,7 @@ impl<P: Platform> VaEncoder<P> {
         &mut self,
         frame: &EncodeFrame,
         source: &EncodeSource,
-        out: &mut [u8],
+        out: &mut dyn AccessUnit,
     ) -> Result<Encoded, BackendError> {
         let encoded = (self.taken(frame))
             .and_then(|input| self.encode_host(&input, source, out, frame.in_place));
@@ -634,7 +627,7 @@ impl<P: Platform> HostEncoder<P> for VaEncoder<P> {
         &mut self,
         frame: &EncodeFrame,
         source: &mut FrameSource<'_, P>,
-        out: &mut [u8],
+        out: &mut dyn AccessUnit,
     ) -> Result<Encoded, BackendError> {
         let encoded = self.encode_into(frame, source, out);
         self.failed_in_place(frame, &encoded);

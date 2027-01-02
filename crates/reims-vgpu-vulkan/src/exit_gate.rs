@@ -47,6 +47,11 @@
 //!   its caller names ([`step_at`]): a thread's outermost step takes a slot of [`SITE_SLOTS`] as it
 //!   begins and empties it as it ends, so that the close can name the steps it waits for. Past
 //!   [`SITE_SLOTS`] outermost steps at once, the rest are counted and not named.
+//! - **Given up on.** A driver's call can stand for good: its GPU never finishes what the call
+//!   waits for. Who else waits for that call ends its own wait at a deadline, and gives the step
+//!   up ([`Waiver::give_up`]): from then on neither wait above waits for it. It is still in
+//!   progress, its thread in the driver, so a close ahead of the exit answers false and the host
+//!   ends with `_exit`, beside no destructor.
 //! - **Its order.** The C library runs exit handlers in the reverse order of their registration,
 //!   so the hook runs before every destructor registered before it. It is registered as a compile
 //!   pool starts, after the driver was loaded; again as the video crate loads a driver
@@ -95,16 +100,44 @@ const TARGET: &str = "reims_vgpu_vulkan::exit_gate";
 /// How many outermost steps in progress at once the gate names by where they began ([`SITES`]).
 pub const SITE_SLOTS: usize = 64;
 
-/// One slot of [`SITES`]: the site of the outermost step that took it, or null. On a cache line
-/// of its own, so that steps of threads in neighbouring slots write no line in common.
+/// One slot of [`SITES`]. On a cache line of its own, so that steps of threads in neighbouring
+/// slots write no line in common.
 #[repr(align(128))]
-struct SiteSlot(AtomicPtr<Location<'static>>);
+struct SiteSlot {
+    /// The site of the outermost step that took it, or null.
+    site: AtomicPtr<Location<'static>>,
+    /// How many steps took it so far: which one a [`Waiver`] is of.
+    taken: AtomicU64,
+    /// That step and those inside it, each counted in [`IN_PROGRESS`] for as long as here at least.
+    steps: AtomicU64,
+    /// The last of the steps that took it to be given up ([`Waiver::give_up`]), by `taken`.
+    given_up: AtomicU64,
+}
+
+impl SiteSlot {
+    const fn new() -> Self {
+        Self {
+            site: AtomicPtr::new(std::ptr::null_mut()),
+            taken: AtomicU64::new(0),
+            steps: AtomicU64::new(0),
+            given_up: AtomicU64::new(0),
+        }
+    }
+
+    /// The steps in progress of a thread whose outermost one was given up, else 0.
+    fn steps_given_up(&self) -> u64 {
+        let taken = self.taken.load(Ordering::SeqCst);
+        if taken == 0 || self.given_up.load(Ordering::SeqCst) != taken {
+            return 0;
+        }
+        self.steps.load(Ordering::SeqCst)
+    }
+}
 
 /// Where each outermost step in progress began (the module docs): a thread's outermost step takes
 /// a free slot as it begins, after it was counted in [`IN_PROGRESS`], and empties it before its
 /// count ends. Only `Location::caller`'s `'static` sites are stored.
-static SITES: [SiteSlot; SITE_SLOTS] =
-    [const { SiteSlot(AtomicPtr::new(std::ptr::null_mut())) }; SITE_SLOTS];
+static SITES: [SiteSlot; SITE_SLOTS] = [const { SiteSlot::new() }; SITE_SLOTS];
 
 thread_local! {
     /// The steps this thread is inside.
@@ -128,6 +161,39 @@ pub struct Step {
     /// The slot of [`SITES`] this step took, where it is its thread's outermost and found one.
     slot: Option<usize>,
     _not_send: PhantomData<*const ()>,
+}
+
+impl Step {
+    /// What another thread gives this step up by; `None` where the step is inside another, or
+    /// found no slot of [`SITES`]: the exit then waits for it as for any.
+    pub fn waiver(&self) -> Option<Waiver> {
+        let slot = self.slot?;
+        let taken = SITES.get(slot)?.taken.load(Ordering::SeqCst);
+        Some(Waiver { slot, taken })
+    }
+}
+
+/// What gives up a step of another thread's ([`Step::waiver`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Waiver {
+    slot: usize,
+    /// Which of the slot's steps.
+    taken: u64,
+}
+
+impl Waiver {
+    /// The step's thread stands in a call that may never return: the process's exit waits for it,
+    /// and for the steps inside it, no more (the module docs). Nothing where the step has ended.
+    pub fn give_up(self) {
+        if let Some(slot) = SITES.get(self.slot) {
+            slot.given_up.fetch_max(self.taken, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The steps in progress whose thread was given up ([`Waiver::give_up`]).
+pub fn steps_given_up() -> u64 {
+    SITES.iter().map(SiteSlot::steps_given_up).sum()
 }
 
 /// A step of this thread's: `None` once the process's exit closed the gate, unless the step is
@@ -169,7 +235,8 @@ pub fn stay() -> ! {
 /// registered once more first, so that the exit writes the counts. Then waits for the steps in
 /// progress on other threads until `until`, a making's included. True once none is in progress;
 /// false where one still is at `until`, whose thread may still be in a GPU's driver. A later call
-/// closes nothing more and waits again.
+/// closes nothing more and waits again. A step given up ([`Waiver::give_up`]) is not waited for, and
+/// the answer is false.
 ///
 /// Logs what it found (the module docs): at debug, the close's time (the hook's registration
 /// included), the steps in progress on other threads then, how many were makings and where the
@@ -190,7 +257,7 @@ pub fn close_ahead(until: MonoTime) -> bool {
         String::new()
     };
     let mut now = closed;
-    while others_in_progress() > 0 {
+    while others_awaited() > 0 {
         if now >= until {
             log::warn!(
                 target: TARGET,
@@ -206,6 +273,16 @@ pub fn close_ahead(until: MonoTime) -> bool {
         }
         clock.sleep_until(Deadline::Mono(now.saturating_add(POLL).min(until)));
         now = clock.now_mono();
+    }
+    let given_up = others_in_progress();
+    if given_up > 0 {
+        log::warn!(
+            target: TARGET,
+            "the gate closed ahead of the exit waits for none of {given_up} steps that stand in a \
+             driver's call, each given up before{}",
+            begun_at(&sites_of_others())
+        );
+        return false;
     }
     log::debug!(
         target: TARGET,
@@ -234,7 +311,7 @@ fn sites_of_others() -> String {
     let own = SLOT.try_with(Cell::get).ok().flatten();
     let mut at: BTreeMap<(&'static str, u32, u32), u64> = BTreeMap::new();
     for (i, slot) in SITES.iter().enumerate() {
-        let site = slot.0.load(Ordering::SeqCst);
+        let site = slot.site.load(Ordering::SeqCst);
         if site.is_null() || own == Some(i) {
             continue;
         }
@@ -362,7 +439,16 @@ fn enter_at(making: bool, site: &'static Location<'static>) -> Option<Step> {
         MAKINGS.fetch_add(1, Ordering::SeqCst);
     }
     DEPTH.with(|d| d.set(depth + 1));
-    let slot = if depth == 0 { take_slot(site) } else { None };
+    let slot = if depth == 0 {
+        take_slot(site)
+    } else {
+        // After the count above, and it ends before the count does: a slot's steps are always
+        // among those in progress.
+        if let Some(own) = own_slot() {
+            own.steps.fetch_add(1, Ordering::SeqCst);
+        }
+        None
+    };
     Some(Step {
         making,
         slot,
@@ -377,8 +463,8 @@ fn take_slot(site: &'static Location<'static>) -> Option<usize> {
     let first = HINT.with(Cell::get).min(SITE_SLOTS - 1);
     let taken = (first..SITE_SLOTS).chain(0..first).find(|&i| {
         SITES.get(i).is_some_and(|slot| {
-            slot.0.load(Ordering::Relaxed).is_null()
-                && (slot.0)
+            slot.site.load(Ordering::Relaxed).is_null()
+                && (slot.site)
                     .compare_exchange(
                         std::ptr::null_mut(),
                         site,
@@ -388,16 +474,28 @@ fn take_slot(site: &'static Location<'static>) -> Option<usize> {
                     .is_ok()
         })
     })?;
+    if let Some(slot) = SITES.get(taken) {
+        slot.taken.fetch_add(1, Ordering::SeqCst);
+        slot.steps.store(1, Ordering::SeqCst);
+    }
     HINT.with(|h| h.set(taken));
     SLOT.with(|s| s.set(Some(taken)));
     Some(taken)
 }
 
+/// The slot of this thread's outermost step, where it took one.
+fn own_slot() -> Option<&'static SiteSlot> {
+    SITES.get(SLOT.try_with(Cell::get).ok().flatten()?)
+}
+
 impl Drop for Step {
     fn drop(&mut self) {
         DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        if let Some(own) = own_slot() {
+            own.steps.fetch_sub(1, Ordering::SeqCst);
+        }
         if let Some(slot) = self.slot.and_then(|i| SITES.get(i)) {
-            slot.0.store(std::ptr::null_mut(), Ordering::SeqCst);
+            slot.site.store(std::ptr::null_mut(), Ordering::SeqCst);
             let _ = SLOT.try_with(|s| s.set(None));
         }
         if self.making {
@@ -458,13 +556,13 @@ extern "C" fn at_exit() {
 fn wait_for_others() {
     let others = others_in_progress;
     // A step of a thread the system ended stays in progress, and calls no driver any more.
-    if others() == 0 || crate::os::threads_ended() {
+    if others_awaited() == 0 || crate::os::threads_ended() {
         return;
     }
     let clock = crate::os::OsClock::new();
     let start = clock.now_mono();
     let mut said = false;
-    while others() > 0 {
+    while others_awaited() > 0 {
         let bound = if MAKINGS.load(Ordering::SeqCst) > 0 {
             MAKING_BOUND
         } else {
@@ -498,6 +596,18 @@ fn wait_for_others() {
 fn others_in_progress() -> u64 {
     let own = DEPTH.try_with(Cell::get).unwrap_or(0);
     IN_PROGRESS.load(Ordering::SeqCst).saturating_sub(own)
+}
+
+/// Those of them the exit waits for: all but the ones given up ([`Waiver::give_up`]).
+fn others_awaited() -> u64 {
+    loop {
+        let given_up = steps_given_up();
+        let others = others_in_progress();
+        // Read again, as a thread given up may begin or end a step inside its own meanwhile.
+        if steps_given_up() == given_up {
+            return others.saturating_sub(given_up);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -929,6 +1039,56 @@ pub(crate) mod tests {
         thread.join().unwrap();
         assert!(sites.contains(&at(named)), "{sites}");
         assert!(!sites.contains(&at(here)), "{sites}");
+    }
+
+    /// A close ahead of the exit waits for no step given up, nor for the steps inside it, and
+    /// answers false, as its thread is still in its call; a step that ended before it was given up
+    /// leaves the next one that takes its slot awaited, and one not given up is waited for.
+    #[test]
+    fn a_step_given_up_is_not_waited_for_and_the_host_is_told() {
+        const TEST: &str =
+            "exit_gate::tests::a_step_given_up_is_not_waited_for_and_the_host_is_told";
+        if is_child(TEST) {
+            let clock = crate::os::OsClock::new();
+            let ended = step().and_then(|step| step.waiver()).unwrap();
+            let in_a_step = || {
+                let (began, at_begin) = std::sync::mpsc::channel();
+                std::thread::Builder::new()
+                    .name("in a step".into())
+                    .spawn(move || {
+                        let outer = step().unwrap();
+                        let _inner = step().unwrap();
+                        began.send(outer.waiver().unwrap()).unwrap();
+                        stay();
+                    })
+                    .unwrap();
+                at_begin.recv().unwrap()
+            };
+            let stands = in_a_step();
+            ended.give_up();
+            let soon = || clock.now_mono().saturating_add(Duration::from_millis(50));
+            say(&format!("awaited {}", others_awaited()));
+            say(&format!("in time {}", close_ahead(soon())));
+            stands.give_up();
+            say(&format!("then awaited {}", others_awaited()));
+            let began = clock.now_mono();
+            let may_exit = close_ahead(began.saturating_add(Duration::from_secs(60)));
+            let waited = clock.now_mono().saturating_duration_since(began);
+            say(&format!("given up {may_exit}, at once {}", waited < BOUND));
+            // SAFETY: the C library's exit, which never returns.
+            unsafe { exit(0) }
+        }
+        let (log, status) = child_that_ends(TEST);
+        assert_eq!(status, Some(0), "{log}");
+        for line in [
+            "awaited 2",
+            "in time false",
+            "then awaited 0",
+            "given up false, at once true",
+        ] {
+            assert!(log.lines().any(|l| l == line), "no {line:?}: {log}");
+        }
+        assert!(!log.contains("the exit waits for"), "{log}");
     }
 
     /// A step inside a step is part of it: both count until they end, and a making counts among

@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::mpsc;
 
 use reims_vgpu_graphics::ops::video::{
     RGFX_VIDEO_ENCODE_HARD_LIMIT, RGFX_VIDEO_ENCODE_NON_REFERENCE, RGFX_VIDEO_PICTURE_I,
@@ -59,9 +60,8 @@ enum Seen {
     /// A frame taken: its index, whether it carried settings, whether it was forced a keyframe,
     /// and whether it is coded in place of the last.
     Took(u64, bool, bool, bool),
-    /// A frame encoded: its index, its source's first luma byte and chroma byte, and the
-    /// capacity it had.
-    Finished(u64, u8, u8, usize),
+    /// A frame encoded: its index, and its source's first luma byte and chroma byte.
+    Finished(u64, u8, u8),
 }
 
 type Log = Arc<Mutex<Vec<Seen>>>;
@@ -103,7 +103,7 @@ impl HostEncoder<P> for Encoder {
         &mut self,
         frame: &EncodeFrame,
         source: &mut FrameSource<'_, P>,
-        out: &mut [u8],
+        out: &mut dyn AccessUnit,
     ) -> Result<Encoded, BackendError> {
         let index = frame.frame_index;
         self.log.lock().push(Seen::Took(
@@ -116,14 +116,11 @@ impl HostEncoder<P> for Encoder {
         let source = source.host()?;
         // SAFETY: each plane's first row lies in the source's host bytes.
         let (luma, chroma) = unsafe { (*source.luma.at, *source.chroma.at) };
-        (self.log.lock()).push(Seen::Finished(index, luma, chroma, out.len()));
+        (self.log.lock()).push(Seen::Finished(index, luma, chroma));
         let Answer::Unit(len) = answer else {
             return Err("the hardware failed".into());
         };
-        let fits = len <= out.len();
-        if fits {
-            out[..len].fill(index as u8);
-        }
+        let fits = out.put(&vec![index as u8; len]);
         Ok(Encoded {
             size: len as u64,
             overflow: !fits,
@@ -286,11 +283,11 @@ fn an_encode_writes_its_access_unit_then_its_result_then_signals() {
         *log.lock(),
         [
             Seen::Took(0, true, false, false),
-            Seen::Finished(0, 0x11, 0x22, 512),
+            Seen::Finished(0, 0x11, 0x22),
             Seen::Took(1, false, false, false),
-            Seen::Finished(1, 0x11, 0x22, 512),
+            Seen::Finished(1, 0x11, 0x22),
             Seen::Took(1, false, false, true),
-            Seen::Finished(1, 0x11, 0x22, 512),
+            Seen::Finished(1, 0x11, 0x22),
         ]
     );
     drop(s);
@@ -313,7 +310,7 @@ impl HostEncoder<P> for Timed {
         &mut self,
         _frame: &EncodeFrame,
         _source: &mut FrameSource<'_, P>,
-        _out: &mut [u8],
+        _out: &mut dyn AccessUnit,
     ) -> Result<Encoded, BackendError> {
         let (takes, go) = self.frames.pop_front().ok_or("a frame past the test's")?;
         go.recv().map_err(|_| "the test is gone")?;
@@ -336,14 +333,7 @@ fn an_encode_session_s_end_says_its_frames_times() {
             (Duration::from_millis(8), second_go),
         ]),
     };
-    let s = HostEncodeSession::new(
-        &p.device(),
-        crate::video::runtime::PlatformRuntime::of(&p),
-        RGFX_VIDEO_CODEC_H264,
-        "test",
-        Box::new(encoder),
-    )
-    .unwrap();
+    let s = on_the_virtual_clock(&p, Box::new(encoder));
     assert_eq!(s.counts.lock().times(), "");
     let (src, out) = (source(&p), buffer(&p, 4096, SHARED));
     with_settings(&s, settings(), &encode(&src, &out, 0)).unwrap();
@@ -368,6 +358,216 @@ fn an_encode_session_s_end_says_its_frames_times() {
         "; 4.000 ms each to encode (the copy out of the cache 1.500 ms), 5.000 ms at most, after a \
          wait of 0.000 ms each"
     );
+}
+
+/// A session on `p`'s clock.
+fn on_the_virtual_clock(
+    p: &Arc<FakePlatform>,
+    encoder: Box<dyn HostEncoder<P>>,
+) -> HostEncodeSession<P> {
+    HostEncodeSession::new(
+        &p.device(),
+        crate::video::runtime::PlatformRuntime::of(p),
+        RGFX_VIDEO_CODEC_H264,
+        "test",
+        encoder,
+    )
+    .unwrap()
+}
+
+/// Frames that each take all but the longest a frame may lose no session: the bound is each
+/// frame's own.
+#[test]
+fn slow_frames_lose_no_session() {
+    let p = Arc::new(FakePlatform::new());
+    let takes = ENCODE_WAIT - Duration::from_millis(1);
+    let (go, frames): (Vec<_>, VecDeque<_>) = (0..3)
+        .map(|_| mpsc::channel())
+        .map(|(go, goes)| (go, (takes, goes)))
+        .unzip();
+    let encoder = Timed {
+        platform: Arc::clone(&p),
+        frames,
+    };
+    let s = on_the_virtual_clock(&p, Box::new(encoder));
+    let (src, out) = (source(&p), buffer(&p, 4096, SHARED));
+    s.encode_settings(&settings()).unwrap();
+    for (index, go) in go.iter().enumerate() {
+        let value = s.encode(&encode(&src, &out, index as u64)).unwrap();
+        go.send(()).unwrap();
+        assert!(event_of(&s).wait_until_signaled_value(value, 100_000));
+        assert_eq!(result_in(&bytes(&out)).status, RGFX_VIDEO_ENCODE_OK);
+    }
+    assert!(!s.frames.state.lock().lost);
+}
+
+/// A host that sleeps in the middle of a frame loses no session, as the frame ends once it is
+/// awake: the clock counts the sleep.
+#[test]
+fn a_host_that_slept_in_a_frame_loses_no_session() {
+    let p = Arc::new(FakePlatform::new());
+    let (encoder, standing) = stands(false);
+    let s = on_the_virtual_clock(&p, encoder);
+    let (src, out) = (source(&p), buffer(&p, 4096, SHARED));
+    with_settings(&s, settings(), &encode(&src, &out, 0)).unwrap();
+    standing.began.recv_timeout(REAL).expect("the frame's call");
+    p.virtual_clock().advance(Duration::from_secs(3600));
+    // Room for the watch to see it late.
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!s.frames.state.lock().lost);
+    standing.returns.send(()).unwrap();
+    assert!(event_of(&s).wait_until_signaled_value(1, 100_000));
+    assert_eq!(result_in(&bytes(&out)).status, RGFX_VIDEO_ENCODE_OK);
+}
+
+/// How long, in real time, a test waits for a thread of its own.
+const REAL: Duration = Duration::from_secs(10);
+
+/// Has the time pass that a call which stands has, until its session is lost.
+fn until_lost(p: &FakePlatform, frames: &Frames<P>) {
+    p.virtual_clock().advance(ENCODE_WAIT);
+    for _ in 0..REAL.as_millis() {
+        if frames.state.lock().lost {
+            return;
+        }
+        // Once the watch has seen it late, which it does on a thread of its own.
+        p.virtual_clock().advance(AWAKE);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("the session is not lost");
+}
+
+/// An encoder whose calls into its driver stand until the test has them return, as they do where
+/// the GPU never finishes: a frame's, and, where `stands_at_its_end`, the one that ends it.
+struct Stands {
+    stands_at_its_end: bool,
+    /// Sent as each call begins.
+    began: mpsc::Sender<()>,
+    /// What each call waits for.
+    returns: mpsc::Receiver<()>,
+    /// Whether a frame's access unit, written once its call returned, went anywhere.
+    written: mpsc::Sender<bool>,
+}
+
+/// What the test has of a [`Stands`].
+struct Standing {
+    began: mpsc::Receiver<()>,
+    returns: mpsc::Sender<()>,
+    written: mpsc::Receiver<bool>,
+}
+
+fn stands(stands_at_its_end: bool) -> (Box<Stands>, Standing) {
+    let ((began, begins), (returns, goes), (written, writes)) =
+        (mpsc::channel(), mpsc::channel(), mpsc::channel());
+    let encoder = Stands {
+        stands_at_its_end,
+        began,
+        returns: goes,
+        written,
+    };
+    let test = Standing {
+        began: begins,
+        returns,
+        written: writes,
+    };
+    (Box::new(encoder), test)
+}
+
+impl HostEncoder<P> for Stands {
+    fn checks(&self) -> Box<dyn EncodeChecks> {
+        Box::new(Widest(u32::MAX))
+    }
+
+    fn encode(
+        &mut self,
+        _frame: &EncodeFrame,
+        _source: &mut FrameSource<'_, P>,
+        out: &mut dyn AccessUnit,
+    ) -> Result<Encoded, BackendError> {
+        let _ = self.began.send(());
+        let _ = self.returns.recv();
+        let _ = self.written.send(out.put(&[7; 10]));
+        Ok(Encoded::default())
+    }
+}
+
+impl Drop for Stands {
+    fn drop(&mut self) {
+        if self.stands_at_its_end {
+            let _ = self.began.send(());
+            let _ = self.returns.recv();
+        }
+    }
+}
+
+/// A frame whose call into the driver never returns loses its session, and nothing else stands
+/// for good: past [`ENCODE_WAIT`] and [`AWAKE`] the frame, those queued behind it and the one whose encode waits
+/// for a place are answered as failed, a later one is at once, the process's exit does not wait for
+/// the call, another session's frames go on, and the session ends while the call still stands. A
+/// call that returns after all writes nothing into the guest's buffers.
+#[test]
+fn a_frame_whose_call_never_returns_loses_its_session_alone() {
+    let p = Arc::new(FakePlatform::new());
+    let (encoder, standing) = stands(false);
+    let s = on_the_virtual_clock(&p, encoder);
+    let src = source(&p);
+    let outs: Vec<_> = (0..5).map(|_| buffer(&p, 4096, SHARED)).collect();
+    s.encode_settings(&settings()).unwrap();
+    let held = QUEUED as u64 + 1;
+    for index in 0..held {
+        let out = &outs[index as usize];
+        s.encode(&encode(&src, out, index)).unwrap();
+    }
+    standing.began.recv_timeout(REAL).expect("the frame's call");
+    std::thread::scope(|scope| {
+        let waits = scope.spawn(|| s.encode(&encode(&src, &outs[3], held)).unwrap());
+        until_lost(&p, &s.frames);
+        assert_eq!(waits.join().unwrap(), held + 1);
+    });
+    assert!(event_of(&s).wait_until_signaled_value(held + 1, 100_000));
+    let last = s.encode(&encode(&src, &outs[4], held + 1)).unwrap();
+    assert!(event_of(&s).wait_until_signaled_value(last, 0), "at once");
+    for (index, out) in outs.iter().enumerate() {
+        assert_eq!(result_in(&bytes(out)), failed(), "frame {index}");
+    }
+    assert!(reims_vgpu_vulkan::exit_gate::steps_given_up() >= 1);
+    let other = session(&p, vec![], &Log::default());
+    let others = buffer(&p, 4096, SHARED);
+    with_settings(&other, settings(), &encode(&src, &others, 0)).unwrap();
+    assert!(event_of(&other).wait_until_signaled_value(1, 100_000));
+    assert_eq!(result_in(&bytes(&others)).status, RGFX_VIDEO_ENCODE_OK);
+    drop((s, other));
+
+    // The guest has its buffers back by now.
+    standing.returns.send(()).unwrap();
+    let written = standing.written.recv_timeout(REAL);
+    assert_eq!(written, Ok(false), "a late access unit was written");
+    let first = bytes(&outs[0]);
+    assert!(first[..1024].iter().all(|&x| x == UNTOUCHED));
+    assert_eq!(result_in(&first), failed());
+}
+
+/// A session's end waits no longer than a frame may take for its encoder's, whose call into the
+/// driver may stand too, and neither does the process's exit.
+#[test]
+fn an_encoder_s_end_that_never_returns_does_not_hold_its_session_s() {
+    let p = Arc::new(FakePlatform::new());
+    let (encoder, standing) = stands(true);
+    let s = on_the_virtual_clock(&p, encoder);
+    let (src, out) = (source(&p), buffer(&p, 4096, SHARED));
+    with_settings(&s, settings(), &encode(&src, &out, 0)).unwrap();
+    standing.began.recv_timeout(REAL).expect("the frame's call");
+    standing.returns.send(()).unwrap();
+    assert_eq!(standing.written.recv_timeout(REAL), Ok(true));
+    let frames = Arc::clone(&s.frames);
+    std::thread::scope(|scope| {
+        let ending = scope.spawn(|| drop(s));
+        standing.began.recv_timeout(REAL).expect("the end's call");
+        until_lost(&p, &frames);
+        ending.join().unwrap();
+    });
+    assert_eq!(result_in(&bytes(&out)).status, RGFX_VIDEO_ENCODE_OK);
+    assert!(reims_vgpu_vulkan::exit_gate::steps_given_up() >= 1);
 }
 
 /// An access unit past the capacity writes none of its bytes, and its result says the bytes it
@@ -623,7 +823,7 @@ impl HostEncoder<P> for Slow {
         &mut self,
         frame: &EncodeFrame,
         _source: &mut FrameSource<'_, P>,
-        _out: &mut [u8],
+        _out: &mut dyn AccessUnit,
     ) -> Result<Encoded, BackendError> {
         use std::sync::atomic::Ordering::SeqCst;
         let busy = &self.0;
@@ -696,7 +896,7 @@ fn a_source_in_a_device_cache_is_copied_out_of_it_first() {
     assert_eq!(result_in(&bytes(&out)).status, RGFX_VIDEO_ENCODE_OK);
     assert_eq!(s.counts.lock().staged, 1);
     let finished = log.lock().last().cloned();
-    assert!(matches!(finished, Some(Seen::Finished(0, _, 0x22, 512))));
+    assert!(matches!(finished, Some(Seen::Finished(0, _, 0x22))));
     drop(s);
 }
 
