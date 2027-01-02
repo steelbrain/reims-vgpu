@@ -55,6 +55,12 @@ void publishedClientState(char *out, size_t size);
 // it; on arm64, whose macOS sees the VM, 0 to the services of an Apple Account.
 void installVmPresent();
 
+#if defined(__arm64e__)
+// Names a Wi-Fi card's address in the device tree, where it has none (RgfxGateVmPresent.cpp): without
+// one macOS signs no request of an Apple Account (rgfx_wifi_address.h).
+void installWifiAddress();
+#endif
+
 #if !defined(__arm64e__)
 // Where XNU took AVX-512 state from CPUID leaf 0xD while leaf 7 says the CPU
 // has none, promote every user thread to AVX-512 state at its first FP use,

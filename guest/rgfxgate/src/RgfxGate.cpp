@@ -229,6 +229,7 @@ void graft_client_initialize() {
 #if defined(__arm64e__)
     // Before the hooks: an Apple Account's services are to read it right at their first start.
     rgfxgate::installVmPresent();
+    rgfxgate::installWifiAddress();
 #endif
     if (!rgfxgate::installHooks())
         return;

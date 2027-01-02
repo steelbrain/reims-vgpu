@@ -21,6 +21,7 @@
 #include "rgfx_bluetool.h"
 #include "rgfx_free_order.h"
 #include "rgfx_vm_present.h"
+#include "rgfx_wifi_address.h"
 
 #if defined(__arm64e__)
 
@@ -80,6 +81,32 @@ void installVmPresent()
 		graft_client_log(kClientID, "Apple Account: its services see no VM");
 	else
 		graft_client_log(kClientID, "Apple Account: its services see the VM, as %s", why);
+}
+
+void installWifiAddress()
+{
+	const char *done = "the device tree has no /chosen";
+	IORegistryEntry *const chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+	if (chosen != nullptr) {
+		OSObject *known = chosen->copyProperty(RGFX_WIFI_ADDRESS_PROPERTY);
+		OSObject *id = chosen->copyProperty(RGFX_ECID_PROPERTY);
+		const OSData *const ecid = OSDynamicCast(OSData, id);
+		if (known != nullptr) {
+			done = "the device tree names one already";
+		} else if (ecid == nullptr || ecid->getLength() != kRgfxEcidBytes) {
+			done = "none, as the device tree has no ECID to make one from";
+		} else {
+			uint8_t address[kRgfxAddressBytes];
+			rgfx_wifi_address(static_cast<const uint8_t *>(ecid->getBytesNoCopy()), address);
+			done = chosen->setProperty(RGFX_WIFI_ADDRESS_PROPERTY, address, sizeof(address))
+			           ? "the device tree names the VM's own"
+			           : "none, as the device tree did not take it";
+		}
+		OSSafeReleaseNULL(known);
+		OSSafeReleaseNULL(id);
+		chosen->release();
+	}
+	graft_client_log(kClientID, "Apple Account: Wi-Fi address: %s", done);
 }
 
 } // namespace rgfxgate
