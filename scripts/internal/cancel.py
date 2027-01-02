@@ -6,7 +6,7 @@
 
 `potluck cancel` ends whatever job it is given, another lane's and another project's among them. This one looks up
 each job in potluck's status first, and cancels it only where its label lane= is LANE or LANE-MORE, as dispatch.sh's
-callers give it. LANE is the caller's own.
+callers give it. LANE is the caller's own. JOB is a job's id, or the number it ends in where no other live job's does.
 
 Take a job's id from potluck's own answer, the field "job" of `dispatch.sh --json`, never from other text: a refusal
 of dispatch.sh's names the job of another lane that is in the way. --sent reads that field alone.
@@ -40,22 +40,32 @@ def lanes():
     return None
 
 
+def named(job, live):
+    """The ids of the LIVE jobs that JOB names: its own, or, as a number, each that ends in it."""
+    return [job] if job in live else [one for one in live if job.isdecimal() and one.endswith(f"-{job}")]
+
+
 def main(lane, jobs):
     live, code = lanes(), 0
     if live is None:
         print("cancel: potluck's status can't be read: nothing is cancelled", file=sys.stderr)
         return 2
-    for job in jobs:
-        owner = live.get(job)
-        if owner is None:
-            print(f"cancel: {job} neither runs nor waits")
-        elif owner != lane and not owner.startswith(f"{lane}-"):
+    for said in jobs:
+        if len(ids := named(said, live)) > 1:
+            print(f"cancel: refused: {said} is the number of {' and of '.join(ids)}", file=sys.stderr)
+            code = 1
+            continue
+        if not ids:
+            print(f"cancel: {said} neither runs nor waits")
+            continue
+        job, owner = ids[0], live[ids[0]]
+        if owner != lane and not owner.startswith(f"{lane}-"):
             print(f"cancel: refused: {job} is {f'of lane {owner}' if owner else 'of no named lane'}, not of {lane}",
                   file=sys.stderr)
             code = 1
-        elif (said := subprocess.run(["potluck", "cancel", job], capture_output=True, text=True,
-                                     stdin=subprocess.DEVNULL)).returncode:
-            print(f"cancel: {job}: {(said.stderr or said.stdout).strip()}", file=sys.stderr)
+        elif (ran := subprocess.run(["potluck", "cancel", job], capture_output=True, text=True,
+                                    stdin=subprocess.DEVNULL)).returncode:
+            print(f"cancel: {job}: {(ran.stderr or ran.stdout).strip()}", file=sys.stderr)
             code = 1
         else:
             print(f"cancel: {job} is cancelled")

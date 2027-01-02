@@ -51,6 +51,18 @@ class Cancel(unittest.TestCase):
         # A lane's part is no name of the whole lane's.
         self.assertEqual(self.cancel("land-cards", "a-1")[:2], (1, []))
 
+    def test_a_job_s_number_names_it_where_it_is_one_job_s(self):
+        """A queued job's number alone was answered with "neither runs nor waits", and the job ran on (2027-01-02)."""
+        self.assertEqual(self.cancel("land", "4", "1")[:2], (0, ["a-4", "a-1"]))
+        self.assertEqual(self.cancel("land", "2", "77"), (1, [], "cancel: 77 neither runs nor waits\n"
+                                                          "cancel: refused: a-2 is of lane early, not of land\n"))
+        status = json.loads((self.root / "status").read_text())
+        status["queued"] += [{"id": id, "spec": {"labels": {"lane": "land"}}} for id in ("b-4", "a-11")]
+        (self.root / "status").write_text(json.dumps(status))
+        self.assertEqual(self.cancel("land", "4", "1", "b-4"),
+                         (1, ["a-1", "b-4"], "cancel: a-1 is cancelled\ncancel: b-4 is cancelled\n"
+                                             "cancel: refused: 4 is the number of a-4 and of b-4\n"))
+
     def test_a_job_that_is_over_needs_nothing(self):
         self.assertEqual(self.cancel("land", "a-77"), (0, [], "cancel: a-77 neither runs nor waits\n"))
 
