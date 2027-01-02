@@ -1537,6 +1537,32 @@ the process's completion thread, which takes the record and then wakes the
 waiting thread, or the queue's completion queue where the buffer has a
 handler.
 
+**A wait that takes its own completion** would save one of the two. The
+waiting thread would sleep in the kext beside the completion thread, as
+`commitAndWaitUntilSubmitted` does, and take the record itself. It isn't
+built. It would reach only a buffer with no handlers and nothing to write
+back, as the others go through the queue's completion queue, and it needs a
+lock held while completions are delivered, so that they stay in ring order.
+It would save 15 to 25 µs a buffer (a guess, **unknown** until built). At
+20 µs the period would fall by 6% at 1600 rounds, by 3% at 6400, and by 8 to
+10% at 9000 and 12000, where the clock would rise too (calculated).
+
+Geekbench 7.1.2's Super Resolution, which has such gaps, would gain about 1%
+of its GPU work and gaps at most (calculated). **Measured** on the same card
+and guest (`job 218301`), from the library's trace and two samples of 2 s:
+- of its 1.8 s in gaps under 2 ms, 1.0 s were the card waiting for a buffer
+  the app had not committed yet, though not for a completion: Metal
+  Performance Shaders Graph was still encoding it. Another 0.7 s were 2580
+  turns from a completion to the next buffer, 259 µs each at the mean;
+- it waits with `waitUntilCompleted`, but on buffers to which Metal
+  Performance Shaders adds handlers. Of the completion thread's samples in
+  the delivery of a completion, 10 to 25% were in one delivered where it was
+  seen, the only kind this would reach.
+
+It is worth building once an app in use is shown to wait for most of its
+buffers with no handler on them, and to spend much of its time in those
+turns.
+
 ### Linux hosts: beside a build
 
 A guest's frame rate beside a build is its vCPUs' share of the CPU. `reims-ctl`
