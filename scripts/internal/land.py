@@ -1830,7 +1830,8 @@ def manifest(text):
 def taken_of(beside, rev, names):
     """What a build that has the crates NAMES takes of metal2vulkan's repository BESIDE at REV: {what: its git id or its
     text}. Each crate's directory; what its sources name outside it, but for its tests and examples, which are not
-    built; and what the workspace's Cargo.toml has for a crate to inherit."""
+    built; and what the workspace's Cargo.toml has for a crate to inherit. Its .cargo/config.toml is in none of it:
+    cargo reads the configuration of the directory it runs in, never a git dependency's."""
     paths = git("ls-tree", "-r", "--name-only", rev, cwd=beside).splitlines()
     show = lambda path: git("show", f"{rev}:{path}", cwd=beside)
     crates = {}
