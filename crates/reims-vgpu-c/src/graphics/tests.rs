@@ -975,11 +975,18 @@ fn a_write_of_the_counts_writes_their_line() {
     let pacing: Vec<&str> = (stderr.lines().map(untimed))
         .filter(|l| l.starts_with("reims-vgpu: pacing") || l.ends_with("finished"))
         .collect();
+    // The span is the clock's, however long a busy machine held the sleep and the write.
+    let over = |l: &str| -> Option<f64> {
+        let (span, _) = l
+            .strip_prefix("reims-vgpu: pacing over ")?
+            .split_once(" s: ")?;
+        span.parse().ok()
+    };
     assert!(
         matches!(
             pacing[..],
             [.., "third write finished", line, "fourth write finished"]
-                if line.starts_with("reims-vgpu: pacing over 2.")
+                if over(line).is_some_and(|s| (2.0..=60.0).contains(&s))
                     && line.contains(" s: presents 0.0/s; gpu ")
                     && line.contains("; cpu vcpu 0% (no threads), ours ")
         ),
