@@ -1,6 +1,7 @@
 // The names the update gate knows (src/rgfx_vm_present.h): which sysctl it answers, and to whom.
 #include "rgfx_vm_present.h"
 #include <cstdio>
+#include <cstring>
 #include <initializer_list>
 
 static int gFailed;
@@ -43,6 +44,33 @@ int main() {
 	for (const char *other : {"", "bluetooth", "bluetoothd2", "bluetoothuserd", "BlueTool"})
 		check(!rgfx_is_bluetoothd(other), other);
 	check(!rgfx_is_bluetoothd(nullptr) && !sees("bluetoothd"), "it is no updater");
+
+	// An arm64 guest's flag, by who reads it: each name whole, as an arm64 kernel keeps it. An Apple
+	// Account's services read 0, or its sign-in ends before the password.
+	const auto flag = [](const char *name) {
+		unsigned int value = 2;
+		memcpy(&value, rgfx_vm_flag_for(name), kRgfxVmFlagBytes);
+		return value;
+	};
+	for (const char *service :
+	     {"adid", "akd", "apsd", "avconferenced", "callservicesd", "fairplayd",
+	      "fairplaydeviceidentityd", "identityservicesd", "imagent"})
+		check(strlen(service) < kRgfxProcName && flag(service) == 0, service);
+	// What must go on seeing the VM: what updates, starts, watches and draws, and names near a service's.
+	for (const char *other :
+	     {"", "ak", "akd2", "amfid", "fairplaydeviceid", "identityservices", "kernel_task", "launchd",
+	      "softwareupdated", "com.apple.MobileSoftwareUpdate.U", "mobileassetd", "bluetoothd",
+	      "watchdogd", "WindowServer", "mobileactivationd", "trustd", "sysctl"})
+		check(flag(other) == 1, other);
+	check(flag(nullptr) == 1, "a read with no process");
+
+	// The property is replaced only where it is the plain number 1 the kernel is known to read.
+	const unsigned char one[] = {1, 0, 0, 0, 0, 0, 0, 0}, zero[] = {0, 0, 0, 0}, odd[] = {1, 0, 0, 1};
+	check(rgfx_is_plain_vm_flag(one, 4), "the flag as it is");
+	check(!rgfx_is_plain_vm_flag(one, 8) && !rgfx_is_plain_vm_flag(one, 1) &&
+	          !rgfx_is_plain_vm_flag(one, 0) && !rgfx_is_plain_vm_flag(nullptr, 4) &&
+	          !rgfx_is_plain_vm_flag(zero, 4) && !rgfx_is_plain_vm_flag(odd, 4),
+	      "a flag of another form is left alone");
 
 	// The oid is looked at before any process: no other oid's read asks who reads.
 	struct Oid {

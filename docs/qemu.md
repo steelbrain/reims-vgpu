@@ -4578,6 +4578,29 @@ arguments goes before the saved one. The block has room for 31 characters.
 The ECID, which the VM's macOS is bound to, is another value, and a new
 serial number leaves it as it is.
 
+### arm64 guests: signing in to an Apple Account
+
+An arm64 guest sees that it is a VM: `kern.hv_vmm_present` reads 1, and macOS needs it where it starts
+kexts, updates itself and looks for Bluetooth. An Apple Account's services ask too, and its sign-in
+failed in every arm64 VM before a password was asked for, as `akd` got no identity for the computer:
+`ADIProvisioningEnd failed. Error: -43004`, and a 503 from Apple's server where it tried again at once
+(**measured**, macOS 27.3, under HVF; the same under Rootstock). So RgfxGate answers 0 to nine services
+of an account and 1 to all others (`guest/rgfxgate/src/rgfx_vm_present.h` names them and says why). The
+kernel reads the answer on each call from the property `vmm-present` of the device tree's `/defaults`,
+and RgfxGate puts one there whose bytes go by the process that reads them, before launchd starts.
+Where the property or the kernel's `OSData` is not as known, it stays as it is, and the kext says so in
+Graft's log.
+
+With it `akd`'s first try after a start succeeds (`ADIProvisioningEnd succeeded!`, **measured**, macOS
+27.3 under HVF and under Rootstock), with the VM's own model, `VirtualMac2,1`, and its `REIMS` serial number. Not
+**measured** by us: a whole sign-in, which needs an account. Push notifications are another matter:
+`apsd` refuses a certificate for such a serial number (`apsctl status`: "invalid machine serial number").
+To see how a guest fares, which needs no account:
+
+```sh
+log show --last boot --info --predicate 'process == "akd"' | grep ADIProvisioning
+```
+
 ### arm64 guests: the device on Ambrosia
 
 `firmware/ambrosia` is the device's driver module for Ambrosia

@@ -26,9 +26,13 @@
 #define RGFX_VM_PRESENT "hv_vmm_present"
 
 // The bytes of the longer name the kernel keeps of a process (proc_best_name): 32 characters of its
-// executable's name and the terminator. Its shorter name, proc_selfname's, is cut at 16, where every
-// service named com.apple.Mobile... reads the same.
+// executable's name and the terminator. Its shorter name, which an x86-64 kernel's proc_selfname
+// gives, is cut at 16, where every service named com.apple.Mobile... reads the same. An arm64 kernel's
+// gives the longer one (**read**, macOS 14.6.1 to 27.3.1).
 enum { kRgfxProcName = 33 };
+
+// The property of an arm64 guest's device tree, in /defaults, that kern.hv_vmm_present reads.
+#define RGFX_VMM_PRESENT_PROPERTY "vmm-present"
 
 static inline bool rgfx_same_name(const char *a, const char *b) {
 	const size_t n = strlen(b);
@@ -58,6 +62,44 @@ static inline bool rgfx_sees_vm(const char *name) {
 // Whether the process named `name`, as the kernel cuts it, is macOS's Bluetooth service.
 static inline bool rgfx_is_bluetoothd(const char *name) {
 	return name != NULL && rgfx_is_process(name, "bluetoothd");
+}
+
+// Whether the process named `name`, as an arm64 kernel keeps it, is one of the services of an Apple
+// Account, which an arm64 guest shows no VM. In one they try to make themselves known to Apple as a
+// VM's, which no VM of ours can: akd, which signs in, asks adid for what identifies the computer, and
+// that ended with the error -43004 before a password was asked for. With the two seeing none it
+// succeeds (both measured on macOS 27.3, under HVF and under Rootstock). The other seven, those of push
+// notifications, FaceTime, Messages and FairPlay, are not measured to need it: a user signed in with
+// these nine on macOS 27.3.1, and an x86-64 guest shows none of them a VM. mobileactivationd, trustd, transparencyd and the App Store's services ask too:
+// they see the VM, and nothing else was tried. The updaters, bluetoothd, watchdogd and what draws need
+// to see it.
+static inline bool rgfx_serves_account(const char *name) {
+	static const char *const kServices[] = {
+	    "adid",          "akd",           "apsd",
+	    "avconferenced", "callservicesd", "fairplayd",
+	    "fairplaydeviceidentityd",        "identityservicesd",
+	    "imagent",
+	};
+	if (name == NULL)
+		return false;
+	for (const char *const service : kServices)
+		if (rgfx_same_name(name, service))
+			return true;
+	return false;
+}
+
+// The bytes of an arm64 guest's vmm-present for the process named `name`: never null, as the kernel
+// copies from them unasked, and `kRgfxVmFlagBytes` long.
+static inline const void *rgfx_vm_flag_for(const char *name) {
+	static const unsigned int kVm = 1, kNoVm = 0;
+	return rgfx_serves_account(name) ? &kNoVm : &kVm;
+}
+enum { kRgfxVmFlagBytes = 4 };
+
+// Whether `bytes`, `length` of them, are the plain flag an arm64 guest's vmm-present is known to be.
+static inline bool rgfx_is_plain_vm_flag(const void *bytes, size_t length) {
+	const unsigned char *const b = (const unsigned char *)bytes;
+	return b != NULL && length == kRgfxVmFlagBytes && b[0] == 1 && b[1] == 0 && b[2] == 0 && b[3] == 0;
 }
 
 // Whether a read of the integer oid `oid` is answered 1. `known` is kern.hv_vmm_present's oid once a

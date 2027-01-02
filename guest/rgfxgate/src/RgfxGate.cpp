@@ -226,6 +226,10 @@ OSDefineMetaClassAndStructors(RgfxGate, IOService)
 void graft_client_initialize() {
     if (!graft_client_ready(rgfxgate::kClientID))
         return;
+#if defined(__arm64e__)
+    // Before the hooks: an Apple Account's services are to read it right at their first start.
+    rgfxgate::installVmPresent();
+#endif
     if (!rgfxgate::installHooks())
         return;
 #if !defined(__arm64e__)

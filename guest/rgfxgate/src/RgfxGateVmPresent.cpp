@@ -1,9 +1,10 @@
 // macOS updates, and a Bluetooth service at rest, in an x86-64 VM whose OpenCore image hides the VM:
 // kern.hv_vmm_present answers 1 to the two processes that look for an update and prepare it, and to
 // bluetoothd where the VM isn't lent the host's Bluetooth (rgfx_vm_present.h), and what it answered
-// before to all others.
+// before to all others. In an arm64 guest, which sees the VM, it answers 0 to the services of an
+// Apple Account (the first half below).
 //
-// The image hides it by swapping two names in the kernel, so the name reads the count of
+// The OpenCore image hides it by swapping two names in the kernel, so the name reads the count of
 // hibernations, 0 in a VM, through sysctl_handle_int, as every plain integer of the tree is read;
 // kern.hibernatecount reads whether there is a VM, by another function. sysctl_handle_int is
 // routed, in a request of its own that leaves the client's published state as it was
@@ -21,7 +22,69 @@
 #include "rgfx_free_order.h"
 #include "rgfx_vm_present.h"
 
-#if !defined(__arm64e__)
+#if defined(__arm64e__)
+
+#include <IOKit/IODeviceTreeSupport.h>
+#include <IOKit/IORegistryEntry.h>
+#include <libkern/c++/OSData.h>
+
+// An arm64 kernel's kern.hv_vmm_present has no name a kext could route, and reads the property
+// vmm-present of the device tree's /defaults on each call, through getLength() and getBytesNoCopy()
+// (**read**, macOS 14.6.1, 15.6.1, 26.6.2, 27.3 and 27.3.1). This is that property, with the bytes
+// each process is to read: 0 for an Apple Account's services (rgfx_serves_account), and 1, which
+// the property held before, for all others.
+class RgfxVmPresent final : public OSData {
+	OSDeclareDefaultStructors(RgfxVmPresent);
+
+public:
+	using OSData::getBytesNoCopy;
+	// Never null: the kernel copies from it unasked.
+	const void *getBytesNoCopy() const override;
+};
+OSDefineMetaClassAndStructors(RgfxVmPresent, OSData)
+
+const void *RgfxVmPresent::getBytesNoCopy() const
+{
+	char name[kRgfxProcName] = {};
+	proc_selfname(name, sizeof(name));
+	return rgfx_vm_flag_for(name);
+}
+
+namespace rgfxgate {
+
+void installVmPresent()
+{
+	const char *why = "the device tree has no /defaults";
+	IORegistryEntry *const defaults = IORegistryEntry::fromPath("/defaults", gIODTPlane);
+	if (defaults != nullptr) {
+		// This reference is never released: the kernel reads the property with none of its own, so
+		// another CPU may be reading the old one as it is replaced. Ours stays for the boot too.
+		OSObject *const old = defaults->copyProperty(RGFX_VMM_PRESENT_PROPERTY);
+		OSData *const data = OSDynamicCast(OSData, old);
+		if (OSTypeID(OSData)->getClassSize() != sizeof(OSData)) {
+			// An object of ours would be too small for such a kernel's own code.
+			why = "this kernel's OSData has another size";
+		} else if (data == nullptr ||
+		           !rgfx_is_plain_vm_flag(data->getBytesNoCopy(), data->getLength())) {
+			why = "its vmm-present is not the number 1";
+		} else {
+			why = "its vmm-present was not replaced";
+			RgfxVmPresent *const ours = OSTypeAlloc(RgfxVmPresent);
+			if (ours != nullptr && ours->initWithBytes(data->getBytesNoCopy(), kRgfxVmFlagBytes) &&
+			    defaults->setProperty(RGFX_VMM_PRESENT_PROPERTY, ours))
+				why = nullptr;
+		}
+		defaults->release();
+	}
+	if (why == nullptr)
+		graft_client_log(kClientID, "Apple Account: its services see no VM");
+	else
+		graft_client_log(kClientID, "Apple Account: its services see the VM, as %s", why);
+}
+
+} // namespace rgfxgate
+
+#else
 
 namespace rgfxgate {
 namespace {

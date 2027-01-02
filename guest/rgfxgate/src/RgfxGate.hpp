@@ -50,6 +50,11 @@ bool installHooks();
 // <reason>") into `out`, cut to `size`; empty where there is none.
 void publishedClientState(char *out, size_t size);
 
+// Answers kern.hv_vmm_present by the process that asks (RgfxGateVmPresent.cpp). On x86-64, whose
+// OpenCore image hides the VM from every process, 1 to what looks for a macOS update and prepares
+// it; on arm64, whose macOS sees the VM, 0 to the services of an Apple Account.
+void installVmPresent();
+
 #if !defined(__arm64e__)
 // Where XNU took AVX-512 state from CPUID leaf 0xD while leaf 7 says the CPU
 // has none, promote every user thread to AVX-512 state at its first FP use,
@@ -65,9 +70,6 @@ void installFreeOrder();
 // Adds RgfxFreeOrder, the route's state and counters, to `props` (RgfxGate::serializeProperties).
 void addFreeOrder(OSDictionary *props);
 
-// Answers kern.hv_vmm_present 1 to what looks for a macOS update and prepares it, where the VM's
-// OpenCore image hides the VM from every process (RgfxGateVmPresent.cpp).
-void installVmPresent();
 // Whether the boot arguments have bluetoothd open a USB adapter (rgfx_bluetool.h), as in a VM that
 // is lent the host's Bluetooth. x86-64 alone.
 bool bootNamesUsbAdapter();
