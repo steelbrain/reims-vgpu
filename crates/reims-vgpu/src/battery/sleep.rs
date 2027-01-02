@@ -37,7 +37,9 @@ impl Waker {
 }
 
 impl Sleeper {
-    /// Sleeps for `time` at most: whether `changes` can be read.
+    /// Sleeps for `time` at most: whether `changes` can be read and its waker did not ask. Where both
+    /// came at once the waker goes first, as its wake is taken here, and `changes` ends the next
+    /// sleep at once.
     pub(super) fn sleep(&self, time: Duration, changes: Option<RawFd>) -> bool {
         let entry = |fd| libc::pollfd {
             fd,
@@ -51,8 +53,11 @@ impl Sleeper {
         // which is a read too many.
         unsafe { libc::poll(looked_at.as_mut_ptr(), 2, time) };
         let mut wakes = [0; 64];
-        while (&self.0).read(&mut wakes).is_ok_and(|read| read != 0) {}
-        looked_at[1].revents & libc::POLLIN != 0
+        let mut asked = false;
+        while (&self.0).read(&mut wakes).is_ok_and(|read| read != 0) {
+            asked = true;
+        }
+        !asked && looked_at[1].revents & libc::POLLIN != 0
     }
 }
 
@@ -67,5 +72,19 @@ mod tests {
         let (sleeper, waker) = pair().unwrap();
         drop(sleeper);
         assert_eq!((&waker.to).write(&[1]).unwrap(), 1);
+    }
+
+    /// A wake that comes together with a change of the host's is told, not taken for the change:
+    /// most changes are another device's, after which the source sleeps on
+    #[test]
+    fn a_wake_beside_a_change_is_told() {
+        let (sleeper, waker) = pair().unwrap();
+        let (changes, mut host) = UnixStream::pair().unwrap();
+        let changes = Some(changes.as_raw_fd());
+        let long = Duration::from_secs(60);
+        host.write_all(&[1]).unwrap();
+        waker.wake();
+        assert!(!sleeper.sleep(long, changes), "the wake was lost");
+        assert!(sleeper.sleep(long, changes), "the change was lost");
     }
 }
