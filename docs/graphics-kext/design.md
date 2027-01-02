@@ -3457,13 +3457,19 @@ that, and on a screen at 1.45x or less at 1x up to 3840 × 2160 (measured on
 connection flags and the EDID at the window's size, it started at 1x on
 every window from 2400 to 3648 pixels wide at 330 ppi, and HiDPI on a 3888
 pixels wide one on a 1x screen (measured). The EDID names the window's size
-in a text descriptor, so each window size is a display of its own to the
-guest, which keeps a mode chosen for it. WindowServer keeps a mode while the
-framebuffer lists it valid: with an EDID that stayed the same across sizes
-it kept its old mode through every resize, and it restored a mode chosen at
-one size to a display resized to another (measured;
-[lessons](../lessons.md)). The framebuffer lists the mode set until another
-is set, for a WindowServer that reads it mid-change
+in a text descriptor and in its product number, so each window size is a
+display of its own to the guest, which keeps a mode chosen for it. The
+product number is what decides: x86-64 WindowServer keeps the mode a login
+began with, or the one chosen in Displays since, and sets it again a second
+after the display changes, where a display of the same product lists it.
+While every size had one product, a guest started at 1920 × 1080 went back to
+that mode from 2560 × 1440 and 3840 × 2160, and a serial for each size did
+not end it (measured on 26.7.2; `rgfxDisplayEdidProduct`). WindowServer
+keeps a mode while the framebuffer lists it valid: with an EDID that stayed
+the same across sizes it kept its old mode through every resize, and it
+restored a mode chosen at one size to a display resized to another
+(measured; [lessons](../lessons.md)). The framebuffer lists the mode set
+until another is set, for a WindowServer that reads it mid-change
 (`RgfxDisplayModes.hpp`), and answers it never shown and not valid once the
 device no longer shows it.
 

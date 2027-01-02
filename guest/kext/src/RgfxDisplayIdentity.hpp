@@ -102,6 +102,22 @@ constexpr uint32_t rgfxDisplayEdidCentimetres(uint32_t pixels, uint32_t scale120
 	return (rgfxDisplayMillimetres(pixels, scale120ths) + 5) / 10;
 }
 
+// The product number of the x86-64 framebuffer's EDID, for a display whose native mode is `width` x
+// `height`: our product code at the reference size, and another for every size a display of this
+// one's offers as a smaller or a larger mode, which is smaller or larger both ways, so its sides'
+// sum is another (no sum reaches 2^16). x86-64 WindowServer keeps the mode a login began with, or
+// the one chosen in Displays since, and a second after the display changes it sets that mode again,
+// where a display of the same product lists it. With one product for every size, a guest that
+// started at 1920 x 1080 went back to it from 2560 x 1440 and 3840 x 2160, whose lists hold it. A
+// serial for each size, and the UUID and display ID that come with it, did not stop that (all
+// measured on macOS 26.7.2).
+constexpr uint16_t rgfxDisplayEdidProduct(uint32_t width, uint32_t height)
+{
+	return static_cast<uint16_t>(kRgfxDisplayProduct + width + height -
+	                             (kRgfxDisplayEdidReferenceWidth + kRgfxDisplayEdidReferenceHeight));
+}
+static_assert(kRgfxDisplayMaxDimension * 2 < 0x10000, "no two sums are one product");
+
 // One 10-bit chromaticity coordinate of the EDID, from ten-thousandths.
 constexpr uint32_t rgfxEdidChroma(uint32_t tenThousandths)
 {
@@ -111,8 +127,8 @@ constexpr uint32_t rgfxEdidChroma(uint32_t tenThousandths)
 // The x86-64 framebuffer's EDID, one base block of 128 bytes: the identity, sRGB colour, the size
 // (rgfxDisplayEdidCentimetres), the product name and, in an unspecified text descriptor, the
 // native mode's size, `nativeWidth` x `nativeHeight`, with no timings. The EDID names the native
-// size so each window size is a display of its own to the guest, as it was while the EDID's size
-// followed the native mode: IODisplay keeps a display's settings under a hash of the whole EDID,
+// size, there and in its product number (rgfxDisplayEdidProduct), so each window size is a display
+// of its own to the guest: IODisplay keeps a display's settings under a hash of the whole EDID,
 // and WindowServer's UUID for it changes with the EDID. WindowServer keeps the mode of a display
 // it knows while the framebuffer lists that mode, and the framebuffer lists the mode set until
 // another is set (RgfxDisplayModes.hpp), so an EDID that stayed the same across sizes left the
@@ -132,8 +148,9 @@ inline void rgfxDisplayEdid(uint8_t *b, uint32_t displayId, uint32_t scale120ths
 		b[i] = header[i];
 	b[8] = static_cast<uint8_t>(kRgfxDisplayManufacturerPacked >> 8);
 	b[9] = static_cast<uint8_t>(kRgfxDisplayManufacturerPacked);
-	b[10] = static_cast<uint8_t>(kRgfxDisplayProduct);
-	b[11] = static_cast<uint8_t>(kRgfxDisplayProduct >> 8);
+	const uint16_t product = rgfxDisplayEdidProduct(nativeWidth, nativeHeight);
+	b[10] = static_cast<uint8_t>(product);
+	b[11] = static_cast<uint8_t>(product >> 8);
 	const uint32_t serial = rgfxDisplaySerial(displayId);
 	b[12] = static_cast<uint8_t>(serial);
 	b[13] = static_cast<uint8_t>(serial >> 8);

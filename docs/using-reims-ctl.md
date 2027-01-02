@@ -380,8 +380,9 @@ default), which `reims-ctl`'s resolution setting sets: one size for every displa
 display, comma-separated, so `reims-ctl set mac --resolution 2560x1440,1920x1080` gives a VM's two
 displays a size each. The guest follows each window as you resize it. The guest's Displays settings
 also list a few smaller sizes of the window's shape: pick one and the window keeps its size, showing
-the guest's picture scaled up to fill it. [api.md](api.md) section 2 lists every setting and
-variable.
+the guest's picture scaled up to fill it. In an x86-64 VM, a size you pick belongs to the window
+size you picked it at: at another, the guest follows the window again. [api.md](api.md) section 2
+lists every setting and variable.
 
 A display can also keep a shape instead of a size: `reims-ctl set mac --resolution 16:9` opens
 its window at 1920x1080 (smaller if your screen is), and wherever you drag its edges, it ends

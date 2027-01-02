@@ -37,6 +37,8 @@ void anyScale()
 	}
 }
 
+uint32_t edidProduct(const uint8_t *b) { return b[10] | (static_cast<uint32_t>(b[11]) << 8); }
+
 // The EDID is a valid EDID 1.4 base block saying who the display is: our manufacturer, product,
 // a serial per display, the year, the product's name, sRGB, and no timings or extensions.
 void edidBlock()
@@ -57,7 +59,8 @@ void edidBlock()
 			                      static_cast<char>('@' + ((packed >> 5) & 31)),
 			                      static_cast<char>('@' + (packed & 31)), 0};
 			check(std::strcmp(made, "RVG") == 0, "the manufacturer is RVG", "edid");
-			check(b[10] == 0x47 && b[11] == 0x52, "the product is 0x5247", "edid");
+			check(edidProduct(b) == 0x5247 + (3888 + 2072) - (1920 + 1080),
+			      "the product is 0x5247, moved by the size", "edid");
 			const uint32_t serial = b[12] | (b[13] << 8) | (b[14] << 16) |
 			                        (static_cast<uint32_t>(b[15]) << 24);
 			check(serial == ((0x5247u << 16) | (id + 1)), "the serial names the display", "edid");
@@ -153,6 +156,30 @@ void edidIdentity()
 	check(std::memcmp(one, two, sizeof(one)) != 0, "another display: another EDID", "identity");
 }
 
+// A display's product number is another than that of a window at the size of any other mode the
+// display offers: WindowServer sets a mode it kept for such a window again where the two are the
+// same. The steps are the device's (SMALLER_MODE_STEPS and LARGER_MODE_STEP,
+// crates/reims-vgpu-graphics/src/display.rs), rounded as it rounds them.
+void edidProductOfEachMode()
+{
+	const uint32_t steps[][2] = {{7, 8}, {47, 60}, {3, 4}, {2, 3}, {1, 2}, {3, 8}, {4, 3}};
+	uint8_t own[kRgfxDisplayEdidBytes], other[kRgfxDisplayEdidBytes];
+	rgfxDisplayEdid(own, 0, 120, 1920, 1080);
+	check(edidProduct(own) == 0x5247, "0x5247 at 1920 x 1080", "product");
+	for (uint32_t width = 800; width <= 7680; width += 16) {
+		for (uint32_t height = 600; height <= 4320; height += 30) {
+			rgfxDisplayEdid(own, 0, 120, width, height);
+			for (const auto &step : steps) {
+				const uint32_t w = width * step[0] / step[1] / 16 * 16;
+				const uint32_t h = w * height / width / 2 * 2;
+				rgfxDisplayEdid(other, 0, 120, w, h);
+				check(edidProduct(own) != edidProduct(other), "another mode: another product",
+				      "product");
+			}
+		}
+	}
+}
+
 // An arm64 guest's display says the same gamma as an x86-64 guest's, in 16.16. With another one
 // ColorSync's profile of the display carries a curve of its own, and an app that sets, dims or
 // tints the screen's curve starts from that one, not from the straight line it finds on a Mac.
@@ -175,6 +202,7 @@ int main()
 	edidBlock();
 	edidSize();
 	edidIdentity();
+	edidProductOfEachMode();
 	std::printf("display_identity_test: %d checks passed\n", checks);
 	return 0;
 }
