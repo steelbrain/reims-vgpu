@@ -205,6 +205,7 @@ mod tests {
     use reims_vgpu_vulkan::RtPlatform;
     use reims_vgpu_vulkan::core::platform::values::{PagesPlane, TextureDesc};
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
+    use reims_vgpu_vulkan::core::testkit::objects::CompleteOn;
     use reims_vgpu_vulkan::core::testkit::script::Step;
 
     use super::*;
@@ -266,6 +267,8 @@ mod tests {
     fn a_frame_with_no_room_in_the_gpu_s_memory_is_staged_in_host_memory() {
         const NEW_BUFFER: &str = "newBufferWithLength:options:";
         let platform = FakePlatform::new();
+        // The stage waits for its copies, which the fake GPU finishes only where it is told to.
+        platform.world().set_auto_complete(Some(CompleteOn::Thread));
         let device = platform.metal_device(None).expect("a device");
         let desc = TextureDesc {
             pixel_format: 10,
