@@ -6,7 +6,10 @@
 //!
 //! The kernel's lines come from the journal, or from `dmesg` where this computer has none, as the
 //! user may read them: many distributions let the first user, and some no one but root. reims-ctl
-//! asks for no other rights, and says so where the user may not.
+//! asks for no other rights, and where the user may not, it gives the command that reads them
+//! ([`not_read`]). Whose work a reset ended is in logs/qemu.log all the same, from Linux 6.17 and
+//! not for NVIDIA's cards: the library hears it from the kernel (reims-vgpu-vulkan's
+//! `os/linux/gpu_resets.rs`).
 //!
 //! A report is attached to public bug reports, so only a line that is KVM's, or one that names a GPU's driver or an
 //! IOMMU, with a word of a fault or the program a driver blames, goes in ([`of_a_gpu`]), without
@@ -229,8 +232,8 @@ fn told(mut lines: Vec<(i64, String)>, w: &Window, of: fn(&str) -> bool) -> Stri
 }
 
 /// What the kernel said in `w` that is `of` what is told, from the journal, or dmesg where that
-/// answers nothing. The journal is asked with `more` too.
-fn said(w: &Window, of: fn(&str) -> bool, more: &[&str]) -> String {
+/// answers nothing; `None` where the user may read neither. The journal is asked with `more` too.
+fn said(w: &Window, of: fn(&str) -> bool, more: &[&str]) -> Option<String> {
     let secs = |t: i64, up: i64| format!("@{}", t.div_euclid(MICROS) + up);
     let journal = run_limited(
         Command::new("journalctl")
@@ -244,7 +247,7 @@ fn said(w: &Window, of: fn(&str) -> bool, more: &[&str]) -> String {
     );
     let lines = entries(&String::from_utf8_lossy(&journal.stdout));
     if !lines.is_empty() {
-        return told(lines, w, of);
+        return Some(told(lines, w, of));
     }
     // Nobody but root may read the ring on most distributions, and it has this boot's lines alone.
     let ring_of = run_limited(
@@ -255,15 +258,30 @@ fn said(w: &Window, of: fn(&str) -> bool, more: &[&str]) -> String {
     );
     let lines = ring(&String::from_utf8_lossy(&ring_of.stdout));
     if !lines.is_empty() {
-        return format!("{}\n(from dmesg: this boot's alone)", told(lines, w, of));
+        let told = told(lines, w, of);
+        return Some(format!("{told}\n(from dmesg: this boot's alone)"));
     }
-    // What the tools wrote why names files after this computer's own ID, so it is not here.
-    "not read: this computer gives this user none of its kernel's lines".to_owned()
+    None
+}
+
+/// What stands for the kernel's lines where the user may read none. What the tools wrote why names
+/// files after this computer's own ID, so it is not in the report.
+const NOT_READ: &str = "not read: this computer gives this user none of its kernel's lines";
+
+/// [`NOT_READ`] for the GPUs' lines in `w`, with the command that reads them, without the
+/// computer's name.
+fn not_read(w: &Window) -> String {
+    format!(
+        "{NOT_READ}. This command reads them:\n  sudo journalctl _TRANSPORT=kernel --no-hostname \
+         --since=@{} --until=@{} | grep -iE 'amdgpu|radeon|i915|xe 0000:|nouveau|nvrm'",
+        w.from.div_euclid(MICROS),
+        w.to.div_euclid(MICROS) + 1
+    )
 }
 
 /// `display-resets.txt` on a Linux host, over `w`.
 pub(super) fn report(w: &Window) -> String {
-    text(w, &said(w, of_a_gpu, &[]))
+    text(w, &said(w, of_a_gpu, &[]).unwrap_or_else(|| not_read(w)))
 }
 
 /// system.txt's section on what KVM said since the computer started: a module that found the
@@ -276,7 +294,7 @@ pub(super) fn kvm() -> String {
         to: 4_102_444_800 * MICROS,
         rule: String::new(),
     };
-    said(&always, of_kvm, &["--boot"])
+    said(&always, of_kvm, &["--boot"]).unwrap_or_else(|| NOT_READ.to_owned())
 }
 
 /// The file, with `said`, the kernel's lines.
@@ -443,6 +461,19 @@ mod tests {
             "{file}"
         );
         assert!(file.ends_with("NVRM: Xid\n"), "{file}");
+    }
+
+    /// Where the user may read none of the kernel's lines, the file has the command that does, over
+    /// the run's own window.
+    #[test]
+    fn a_record_not_read_says_how_to_read_it() {
+        let said = not_read(&window());
+        let command = "sudo journalctl _TRANSPORT=kernel --no-hostname --since=@1797060694 \
+                       --until=@1797061295 | grep -iE ";
+        assert!(
+            said.starts_with("not read: ") && said.contains(command),
+            "{said}"
+        );
     }
 
     #[test]
