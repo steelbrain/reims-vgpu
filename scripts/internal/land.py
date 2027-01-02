@@ -49,7 +49,7 @@ and moves origin's development and master to it.
   --green LEG=JOB
                 a job that a lane ran by itself checked what LEG would: it ended green, and the commit it ran
                 has every file that this landing changes as the tip has it. Its commit is potluck's record of
-                it or, of an older job, its log's line `COMMIT <sha>`
+                it or, of an older job, its log's line `COMMIT <sha>` or `test-archive: run <sha>`
   --checked TIP every leg of an earlier call, without --push, was green at TIP: a leg it ran runs again only
                 where the tree to be pushed is not TIP's, and then the cheap ones always, and another where
                 the difference asks for it. The trees are compared after the last rebase
@@ -1745,7 +1745,7 @@ JOB = re.compile(r"\b(?:[a-z0-9]+-)*\d{6,}\b")
 
 def commit_of(job, tree):
     """The commit of TREE's repository that JOB ran, its own or one that it carried, or None where neither potluck's
-    list of the last jobs nor the job's log has it."""
+    list of the last jobs nor the job's log has it. test-archive.sh names it in the log of a card's run."""
     status = subprocess.run(["potluck", "status", "--json"], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
     with contextlib.suppress(ValueError, KeyError, TypeError):
         for ended in json.loads(status)["recent"]:
@@ -1755,8 +1755,8 @@ def commit_of(job, tree):
                     if git("cat-file", "-e", f"{commit}^{{commit}}", cwd=tree, check=False).returncode == 0:
                         return commit
     said = subprocess.run(["potluck", "logs", job], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
-    found = re.search(r"^COMMIT ([0-9a-f]{40})\b", said, re.M)
-    return found and found[1]
+    found = re.search(r"^(?:COMMIT|test-archive: run) ([0-9a-f]{12,40})\b", said, re.M)
+    return found and (git("rev-parse", "-q", "--verify", f"{found[1]}^{{commit}}", cwd=tree, check=False).stdout.strip() or None)
 
 
 def take_green(tree, plan, greens):
@@ -1769,7 +1769,7 @@ def take_green(tree, plan, greens):
             stop(f"--green {leg}={job}: potluck says {(why.splitlines() or ['nothing of it'])[0]!r}, not that it succeeded")
         ran = commit_of(job, tree)
         if not ran:
-            stop(f"--green {leg}={job}: neither potluck nor its log (`COMMIT <sha>`) says which commit it ran")
+            stop(f"--green {leg}={job}: neither potluck nor its log (`COMMIT <sha>`, `test-archive: run <sha>`) says which commit it ran")
         other = git("diff", "--name-only", ran, "HEAD", "--", *plan.paths, cwd=tree).splitlines()
         if other:
             stop(f"--green {leg}={job}: it ran {ran[:12]}, whose {', '.join(other[:5])} is not what lands")

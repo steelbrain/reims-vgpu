@@ -608,6 +608,8 @@ class GreenElsewhere(FixBranch):
         self.assertEqual(self.land("--green", "ctl-tests=n-123456", "fix"), 0)
         self.record, self.log = None, f"COMMIT {self.git('rev-parse', 'fix')} a change\n"
         self.assertEqual(self.land("--green", "ctl-tests=n-123456", "fix"), 0)
+        self.log = f"test-archive: run {self.git('rev-parse', 'fix')[:12]} on a node, workspace w1\n"  # a card's suite
+        self.assertEqual(self.land("--green", "ctl-tests=n-123456", "fix"), 0)
 
     def move_library(self):
         self.git("checkout", "-q", "-b", "other", "origin/development")
@@ -618,7 +620,9 @@ class GreenElsewhere(FixBranch):
         self.record = self.git("rev-parse", "origin/development")
         self.assertIn(f"{CTL} is not what lands", self.refused("--green", "ctl-tests=n-123456", "fix"))
         self.record = None
-        self.assertIn("which commit it ran", self.refused("--green", "ctl-tests=n-123456", "fix"))
+        # Nor does a build of the cards' tests, which ran none, nor one of a commit that is not here.
+        for self.log in "", f"test-archive: build {self.git('rev-parse', 'fix')[:12]} on a node\n", "test-archive: run 0123456789ab on a node\n":
+            self.assertIn("which commit it ran", self.refused("--green", "ctl-tests=n-123456", "fix"))
         self.record, self.state = self.git("rev-parse", "fix"), "failed"
         self.assertIn("not that it succeeded", self.refused("--green", "ctl-tests=n-123456", "fix"))
 
