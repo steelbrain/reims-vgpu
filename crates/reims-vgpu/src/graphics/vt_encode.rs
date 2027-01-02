@@ -165,7 +165,7 @@ pub(super) fn host_planes<'v>(
 }
 
 /// `planes`, a source's as [`source_planes`] gave them, as the device's GPU reads them in
-/// `buffer`, a Shared buffer over the surface's pages from its first byte: luma's rows of a
+/// `buffer`, which holds the surface from its first byte: luma's rows of a
 /// picture of `width` by `height` samples of `format`'s bytes, and chroma's, half as many in
 /// 4:2:0, each of `width / 2` pairs of samples, or `width` in 4:4:4.
 #[cfg(any(target_os = "linux", windows))]

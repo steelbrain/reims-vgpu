@@ -435,8 +435,9 @@ pub struct GuestSource<'a, P: Platform> {
     pub layout: SurfaceLayout,
     /// Its memory, the surface's first byte its first.
     pub memory: &'a dyn DeviceMemory,
-    /// A Shared buffer of the device's over its pages, the surface's first byte its first, for
-    /// the device's GPU to read them in place; `None` where the device made none.
+    /// A buffer of the device's that holds it, the surface's first byte its first, for the device's
+    /// GPU to read: a Shared one over its pages, or the stage's of a frame in its device cache
+    /// (`super::super::vt_stage`); `None` where the device made none.
     pub buffer: Option<&'a P::Buffer>,
 }
 

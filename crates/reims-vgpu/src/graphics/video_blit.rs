@@ -9,9 +9,7 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 
-#[cfg(any(target_os = "linux", windows, test))]
-use super::video_host::begin;
-use super::video_host::ended;
+use super::video_host::{begin, ended};
 
 /// Why a blit did not write what it was to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,7 +89,6 @@ pub(crate) fn finish<P: Platform>(cb: &P::CommandBuffer, what: &str) -> Result<(
 
 /// Runs the blit `what`, the commands `record` records, in a command buffer of its own on `queue`,
 /// and waits for it.
-#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) fn blits<P: Platform>(
     queue: &P::CommandQueue,
     what: &str,

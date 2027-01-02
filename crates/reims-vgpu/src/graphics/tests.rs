@@ -17861,6 +17861,7 @@ fn a_lent_surfaces_run_table_gives_its_runs() {
         },
         runs,
         table,
+        cache: None,
     };
     let entries = |runs: &[(u64, u64)]| -> Vec<u8> {
         let mut bytes: Vec<u8> = (runs.iter())
@@ -17925,6 +17926,7 @@ fn a_lent_surface_s_run_table_is_read_only_as_far_as_its_entries_hold_its_bytes(
         },
         runs: vec![(FIRST, HALF), (SECOND, HALF)],
         table: true,
+        cache: None,
     };
     // 300 entries of a page each, 4800 bytes, past the table's first page; zeros after them.
     let pieces: Vec<(u64, u64)> = (0..300).map(|i| (0x10_0000 + i * 0x2000, 0x1000)).collect();
@@ -18037,6 +18039,7 @@ fn a_lend_dropped_without_its_let_go_is_counted() {
             },
             runs: Vec::new(),
             table: false,
+            cache: None,
         })
     }
     let dropped = counted(VT_LENDS_DROPPED_HELD);

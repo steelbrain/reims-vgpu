@@ -175,10 +175,13 @@ struct LockState {
 	uint32_t holdWaiting;
 	uint64_t holdLocks;
 	uint64_t holdWaits;
+	// Set once (startRoot), before any surface is cached: the accelerator, where the host reads an
+	// encoder's source in its device cache (RGFX_FEATURE_EXT_VT_SOURCE_CACHES), else null.
+	RgfxAccelerator *lender;
 };
 LockState state = {nullptr, {nullptr, 0, kMaxUses, nullptr, 0, kMaxQueues}, nullptr, 0, 0, 0,
                    kRetireWaitMs, 0, {nullptr, 0, kMaxCached}, 0, 0, 0, {}, false, 0, {0, 0},
-                   0, 0, 0};
+                   0, 0, 0, nullptr};
 
 // The locks waiting now on the GPU's writes to their surface, or on a raised hold word, each
 // counted before its look at what it waits for (rgfxPassWaitBegin), so the device vector's filter
@@ -268,6 +271,8 @@ bool surfaceHolds(OSObject *surface, UInt64 phys)
 void wakeLocked();
 RgfxHoldWaited holdLock(RgfxAccelerator *accel, uint64_t key, volatile uint32_t *word, bool seeds,
                         uint32_t unlockSeed);
+RgfxCacheMet waitForWrites(RgfxAccelerator *accel, uint64_t key, uint32_t *surfaceId,
+                           const char **waitedFor);
 #if defined(__arm64e__)
 void waitForReads(RgfxAccelerator *accel, uint64_t key, uint32_t *surfaceId,
                   const char **waitedFor);
@@ -324,6 +329,8 @@ bool startRoot(RgfxAccelerator *accel)
 		return false;
 	}
 	state.acceleratorId = rgfxIOSurfaceRootAcceleratorID(root, accel);
+	if (accel->featureExt() & RGFX_FEATURE_EXT_VT_SOURCE_CACHES)
+		state.lender = accel;
 	__atomic_store_n(&state.root, root, __ATOMIC_RELEASE);
 	IOLog("RgfxAccelerator: IOSurface accelerator ID %u\n", state.acceleratorId);
 	return true;
@@ -522,72 +529,11 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 	if (op != 2)
 		return;
 	const uint64_t start = mach_absolute_time();
-	// The bound on the bundle's retire, from the device's completion of the writes' buffers
-	// (rgfxLockGivesUp), in mach_absolute_time's units.
-	uint64_t retireBound = 0, deviceDoneAt = 0;
-	nanoseconds_to_absolutetime(state.retireWaitMs * 1000000ull, &retireBound);
 	uint32_t surfaceId = 0;
-	bool gaveUp = false;
 	const char *waitedFor = nullptr;
-	bool counted = false;
 	IOLockLock(state.lock);
-	while (rgfxLockWaits(state.table, key)) {
-		// Counted waiting before its first read of the completions (RgfxPassWanted.hpp).
-		if (!counted) {
-			rgfxPassWaitBegin(lockWaiters);
-			counted = true;
-		}
-		// The wakes so far: one that comes while the completions are read, out of the lock, has
-		// the lock look again rather than sleep through it.
-		const uint64_t woken = state.wakes;
-		// The device's completions of the queues writing the surface: they retire the writes in
-		// place, and once they pass every write, the bundle's retire is all that is left.
-		uint64_t queues[kMaxLookedAt];
-		uint32_t n = rgfxLockPendingQueues(state.table, key, queues, kMaxLookedAt, &surfaceId);
-		IOLockUnlock(state.lock);
-		UInt64 done[kMaxLookedAt];
-		bool lives[kMaxLookedAt];
-		for (uint32_t i = 0; i < n; i++)
-			lives[i] = accel->queueCompleted(queues[i], &done[i]);
-		const bool up = accel->deviceAnswers();
-		IOLockLock(state.lock);
-		for (uint32_t i = 0; i < n; i++)
-			rgfxLockLook(state.table, queues[i], lives[i], done[i]);
-		if (!rgfxLockWaits(state.table, key))
-			break;
-		if (!up) {
-			gaveUp = true;
-			waitedFor = "the GPU's writes to it pending, the device stopped";
-			break;
-		}
-		if (rgfxLockGivesUp(state.table, key, mach_absolute_time(), retireBound,
-		                    &deviceDoneAt)) {
-			gaveUp = true;
-			waitedFor = "the GPU's writes to it done on the device, and not retired";
-			break;
-		}
-		if (state.wakes != woken)
-			continue;
-		uint64_t backstop = 0;
-		clock_interval_to_deadline(kBackstopMs, kMillisecondScale, &backstop);
-		const uint64_t sleepAt = mach_absolute_time();
-		const wait_result_t slept =
-		    IOLockSleepDeadline(state.lock, &state.table, backstop, THREAD_INTERRUPTIBLE);
-		uint64_t sleptNs = 0;
-		absolutetime_to_nanoseconds(mach_absolute_time() - sleepAt, &sleptNs);
-		rgfxVectorCount(gRgfxVectorCounts.lockSleeps);
-		rgfxVectorAdd(gRgfxVectorCounts.lockSleptNs, sleptNs);
-		if (slept == THREAD_INTERRUPTED) {
-			gaveUp = true;
-			waitedFor = "the GPU's writes to it pending, its thread aborted";
-			break;
-		}
-	}
-	// Under the hold of state.lock in which no write was pending: the wait for reads below lets go
-	// of it.
-	RgfxCacheMet met = rgfxCacheMeet(state.caches, key);
-	if (counted)
-		rgfxPassWaitEnd(lockWaiters);
+	RgfxCacheMet met = waitForWrites(accel, key, &surfaceId, &waitedFor);
+	bool gaveUp = waitedFor != nullptr;
 #if defined(__arm64e__)
 	if (a == 0 && !gaveUp)
 		waitForReads(accel, key, &surfaceId, &waitedFor);
@@ -705,6 +651,73 @@ void surfaceControl(void *accelerator, RgfxDeviceCache *cache, uint32_t op, uint
 		IOLog("RGFX: WARN: a CPU lock of IOSurface %u by %s[%d] goes on after %llu ms with %s\n",
 		      surfaceId, name, proc_selfpid(), waitedMs, waitedFor);
 	}
+}
+
+// A wait for the GPU's pending writes of surface `key`, under state.lock, which it lets go as it
+// looks at the device's completions and as it sleeps, and what a lock then owes the pages, taken
+// under the hold in which no write was pending (rgfxCacheMeet). Where it goes on with one pending,
+// `*waitedFor` says why, and `*surfaceId` names the surface.
+RgfxCacheMet waitForWrites(RgfxAccelerator *accel, uint64_t key, uint32_t *surfaceId,
+                           const char **waitedFor)
+{
+	// The bound on the bundle's retire, from the device's completion of the writes' buffers
+	// (rgfxLockGivesUp), in mach_absolute_time's units.
+	uint64_t retireBound = 0, deviceDoneAt = 0;
+	nanoseconds_to_absolutetime(state.retireWaitMs * 1000000ull, &retireBound);
+	bool counted = false;
+	while (rgfxLockWaits(state.table, key)) {
+		// Counted waiting before its first read of the completions (RgfxPassWanted.hpp).
+		if (!counted) {
+			rgfxPassWaitBegin(lockWaiters);
+			counted = true;
+		}
+		// The wakes so far: one that comes while the completions are read, out of the lock, has
+		// the lock look again rather than sleep through it.
+		const uint64_t woken = state.wakes;
+		// The device's completions of the queues writing the surface: they retire the writes in
+		// place, and once they pass every write, the bundle's retire is all that is left.
+		uint64_t queues[kMaxLookedAt];
+		uint32_t n = rgfxLockPendingQueues(state.table, key, queues, kMaxLookedAt, surfaceId);
+		IOLockUnlock(state.lock);
+		UInt64 done[kMaxLookedAt];
+		bool lives[kMaxLookedAt];
+		for (uint32_t i = 0; i < n; i++)
+			lives[i] = accel->queueCompleted(queues[i], &done[i]);
+		const bool up = accel->deviceAnswers();
+		IOLockLock(state.lock);
+		for (uint32_t i = 0; i < n; i++)
+			rgfxLockLook(state.table, queues[i], lives[i], done[i]);
+		if (!rgfxLockWaits(state.table, key))
+			break;
+		if (!up) {
+			*waitedFor = "the GPU's writes to it pending, the device stopped";
+			break;
+		}
+		if (rgfxLockGivesUp(state.table, key, mach_absolute_time(), retireBound,
+		                    &deviceDoneAt)) {
+			*waitedFor = "the GPU's writes to it done on the device, and not retired";
+			break;
+		}
+		if (state.wakes != woken)
+			continue;
+		uint64_t backstop = 0;
+		clock_interval_to_deadline(kBackstopMs, kMillisecondScale, &backstop);
+		const uint64_t sleepAt = mach_absolute_time();
+		const wait_result_t slept =
+		    IOLockSleepDeadline(state.lock, &state.table, backstop, THREAD_INTERRUPTIBLE);
+		uint64_t sleptNs = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time() - sleepAt, &sleptNs);
+		rgfxVectorCount(gRgfxVectorCounts.lockSleeps);
+		rgfxVectorAdd(gRgfxVectorCounts.lockSleptNs, sleptNs);
+		if (slept == THREAD_INTERRUPTED) {
+			*waitedFor = "the GPU's writes to it pending, its thread aborted";
+			break;
+		}
+	}
+	const RgfxCacheMet met = rgfxCacheMeet(state.caches, key);
+	if (counted)
+		rgfxPassWaitEnd(lockWaiters);
+	return met;
 }
 
 #if defined(__arm64e__)
@@ -1522,6 +1535,24 @@ bool rgfxSurfaceCacheAdd(RgfxAccelerator *accel, void *cache, void *surface, UIn
 		unwireSurface(wire);
 	}
 	return c != nullptr;
+}
+
+UInt64 rgfxSurfaceLocksLend(uint32_t surfaceId)
+{
+	if (!__atomic_load_n(&state.lock, __ATOMIC_ACQUIRE))
+		return 0;
+	UInt64 block = 0;
+	IOLockLock(state.lock);
+	const RgfxCachedSurface *c = rgfxCacheOfSurface(state.caches, surfaceId);
+	if (c != nullptr && state.lender != nullptr) {
+		const uint64_t key = c->key;
+		const char *waitedFor = nullptr;
+		const RgfxCacheMet met = waitForWrites(state.lender, key, &surfaceId, &waitedFor);
+		if (waitedFor == nullptr)
+			block = rgfxCacheLends(state.caches, key, met);
+	}
+	IOLockUnlock(state.lock);
+	return block;
 }
 
 bool rgfxSurfaceCacheWritingBack(OSObject *surface)

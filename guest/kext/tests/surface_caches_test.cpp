@@ -58,6 +58,37 @@ void copiedNow(RgfxCacheTable &t, uint64_t made, uint64_t mark)
 	      "a download answered OK is not asked again");
 }
 
+// A surface lent to the host in its device cache: only while the cache holds writes the pages lack
+// and the pages are named, and the next lock still asks their download.
+void lends()
+{
+	RgfxCachedSurface entries[1] = {};
+	RgfxCacheTable t = {entries, 0, 1};
+	uint64_t offset = 0, mark = 0, made = 0;
+	const auto lent = [&t](uint64_t key) { return rgfxCacheLends(t, key, rgfxCacheMeet(t, key)); };
+	RgfxCachedSurface *c = rgfxCacheAdd(t, kSurface, kBlock, kId);
+	check(c != nullptr && lent(kSurface) == 0, "a surface the GPU never wrote is in its pages");
+	const RgfxCacheMet before = rgfxCacheMeet(t, kSurface);
+	check(rgfxCacheNoteWrite(t, kSurface) && lent(kSurface) == kBlock,
+	      "one the GPU wrote is in its cache");
+	check(rgfxCacheLends(t, kSurface, before) == 0, "but for a write named since the wait ended");
+	check(rgfxCacheNext(t, kSurface, &offset, &mark, false, &made) == kRgfxCacheDownload,
+	      "a lock after the lend asks the download");
+	copiedNow(t, made, mark);
+	check(lent(kSurface) == 0, "after which the pages hold it");
+	check(rgfxCacheNoteWrite(t, kSurface), "the GPU writes it again");
+	for (const RgfxCacheDeferral deferral :
+	     {kRgfxCacheGating, kRgfxCacheDeferring, kRgfxCacheDeferred, kRgfxCacheAttaching}) {
+		c->deferral = deferral;
+		check(lent(kSurface) == 0, "a block whose pages are not named is not lent so");
+	}
+	c->deferral = kRgfxCacheAttached;
+	check(lent(kSurface) == kBlock, "one whose pages a lock named is");
+	c->releasing = true;
+	check(lent(kSurface) == 0, "one being released is not");
+	check(lent(kNotCached) == 0, "nor a surface that is not cached");
+}
+
 // A download answered to a lock that runs again only once the block it was asked of is released
 // and a new block of the surface is cached, at the same offset: the new block keeps its own count.
 void lateDownload()
@@ -1379,6 +1410,7 @@ static void laterWrites()
 
 int main()
 {
+	lends();
 	releaseLockWaits();
 	laterWrites();
 	askNaming();

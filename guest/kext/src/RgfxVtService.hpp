@@ -29,7 +29,8 @@
  * A lent surface is held, retained and its memory wired, from the send until the host's `rels`
  * names its lend, whatever becomes of the client, and is let go of at the service's stop, or on a
  * thread call after the `rels`, which may be taken on a thread inside IOSurface's own lock. The
- * host writes a decoded picture into its pages meanwhile. Apple's kext of the class binds only to
+ * host writes a decoded picture into its pages meanwhile, or reads an encoder's source, in its
+ * pages or in the device cache the GPU wrote it in. Apple's kext of the class binds only to
  * Apple's VM device (106b:1a03), which no VM of ours has, so the two never load together.
  *
  * Our own code; it names only SDK-public IOKit classes.
@@ -90,9 +91,14 @@ public:
 	// Lends the host the IOSurface `surfaceId` as `task` sees it: held, its memory wired, its
 	// record, named by its new lend, into *record and its runs into `runs` (at most `max`); where
 	// they are more, a run table of them, which the lend holds, and the table's runs instead
-	// (RGFX_VT_SURFACE_RUN_TABLE). kIOReturnSuccess, or why not, with nothing held.
-	IOReturn lend(task_t task, uint32_t surfaceId, RgfxVtSurface *record, RgfxPageRun *runs,
-	              uint32_t max);
+	// (RGFX_VT_SURFACE_RUN_TABLE). Its pages hold the surface first, by a CPU lock of it, but
+	// where the host is to read a `source` in its device cache: that cache's block into *cache,
+	// else 0. kIOReturnSuccess, or why not, with nothing held.
+	IOReturn lend(task_t task, uint32_t surfaceId, bool source, RgfxVtSurface *record,
+	              RgfxPageRun *runs, uint32_t max, uint64_t *cache);
+	// Has the pages of `lent`, a source `task` lent by its cache that the host can't read there,
+	// hold it after all.
+	void intoPages(task_t task, RgfxVtLent &lent);
 	// Lets go of the lend `name`, or for 0, which names none, of one the host returned: whether the
 	// service held it. Releases the surface, so on a thread that holds no lock of IOSurface's.
 	bool letGoLend(uint64_t name);

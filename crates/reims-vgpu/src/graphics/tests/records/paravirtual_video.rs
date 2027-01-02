@@ -41,6 +41,20 @@ impl BackendDecoder for Noting {
     fn forget_pictures(&mut self) {}
 }
 
+/// A host of one decoder, VP9's, whose arm is a [`Noting`] of `handed`.
+fn noting(handed: &Handed) -> Videos {
+    let handed = Arc::clone(handed);
+    Arc::new(move || {
+        let decoder = Decoder {
+            codec: paravirt::Codec::Vp9,
+            profiles: vec![0],
+            max_level: 62,
+        };
+        let backend = Arc::new(Noting(Arc::clone(&handed)));
+        paravirt::Host::with_backend(vec![decoder], backend, StdRuntime::shared())
+    })
+}
+
 /// The surface the guest lends as `lend`, of two runs of its RAM.
 fn lent(lend: u64) -> VtSurface {
     let surface = reims_vgpu_graphics::wire::RgfxVtSurface {
@@ -56,6 +70,7 @@ fn lent(lend: u64) -> VtSurface {
             (SURFACE_RAM + 0x4000, 0x2000),
         ],
         table: false,
+        cache: None,
     }
 }
 
@@ -94,7 +109,28 @@ impl Machine {
                 sent.extend_from_slice(run(address, length).as_bytes());
             }
         }
+        if lends.iter().any(|surface| surface.cache.is_some()) {
+            for surface in lends {
+                sent.extend_from_slice(surface.cache.unwrap_or(0).as_bytes());
+            }
+        }
         self.send(sent);
+    }
+
+    /// The status of the guest's last `VT_MESSAGE`, past the host's messages before it, and those.
+    #[track_caller]
+    fn vt_status(&mut self) -> (i32, Vec<Vec<u8>>) {
+        let mut before = Vec::new();
+        loop {
+            let event = self.guest.event().expect("the message's status");
+            let (header, _) = RgfxMsgHeader::read_from_prefix(&event).unwrap();
+            if header.r#type == RGFX_EVT_VT_STATUS {
+                let status = event[size_of::<RgfxMsgHeader>()..][..4].try_into().unwrap();
+                return (i32::from_le_bytes(status), before);
+            }
+            let (message, rest) = RgfxVtHostMessage::read_from_prefix(&event).unwrap();
+            before.push(rest[..message.length as usize].to_vec());
+        }
     }
 
     /// The host's next message to the guest's VideoToolbox, each `VT_MESSAGE` of the guest's
@@ -163,18 +199,8 @@ impl Machine {
 #[test]
 fn a_video_of_videotoolboxs_paravirtual_path_plays_on() {
     let handed = Handed::default();
-    let noting = Arc::clone(&handed);
-    let videos: Videos = Arc::new(move || {
-        let decoder = Decoder {
-            codec: paravirt::Codec::Vp9,
-            profiles: vec![0],
-            max_level: 62,
-        };
-        let backend = Arc::new(Noting(Arc::clone(&noting)));
-        paravirt::Host::with_backend(vec![decoder], backend, StdRuntime::shared())
-    });
-    let mut vm =
-        Machine::made_with(false, true, true, Some(videos)).up(RGFX_FEATURE_VT_MESSAGES, 0);
+    let mut vm = Machine::made_with(false, true, true, Some(noting(&handed)))
+        .up(RGFX_FEATURE_VT_MESSAGES, 0);
     let stream = Stream::vp9_profile_0();
     let asks = MessageFlags::GUEST_EXPECTS_REPLY;
     vm.vt_send(b"+dec", asks, 1, &[], |m| {
@@ -229,6 +255,24 @@ fn a_video_of_videotoolboxs_paravirtual_path_plays_on() {
     frame(&mut vm, 2);
     vm.vt_lands(2, 4);
     assert_eq!(*handed.lock(), landed(2..=2, 4));
+}
+
+/// A message that names a device cache the host can't read a frame in, here of no block, is
+/// answered so with nothing of it carried out and no surface let go of. Sent again naming none, it
+/// goes on as any other: here to no session, its surface given back.
+#[test]
+fn a_message_naming_a_cache_the_host_cannot_read_is_sent_again() {
+    let mut vm = Machine::made_with(false, true, true, Some(noting(&Handed::default())))
+        .up(RGFX_FEATURE_VT_MESSAGES, 0);
+    let mut surface = lent(2);
+    surface.cache = Some(0x40000);
+    let asks = MessageFlags::GUEST_EXPECTS_REPLY;
+    vm.vt_send(b"dfin", asks, 3, &[surface], |_| {});
+    assert_eq!(vm.vt_status(), (RGFX_VT_STATUS_PAGES_FIRST, vec![]));
+    vm.vt_send(b"dfin", asks, 3, &[lent(2)], |_| {});
+    let (status, seen) = vm.vt_status();
+    assert_eq!(status, paravirt::status::SESSION_NOT_FOUND);
+    assert_eq!(seen, [paravirt::surface_release(&[2])]);
 }
 
 /// A surface the guest lent is the same after a save and a load: its record and its runs.

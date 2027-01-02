@@ -22,8 +22,9 @@
 //! one of the arm's [`GuestEncoder`]s, which reads each source frame from the IOSurface the guest
 //! lent for it, through a view of its pages laid out as the kext read the surface, and a Shared
 //! buffer of the device's over them, for the device's GPU to read them in place
-//! ([`LentViews::buffer_over`]); the session emits the samples, and lets go of each frame's
-//! surface once it is encoded and emitted.
+//! ([`LentViews::buffer_over`]); or, where the GPU wrote the frame and it lies in the surface's
+//! device cache alone ([`lent_frame`]), in the GPU's own memory (`super::vt_stage`). The session
+//! emits the samples, and lets go of each frame's surface once it is encoded and emitted.
 //!
 //! A decoder or encoder keeps the views of the last [`VIEWS_KEPT`] surfaces it used, by their
 //! runs, as VideoToolbox's pool lends the same few surfaces again and again: a view maps the
@@ -59,14 +60,17 @@ use reims_vgpu_video::paravirt::{
     EncoderBackend, EncoderConfig, LentSurface, OutputAlignment, Ready, SourceFrame, Stream,
     TileLimits, TileRegion,
 };
-use reims_vgpu_vulkan::core::num::ToUsize as _;
+use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
+use reims_vgpu_vulkan::core::platform::values::PagesPlane;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 
 use super::GuestSurface;
 use super::decode::{
-    GraphicsVideo, GuestDecoder, GuestEncoder, GuestOutput, GuestSource, LentView, LentViews,
+    GraphicsVideo, GuestDecoder, GuestEncoder, GuestOutput, GuestSource, LentFrame, LentPlane,
+    LentView, LentViews,
 };
 use super::video_host::{STALL_HOLD, hold_while_kept, kept_since};
+use super::vt_stage::Stage;
 
 /// Counted at each VideoToolbox picture whose decode failed while the hardware's work into the
 /// guest's surface ran past its deadline, its answer held until the device is done with the work
@@ -88,6 +92,10 @@ pub(super) const VT_DECODE_REFERENCE_MISSING: &str = "vt-decode-reference-missin
 /// Counted at each VideoToolbox encode that failed, as [`VT_DECODE_FAILED`] is
 /// ([`encode_failed`]).
 pub(super) const VT_ENCODE_FAILED: &str = "vt-encode-failed";
+
+/// Counted at each VideoToolbox source frame read in its surface's device cache, in the GPU's own
+/// memory ([`lent_frame`]). No degradation.
+const VT_SOURCES_IN_CACHE: &str = "vt-encode-sources-in-cache";
 
 /// Counted at each VideoToolbox encoder session the arm made no encoder for, the guest's session
 /// refused at its start: its line is logged once a boot for each kind of reason
@@ -374,7 +382,7 @@ impl<P: Platform> VtDecoder<P> {
         output: &dyn LentSurface,
         region: Option<TileRegion>,
     ) -> Result<Decoded, DecodeError> {
-        let Some(GuestSurface(surface, _)) = output.as_any().downcast_ref::<GuestSurface>() else {
+        let Some(GuestSurface(surface, ..)) = output.as_any().downcast_ref::<GuestSurface>() else {
             return Err(untaken(status::PARAMETER, "an output no guest lent"));
         };
         let layout = match layout_of(&surface.surface) {
@@ -522,17 +530,20 @@ impl<P: Platform> EncoderBackend for VtEncoderBackend<P> {
             views: self.views.clone(),
             device: self.device.clone_ref(),
             kept: VecDeque::new(),
+            stage: Stage::new(&self.device),
         }))
     }
 }
 
 /// One session's encoder, and the views of the surfaces it read last, each with the buffer over
-/// its pages, or why there is none, once one was asked for.
+/// its pages, or why there is none, once one was asked for; and the stage of the frames it reads
+/// in their surfaces' device caches.
 struct VtEncoder<P: Platform> {
     encoder: Box<dyn GuestEncoder<P>>,
     views: LentViews<P>,
     device: P::Device,
     kept: Kept<Option<Result<P::Buffer, String>>>,
+    stage: Stage<P>,
 }
 
 /// The status of an encode that `error` failed: counted ([`VT_ENCODE_FAILED`]), and logged once
@@ -564,13 +575,29 @@ impl<P: Platform> BackendEncoder for VtEncoder<P> {
         source: &dyn LentSurface,
         frame: &SourceFrame,
     ) -> Result<Vec<Coded<OsStatus>>, OsStatus> {
-        let Some(GuestSurface(surface, _)) = source.as_any().downcast_ref::<GuestSurface>() else {
+        let Some(GuestSurface(surface, _, cached)) = source.as_any().downcast_ref::<GuestSurface>()
+        else {
             return Err(encode_failed(&VideoError::Malfunction(
                 "a source no guest lent".to_owned(),
             )));
         };
         let layout = layout_of(&surface.surface)
             .map_err(|why| encode_failed(&VideoError::Unsupported(why)))?;
+        if let Some(planes) = (cached.as_ref()).and_then(|c| c.downcast_ref::<[LentPlane<P>; 2]>())
+        {
+            reims_vgpu_vulkan::answer::count_measure(VT_SOURCES_IN_CACHE);
+            let coded = (self.stage.take(planes, surface.surface.length))
+                .map_err(|why| VideoError::Malfunction(why.to_string()))
+                .and_then(|staged| {
+                    let source = GuestSource {
+                        layout,
+                        memory: &staged,
+                        buffer: Some(staged.buffer),
+                    };
+                    self.encoder.encode(&source, frame)
+                });
+            return coded.map(statuses).map_err(|error| encode_failed(&error));
+        }
         let view = view_of(
             &mut self.kept,
             &self.views,
@@ -664,6 +691,28 @@ fn answered_once_written<T>(
         hold_while_kept(clock, since, within, IN_SURFACE, error);
     }
     decoded
+}
+
+/// Where the frame of the surface `record` describes lies, which the guest lent and named the
+/// device cache at `block` of ([`LentViews::frame`]). `None` where its pages are to take the cache
+/// first, as those of a surface no encoder reads are.
+pub(super) fn lent_frame<P: Platform>(
+    views: &LentViews<P>,
+    block: u64,
+    record: &RgfxVtSurface,
+) -> Option<LentFrame<P>> {
+    let layout = layout_of(record).ok()?;
+    let sample = PixelFormat::from_fourcc(layout.pixel_format)?.bytes_per_sample();
+    let [luma, chroma] = layout.planes[..] else {
+        return None;
+    };
+    let place = |plane: PlaneLayout, texel: usize| PagesPlane {
+        offset: plane.offset.to_u64(),
+        bytes_per_row: plane.bytes_per_row.to_u64(),
+        row_bytes: u64::from(plane.width) * texel.to_u64(),
+        rows: plane.height.into(),
+    };
+    views.frame(block, [place(luma, sample), place(chroma, 2 * sample)])
 }
 
 /// The layout of the surface `record` describes, as the kext read it of the IOSurface: its
@@ -1118,6 +1167,7 @@ mod tests {
             surface: record,
             runs: vec![(RAM, record.length.next_multiple_of(page))],
             table: false,
+            cache: None,
         });
         Lent {
             decoder,

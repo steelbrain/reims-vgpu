@@ -1905,6 +1905,21 @@ It was built in stages, which the sections are named after:
       a device cache of it is filled from its pages at its next use, after
       the host's picture is there. Nothing uses the surface on the GPU while
       VideoToolbox holds it lent.
+    - **An encoder's source stays where the GPU wrote it.** Where the host
+      offers `VT_SOURCE_CACHES` (feature bit 81), as it does where it lists an
+      encoder, the kext takes no lock of a surface an `efrm` lends whose device
+      cache holds the GPU's last writes of it. It waits for those writes as the
+      lock would, and names the cache's block after the message's surfaces. The
+      host copies the frame within the GPU's memory, out of the images of its
+      planes, into a buffer laid out as the surface, which its encoder reads as
+      it reads the pages (`graphics/vt_stage.rs`). The lock took a frame three
+      times across the bus of a GPU with memory of its own: out into the
+      pages, back for the encoder, and back again into the cache, whose
+      generation the lock moved, at the surface's next use. A cache the host
+      can't read the frame in, such as one none of whose images holds a plane
+      whole, is answered `RGFX_VT_STATUS_PAGES_FIRST` with nothing of the
+      message carried out: the kext then locks the surface and sends the
+      message again, naming none.
 
 ## Stage 2 wire protocol
 
@@ -2514,6 +2529,8 @@ only where no negotiation can carry it.
   kexts use it with no word to the bundle.
 - Bit 80, `MESSAGE_IN_BLOCK`: "Messages in blocks", below. The kexts pass it to
   the bundle as their feature bit 1 << 36 `MessageInBlock`.
+- Bit 81, `VT_SOURCE_CACHES`: item 17 of "Decided". The kexts use it with no
+  word to the bundle.
 
 **BAR2: the region.** A 64-bit prefetchable BAR over host memory (1 GiB),
 mapped write-back by the guest. The device places the control rings at fixed
