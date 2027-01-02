@@ -4645,9 +4645,23 @@ mod tests {
     /// [`lent_of`] a surface whose pages start at the guest's RAM's page `page`: [`BLOCK`]'s at 1.
     #[cfg(unix)]
     fn lent_at(r: &Rig, page: u64, length: u64, planes: [PagesPlane; 2]) -> Option<Vec<u64>> {
+        lent_over(r, &[(page, length)], length, planes)
+    }
+
+    /// [`lent_of`] a surface in the runs `runs` of the guest's RAM, each from a page of it, and its
+    /// bytes.
+    #[cfg(unix)]
+    fn lent_over(
+        r: &Rig,
+        runs: &[(u64, u64)],
+        length: u64,
+        planes: [PagesPlane; 2],
+    ) -> Option<Vec<u64>> {
         use super::super::surface_cache::LentFrame;
         use super::super::surface_pages::tests::RAM;
-        let runs = [(RAM + page * r.page, length)];
+        let runs: Vec<(u64, u64)> = (runs.iter())
+            .map(|&(page, bytes)| (RAM + page * r.page, bytes))
+            .collect();
         let frame = (r.dec.lent_views()).frame(BLOCK, (&runs, length), planes)?;
         Some(match frame {
             LentFrame::Pages => Vec::new(),
@@ -4735,7 +4749,8 @@ mod tests {
     }
 
     /// A block that was let go of since the guest named it, and taken for another surface, holds that
-    /// one's picture, which has other pages than the surface lent: it is not read for it.
+    /// one's picture, which has other pages than the surface lent, though the first may be the same:
+    /// it is not read for it. One of the same pages is, however many runs name them.
     #[cfg(unix)]
     #[test]
     fn a_frame_is_not_read_in_the_cache_of_another_surface() {
@@ -4748,6 +4763,22 @@ mod tests {
         let length = 4 * r.page;
         assert_eq!(lent_at(&r, 1, length, planes), Some(images.to_vec()));
         assert_eq!(lent_at(&r, 5, length, planes), None, "another surface's");
+        let (one, two, three) = (r.page, 2 * r.page, 3 * r.page);
+        let cases: [(&[(u64, u64)], bool); 7] = [
+            (&[(1, one), (2, three)], true),
+            (&[(1, one), (2, one), (3, one), (4, one)], true),
+            // The same first page, and another later one.
+            (&[(1, one), (6, three)], false),
+            (&[(1, three), (5, one)], false),
+            (&[(1, one), (3, one), (2, one), (4, one)], false),
+            (&[(1, two), (4, one), (3, one)], false),
+            // The same pages, but fewer than the surface's bytes.
+            (&[(1, three)], false),
+        ];
+        for (runs, read) in cases {
+            let lent = lent_over(&r, runs, length, planes);
+            assert_eq!(lent, read.then(|| images.to_vec()), "{runs:?}");
+        }
         let outside = r
             .dec
             .lent_views()

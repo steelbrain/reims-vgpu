@@ -1799,14 +1799,11 @@ impl<P: Platform> LentViews<P> {
         (runs, length): (&[(u64, u64)], u64),
         planes: [PagesPlane; 2],
     ) -> Option<LentFrame<P>> {
-        let &(address, length_of_run) = runs.first()?;
-        let run = RgfxPageRun {
-            address,
-            length: length_of_run,
-        };
-        let pages = (self.shared.surface_views.lock()).host_pages_through(&[run], 1)?;
-        let &(first, _) = pages.first()?;
-        (self.shared.surface_caches).lent_frame(block, (first, length), planes)
+        let runs: Vec<RgfxPageRun> = (runs.iter())
+            .map(|&(address, length)| RgfxPageRun { address, length })
+            .collect();
+        let pages = (self.shared.surface_views.lock()).host_pages_through(&runs, length)?;
+        (self.shared.surface_caches).lent_frame(block, (&pages, length), planes)
     }
 
     /// A view of the surface of `length` bytes in the guest RAM runs `runs`

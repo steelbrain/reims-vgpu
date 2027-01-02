@@ -325,10 +325,10 @@
 //!   covers it, which is current where it owes no fill ([`shapes`]' rules), and the cache stays
 //!   written: the next lock or the release copies it out as before. A frame the GPU wrote in place
 //!   over the pages is read there. The guest holds the surface's pages from before it names the
-//!   cache, and no lock of the block: a block let go of and taken for another surface meanwhile
-//!   is of other pages than the lent surface's, and is not read. Where the frame can't be read so
-//!   (a plane no shape covers, a fill or a move of a shape on its way, a texture over the buffer),
-//!   the guest has the pages take the cache first, by a lock.
+//!   cache, and no lock of the block: one let go of and taken for another surface meanwhile is of
+//!   other pages than the lent surface's, the first or any after it, and is not read. Where the
+//!   frame can't be read so (a plane no shape covers, a fill or a move of a shape on its way, a
+//!   texture over the buffer), the guest has the pages take the cache first, by a lock.
 //!
 //! - **Written ranges.** The GPU's work writes the shapes' images, not the
 //!   cache's buffer, so the buffer differs from its pages only where the host's own copies wrote
@@ -2919,6 +2919,17 @@ impl CopiedPages {
         let mut pages = CopiedPages::new(&runs, length)?;
         pages._hold = Some(unmade as Arc<dyn Any + Send + Sync>);
         Some(pages)
+    }
+
+    /// Whether these pages start with `others`, each of them, in order: runs are merged, so each of
+    /// `others` is one of these, and the last may end before its own does.
+    fn start_as(&self, others: &CopiedPages) -> bool {
+        let last = others.runs.len().saturating_sub(1);
+        others.runs.len() <= self.runs.len()
+            && (others.runs.iter().zip(&self.runs).enumerate()).all(|(n, (other, own))| {
+                other.0.addr() == own.0.addr()
+                    && (other.1 == own.1 || (n == last && other.1 < own.1))
+            })
     }
 
     /// Copies the surface's bytes `spans` of the pages each to the bytes from its address, its
@@ -12457,20 +12468,21 @@ impl<P: Platform> Caches<P> {
     /// Where the frame lies that the guest lent the host's encoder of the block at `block`'s
     /// surface, its planes at `planes` of it, as the command buffers that wrote it have finished
     /// (the module doc, "Frames lent to the host's encoder"), the surface of `length` bytes as the
-    /// guest lent it, whose first page is the host's at `first`. `None` where its pages are to take
-    /// the cache first, as where the cache is of a surface of other pages, or not of so many bytes,
-    /// or a plane does not lie in them: the last two are the guest's words, which size the buffer
-    /// the frame is copied into (`super::super::vt_stage`).
+    /// guest lent it, in the host's pages `lent`. `None` where its pages are to take the cache
+    /// first, as where the cache is of a surface of other pages, its first or any after it
+    /// ([`CopiedPages::start_as`]), or not of so many bytes, or a plane does not lie in them: the
+    /// last two are the guest's words, which size the buffer the frame is copied into
+    /// (`super::super::vt_stage`).
     pub(crate) fn lent_frame(
         &self,
         block: u64,
-        (first, length): (HostPtr, u64),
+        (lent, length): (&[(HostPtr, u64)], u64),
         planes: [PagesPlane; 2],
     ) -> Option<LentFrame<P>> {
+        let lent = CopiedPages::new(lent, length)?;
         let state = self.lock();
         let cache = state.by_block.get(&block)?;
-        let own = (cache.pages.as_ref()).and_then(|pages| pages.runs.first());
-        if own.is_none_or(|(own, _)| own.addr() != first.addr()) {
+        if !cache.pages.as_ref()?.start_as(&lent) {
             return None;
         }
         let lies_in = |p: &PagesPlane| p.end().is_some_and(|end| end <= length);
