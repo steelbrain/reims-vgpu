@@ -207,7 +207,7 @@ use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::platform::device::{GpuDevice as _, Owner};
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
 use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder as _};
 use reims_vgpu_vulkan::core::platform::resource::ExportedMemory;
@@ -1052,7 +1052,9 @@ pub(crate) fn queue_in<'a, P: Platform>(
     label: &str,
 ) -> Result<&'a P::CommandQueue, String> {
     if slot.is_none() {
-        let queue = device.new_command_queue().ok_or("no command queue")?;
+        let queue = device
+            .new_command_queue_for(Owner::Host)
+            .ok_or("no command queue")?;
         queue.set_label(label);
         *slot = Some(queue);
     }

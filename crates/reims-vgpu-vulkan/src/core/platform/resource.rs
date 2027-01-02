@@ -12,6 +12,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
+use super::device::Owner;
 use super::host_range::HostRange;
 use super::made_again::ImportCapture;
 use super::texture_contents::{Contents, ContentsInfo};
@@ -88,22 +89,44 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     /// sel: length
     fn length(&self) -> u64;
     /// sel: newTextureWithDescriptor:offset:bytesPerRow:
+    fn new_texture_for(
+        &self,
+        by: Owner<'_, P>,
+        descriptor: &P::TextureDescriptor,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Option<P::Texture>;
+    /// [`Self::new_texture_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
     fn new_texture(
         &self,
         descriptor: &P::TextureDescriptor,
         offset: u64,
         bytes_per_row: u64,
-    ) -> Option<P::Texture>;
+    ) -> Option<P::Texture> {
+        self.new_texture_for(Owner::Device, descriptor, offset, bytes_per_row)
+    }
     /// sel: newTiledTextureWithDescriptor:offset:bytesPerRow: SPI
     /// A 2D texture of one level or more over the buffer's bytes from `offset`, rows
     /// `bytes_per_row` apart: a copy of them, its other levels made from them, taken at its first
     /// use and again at the first after a `didModifyData` or a `replaceRegion:` of level 0.
+    fn new_tiled_texture_for(
+        &self,
+        by: Owner<'_, P>,
+        descriptor: &P::TextureDescriptor,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Option<P::Texture>;
+    /// [`Self::new_tiled_texture_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
     fn new_tiled_texture(
         &self,
         descriptor: &P::TextureDescriptor,
         offset: u64,
         bytes_per_row: u64,
-    ) -> Option<P::Texture>;
+    ) -> Option<P::Texture> {
+        self.new_tiled_texture_for(Owner::Device, descriptor, offset, bytes_per_row)
+    }
     /// sel: newTextureWithDescriptor:iosurface:plane: over the buffer — Metal's IOSurface
     /// creator, where the buffer stands for the surface: its first byte is the surface's base
     /// address, `plane` says where the asked plane lies in it, and the facts, where given, what
@@ -111,11 +134,21 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
     /// the surface's range and matrix). The texture lies over the buffer's bytes, as one of
     /// `newTextureWithDescriptor:offset:bytesPerRow:` does. A platform that makes no such
     /// texture over a buffer answers as that creator answers.
+    fn new_texture_over_surface_plane_for(
+        &self,
+        by: Owner<'_, P>,
+        descriptor: &P::TextureDescriptor,
+        plane: SurfacePlane,
+    ) -> Option<P::Texture>;
+    /// [`Self::new_texture_over_surface_plane_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
     fn new_texture_over_surface_plane(
         &self,
         descriptor: &P::TextureDescriptor,
         plane: SurfacePlane,
-    ) -> Option<P::Texture>;
+    ) -> Option<P::Texture> {
+        self.new_texture_over_surface_plane_for(Owner::Device, descriptor, plane)
+    }
     /// No Metal counterpart: the buffer's memory as a new OS handle another API imports,
     /// with what the import names ([`ExportedMemory`]), where the buffer was made exportable
     /// ([`GpuDevice::new_exportable_buffer_of_length`](super::device::GpuDevice::new_exportable_buffer_of_length)).
@@ -426,14 +459,45 @@ pub trait Texture<P: Platform>: GpuResource<P> {
     /// sel: mipmapLevelCount
     fn mipmap_level_count(&self) -> u64;
     /// sel: newTextureViewWithPixelFormat:
-    fn new_texture_view(&self, pixel_format: u64) -> Option<P::Texture>;
+    fn new_texture_view_for(&self, by: Owner<'_, P>, pixel_format: u64) -> Option<P::Texture>;
+    /// [`Self::new_texture_view_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
+    fn new_texture_view(&self, pixel_format: u64) -> Option<P::Texture> {
+        self.new_texture_view_for(Owner::Device, pixel_format)
+    }
     /// sel: newTextureViewWithPixelFormat:resourceIndex: SPI
+    fn new_texture_view_at_index_for(
+        &self,
+        by: Owner<'_, P>,
+        pixel_format: u64,
+        resource_index: u64,
+    ) -> Option<P::Texture>;
+    /// [`Self::new_texture_view_at_index_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
     fn new_texture_view_at_index(
         &self,
         pixel_format: u64,
         resource_index: u64,
-    ) -> Option<P::Texture>;
+    ) -> Option<P::Texture> {
+        self.new_texture_view_at_index_for(Owner::Device, pixel_format, resource_index)
+    }
     /// sel: newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex: SPI
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the SPI's own six, and who the view is for"
+    )]
+    fn new_swizzled_texture_subview_at_index_for(
+        &self,
+        by: Owner<'_, P>,
+        pixel_format: u64,
+        texture_type: u64,
+        levels: NsRange,
+        slices: NsRange,
+        swizzle: Swizzle,
+        resource_index: u64,
+    ) -> Option<P::Texture>;
+    /// [`Self::new_swizzled_texture_subview_at_index_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
     fn new_swizzled_texture_subview_at_index(
         &self,
         pixel_format: u64,
@@ -442,8 +506,29 @@ pub trait Texture<P: Platform>: GpuResource<P> {
         slices: NsRange,
         swizzle: Swizzle,
         resource_index: u64,
-    ) -> Option<P::Texture>;
+    ) -> Option<P::Texture> {
+        self.new_swizzled_texture_subview_at_index_for(
+            Owner::Device,
+            pixel_format,
+            texture_type,
+            levels,
+            slices,
+            swizzle,
+            resource_index,
+        )
+    }
     /// sel: newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex: SPI
+    fn new_texture_subview_at_index_for(
+        &self,
+        by: Owner<'_, P>,
+        pixel_format: u64,
+        texture_type: u64,
+        levels: NsRange,
+        slices: NsRange,
+        resource_index: u64,
+    ) -> Option<P::Texture>;
+    /// [`Self::new_texture_subview_at_index_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
     fn new_texture_subview_at_index(
         &self,
         pixel_format: u64,
@@ -451,7 +536,16 @@ pub trait Texture<P: Platform>: GpuResource<P> {
         levels: NsRange,
         slices: NsRange,
         resource_index: u64,
-    ) -> Option<P::Texture>;
+    ) -> Option<P::Texture> {
+        self.new_texture_subview_at_index_for(
+            Owner::Device,
+            pixel_format,
+            texture_type,
+            levels,
+            slices,
+            resource_index,
+        )
+    }
     /// sel: pixelFormat
     fn pixel_format(&self) -> u64;
     /// sel: replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:
@@ -501,7 +595,17 @@ pub trait Heap<P: Platform>: Handle {
     /// sel: newBufferWithLength:options:offset:
     fn new_buffer_of_length(&self, length: u64, options: u64, offset: u64) -> Option<P::Buffer>;
     /// sel: newTextureWithDescriptor:offset:
-    fn new_texture(&self, descriptor: &P::TextureDescriptor, offset: u64) -> Option<P::Texture>;
+    fn new_texture_for(
+        &self,
+        by: Owner<'_, P>,
+        descriptor: &P::TextureDescriptor,
+        offset: u64,
+    ) -> Option<P::Texture>;
+    /// [`Self::new_texture_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
+    fn new_texture(&self, descriptor: &P::TextureDescriptor, offset: u64) -> Option<P::Texture> {
+        self.new_texture_for(Owner::Device, descriptor, offset)
+    }
     /// sel: resourceOptions
     fn resource_options(&self) -> u64;
     /// sel: storageMode

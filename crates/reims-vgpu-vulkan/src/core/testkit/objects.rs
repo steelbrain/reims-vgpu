@@ -85,6 +85,7 @@ pub mod kind {
 
     kinds! {
         Device => "MTLDevice",
+        Program => "Program",
         CommandQueue => "MTLCommandQueue",
         CommandBuffer => "MTLCommandBuffer",
         BlitEncoder => "MTLBlitCommandEncoder",
@@ -1062,6 +1063,8 @@ impl Drop for IndexGuard {
 
 /// Everything one fake "process" shares between its objects and services.
 pub struct World {
+    /// Who what it made is made for ([`World::made_for`]).
+    pub(super) owners: super::owners::Owners,
     /// The call log.
     pub log: CallLog,
     /// The script.
@@ -1235,6 +1238,7 @@ impl World {
         let log = CallLog::new();
         let script = Script::new();
         Arc::new_cyclic(|this| World {
+            owners: super::owners::Owners::default(),
             vm: FakeVm::new(log.clone(), script.clone()),
             log,
             script,

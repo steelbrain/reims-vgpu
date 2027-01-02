@@ -32,13 +32,14 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::num::ToU64 as _;
 use crate::core::platform::Handle as _;
+use crate::core::platform::device::Owner;
 use crate::core::platform::stage::Guess;
 use crate::core::sync::Mutex;
 
-use super::RtObj;
 use super::device::RtDevice;
 use super::pipeline::Taking;
 use super::stage::{StageKey, stage_of};
+use super::{RtObj, RtPlatform};
 
 /// The most kernels of one library guessed at (the module's docs).
 const GUESSES_MOST: usize = 8;
@@ -55,6 +56,7 @@ pub(crate) struct Guessed(Mutex<HashSet<[u8; 32]>>);
 /// `held`, its kernel's stage (the module's docs).
 pub(super) fn guesses(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     descriptor: &rt::ComputePipelineDescriptor,
     held: &StageKey,
 ) -> Vec<Guess> {
@@ -77,7 +79,7 @@ pub(super) fn guesses(
         others.len()
     );
     (others.into_iter())
-        .map(|function| guess(device, of_library(descriptor, stage, function)))
+        .map(|function| guess(device, by, of_library(descriptor, stage, function)))
         .collect()
 }
 
@@ -132,8 +134,10 @@ fn of_library(
 /// The guess at a create of `descriptor`, whose kernel is `function`.
 fn guess(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     (descriptor, function): (rt::ComputePipelineDescriptor, Function),
 ) -> Guess {
+    let rt = device.rt_for(by).clone();
     let device = device.clone_ref();
     Box::new(move || {
         let fills = device.stage_fills();
@@ -141,8 +145,7 @@ fn guess(
             return;
         }
         let mut taking = Taking::new(&device);
-        let made =
-            (device.rt()).new_compute_pipeline_state(&descriptor, |samplers| taking.ids(samplers));
+        let made = rt.new_compute_pipeline_state(&descriptor, |samplers| taking.ids(samplers));
         // The state goes before its samplers' indices, as a kept one's would.
         let stage = made.as_ref().err().and_then(stage_of);
         drop(made);

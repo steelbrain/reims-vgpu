@@ -86,7 +86,7 @@ use metal2vulkan_runtime as rt;
 
 use crate::core::num::ToUsize as _;
 use crate::core::platform::Handle as _;
-use crate::core::platform::device::NoCopyDeallocator;
+use crate::core::platform::device::{NoCopyDeallocator, Owner};
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::made_again::ImportCapture;
 use crate::core::platform::resource::Heap;
@@ -462,6 +462,7 @@ impl RtObj<RtHeap> {
     /// as an offset off rt's texture-buffer alignment), counted.
     fn new_texture_buffer(
         &self,
+        by: Owner<'_, RtPlatform>,
         descriptor: &RtObj<TextureFields>,
         offset: u64,
     ) -> Option<RtObj<RtTexture>> {
@@ -489,7 +490,7 @@ impl RtObj<RtHeap> {
             }
         };
         let call = (Call::InHeap, FIELDS);
-        texture::make_texture_buffer_in(&self.device, SEL, descriptor, call, place)
+        texture::make_texture_buffer_in(&self.device, by, SEL, descriptor, call, place)
     }
 }
 
@@ -565,8 +566,9 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
     /// ([`RtObj::new_texture_buffer`]). Nil where Metal or rt refuses it (a Shared heap's where
     /// the device's image takes no Shared type, an offset off the image's alignment or past the
     /// heap), counted.
-    fn new_texture(
+    fn new_texture_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         descriptor: &RtObj<TextureFields>,
         offset: u64,
     ) -> Option<RtObj<RtTexture>> {
@@ -579,11 +581,11 @@ impl Heap<RtPlatform> for RtObj<RtHeap> {
                     return refused_metal(SEL, &why);
                 }
                 if desc.texture_type == texture::TYPE_TEXTURE_BUFFER {
-                    return self.new_texture_buffer(descriptor, offset);
+                    return self.new_texture_buffer(by, descriptor, offset);
                 }
                 let range = self.range();
                 let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
-                    (self.device.rt()).new_heap_texture(d, index, range, offset)
+                    (self.device.rt_for(by)).new_heap_texture(d, index, range, offset)
                 };
                 // A memoryless texture keeps its own storage mode, and reaches none of the heap's
                 // bytes, so no copy of host pages the heap lies over is synced for it.

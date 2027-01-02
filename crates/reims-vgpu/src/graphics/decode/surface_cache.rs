@@ -573,7 +573,7 @@ use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder};
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer, CommandQueue, CompletedInfo};
-use reims_vgpu_vulkan::core::platform::device::GpuDevice;
+use reims_vgpu_vulkan::core::platform::device::{GpuDevice, Owner};
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent as _};
 use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
 use reims_vgpu_vulkan::core::platform::resource::SurfaceHandle;
@@ -3201,7 +3201,8 @@ impl<P: Platform> Transfer<P> {
     /// A transfer queue and its event, its fills telling `hook`; `None` where the platform makes
     /// either not.
     fn new(device: &P::Device, hook: &Arc<OnceLock<FillHook>>) -> Option<Self> {
-        let made = || device.new_command_queue_with_max_command_buffer_count(NO_MOST);
+        let made =
+            || device.new_command_queue_with_max_command_buffer_count_for(Owner::Host, NO_MOST);
         let queue = made()?;
         let event = device.new_event()?;
         Some(Transfer {
@@ -6268,7 +6269,7 @@ impl<P: Platform> SurfaceCaches<P> {
         use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize};
         let view = match promotion_target(from.pixel_format(), onto.pixel_format(), onto.usage()) {
             PromotionTarget::Image => None,
-            PromotionTarget::View(format) => match onto.new_texture_view(format) {
+            PromotionTarget::View(format) => match onto.new_texture_view_for(Owner::Host, format) {
                 Some(view) => Some(view),
                 None => return Ok(false),
             },

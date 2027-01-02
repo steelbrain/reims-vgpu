@@ -1336,7 +1336,7 @@ impl RtSwapchain {
         let queue = match &self.settling {
             Some(queue) => queue.clone(),
             None => {
-                let queue = self.device.rt().new_command_queue(1)?;
+                let queue = self.device.rt_host().new_command_queue(1)?;
                 self.settling = Some(queue.clone());
                 queue
             }

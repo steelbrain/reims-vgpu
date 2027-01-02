@@ -17,6 +17,7 @@ use super::{Backing, new_buffer, new_texture};
 use crate::core::host::HostPtr;
 use crate::core::num::{ToU64, ToUsize};
 use crate::core::platform::compute::Dispatch;
+use crate::core::platform::device::Owner;
 use crate::core::platform::made_again::{self, ImportCapture};
 use crate::core::platform::resource::*;
 use crate::core::platform::stage::Site;
@@ -369,24 +370,28 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
         self.buffer(|m| m.deferred) != Some(false)
     }
 
-    fn new_texture(
+    fn new_texture_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
         offset: u64,
         bytes_per_row: u64,
     ) -> Option<<FakePlatform as Platform>::Texture> {
-        let desc = descriptor.desc();
-        let parent = self.erase();
-        let refused = self.over_refused(&desc, offset, bytes_per_row, false);
-        self.make(
-            "newTextureWithDescriptor:offset:bytesPerRow:",
-            vec![
-                Arg::obj(descriptor),
-                Arg::U64(offset),
-                Arg::U64(bytes_per_row),
-            ],
-            |w| (!refused).then(|| over(w, desc, parent, offset, bytes_per_row)),
-        )
+        let made = {
+            let desc = descriptor.desc();
+            let parent = self.erase();
+            let refused = self.over_refused(&desc, offset, bytes_per_row, false);
+            self.make(
+                "newTextureWithDescriptor:offset:bytesPerRow:",
+                vec![
+                    Arg::obj(descriptor),
+                    Arg::U64(offset),
+                    Arg::U64(bytes_per_row),
+                ],
+                |w| (!refused).then(|| over(w, desc, parent, offset, bytes_per_row)),
+            )
+        };
+        self.world().made_by(by, made)
     }
 
     /// The world's answer ([`World::answer_in_place`]), unlogged.
@@ -401,47 +406,55 @@ impl Buffer<FakePlatform> for Fk<kind::Buffer> {
         self.world().in_place_answer()
     }
 
-    fn new_tiled_texture(
+    fn new_tiled_texture_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
         offset: u64,
         bytes_per_row: u64,
     ) -> Option<<FakePlatform as Platform>::Texture> {
-        let desc = descriptor.desc();
-        let parent = self.erase();
-        let refused = self.over_refused(&desc, offset, bytes_per_row, true);
-        self.make(
-            "newTiledTextureWithDescriptor:offset:bytesPerRow:",
-            vec![
-                Arg::obj(descriptor),
-                Arg::U64(offset),
-                Arg::U64(bytes_per_row),
-            ],
-            |w| (!refused).then(|| over(w, desc, parent, offset, bytes_per_row)),
-        )
+        let made = {
+            let desc = descriptor.desc();
+            let parent = self.erase();
+            let refused = self.over_refused(&desc, offset, bytes_per_row, true);
+            self.make(
+                "newTiledTextureWithDescriptor:offset:bytesPerRow:",
+                vec![
+                    Arg::obj(descriptor),
+                    Arg::U64(offset),
+                    Arg::U64(bytes_per_row),
+                ],
+                |w| (!refused).then(|| over(w, desc, parent, offset, bytes_per_row)),
+            )
+        };
+        self.world().made_by(by, made)
     }
 
     /// Logged with the plane's index, offset and rows, whether the surface has planes, and its
     /// facts (`Arg::val` of the `Option`); a texture over the buffer, as `new_texture`'s.
-    fn new_texture_over_surface_plane(
+    fn new_texture_over_surface_plane_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
         plane: SurfacePlane,
     ) -> Option<<FakePlatform as Platform>::Texture> {
-        let desc = descriptor.desc();
-        let parent = self.erase();
-        self.make(
-            "newTextureWithDescriptor:iosurface:plane:",
-            vec![
-                Arg::obj(descriptor),
-                Arg::U64(plane.plane),
-                Arg::U64(plane.offset),
-                Arg::U64(plane.bytes_per_row),
-                Arg::Bool(plane.planar),
-                Arg::val(&plane.facts),
-            ],
-            |w| Some(over(w, desc, parent, plane.offset, plane.bytes_per_row)),
-        )
+        let made = {
+            let desc = descriptor.desc();
+            let parent = self.erase();
+            self.make(
+                "newTextureWithDescriptor:iosurface:plane:",
+                vec![
+                    Arg::obj(descriptor),
+                    Arg::U64(plane.plane),
+                    Arg::U64(plane.offset),
+                    Arg::U64(plane.bytes_per_row),
+                    Arg::Bool(plane.planar),
+                    Arg::val(&plane.facts),
+                ],
+                |w| Some(over(w, desc, parent, plane.offset, plane.bytes_per_row)),
+            )
+        };
+        self.world().made_by(by, made)
     }
 }
 
@@ -538,38 +551,50 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         self.texture(|m| m.desc.mipmap_level_count)
     }
 
-    fn new_texture_view(&self, pixel_format: u64) -> Option<<FakePlatform as Platform>::Texture> {
-        let mut desc = self.view_desc();
-        desc.pixel_format = pixel_format;
-        desc.resource_index = None;
-        desc.force_resource_index = false;
-        let parent = self.erase();
-        self.make(
-            "newTextureViewWithPixelFormat:",
-            vec![Arg::U64(pixel_format)],
-            |w| Some(new_texture(w, desc, Some(parent))),
-        )
+    fn new_texture_view_for(
+        &self,
+        by: Owner<'_, FakePlatform>,
+        pixel_format: u64,
+    ) -> Option<<FakePlatform as Platform>::Texture> {
+        let made = {
+            let mut desc = self.view_desc();
+            desc.pixel_format = pixel_format;
+            desc.resource_index = None;
+            desc.force_resource_index = false;
+            let parent = self.erase();
+            self.make(
+                "newTextureViewWithPixelFormat:",
+                vec![Arg::U64(pixel_format)],
+                |w| Some(new_texture(w, desc, Some(parent))),
+            )
+        };
+        self.world().made_by(by, made)
     }
 
-    fn new_texture_view_at_index(
+    fn new_texture_view_at_index_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         pixel_format: u64,
         resource_index: u64,
     ) -> Option<<FakePlatform as Platform>::Texture> {
-        let mut desc = self.view_desc();
-        desc.pixel_format = pixel_format;
-        desc.resource_index = Some(resource_index);
-        desc.force_resource_index = true;
-        let parent = self.erase();
-        self.make(
-            "newTextureViewWithPixelFormat:resourceIndex:",
-            vec![Arg::U64(pixel_format), Arg::U64(resource_index)],
-            |w| Some(new_texture(w, desc, Some(parent))),
-        )
+        let made = {
+            let mut desc = self.view_desc();
+            desc.pixel_format = pixel_format;
+            desc.resource_index = Some(resource_index);
+            desc.force_resource_index = true;
+            let parent = self.erase();
+            self.make(
+                "newTextureViewWithPixelFormat:resourceIndex:",
+                vec![Arg::U64(pixel_format), Arg::U64(resource_index)],
+                |w| Some(new_texture(w, desc, Some(parent))),
+            )
+        };
+        self.world().made_by(by, made)
     }
 
-    fn new_swizzled_texture_subview_at_index(
+    fn new_swizzled_texture_subview_at_index_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         pixel_format: u64,
         texture_type: u64,
         levels: NsRange,
@@ -577,58 +602,65 @@ impl Texture<FakePlatform> for Fk<kind::Texture> {
         swizzle: Swizzle,
         resource_index: u64,
     ) -> Option<<FakePlatform as Platform>::Texture> {
-        let outside = self.view_outside(levels, slices);
-        let mut desc = self.view_desc();
-        desc.pixel_format = pixel_format;
-        desc.texture_type = texture_type;
-        desc.mipmap_level_count = levels.length;
-        desc.array_length = slices.length;
-        desc.swizzle = swizzle;
-        desc.resource_index = Some(resource_index);
-        desc.force_resource_index = true;
-        let parent = self.erase();
-        self.make(
-            "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex:",
-            vec![
-                Arg::U64(pixel_format),
-                Arg::U64(texture_type),
-                Arg::val(&levels),
-                Arg::val(&slices),
-                Arg::val(&swizzle),
-                Arg::U64(resource_index),
-            ],
-            |w| (!outside).then(|| new_texture(w, desc, Some(parent))),
-        )
+        let made = {
+            let outside = self.view_outside(levels, slices);
+            let mut desc = self.view_desc();
+            desc.pixel_format = pixel_format;
+            desc.texture_type = texture_type;
+            desc.mipmap_level_count = levels.length;
+            desc.array_length = slices.length;
+            desc.swizzle = swizzle;
+            desc.resource_index = Some(resource_index);
+            desc.force_resource_index = true;
+            let parent = self.erase();
+            self.make(
+                "newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex:",
+                vec![
+                    Arg::U64(pixel_format),
+                    Arg::U64(texture_type),
+                    Arg::val(&levels),
+                    Arg::val(&slices),
+                    Arg::val(&swizzle),
+                    Arg::U64(resource_index),
+                ],
+                |w| (!outside).then(|| new_texture(w, desc, Some(parent))),
+            )
+        };
+        self.world().made_by(by, made)
     }
 
-    fn new_texture_subview_at_index(
+    fn new_texture_subview_at_index_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         pixel_format: u64,
         texture_type: u64,
         levels: NsRange,
         slices: NsRange,
         resource_index: u64,
     ) -> Option<<FakePlatform as Platform>::Texture> {
-        let outside = self.view_outside(levels, slices);
-        let mut desc = self.view_desc();
-        desc.pixel_format = pixel_format;
-        desc.texture_type = texture_type;
-        desc.mipmap_level_count = levels.length;
-        desc.array_length = slices.length;
-        desc.resource_index = Some(resource_index);
-        desc.force_resource_index = true;
-        let parent = self.erase();
-        self.make(
-            "newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex:",
-            vec![
-                Arg::U64(pixel_format),
-                Arg::U64(texture_type),
-                Arg::val(&levels),
-                Arg::val(&slices),
-                Arg::U64(resource_index),
-            ],
-            |w| (!outside).then(|| new_texture(w, desc, Some(parent))),
-        )
+        let made = {
+            let outside = self.view_outside(levels, slices);
+            let mut desc = self.view_desc();
+            desc.pixel_format = pixel_format;
+            desc.texture_type = texture_type;
+            desc.mipmap_level_count = levels.length;
+            desc.array_length = slices.length;
+            desc.resource_index = Some(resource_index);
+            desc.force_resource_index = true;
+            let parent = self.erase();
+            self.make(
+                "newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex:",
+                vec![
+                    Arg::U64(pixel_format),
+                    Arg::U64(texture_type),
+                    Arg::val(&levels),
+                    Arg::val(&slices),
+                    Arg::U64(resource_index),
+                ],
+                |w| (!outside).then(|| new_texture(w, desc, Some(parent))),
+            )
+        };
+        self.world().made_by(by, made)
     }
 
     fn pixel_format(&self) -> u64 {
@@ -778,41 +810,45 @@ impl Heap<FakePlatform> for Fk<kind::Heap> {
         )
     }
 
-    fn new_texture(
+    fn new_texture_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
         offset: u64,
     ) -> Option<<FakePlatform as Platform>::Texture> {
-        let desc = descriptor.desc();
-        let parent = self.erase();
-        // Placed as the Vulkan platform places one (metal2vulkan-runtime's `HeapTexturePlace`,
-        // the platform's `misplaced`): in a placement heap, of the heap's modes where the
-        // descriptor sets its options, inside the heap, at a multiple of its alignment, all its
-        // bytes before the heap's end, by the fake's size and alignment
-        // (`heapTextureSizeAndAlignWithDescriptor:`); else nil.
-        let fit = super::device::heap_texture_fit(&desc);
-        let asked = descriptor.options_if_set();
-        let misplaced = self.heap(|m| {
-            let past = offset.checked_add(fit.size).is_none_or(|end| end > m.size);
-            let other_mode = asked.is_some_and(|asked| (asked ^ m.options) & HEAP_MODES != 0);
-            m.heap_type != HEAP_TYPE_PLACEMENT
-                || other_mode
-                || offset >= m.size
-                || past
-                || !offset.is_multiple_of(fit.align)
-        });
-        self.make(
-            "newTextureWithDescriptor:offset:",
-            vec![Arg::obj(descriptor), Arg::U64(offset)],
-            |w| {
-                (!misplaced).then(|| {
-                    let texture = new_texture(w, desc, Some(parent));
-                    let lies = TextureLies::InHeap { offset };
-                    texture.with_model_mut(|m: &mut TextureModel| m.lies = Some(lies));
-                    texture
-                })
-            },
-        )
+        let made = {
+            let desc = descriptor.desc();
+            let parent = self.erase();
+            // Placed as the Vulkan platform places one (metal2vulkan-runtime's `HeapTexturePlace`,
+            // the platform's `misplaced`): in a placement heap, of the heap's modes where the
+            // descriptor sets its options, inside the heap, at a multiple of its alignment, all its
+            // bytes before the heap's end, by the fake's size and alignment
+            // (`heapTextureSizeAndAlignWithDescriptor:`); else nil.
+            let fit = super::device::heap_texture_fit(&desc);
+            let asked = descriptor.options_if_set();
+            let misplaced = self.heap(|m| {
+                let past = offset.checked_add(fit.size).is_none_or(|end| end > m.size);
+                let other_mode = asked.is_some_and(|asked| (asked ^ m.options) & HEAP_MODES != 0);
+                m.heap_type != HEAP_TYPE_PLACEMENT
+                    || other_mode
+                    || offset >= m.size
+                    || past
+                    || !offset.is_multiple_of(fit.align)
+            });
+            self.make(
+                "newTextureWithDescriptor:offset:",
+                vec![Arg::obj(descriptor), Arg::U64(offset)],
+                |w| {
+                    (!misplaced).then(|| {
+                        let texture = new_texture(w, desc, Some(parent));
+                        let lies = TextureLies::InHeap { offset };
+                        texture.with_model_mut(|m: &mut TextureModel| m.lies = Some(lies));
+                        texture
+                    })
+                },
+            )
+        };
+        self.world().made_by(by, made)
     }
 
     fn resource_options(&self) -> u64 {

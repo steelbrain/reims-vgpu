@@ -140,7 +140,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     /// makes it over the buffer, which that makes.
     pub(super) fn tiled_over_late(
         &self,
-        descriptor: &P::TextureDescriptor,
+        (obj_id, descriptor): (u64, &P::TextureDescriptor),
         buffer: u64,
         (offset, bytes_per_row, bytes): (u64, u64, u64),
     ) -> Option<Entry<P>> {
@@ -153,7 +153,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             return None;
         }
         let at = late.message.offset.checked_add(offset)?;
-        let made = (late.device).new_tiled_texture_over_pages(
+        let program = self.program_of(obj_id);
+        let made = (late.device).new_tiled_texture_over_pages_for(
+            program.on(&late.device),
             descriptor,
             &late.pages,
             at,

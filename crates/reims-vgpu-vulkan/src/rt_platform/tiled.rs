@@ -64,16 +64,17 @@ use std::sync::{Arc, OnceLock};
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::Handle as _;
+use crate::core::platform::device::Owner;
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::resource::HostPages;
 use crate::core::platform::values::{NilCause, TextureDesc};
 use crate::core::sync::Mutex;
 
-use super::RtObj;
 use super::buffer::RtBuffer;
 use super::device::RtDevice;
 use super::texture::RtTexture;
 use super::unbuilt::{nil_cause, rt_refused};
+use super::{RtObj, RtPlatform};
 
 /// The selector whose texture's take a refusal names.
 const SEL: &str = "newTiledTextureWithDescriptor:offset:bytesPerRow:";
@@ -267,7 +268,7 @@ impl Takes {
         let names = name(device, named);
         match taken.is_empty() {
             true => names,
-            false => (take(device.rt(), &taken).map_err(|error| nil_cause(&error))).and(names),
+            false => (take(device.rt_host(), &taken).map_err(|error| nil_cause(&error))).and(names),
         }
     }
 }
@@ -438,6 +439,7 @@ fn takes_pages(
 /// a recording runs, which names a texture's buffer, and where rt makes none.
 pub(super) fn over_pages(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     descriptor: &RtObj<super::descriptor::TextureFields>,
     pages: &Arc<HostPages>,
     offset: u64,
@@ -448,7 +450,8 @@ pub(super) fn over_pages(
     if crate::recorder::on() || !takes_pages(device.rt(), &desc, pages.length, rows) {
         return None;
     }
-    let make = |d: &rt::TextureDescriptor, at: Option<u32>| device.rt().new_tiled_texture(d, at);
+    let make =
+        |d: &rt::TextureDescriptor, at: Option<u32>| device.rt_for(by).new_tiled_texture(d, at);
     let held = (0, super::texture::STORAGE_BITS);
     let diag = |_: &super::diag::Shape| super::diag::Made::new(super::diag::Call::Tiled);
     let texture = super::texture::make_over(device, SEL, &desc, held, make, diag, None)?;

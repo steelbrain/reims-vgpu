@@ -61,7 +61,7 @@ use super::{DirectWindow, Route, TARGET, change_route, route, set_route};
 use crate::core::platform::Handle as _;
 use crate::core::platform::command::CommandBuffer as _;
 use crate::core::platform::command::CommandQueue as _;
-use crate::core::platform::device::GpuDevice as _;
+use crate::core::platform::device::{GpuDevice as _, Owner};
 use crate::core::trace;
 use crate::core::work::{DRIVER_STACK, spawn_named};
 use crate::exit_gate;
@@ -353,7 +353,7 @@ pub(super) fn cleared(
     presents: impl FnOnce(&RtCommandBuffer) -> bool,
 ) -> Result<RtObj<RtCommandBuffer>, Refused> {
     let none = || Refused("no command buffer".to_owned());
-    let queue = device.new_command_queue().ok_or_else(none)?;
+    let queue = device.new_command_queue_for(Owner::Host).ok_or_else(none)?;
     let made = queue.command_buffer().ok_or_else(none)?;
     let mut pass = rt::RenderPassDescriptor::default();
     let [red, green, blue] = COLOUR.map(|c| f64::from(c) / 255.0);

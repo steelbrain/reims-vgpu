@@ -56,16 +56,20 @@ impl<P: Platform> GraphicsDecoder<P> {
             let format = u64::from(m.pixel_format);
             let own_format = parent.pixel_format() == format;
             let texture_type = u64::from(m.texture_type);
+            let program = self.program_of(m.obj_id);
+            let by = program.on(device);
             let made = match (subrange, swizzled) {
-                (false, _) => parent.new_texture_view_at_index(format, m.resource_id),
-                (true, false) => parent.new_texture_subview_at_index(
+                (false, _) => parent.new_texture_view_at_index_for(by, format, m.resource_id),
+                (true, false) => parent.new_texture_subview_at_index_for(
+                    by,
                     format,
                     texture_type,
                     levels,
                     slices,
                     m.resource_id,
                 ),
-                (true, true) => parent.new_swizzled_texture_subview_at_index(
+                (true, true) => parent.new_swizzled_texture_subview_at_index_for(
+                    by,
                     format,
                     texture_type,
                     levels,

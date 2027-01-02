@@ -62,7 +62,7 @@ use metal2vulkan_runtime as rt;
 use crate::core::num::{ToU64 as _, ToUsize as _};
 use crate::core::platform::caps::{self, DeviceCaps, IdentityCaps, SAMPLE_COUNTS};
 use crate::core::platform::device::{
-    GpuDevice, METAL_MAX_COMMAND_BUFFER_COUNT, NoCopyDeallocator, SettleBounds, Settled,
+    GpuDevice, METAL_MAX_COMMAND_BUFFER_COUNT, NoCopyDeallocator, Owner, SettleBounds, Settled,
 };
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::icb::{KeptCommands, LiveStates};
@@ -918,6 +918,8 @@ pub(crate) const SHADER_CACHE_CAPACITY: u64 = 1 << 30;
 pub struct RtDevice {
     /// rt's device.
     rt: rt::Device,
+    /// rt's device as the host's own work makes its objects with (`super::program`).
+    host: rt::Device,
     /// What its answers depend on.
     facts: Facts,
     /// Its capabilities, read as it was made.
@@ -1033,9 +1035,16 @@ impl RtDevice {
         heaps.join("; ")
     }
 
-    /// rt's device.
+    /// rt's device, for what makes no texture, pipeline state or queue: those are made with
+    /// [`Self::rt_for`]'s, or with the host's own.
     pub fn rt(&self) -> &rt::Device {
         &self.rt
+    }
+
+    /// rt's device as the host's own work makes its textures, pipeline states and queues with
+    /// (`super::program`).
+    pub fn rt_host(&self) -> &rt::Device {
+        &self.host
     }
 
     /// The address of a function of its driver's: `vkCmdSetBlendConstants`, as the device's table
@@ -1528,6 +1537,7 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
     #[cfg(all(unix, any(test, feature = "testkit")))]
     super::live_at_exit::made(&facts.name, device.counters());
     Ok(RtObj::new(RtDevice {
+        host: device.for_host(),
         rt: device,
         facts,
         caps,
@@ -2107,10 +2117,11 @@ const RESERVE: &str = "reserveResourceIndicesForResourceType:indices:indexCount:
 /// refuses it, counted at `sel`.
 fn rt_queue(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     sel: &'static str,
     max_command_buffer_count: u32,
 ) -> Option<RtObj<RtQueue>> {
-    match device.rt.new_command_queue(max_command_buffer_count) {
+    match (device.rt_for(by)).new_command_queue(max_command_buffer_count) {
         Ok(queue) => Some(RtObj::new(RtQueue::new(queue, device.clone_ref()))),
         Err(error) => {
             rt_refused(sel, &error);
@@ -2120,6 +2131,11 @@ fn rt_queue(
 }
 
 impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
+    /// rt's new program (`super::program`).
+    fn new_program(&self) -> RtObj<super::program::RtProgram> {
+        super::program::new(self)
+    }
+
     /// The translator's layout of the descriptors, Metal's encoder's (`super::argument`); `None`,
     /// counted, where Metal makes no encoder.
     fn argument_layout(&self, arguments: &[ArgumentDesc]) -> Option<ArgumentLayout> {
@@ -2254,14 +2270,15 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
 
     /// The platform's own tiled texture over the pages (`super::tiled`, "Over a guest's pages with
     /// no buffer over them"). A recording writes none: `None` while one runs.
-    fn new_tiled_texture_over_pages(
+    fn new_tiled_texture_over_pages_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         descriptor: &<RtPlatform as Platform>::TextureDescriptor,
         pages: &Arc<crate::core::platform::resource::HostPages>,
         offset: u64,
         bytes_per_row: u64,
     ) -> Option<<RtPlatform as Platform>::Texture> {
-        super::tiled::over_pages(self, descriptor, pages, offset, bytes_per_row)
+        super::tiled::over_pages(self, by, descriptor, pages, offset, bytes_per_row)
     }
 
     /// Any but while a recording runs, which names a texture's buffer.
@@ -2362,17 +2379,18 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     }
 
     /// rt's queue, of Metal's default `maxCommandBufferCount`; nil where rt refuses it.
-    fn new_command_queue(&self) -> Option<RtObj<RtQueue>> {
+    fn new_command_queue_for(&self, by: Owner<'_, RtPlatform>) -> Option<RtObj<RtQueue>> {
         recorded!(("newCommandQueue", self), || -> Option<RtObj<RtQueue>> {
-            rt_queue(self, "newCommandQueue", METAL_MAX_COMMAND_BUFFER_COUNT)
+            rt_queue(self, by, "newCommandQueue", METAL_MAX_COMMAND_BUFFER_COUNT)
         })
     }
 
     /// rt's queue of `max_command_buffer_count`; nil where rt refuses it. rt refuses a count of 0
     /// alone (metal2vulkan-runtime's `Device::new_command_queue`, which takes any other count of
     /// 32 bits).
-    fn new_command_queue_with_max_command_buffer_count(
+    fn new_command_queue_with_max_command_buffer_count_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         max_command_buffer_count: u32,
     ) -> Option<RtObj<RtQueue>> {
         recorded!(
@@ -2384,6 +2402,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
             || -> Option<RtObj<RtQueue>> {
                 rt_queue(
                     self,
+                    by,
                     "newCommandQueueWithMaxCommandBufferCount:",
                     max_command_buffer_count,
                 )
@@ -2442,8 +2461,9 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     }
 
     /// rt's state of the function alone (`super::pipeline`); nil for no function.
-    fn new_compute_pipeline_state_for_function(
+    fn new_compute_pipeline_state_for_function_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         compute_function: Option<&<RtPlatform as Platform>::Function>,
     ) -> Result<Option<<RtPlatform as Platform>::ComputePipeline>, NsErrorText> {
         recorded!(
@@ -2456,7 +2476,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                 let Some(function) = compute_function else {
                     return Ok(None);
                 };
-                pipeline::of_function(self, function).map(Some)
+                pipeline::of_function(self, by, function).map(Some)
             }
         )
     }
@@ -2556,17 +2576,19 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     /// over a buffer of the platform's own that the texture holds
     /// ([`super::texture::make_texture_buffer`]). Nil where rt refuses it, counted, never a
     /// raise.
-    fn new_texture(
+    fn new_texture_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         descriptor: &<RtPlatform as Platform>::TextureDescriptor,
     ) -> Option<<RtPlatform as Platform>::Texture> {
-        self.new_texture_or_cause(descriptor).ok()
+        self.new_texture_or_cause_for(by, descriptor).ok()
     }
 
     /// [`Self::new_texture`]'s, with what a nil was for: rt's refusal's of a texture's make
     /// ([`super::texture::make_or_cause`]); a texture buffer's of no memory.
-    fn new_texture_or_cause(
+    fn new_texture_or_cause_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         descriptor: &<RtPlatform as Platform>::TextureDescriptor,
     ) -> Result<<RtPlatform as Platform>::Texture, NilCause> {
         recorded!(
@@ -2575,10 +2597,10 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                 let sel = "newTextureWithDescriptor:";
                 let desc = descriptor.desc();
                 if desc.texture_type == super::texture::TYPE_TEXTURE_BUFFER {
-                    let made = super::texture::make_texture_buffer(self, sel, descriptor);
+                    let made = super::texture::make_texture_buffer(self, by, sel, descriptor);
                     return made.ok_or(NilCause::Other);
                 }
-                super::texture::make_or_cause(self, sel, &desc)
+                super::texture::make_or_cause(self, by, sel, &desc)
             }
         )
     }
@@ -2755,14 +2777,15 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
 
     /// rt's sampler state ([`super::state`]); nil, counted, where rt refuses it or a value is one
     /// rt has none of.
-    fn new_sampler_state(
+    fn new_sampler_state_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         desc: &SamplerDesc,
     ) -> Option<<RtPlatform as Platform>::SamplerState> {
         recorded!(
             ("newSamplerStateWithDescriptor:", self, desc),
             || -> Option<<RtPlatform as Platform>::SamplerState> {
-                super::state::new_sampler_state(self, desc)
+                super::state::new_sampler_state(self, by, desc)
             }
         )
     }
@@ -2828,34 +2851,37 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
     }
 
     /// The display's state (`super::render_pipeline`).
-    fn new_render_pipeline_state(
+    fn new_render_pipeline_state_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         desc: &RenderPipelineDesc<'_, RtPlatform>,
     ) -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
         recorded!(
             ("newRenderPipelineStateWithDescriptor:error:", self, desc),
             || -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
-                render_pipeline::of_value(self, desc).map(Some)
+                render_pipeline::of_value(self, by, desc).map(Some)
             }
         )
     }
 
     /// The state of the whole descriptor (`super::render_pipeline`).
-    fn new_render_pipeline_state_full(
+    fn new_render_pipeline_state_full_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         desc: &FullRenderPipelineDesc<'_, RtPlatform>,
     ) -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
         recorded!(
             ("newRenderPipelineStateWithDescriptor:error:", self, desc),
             || -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
-                render_pipeline::of_descriptor(self, desc).map(Some)
+                render_pipeline::of_descriptor(self, by, desc).map(Some)
             }
         )
     }
 
     /// The mesh state of the whole descriptor (`super::render_pipeline`).
-    fn new_mesh_render_pipeline_state_full(
+    fn new_mesh_render_pipeline_state_full_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         desc: &FullMeshRenderPipelineDesc<'_, RtPlatform>,
     ) -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
         recorded!(
@@ -2865,14 +2891,15 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                 desc
             ),
             || -> Result<Option<<RtPlatform as Platform>::RenderPipeline>, NsErrorText> {
-                render_pipeline::of_mesh_descriptor(self, desc).map(Some)
+                render_pipeline::of_mesh_descriptor(self, by, desc).map(Some)
             }
         )
     }
 
     /// rt's state of the whole descriptor (`super::pipeline`).
-    fn new_compute_pipeline_state_full(
+    fn new_compute_pipeline_state_full_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         desc: &FullComputePipelineDesc<'_, RtPlatform>,
     ) -> Result<Option<<RtPlatform as Platform>::ComputePipeline>, NsErrorText> {
         recorded!(
@@ -2882,7 +2909,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
                 desc
             ),
             || -> Result<Option<<RtPlatform as Platform>::ComputePipeline>, NsErrorText> {
-                pipeline::of_descriptor(self, desc).map(Some)
+                pipeline::of_descriptor(self, by, desc).map(Some)
             }
         )
     }

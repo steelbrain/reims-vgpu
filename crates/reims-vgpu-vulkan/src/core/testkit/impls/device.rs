@@ -177,6 +177,11 @@ impl Default for DeviceModel {
 }
 
 impl GpuDevice<FakePlatform> for Fk<kind::Device> {
+    /// Neither logged nor scripted.
+    fn new_program(&self) -> Fk<kind::Program> {
+        self.world().new_obj(Model::None)
+    }
+
     /// True, but where the test keeps the GPU busy (`World::keep_gpu_busy`).
     fn wait_idle(&self, _within: std::time::Duration) -> bool {
         !self.world().gpu_is_busy()
@@ -401,22 +406,32 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         Some(crate::core::platform::resource::ExportedSurface { planes, memory })
     }
 
-    fn new_command_queue(&self) -> Option<<FakePlatform as Platform>::CommandQueue> {
-        self.make("newCommandQueue", vec![], |w| {
-            Some(w.new_obj::<kind::CommandQueue>(queue_of(METAL_MAX_COMMAND_BUFFER_COUNT)))
-        })
+    fn new_command_queue_for(
+        &self,
+        by: Owner<'_, FakePlatform>,
+    ) -> Option<<FakePlatform as Platform>::CommandQueue> {
+        let made = {
+            self.make("newCommandQueue", vec![], |w| {
+                Some(w.new_obj::<kind::CommandQueue>(queue_of(METAL_MAX_COMMAND_BUFFER_COUNT)))
+            })
+        };
+        self.world().made_by(by, made)
     }
 
     /// Logged and scripted under [`COUNTED_QUEUE`], with its count, as `NSUInteger`, which its
     /// queue holds at most.
-    fn new_command_queue_with_max_command_buffer_count(
+    fn new_command_queue_with_max_command_buffer_count_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         max_command_buffer_count: u32,
     ) -> Option<<FakePlatform as Platform>::CommandQueue> {
-        let args = vec![Arg::U64(u64::from(max_command_buffer_count))];
-        self.make(COUNTED_QUEUE, args, |w| {
-            Some(w.new_obj::<kind::CommandQueue>(queue_of(max_command_buffer_count)))
-        })
+        let made = {
+            let args = vec![Arg::U64(u64::from(max_command_buffer_count))];
+            self.make(COUNTED_QUEUE, args, |w| {
+                Some(w.new_obj::<kind::CommandQueue>(queue_of(max_command_buffer_count)))
+            })
+        };
+        self.world().made_by(by, made)
     }
 
     /// Unlogged, as the world answers it: [`World::recover`].
@@ -456,23 +471,28 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         self.world().settle(bounds, waiting)
     }
 
-    fn new_compute_pipeline_state_for_function(
+    fn new_compute_pipeline_state_for_function_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         compute_function: Option<&<FakePlatform as Platform>::Function>,
     ) -> Result<Option<<FakePlatform as Platform>::ComputePipeline>, NsErrorText> {
-        let function = compute_function.and_then(|f| match &f.state().model {
-            Model::Names(names) => names.first().cloned(),
-            _ => None,
-        });
-        self.make_or_error(
-            "newComputePipelineStateWithFunction:error:",
-            vec![Arg::opt(compute_function)],
-            |w| {
-                let made = new_pipeline::<kind::ComputePipeline>(w, Space::COMPUTE_PIPELINE, None);
-                made.with_model_mut(|m: &mut PipelineModel| m.function.clone_from(&function));
-                Some(made)
-            },
-        )
+        let made = {
+            let function = compute_function.and_then(|f| match &f.state().model {
+                Model::Names(names) => names.first().cloned(),
+                _ => None,
+            });
+            self.make_or_error(
+                "newComputePipelineStateWithFunction:error:",
+                vec![Arg::opt(compute_function)],
+                |w| {
+                    let made =
+                        new_pipeline::<kind::ComputePipeline>(w, Space::COMPUTE_PIPELINE, None);
+                    made.with_model_mut(|m: &mut PipelineModel| m.function.clone_from(&function));
+                    Some(made)
+                },
+            )
+        };
+        self.world().made_by(by, made)
     }
 
     fn new_event(&self) -> Option<<FakePlatform as Platform>::Event> {
@@ -549,24 +569,30 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
         })
     }
 
-    fn new_texture(
+    fn new_texture_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
     ) -> Option<<FakePlatform as Platform>::Texture> {
-        self.new_texture_or_cause(descriptor).ok()
+        let made = { self.new_texture_or_cause_for(by, descriptor).ok() };
+        self.world().made_by(by, made)
     }
 
     /// [`Self::new_texture`]'s, its nil memory's where scripted [`Step::OutOfMemory`].
-    fn new_texture_or_cause(
+    fn new_texture_or_cause_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         descriptor: &<FakePlatform as Platform>::TextureDescriptor,
     ) -> Result<<FakePlatform as Platform>::Texture, NilCause> {
-        let desc = descriptor.desc();
-        self.make_or_cause(
-            "newTextureWithDescriptor:",
-            vec![Arg::obj(descriptor)],
-            |w| Some(new_texture(w, desc, None)),
-        )
+        let made = {
+            let desc = descriptor.desc();
+            self.make_or_cause(
+                "newTextureWithDescriptor:",
+                vec![Arg::obj(descriptor)],
+                |w| Some(new_texture(w, desc, None)),
+            )
+        };
+        self.world().made_by(by, made)
     }
 
     fn reserve_resource_indices(&self, resource_type: u64, indices: &[u64]) {
@@ -746,24 +772,28 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     /// ([`made_again`]), or the smallest free one; nil at one made again that is not held
     /// ([`GpuDevice::hold_sampler_indices`]). Its `gpuResourceID` is its index over a word of the
     /// kind's, as the Vulkan platform's is its index and its descriptor's word.
-    fn new_sampler_state(
+    fn new_sampler_state_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         desc: &SamplerDesc,
     ) -> Option<<FakePlatform as Platform>::SamplerState> {
-        self.make(
-            "newSamplerStateWithDescriptor:",
-            vec![Arg::val(desc)],
-            |w| {
-                let again = made_again::take_sampler_index().map(u64::from);
-                if again.is_some_and(|index| !w.let_index_go(Space::SAMPLER, index)) {
-                    return None;
-                }
-                let index = desc.resource_index.or(again);
-                let state = new_state::<kind::SamplerState>(w, Some((Space::SAMPLER, index)));
-                state.set_gpu_resource_id((1 << 32) | state.resource_index_value());
-                Some(state)
-            },
-        )
+        let made = {
+            self.make(
+                "newSamplerStateWithDescriptor:",
+                vec![Arg::val(desc)],
+                |w| {
+                    let again = made_again::take_sampler_index().map(u64::from);
+                    if again.is_some_and(|index| !w.let_index_go(Space::SAMPLER, index)) {
+                        return None;
+                    }
+                    let index = desc.resource_index.or(again);
+                    let state = new_state::<kind::SamplerState>(w, Some((Space::SAMPLER, index)));
+                    state.set_gpu_resource_id((1 << 32) | state.resource_index_value());
+                    Some(state)
+                },
+            )
+        };
+        self.world().made_by(by, made)
     }
 
     fn hold_sampler_indices(&self, indices: &[u32]) -> bool {
@@ -836,98 +866,114 @@ impl GpuDevice<FakePlatform> for Fk<kind::Device> {
     }
 
     /// The value's resource index is forced when its flag is set.
-    fn new_render_pipeline_state(
+    fn new_render_pipeline_state_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         desc: &RenderPipelineDesc<'_, FakePlatform>,
     ) -> Result<Option<<FakePlatform as Platform>::RenderPipeline>, NsErrorText> {
-        let forced = desc
-            .resource_index
-            .and_then(|(index, force)| force.then_some(index));
-        self.make_or_error(
-            "newRenderPipelineStateWithDescriptor:error:",
-            vec![Arg::val(desc)],
-            |w| {
-                Some(new_pipeline::<kind::RenderPipeline>(
-                    w,
-                    Space::RENDER_PIPELINE,
-                    forced,
-                ))
-            },
-        )
+        let made = {
+            let forced = desc
+                .resource_index
+                .and_then(|(index, force)| force.then_some(index));
+            self.make_or_error(
+                "newRenderPipelineStateWithDescriptor:error:",
+                vec![Arg::val(desc)],
+                |w| {
+                    Some(new_pipeline::<kind::RenderPipeline>(
+                        w,
+                        Space::RENDER_PIPELINE,
+                        forced,
+                    ))
+                },
+            )
+        };
+        self.world().made_by(by, made)
     }
 
     /// The whole value is the call's one argument.
-    fn new_render_pipeline_state_full(
+    fn new_render_pipeline_state_full_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         desc: &FullRenderPipelineDesc<'_, FakePlatform>,
     ) -> Result<Option<<FakePlatform as Platform>::RenderPipeline>, NsErrorText> {
-        self.make_or_error(
-            "newRenderPipelineStateWithDescriptor:error:",
-            vec![Arg::val(desc)],
-            |w| {
-                Some(new_pipeline::<kind::RenderPipeline>(
-                    w,
-                    Space::RENDER_PIPELINE,
-                    None,
-                ))
-            },
-        )
+        let made = {
+            self.make_or_error(
+                "newRenderPipelineStateWithDescriptor:error:",
+                vec![Arg::val(desc)],
+                |w| {
+                    Some(new_pipeline::<kind::RenderPipeline>(
+                        w,
+                        Space::RENDER_PIPELINE,
+                        None,
+                    ))
+                },
+            )
+        };
+        self.world().made_by(by, made)
     }
 
     /// The whole value is the call's first argument, then the options (0). The pipeline answers
     /// the descriptor's thread maxima, else 1024, with an execution width of 32 a stage, the
     /// object stage's answers 0 without an object function, and the grid's maximum
     /// `NSUIntegerMax`, as the x86 Macs answer (docs/graphics-kext/dgpu-oracle.md).
-    fn new_mesh_render_pipeline_state_full(
+    fn new_mesh_render_pipeline_state_full_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         desc: &FullMeshRenderPipelineDesc<'_, FakePlatform>,
     ) -> Result<Option<<FakePlatform as Platform>::RenderPipeline>, NsErrorText> {
-        let or_1024 = |v: u64| if v == 0 { 1024 } else { v };
-        let has_object = desc.object.is_some();
-        let limits = MeshLimits {
-            object_threads: if has_object {
-                or_1024(desc.fields.max_total_threads_per_object_threadgroup)
-            } else {
-                0
-            },
-            mesh_threads: or_1024(desc.fields.max_total_threads_per_mesh_threadgroup),
-            object_width: if has_object { 32 } else { 0 },
-            mesh_width: 32,
-            grid: u64::MAX,
+        let made = {
+            let or_1024 = |v: u64| if v == 0 { 1024 } else { v };
+            let has_object = desc.object.is_some();
+            let limits = MeshLimits {
+                object_threads: if has_object {
+                    or_1024(desc.fields.max_total_threads_per_object_threadgroup)
+                } else {
+                    0
+                },
+                mesh_threads: or_1024(desc.fields.max_total_threads_per_mesh_threadgroup),
+                object_width: if has_object { 32 } else { 0 },
+                mesh_width: 32,
+                grid: u64::MAX,
+            };
+            self.make_or_error(
+                "newRenderPipelineStateWithMeshDescriptor:options:reflection:error:",
+                vec![Arg::val(desc), Arg::U64(0)],
+                |w| {
+                    let p = new_pipeline::<kind::RenderPipeline>(w, Space::RENDER_PIPELINE, None);
+                    p.with_model_mut(|m: &mut PipelineModel| m.mesh = limits);
+                    Some(p)
+                },
+            )
         };
-        self.make_or_error(
-            "newRenderPipelineStateWithMeshDescriptor:options:reflection:error:",
-            vec![Arg::val(desc), Arg::U64(0)],
-            |w| {
-                let p = new_pipeline::<kind::RenderPipeline>(w, Space::RENDER_PIPELINE, None);
-                p.with_model_mut(|m: &mut PipelineModel| m.mesh = limits);
-                Some(p)
-            },
-        )
+        self.world().made_by(by, made)
     }
 
     /// The whole value is the call's first argument, then the options (0). One refused for a
     /// stage ([`Step::Stage`]) asks for the stage's fill at the make and notes it for the make's
     /// caller ([`stage::refused_for`]), as the rt platform's make does, and answers
     /// [`stage_refusal`], a gap of the platform's own.
-    fn new_compute_pipeline_state_full(
+    fn new_compute_pipeline_state_full_for(
         &self,
+        by: Owner<'_, FakePlatform>,
         desc: &FullComputePipelineDesc<'_, FakePlatform>,
     ) -> Result<Option<<FakePlatform as Platform>::ComputePipeline>, NsErrorText> {
-        let sel = "newComputePipelineStateWithDescriptor:options:reflection:error:";
-        let step = self.call(sel, vec![Arg::val(desc), Arg::U64(0)]);
-        if let Step::Stage(refused) = step {
-            let stages = self.world().stages();
-            stage::refused_for(&stages.fills().fill(refused, Site::Make), || {
-                stages.take_guesses()
-            });
-            return Err(stage_refusal(refused));
-        }
-        let w = self.world().clone();
-        step.create_or_error(sel, || {
-            let made = new_pipeline::<kind::ComputePipeline>(&w, Space::COMPUTE_PIPELINE, None);
-            Some(self.adopt(made))
-        })
+        let made = {
+            let sel = "newComputePipelineStateWithDescriptor:options:reflection:error:";
+            let step = self.call(sel, vec![Arg::val(desc), Arg::U64(0)]);
+            if let Step::Stage(refused) = step {
+                let stages = self.world().stages();
+                stage::refused_for(&stages.fills().fill(refused, Site::Make), || {
+                    stages.take_guesses()
+                });
+                return Err(stage_refusal(refused));
+            }
+            let w = self.world().clone();
+            step.create_or_error(sel, || {
+                let made = new_pipeline::<kind::ComputePipeline>(&w, Space::COMPUTE_PIPELINE, None);
+                Some(self.adopt(made))
+            })
+        };
+        self.world().made_by(by, made)
     }
 }
 

@@ -493,7 +493,9 @@ impl<P: Platform> GraphicsDecoder<P> {
         desc.resource_index = None;
         let own = refusing(|| {
             let descriptor = self.platform.texture_descriptor(&desc);
-            Ok(device.new_texture_or_cause(&descriptor).ok())
+            Ok(device
+                .new_texture_or_cause_for(context.program.on(device), &descriptor)
+                .ok())
         });
         let Ok(Some(own)) = own else {
             context.with_live(id, |entry| {

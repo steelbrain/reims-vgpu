@@ -81,6 +81,7 @@ use reims_vgpu_video::vaapi::{
 use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
+use reims_vgpu_vulkan::core::platform::device::Owner;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::MtlSize;
 use zerocopy::{Immutable, IntoBytes};
@@ -278,7 +279,7 @@ fn unsigned_view<P: Platform>(image: &P::Texture) -> Result<P::Texture, String> 
         60 | 63 => 63,
         format => return Err(format!("a plane image of format {format}")),
     };
-    match image.new_texture_view(format) {
+    match image.new_texture_view_for(Owner::Host, format) {
         Some(view) => Ok(view),
         None => Err(format!("no view of a plane image as format {format}")),
     }

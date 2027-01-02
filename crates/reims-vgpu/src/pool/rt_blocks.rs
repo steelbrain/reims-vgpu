@@ -416,7 +416,8 @@ impl RtBlocks {
                     .map_err(of("Device::new_buffer"))?,
                 staging: (rt.new_buffer(stage.id, 0, most, None))
                     .map_err(of("Device::new_buffer"))?,
-                queue: (rt.new_command_queue(1)).map_err(of("Device::new_command_queue"))?,
+                queue: (self.device.rt_host().new_command_queue(1))
+                    .map_err(of("Device::new_command_queue"))?,
                 refused,
             };
             let contents = stage.contents.ok_or(Error::HostResources)?;

@@ -187,7 +187,7 @@ pub(super) fn imported_surface(
         }
         textures.push(texture);
     }
-    let surface = match device.rt().import_d3d11_surface(&specs) {
+    let surface = match device.rt_host().import_d3d11_surface(&specs) {
         Ok(surface) => surface,
         Err(error) => {
             refused_by_rt(planes, &error);

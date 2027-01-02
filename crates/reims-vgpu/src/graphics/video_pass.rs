@@ -13,7 +13,7 @@ use reims_vgpu_vulkan::core::platform::Handle as _;
 use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::platform::device::{GpuDevice as _, Owner};
 #[cfg(any(target_os = "linux", windows))]
 use reims_vgpu_vulkan::core::platform::resource::SurfaceHandle;
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _};
@@ -66,7 +66,7 @@ impl<P: Platform> Pipeline<P> {
             };
             match self
                 .device
-                .new_compute_pipeline_state_for_function(Some(&function))
+                .new_compute_pipeline_state_for_function_for(Owner::Host, Some(&function))
             {
                 Ok(Some(pipeline)) => Ok(pipeline),
                 Ok(None) => Err(format!("{kernel}'s pipeline is refused")),

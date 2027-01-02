@@ -242,6 +242,16 @@ between them and their callers: each Metal method the library calls is a typed m
 - An object argument the caller can pass as nil is `Option<&P::X>`; one it never passes as nil is
   `&P::X`.
 - Integer widths are the runtime's encodings (D41). Raw guest values reach Metal unvalidated.
+- A call that makes a texture, a view, a sampler, a pipeline state or a command queue takes an
+  `Owner`: the program of the guest's context that asked, or the host. In Metal an argument
+  buffer's handles name what its own process made, and the runtime compiles a shader that reads
+  textures through handles for the kinds that live in its program: two-plane ones, swizzled texture
+  buffers and others take code of their own. So a context's program is made at its first create and
+  dropped at its close (`decode/tables.rs`, `ContextProgram`), a context's texture over a surface's
+  or a shared texture's storage is a view made for that context, and the storage, as all the host
+  makes for itself, is made for nobody (`rt_platform/program.rs`). The forms without an owner are
+  the tests' alone. The message fuzz checks after each case that what a context's table holds is
+  its program's (`decode/owners.rs`).
 - Creators keep one method each, because each differs in `+1` or `+0`, nil, `NSError` or raise.
 - Only calls made straight-line with nothing fallible between are grouped into one (a sub-object
   chain such as `colorAttachments[i].loadAction`, a run of pure getters). Nothing is grouped across

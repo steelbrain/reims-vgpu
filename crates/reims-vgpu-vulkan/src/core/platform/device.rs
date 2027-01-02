@@ -64,8 +64,54 @@ pub struct Settled {
 /// Metal's `maxCommandBufferCount` of a queue made by `newCommandQueue`: 64.
 pub const METAL_MAX_COMMAND_BUFFER_COUNT: u32 = 64;
 
+/// Who a texture, a texture view, a pipeline state or a command queue is made for, which every call
+/// that makes one takes, so that none is made without saying it.
+///
+/// A shader that reads textures it finds in an argument buffer is compiled for the kinds of
+/// textures it may find there: a two-plane or an sRGB-decoded one, among others, takes code of its
+/// own. Metal's processes hold no textures in common, so what one program's shaders may find are
+/// that program's textures alone, and a video wallpaper's or a browser's does not make a game's
+/// shaders longer. The platform counts such textures by the program they were made for, and
+/// compiles a state for those its own program has.
+///
+/// A texture two programs reach, as an IOSurface's, is a view of each program's own: the view's
+/// maker is its owner, whoever made the memory under it.
+pub enum Owner<'a, P: Platform> {
+    /// A guest's context, one Metal process: what the guest asked for in it.
+    Program(&'a P::Program),
+    /// The host's own: the display's, the surface caches', the video's. Its shaders find no texture
+    /// in an argument buffer, and no guest's shader finds one of its textures.
+    Host,
+    /// The device's own program, which a test's calls are of where they name no owner.
+    #[cfg(any(test, feature = "testkit"))]
+    Device,
+}
+
+impl<P: Platform> Clone for Owner<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P: Platform> Copy for Owner<'_, P> {}
+
+impl<P: Platform> std::fmt::Debug for Owner<'_, P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Owner::Program(program) => write!(f, "program {:#x}", program.id().0),
+            Owner::Host => f.write_str("the host"),
+            #[cfg(any(test, feature = "testkit"))]
+            Owner::Device => f.write_str("the device"),
+        }
+    }
+}
+
 /// `id<MTLDevice>` (`id<MTLDeviceSPI>`).
 pub trait GpuDevice<P: Platform>: Handle {
+    /// No Metal counterpart: a new program ([`Owner`]), which has made nothing yet. One is made for
+    /// each of the guest's contexts, and dropped as the context closes; what was made for it
+    /// outlives it.
+    fn new_program(&self) -> P::Program;
     /// sel: newArgumentEncoderWithArguments: — the layout of the encoder Metal makes of
     /// `arguments`, in their order: its `encodedLength`, its `alignment` and where each argument
     /// lands. Nothing is kept. `None` where Metal makes no encoder (nil, or a raise a handler
@@ -105,6 +151,19 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// runs, and let go of after it. `None` where the platform makes none of the descriptor or
     /// layout so (the default), nothing made or counted: the caller makes the buffer, whose texture
     /// answers as it does.
+    fn new_tiled_texture_over_pages_for(
+        &self,
+        by: Owner<'_, P>,
+        descriptor: &P::TextureDescriptor,
+        pages: &Arc<super::resource::HostPages>,
+        offset: u64,
+        bytes_per_row: u64,
+    ) -> Option<P::Texture> {
+        let _ = (by, descriptor, pages, offset, bytes_per_row);
+        None
+    }
+    /// [`Self::new_tiled_texture_over_pages_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
     fn new_tiled_texture_over_pages(
         &self,
         descriptor: &P::TextureDescriptor,
@@ -112,8 +171,13 @@ pub trait GpuDevice<P: Platform>: Handle {
         offset: u64,
         bytes_per_row: u64,
     ) -> Option<P::Texture> {
-        let _ = (descriptor, pages, offset, bytes_per_row);
-        None
+        self.new_tiled_texture_over_pages_for(
+            Owner::Device,
+            descriptor,
+            pages,
+            offset,
+            bytes_per_row,
+        )
     }
     /// No Metal counterpart: whether
     /// [`new_tiled_texture_over_pages`](GpuDevice::new_tiled_texture_over_pages) makes any now.
@@ -204,7 +268,12 @@ pub trait GpuDevice<P: Platform>: Handle {
     }
     /// sel: newCommandQueue
     /// Never nil-checked. No path reaches it under a handler: a raise inside it dies at the send.
-    fn new_command_queue(&self) -> Option<P::CommandQueue>;
+    fn new_command_queue_for(&self, by: Owner<'_, P>) -> Option<P::CommandQueue>;
+    /// [`Self::new_command_queue_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
+    fn new_command_queue(&self) -> Option<P::CommandQueue> {
+        self.new_command_queue_for(Owner::Device)
+    }
     /// sel: newCommandQueueWithMaxCommandBufferCount:
     /// A queue that holds `max_command_buffer_count` command buffers made and not completed, where
     /// [`new_command_queue`](GpuDevice::new_command_queue)'s holds
@@ -214,10 +283,22 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// host's own command buffers on it besides, and the IOSurface device caches' own queues, of a
     /// count no make reaches, as they are made under the caches' lock. Never nil-checked; a raise
     /// inside it dies at the call, as one inside `newCommandQueue` does.
+    fn new_command_queue_with_max_command_buffer_count_for(
+        &self,
+        by: Owner<'_, P>,
+        max_command_buffer_count: u32,
+    ) -> Option<P::CommandQueue>;
+    /// [`Self::new_command_queue_with_max_command_buffer_count_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
     fn new_command_queue_with_max_command_buffer_count(
         &self,
         max_command_buffer_count: u32,
-    ) -> Option<P::CommandQueue>;
+    ) -> Option<P::CommandQueue> {
+        self.new_command_queue_with_max_command_buffer_count_for(
+            Owner::Device,
+            max_command_buffer_count,
+        )
+    }
     /// No Metal counterpart: how many times the platform recovered the device's GPU so far, its
     /// lost device made again behind the same device object (a new `VkDevice` on Vulkan). The
     /// textures, pipelines and pooled buffers made before a recovery do not carry the host's own
@@ -283,10 +364,19 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// sel: newComputePipelineStateWithFunction:error:
     /// The function may be nil (a library with no such function); core asserts on nil in the
     /// service. No path reaches it under a handler: a raise inside it dies at the send.
+    fn new_compute_pipeline_state_for_function_for(
+        &self,
+        by: Owner<'_, P>,
+        compute_function: Option<&P::Function>,
+    ) -> Result<Option<P::ComputePipeline>, NsErrorText>;
+    /// [`Self::new_compute_pipeline_state_for_function_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
     fn new_compute_pipeline_state_for_function(
         &self,
         compute_function: Option<&P::Function>,
-    ) -> Result<Option<P::ComputePipeline>, NsErrorText>;
+    ) -> Result<Option<P::ComputePipeline>, NsErrorText> {
+        self.new_compute_pipeline_state_for_function_for(Owner::Device, compute_function)
+    }
     /// sel: newLibraryWithSource:options:error:
     /// The library of our own shaders: the display's present functions and the XR10 blit
     /// kernels, from the Metal Shading Language the platform embeds. It is compiled once per
@@ -314,14 +404,32 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// send.
     fn new_shared_event(&self) -> Option<P::SharedEvent>;
     /// sel: newTextureWithDescriptor:
-    fn new_texture(&self, descriptor: &P::TextureDescriptor) -> Option<P::Texture>;
+    fn new_texture_for(
+        &self,
+        by: Owner<'_, P>,
+        descriptor: &P::TextureDescriptor,
+    ) -> Option<P::Texture>;
+    /// [`Self::new_texture_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
+    fn new_texture(&self, descriptor: &P::TextureDescriptor) -> Option<P::Texture> {
+        self.new_texture_for(Owner::Device, descriptor)
+    }
     /// No Metal counterpart: [`new_texture`](GpuDevice::new_texture), with what a nil was for
     /// ([`NilCause`]). The default answers every nil as [`NilCause::Other`].
+    fn new_texture_or_cause_for(
+        &self,
+        by: Owner<'_, P>,
+        descriptor: &P::TextureDescriptor,
+    ) -> Result<P::Texture, NilCause> {
+        self.new_texture_for(by, descriptor).ok_or(NilCause::Other)
+    }
+    /// [`Self::new_texture_or_cause_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
     fn new_texture_or_cause(
         &self,
         descriptor: &P::TextureDescriptor,
     ) -> Result<P::Texture, NilCause> {
-        self.new_texture(descriptor).ok_or(NilCause::Other)
+        self.new_texture_or_cause_for(Owner::Device, descriptor)
     }
     /// sel: reserveResourceIndicesForResourceType:indices:indexCount: SPI
     /// (types 0, 1 and 5). `indexCount` is `indices.len()`.
@@ -383,7 +491,16 @@ pub trait GpuDevice<P: Platform>: Handle {
         deallocator: Option<NoCopyDeallocator>,
     ) -> HeapMade<P>;
     /// sel: newSamplerStateWithDescriptor: — from a sampler descriptor made from `desc`.
-    fn new_sampler_state(&self, desc: &SamplerDesc) -> Option<P::SamplerState>;
+    fn new_sampler_state_for(
+        &self,
+        by: Owner<'_, P>,
+        desc: &SamplerDesc,
+    ) -> Option<P::SamplerState>;
+    /// [`Self::new_sampler_state_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
+    fn new_sampler_state(&self, desc: &SamplerDesc) -> Option<P::SamplerState> {
+        self.new_sampler_state_for(Owner::Device, desc)
+    }
     /// sel: newDepthStencilStateWithDescriptor: — from a depth-stencil descriptor made from
     /// `desc`.
     fn new_depth_stencil_state(&self, desc: &DepthStencilDesc) -> Option<P::DepthStencilState>;
@@ -430,34 +547,70 @@ pub trait GpuDevice<P: Platform>: Handle {
     /// sel: newRenderPipelineStateWithDescriptor:error: — from a render pipeline descriptor
     /// made from `desc` (a raise from its colour attachment lookup comes first). No path reaches
     /// it under a handler: either raise dies at its send.
+    fn new_render_pipeline_state_for(
+        &self,
+        by: Owner<'_, P>,
+        desc: &RenderPipelineDesc<'_, P>,
+    ) -> Result<Option<P::RenderPipeline>, NsErrorText>;
+    /// [`Self::new_render_pipeline_state_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
     fn new_render_pipeline_state(
         &self,
         desc: &RenderPipelineDesc<'_, P>,
-    ) -> Result<Option<P::RenderPipeline>, NsErrorText>;
+    ) -> Result<Option<P::RenderPipeline>, NsErrorText> {
+        self.new_render_pipeline_state_for(Owner::Device, desc)
+    }
     /// sel: newRenderPipelineStateWithDescriptor:error: — from a render pipeline descriptor made
     /// from the whole value `desc`, the graphics lane's. A raise inside it, and a refusal Metal
     /// answers with no `NSError`, die at the send: the lane calls it inside its refusal scope.
+    fn new_render_pipeline_state_full_for(
+        &self,
+        by: Owner<'_, P>,
+        desc: &FullRenderPipelineDesc<'_, P>,
+    ) -> Result<Option<P::RenderPipeline>, NsErrorText>;
+    /// [`Self::new_render_pipeline_state_full_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
     fn new_render_pipeline_state_full(
         &self,
         desc: &FullRenderPipelineDesc<'_, P>,
-    ) -> Result<Option<P::RenderPipeline>, NsErrorText>;
+    ) -> Result<Option<P::RenderPipeline>, NsErrorText> {
+        self.new_render_pipeline_state_full_for(Owner::Device, desc)
+    }
     /// sel: newRenderPipelineStateWithMeshDescriptor:options:reflection:error: — from a mesh
     /// render pipeline descriptor made from the whole value `desc`, the graphics lane's, with no
     /// options and a nil reflection. A raise inside it, and a refusal Metal answers with no
     /// `NSError`, die at the send: the lane calls it inside its refusal scope. A platform whose
     /// device makes no mesh pipeline answers the `NSError` Metal would.
+    fn new_mesh_render_pipeline_state_full_for(
+        &self,
+        by: Owner<'_, P>,
+        desc: &FullMeshRenderPipelineDesc<'_, P>,
+    ) -> Result<Option<P::RenderPipeline>, NsErrorText>;
+    /// [`Self::new_mesh_render_pipeline_state_full_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
     fn new_mesh_render_pipeline_state_full(
         &self,
         desc: &FullMeshRenderPipelineDesc<'_, P>,
-    ) -> Result<Option<P::RenderPipeline>, NsErrorText>;
+    ) -> Result<Option<P::RenderPipeline>, NsErrorText> {
+        self.new_mesh_render_pipeline_state_full_for(Owner::Device, desc)
+    }
     /// sel: newComputePipelineStateWithDescriptor:options:reflection:error: — from a compute
     /// pipeline descriptor made from the whole value `desc`, the graphics lane's, with no options
     /// and a nil reflection. A raise inside it, and a refusal Metal answers with no `NSError`, die
     /// at the send: the lane calls it inside its refusal scope.
+    fn new_compute_pipeline_state_full_for(
+        &self,
+        by: Owner<'_, P>,
+        desc: &FullComputePipelineDesc<'_, P>,
+    ) -> Result<Option<P::ComputePipeline>, NsErrorText>;
+    /// [`Self::new_compute_pipeline_state_full_for`] by [`Owner::Device`], a test's.
+    #[cfg(any(test, feature = "testkit"))]
     fn new_compute_pipeline_state_full(
         &self,
         desc: &FullComputePipelineDesc<'_, P>,
-    ) -> Result<Option<P::ComputePipeline>, NsErrorText>;
+    ) -> Result<Option<P::ComputePipeline>, NsErrorText> {
+        self.new_compute_pipeline_state_full_for(Owner::Device, desc)
+    }
 
     /// Waits, at most `within`, until the GPU has completed everything submitted to this device,
     /// its writes to host memory done, stopping nothing. False where work is still under way then

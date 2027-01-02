@@ -290,8 +290,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         let (reference, image) = held;
         let swizzle = texture_desc(d, m.resource_id).swizzle;
         let one_of = NsRange::new(0, 1);
+        // The view is the asking context's own, whichever made the image first.
+        let program = self.program_of(m.obj_id);
+        let by = program.on(device);
         let view = match swizzle {
-            Some(swizzle) => image.new_swizzled_texture_subview_at_index(
+            Some(swizzle) => image.new_swizzled_texture_subview_at_index_for(
+                by,
                 pixel_format,
                 TEXTURE_TYPE_2D,
                 one_of,
@@ -299,7 +303,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 swizzle,
                 m.resource_id,
             ),
-            None => image.new_texture_view_at_index(pixel_format, m.resource_id),
+            None => image.new_texture_view_at_index_for(by, pixel_format, m.resource_id),
         };
         let Some(view) = view else {
             return unshaped(|c| c.views_refused += 1);
@@ -670,6 +674,36 @@ mod tests {
     fn texture(r: &mut Rig, obj_id: u64, format: u32, size: (u32, u32)) {
         let message = surface_texture(obj_id, 10, format, size);
         assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+    }
+
+    /// Two contexts' textures over one surface are views of one shape's image, which is the host's,
+    /// each made for its own context's program
+    #[test]
+    fn a_shape_s_views_are_each_their_context_s_own() {
+        use reims_vgpu_graphics::wire::RGFX_CONTEXT_OBJ_ID_SHIFT;
+        use reims_vgpu_vulkan::core::testkit::owners::MadeFor;
+        use zerocopy::FromBytes as _;
+        let (mut r, made) = shaped_made();
+        texture(&mut r, 30, 80, (32, 8));
+        let obj = |n: u64| (2 << RGFX_CONTEXT_OBJ_ID_SHIFT) | n;
+        r.dec.hold_resource_ids(2, 2);
+        let page = r.page;
+        assert_eq!(r.buffer(obj(10), BLOCK, 2 * page), Ok(()));
+        let mark = r.p.call_log().mark();
+        let mut message = surface_texture(obj(30), obj(10), 80, (32, 8));
+        (RgfxTextureFromIOSurface::mut_from_bytes(&mut message).unwrap()).resource_id = 130;
+        assert_eq!(r.dec.decode(&r.device, &message).unwrap(), Ok(()));
+        let views: Vec<_> = (r.p.call_log().since(mark).iter())
+            .filter(|c| c.sel == VIEW)
+            .map(|c| c.obj)
+            .collect();
+        let [image] = views[..] else {
+            panic!("one view: {views:?}");
+        };
+        assert_eq!(made.lock().len(), 1, "one image for both");
+        assert_eq!(r.p.world().made_for(image), Some(MadeFor::Host));
+        assert_ne!(r.dec.program_id(0), r.dec.program_id(2));
+        assert_eq!(r.dec.misowned(), []);
     }
 
     /// A surface's colour words over buffer 10, with the alpha bytes of its second plane

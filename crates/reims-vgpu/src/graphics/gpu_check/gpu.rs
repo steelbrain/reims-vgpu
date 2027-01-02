@@ -11,7 +11,7 @@ use reims_vgpu_vulkan::core::platform::Platform;
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _, ResourceRef};
 use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CommandQueue as _};
 use reims_vgpu_vulkan::core::platform::compute::{ComputeCmd, ComputeEncoder as _};
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::platform::device::{GpuDevice as _, Owner};
 use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder as _};
 use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, Library as _, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize, NsRange};
@@ -40,6 +40,8 @@ const READ_WRITE: u64 = 3;
 pub(super) struct Gpu {
     pub(super) platform: Arc<RtPlatform>,
     pub(super) device: <RtPlatform as Platform>::Device,
+    /// The check's own program, as a guest's context has one.
+    program: <RtPlatform as Platform>::Program,
     queue: <RtPlatform as Platform>::CommandQueue,
     library: <RtPlatform as Platform>::Library,
     /// The kernels made, by name.
@@ -66,8 +68,9 @@ impl Gpu {
     pub(super) fn open(platform: &Arc<RtPlatform>) -> Result<Gpu, NoWords> {
         let device = (platform.metal_device(None))
             .ok_or("the library has no GPU it can use here (its log below says why)")?;
+        let program = device.new_program();
         let queue = device
-            .new_command_queue()
+            .new_command_queue_for(Owner::Program(&program))
             .ok_or("the GPU refused a command queue")?;
         let library = (device.new_library(reims_vgpu_vulkan::gpu::shaders::GPU_CHECK))
             .map_err(|e| format!("the check's shaders were refused: {e}"))?
@@ -76,11 +79,17 @@ impl Gpu {
             platform: Arc::clone(platform),
             recoveries: device.recoveries(),
             device,
+            program,
             queue,
             library,
             kernels: RefCell::default(),
             video: std::cell::OnceCell::new(),
         })
+    }
+
+    /// What the check makes is made for its program.
+    pub(super) fn by(&self) -> Owner<'_, RtPlatform> {
+        Owner::Program(&self.program)
     }
 
     /// The GPU's name, PCI IDs and driver, for the check's head.
@@ -145,7 +154,7 @@ impl Gpu {
     pub(super) fn texture(&self, desc: &TextureDesc) -> Result<Texture, NoWords> {
         (self
             .device
-            .new_texture(&self.platform.texture_descriptor(desc)))
+            .new_texture_for(self.by(), &self.platform.texture_descriptor(desc)))
         .ok_or_else(|| "the GPU makes no such texture".into())
     }
 
@@ -174,7 +183,7 @@ impl Gpu {
         let function = self.function(name)?;
         let made = (self
             .device
-            .new_compute_pipeline_state_for_function(Some(&function)))
+            .new_compute_pipeline_state_for_function_for(self.by(), Some(&function)))
         .map_err(|e| format!("the kernel {name} was refused: {e}"))?
         .ok_or_else(|| format!("the kernel {name} was refused"))?;
         (self.kernels.borrow_mut()).insert(name.to_owned(), made.clone_ref());
@@ -308,7 +317,7 @@ impl Gpu {
             fields,
             ..FullRenderPipelineDesc::new(&v, Some(&f))
         };
-        (self.device.new_render_pipeline_state_full(&desc))
+        ((self.device).new_render_pipeline_state_full_for(self.by(), &desc))
             .map_err(|e| format!("the pipeline of {fragment} was refused: {e}"))?
             .ok_or_else(|| format!("the pipeline of {fragment} was refused").into())
     }

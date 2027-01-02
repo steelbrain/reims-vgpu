@@ -875,6 +875,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let cpu = cpu.clone_ref();
         let desc = texture_desc(&m.desc, m.resource_id);
+        let program = self.program_of(m.obj_id);
+        let by = program.on(device);
         // Over the CPU copy; `None` where the host picks two copies. `Some(None)` where the
         // platform makes no such texture.
         let in_place = |this: &Self| -> RaiseResult<Option<Option<P::Texture>>> {
@@ -887,7 +889,12 @@ impl<P: Platform> GraphicsDecoder<P> {
             if this.picks_two_copies(&cpu, &descriptor, level.bytes_per_row) {
                 return Ok(None);
             }
-            Ok(Some(cpu.new_texture(&descriptor, 0, level.bytes_per_row)))
+            Ok(Some(cpu.new_texture_for(
+                by,
+                &descriptor,
+                0,
+                level.bytes_per_row,
+            )))
         };
         if lies_over && !picked_two_copies(&m) {
             match in_place(self)? {
@@ -908,7 +915,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let descriptor = self.platform.texture_descriptor(&desc);
         // Refused for what the platform says it was ([`DecodeError::refused_for`]).
-        match device.new_texture_or_cause(&descriptor) {
+        match device.new_texture_or_cause_for(by, &descriptor) {
             Ok(texture) => {
                 self.count_texture_pick(m.gpu_address);
                 let copy = (bytes, Some(cpu), layout, made_at);

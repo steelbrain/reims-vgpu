@@ -62,6 +62,7 @@ use reims_vgpu_graphics::DOORBELL_BUFFERS;
 use reims_vgpu_vulkan::core::collections::KeyBuild;
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::command::EscapedCopies;
+use reims_vgpu_vulkan::core::platform::device::{GpuDevice as _, Owner};
 use reims_vgpu_vulkan::core::platform::icb::LiveCommands;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 use reims_vgpu_vulkan::core::sync::Mutex;
@@ -742,10 +743,39 @@ impl<P: Platform> Tables<P> {
 pub(super) type EachEntry<'a, P> =
     dyn FnMut(u64, bool, &ObjHandle<P>, Option<&<P as Platform>::Buffer>) + 'a;
 
+/// The platform's program for one context ([`Owner`]), made at the first ask: every texture, view,
+/// pipeline state and queue the guest makes in the context is made for it, so that what another
+/// process holds changes no shader of this one's. A context closed and opened again is another
+/// process with another state, and so another program. What is made off the ring's order (a
+/// compile's pipeline) holds it itself; the last holder's drop ends the program, and what was made
+/// for it lives on.
+pub(crate) struct ContextProgram<P: Platform>(std::sync::OnceLock<P::Program>);
+
+impl<P: Platform> Default for ContextProgram<P> {
+    fn default() -> Self {
+        ContextProgram(std::sync::OnceLock::new())
+    }
+}
+
+impl<P: Platform> ContextProgram<P> {
+    /// The program on `device`, as the owner a make names.
+    pub(crate) fn on(&self, device: &P::Device) -> Owner<'_, P> {
+        Owner::Program(self.0.get_or_init(|| device.new_program()))
+    }
+
+    /// The program's identity, where one is made.
+    #[cfg(test)]
+    pub(crate) fn made(&self) -> Option<reims_vgpu_vulkan::core::platform::ObjId> {
+        self.0.get().map(P::Program::id)
+    }
+}
+
 /// One context's state: its objects, and the drain its command buffers join.
 pub(crate) struct Context<P: Platform> {
     /// The context's id.
     pub(crate) id: u32,
+    /// The platform's program for what the guest makes in the context.
+    pub(crate) program: Arc<ContextProgram<P>>,
     tables: RwLock<Tables<P>>,
     /// The table's open views ([`Views`]), taken with `tables`' lock held where both are.
     views: Mutex<Views>,
@@ -854,6 +884,7 @@ impl<P: Platform> Context<P> {
     pub(crate) fn new(id: u32) -> Self {
         Context {
             id,
+            program: Arc::default(),
             tables: RwLock::new(Tables {
                 live: HashMap::default(),
                 gone: Vec::new(),

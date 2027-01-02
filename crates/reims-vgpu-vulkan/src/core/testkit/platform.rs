@@ -156,6 +156,7 @@ impl FakePlatform {
 
 impl Platform for FakePlatform {
     type Device = Fk<kind::Device>;
+    type Program = Fk<kind::Program>;
     type CommandQueue = Fk<kind::CommandQueue>;
     type CommandBuffer = Fk<kind::CommandBuffer>;
     type BlitEncoder = Fk<kind::BlitEncoder>;

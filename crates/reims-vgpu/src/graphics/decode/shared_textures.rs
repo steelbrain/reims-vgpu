@@ -29,8 +29,8 @@ use reims_vgpu_graphics::wire::{
     RGFX_STATUS_OK, RgfxMsgHeader, RgfxSharedTexture, RgfxSharedTextureCreate,
     RgfxSharedTextureImport, RgfxSharedTextureName, RgfxSharedTextureUnname, RgfxTextureDescriptor,
 };
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
-use reims_vgpu_vulkan::core::platform::resource::Texture as _;
+use reims_vgpu_vulkan::core::platform::device::{GpuDevice as _, Owner};
+use reims_vgpu_vulkan::core::platform::resource::{GpuResource as _, Texture as _};
 use reims_vgpu_vulkan::core::platform::types::NsRange;
 use reims_vgpu_vulkan::core::platform::values::NilCause;
 use reims_vgpu_vulkan::core::platform::{Handle, Platform};
@@ -39,6 +39,7 @@ use zerocopy::IntoBytes as _;
 
 use super::answers::answered;
 use super::names::Names;
+use super::tables::ContextProgram;
 use super::view::own_swizzle;
 use super::{DecodeError, Entry, GraphicsDecoder, Handled, ObjHandle, message_of, read};
 
@@ -231,15 +232,19 @@ fn slices(desc: &RgfxTextureDescriptor) -> u64 {
 /// A view over all of `storage`, of the shape `desc`, at `resource_id`: in its swizzle where it
 /// names one.
 fn view_over<P: Platform>(
+    program: &ContextProgram<P>,
     storage: &P::Texture,
     desc: &RgfxTextureDescriptor,
     resource_id: u64,
 ) -> Option<P::Texture> {
+    let device = storage.device()?;
+    let by = program.on(&device);
     let format = u64::from(desc.pixel_format);
     let Some(swizzle) = own_swizzle(desc.swizzle) else {
-        return storage.new_texture_view_at_index(format, resource_id);
+        return storage.new_texture_view_at_index_for(by, format, resource_id);
     };
-    storage.new_swizzled_texture_subview_at_index(
+    storage.new_swizzled_texture_subview_at_index_for(
+        by,
         format,
         desc.texture_type.into(),
         NsRange::new(0, desc.mipmap_level_count.max(1).into()),
@@ -269,7 +274,9 @@ impl<P: Platform> GraphicsDecoder<P> {
             Ok(storage) => storage,
             Err(cause) => return Err(DecodeError::refused_for(cause).into()),
         };
-        let view = view_over::<P>(&storage, &m.desc, m.resource_id).ok_or(DecodeError::Refused)?;
+        let program = self.program_of(m.obj_id);
+        let view = view_over::<P>(&program, &storage, &m.desc, m.resource_id)
+            .ok_or(DecodeError::Refused)?;
         self.store(m.obj_id, Entry::of(ObjHandle::Texture(view)));
         self.shared.shared_textures.made(m.obj_id, storage, m.desc);
         Ok(())
@@ -286,7 +293,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         desc.swizzle = None;
         desc.resource_index = None;
         let descriptor = self.platform.texture_descriptor(&desc);
-        device.new_texture_or_cause(&descriptor)
+        device.new_texture_or_cause_for(Owner::Host, &descriptor)
     }
 
     /// Makes the shared storages `saved` again, named as they were ([`SharedTextures::again`]).
@@ -321,7 +328,8 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) -> Result<(), String> {
         let shared = &self.shared.shared_textures;
         let (storage, desc) = shared.at(at).ok_or("no such shared texture")?;
-        let made = super::refusing(|| Ok(view_over::<P>(&storage, &desc, resource_id)));
+        let program = self.program_of(obj_id);
+        let made = super::refusing(|| Ok(view_over::<P>(&program, &storage, &desc, resource_id)));
         let Ok(Some(view)) = made else {
             return Err("the view of the shared texture was refused".to_owned());
         };
@@ -383,8 +391,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                 .shared_textures
                 .named(m.name)
                 .ok_or(RGFX_STATUS_NOT_FOUND)?;
-            let view =
-                view_over::<P>(&storage, &desc, m.resource_id).ok_or(RGFX_STATUS_NOT_FOUND)?;
+            let program = self.program_of(m.obj_id);
+            let view = view_over::<P>(&program, &storage, &desc, m.resource_id)
+                .ok_or(RGFX_STATUS_NOT_FOUND)?;
             if !self.shared.shared_textures.imported(m.obj_id, m.name) {
                 return Err(RGFX_STATUS_NOT_FOUND.into());
             }
@@ -414,6 +423,7 @@ mod tests {
     };
     use reims_vgpu_vulkan::core::platform::ObjId;
     use reims_vgpu_vulkan::core::testkit::FakePlatform;
+    use reims_vgpu_vulkan::core::testkit::owners::MadeFor;
     use zerocopy::IntoBytes;
 
     use super::*;
@@ -579,6 +589,10 @@ mod tests {
             "process 2's view of the one storage"
         );
         assert!(matches!(dec.named(obj(2, 20)), Some(ObjHandle::Texture(_))));
+        // The storage is nobody's, and each process's view its own.
+        assert_eq!(p.world().made_for(storage), Some(MadeFor::Host));
+        assert_ne!(dec.program_id(1), dec.program_id(2));
+        assert_eq!(dec.misowned(), []);
         // Another context's id; an index process 2 does not hold; a name never given.
         let refused = dec
             .import_shared_texture(&import(obj(1, 21), 7, 4))

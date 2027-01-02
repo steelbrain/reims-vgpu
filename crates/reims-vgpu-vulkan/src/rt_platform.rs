@@ -76,6 +76,7 @@ pub mod overlap;
 mod owed_merges;
 pub(crate) mod pipeline;
 pub(crate) mod precision;
+pub mod program;
 pub(crate) mod queue;
 pub mod raw_compute;
 pub(crate) mod render;
@@ -525,6 +526,7 @@ impl RtPlatform {
 
 impl Platform for RtPlatform {
     type Device = RtObj<RtDevice>;
+    type Program = RtObj<program::RtProgram>;
     type CommandQueue = RtObj<RtQueue>;
     type CommandBuffer = RtObj<RtCommandBuffer>;
     type BlitEncoder = RtObj<RtBlitEncoder>;

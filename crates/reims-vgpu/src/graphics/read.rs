@@ -63,7 +63,7 @@ use reims_vgpu_graphics::region::Region;
 use reims_vgpu_graphics::{ScanoutRoom, Screen};
 use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::platform::device::{GpuDevice as _, Owner};
 use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
 use reims_vgpu_vulkan::core::platform::types::{MtlOrigin, MtlSize};
 use reims_vgpu_vulkan::core::platform::values::TextureDesc;
@@ -496,7 +496,7 @@ impl<P: ApiPlatform> DisplayRead<P> {
             resource_options: Some(READ_RESOURCE_OPTIONS),
             ..TextureDesc::default()
         });
-        let texture = draw.device.new_texture(&descriptor);
+        let texture = draw.device.new_texture_for(Owner::Host, &descriptor);
         let texture = texture.ok_or(Error::Metal)?;
         // A lost device's lines name it so (`fault_walk::name_role`).
         name_role::<P>(Role::ReadTarget, HostObject::Texture(&texture));

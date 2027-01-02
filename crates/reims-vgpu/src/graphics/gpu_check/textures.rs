@@ -392,7 +392,7 @@ fn check(gpu: &Gpu, format: &'static Format) -> Answer {
                 &desc,
             );
             let name = format!("{name} linear");
-            match source.new_texture(&desc, 0, texels.pitch) {
+            match source.new_texture_for(gpu.by(), &desc, 0, texels.pitch) {
                 Some(linear) => {
                     reads.extend(read(
                         gpu,

@@ -170,7 +170,7 @@ use reims_vgpu_vulkan::core::platform::command::{
     CommandBuffer as _, CommandQueue as _, WorkNames,
 };
 use reims_vgpu_vulkan::core::platform::device::{
-    GpuDevice, METAL_MAX_COMMAND_BUFFER_COUNT, NoCopyDeallocator,
+    GpuDevice, METAL_MAX_COMMAND_BUFFER_COUNT, NoCopyDeallocator, Owner,
 };
 use reims_vgpu_vulkan::core::platform::event::{EventRef, SharedEvent};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline, MonoTime};
@@ -248,6 +248,8 @@ pub(crate) mod object_blocks;
 mod op_body;
 pub(crate) mod output_uses;
 mod own_copy;
+#[cfg(test)]
+mod owners;
 mod pipeline_key;
 pub(crate) mod prepass;
 mod rate_map;
@@ -322,7 +324,7 @@ pub(crate) use surface_pages::count_create_answered;
 #[cfg(test)]
 pub(crate) use surface_pages::{CREATES_ANSWERED, CREATES_ANSWERED_REFUSED};
 pub(crate) use tables::TableCounts;
-use tables::{Context, Entry, GuestBytes, QueueCounts, View};
+use tables::{Context, ContextProgram, Entry, GuestBytes, QueueCounts, View};
 
 /// What follows a record handed to a [`CompletionSink`] or a [`SignalSink`], which the sink runs
 /// once the record is on the ring, or dropped, on the thread that posted it.
@@ -601,6 +603,7 @@ impl Runs {
 /// The sampler a `SAMPLER_CREATE` describes, made on `device`, with the id it is stored under.
 fn new_sampler<P: Platform>(
     device: &P::Device,
+    program: impl FnOnce(u64) -> Arc<ContextProgram<P>>,
     message: &[u8],
 ) -> Result<(u64, P::SamplerState), DecodeError> {
     let Some(m) = read::<RgfxSamplerCreate>(message) else {
@@ -632,7 +635,7 @@ fn new_sampler<P: Platform>(
         lod_bias: ext.map(|e| f32::from_bits(e.lod_bias_bits)),
         resource_index: None,
     };
-    match device.new_sampler_state(&desc) {
+    match device.new_sampler_state_for(program(m.obj_id).on(device), &desc) {
         Some(sampler) => Ok((m.obj_id, sampler)),
         None => Err(DecodeError::Refused),
     }
@@ -4077,6 +4080,12 @@ impl<P: Platform> GraphicsDecoder<P> {
         drop(self.context_made(context_of(obj_id)));
     }
 
+    /// The program of `obj_id`'s context, which what a create of that id makes is made for; the
+    /// context is made a state where it has none, as [`Self::context_made`] makes one.
+    fn program_of(&self, obj_id: u64) -> Arc<ContextProgram<P>> {
+        Arc::clone(&self.context_made(context_of(obj_id)).program)
+    }
+
     /// Whether the current context was closed before this message came, and has made no state
     /// since: what of it needs a state is owed nothing ([`DecodeError::ContextClosed`]).
     fn context_closed(&self) -> bool {
@@ -5187,7 +5196,8 @@ impl<P: Platform> GraphicsDecoder<P> {
         }
         let mut read = true;
         let signalled = refusing(|| {
-            let queue = (self.shared.release_queue).get_or_init(|| device.new_command_queue());
+            let queue = (self.shared.release_queue)
+                .get_or_init(|| device.new_command_queue_for(Owner::Host));
             let Some(cb) = (match queue {
                 Some(queue) => queue.command_buffer(),
                 None => None,
@@ -5407,7 +5417,7 @@ impl<P: Platform> GraphicsDecoder<P> {
     ) -> RaiseResult<Option<RgfxSamplerState>> {
         self.record_create(message);
         answered(message, |ok| {
-            let made = new_sampler::<P>(device, message);
+            let made = new_sampler::<P>(device, |id| self.program_of(id), message);
             let (obj_id, sampler) = made.map_err(create_refused)?;
             let gpu_resource_id = sampler.gpu_resource_id();
             self.store(obj_id, Entry::of(ObjHandle::Sampler(sampler)));
@@ -5420,7 +5430,8 @@ impl<P: Platform> GraphicsDecoder<P> {
 
     /// The sampler of a `SAMPLER_CREATE`, stored under its id.
     fn make_sampler(&self, device: &P::Device, message: &[u8]) -> Handled {
-        let (obj_id, sampler) = new_sampler::<P>(device, message)?;
+        let program = |id| self.program_of(id);
+        let (obj_id, sampler) = new_sampler::<P>(device, program, message)?;
         self.insert(obj_id, ObjHandle::Sampler(sampler))
     }
 
@@ -5656,7 +5667,9 @@ impl<P: Platform> GraphicsDecoder<P> {
                     .unwrap_or_default();
                 let count = guest_queue_count(tail).ok_or(DecodeError::Malformed)?;
                 let held = host_queue_count(count);
-                match device.new_command_queue_with_max_command_buffer_count(held) {
+                let program = self.program_of(m.obj_id);
+                let by = program.on(device);
+                match device.new_command_queue_with_max_command_buffer_count_for(by, held) {
                     Some(queue) => {
                         // Its encoders may ask which indirect command buffers its process holds,
                         // as those a residency set alone names reach the host in no other way.
@@ -5925,6 +5938,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                 let desc = self.texture_asked(device, m.obj_id, m.resource_id, &m.desc)?;
                 let descriptor = self.platform.texture_descriptor(&desc);
                 let span = self.span_of(m.heap_obj_id);
+                let program = self.program_of(m.obj_id);
+                let by = program.on(device);
                 let made = if m.heap_obj_id != 0 {
                     // Heap-placed at `heap_offset` in the named heap; a heap the
                     // host does not hold is a guest protocol error.
@@ -5933,7 +5948,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                     };
                     // A heap's refusal of a texture's place is Metal's, of no memory: the heap's
                     // memory is made.
-                    let made = heap.new_texture(&descriptor, m.heap_offset);
+                    let made = heap.new_texture_for(by, &descriptor, m.heap_offset);
                     if made.is_some() {
                         self.log_placed_texture(device, &m, &descriptor);
                     }
@@ -5941,7 +5956,7 @@ impl<P: Platform> GraphicsDecoder<P> {
                 } else {
                     // Device-placed at the guest-picked GPU address, which the platform takes
                     // no pin of: the guest answers it.
-                    let made = device.new_texture_or_cause(&descriptor);
+                    let made = device.new_texture_or_cause_for(by, &descriptor);
                     if made.is_ok() {
                         self.count_texture_pick(m.gpu_address);
                     }
@@ -6044,7 +6059,8 @@ impl<P: Platform> GraphicsDecoder<P> {
                 // A tiled one over a small no-copy buffer nothing used yet lies over its pages.
                 let rows = (m.offset, m.bytes_per_row, bytes);
                 if tiled
-                    && let Some(entry) = self.tiled_over_late(&descriptor, m.buffer_obj_id, rows)
+                    && let Some(entry) =
+                        self.tiled_over_late((m.obj_id, &descriptor), m.buffer_obj_id, rows)
                 {
                     self.store(m.obj_id, entry);
                     return Ok(());
@@ -6062,9 +6078,11 @@ impl<P: Platform> GraphicsDecoder<P> {
                     // names (`newTiledTextureWithDescriptor:offset:bytesPerRow:`), or, with no
                     // record (a guest that did not take `TEXTURE_CREATOR`), one of more than one
                     // level, which the tiled creator alone makes. Any other by the public form.
+                    let program = self.program_of(m.obj_id);
+                    let (by, at, rows) = (program.on(device), m.offset, m.bytes_per_row);
                     let made = match tiled {
-                        true => buffer.new_tiled_texture(&descriptor, m.offset, m.bytes_per_row),
-                        false => buffer.new_texture(&descriptor, m.offset, m.bytes_per_row),
+                        true => buffer.new_tiled_texture_for(by, &descriptor, at, rows),
+                        false => buffer.new_texture_for(by, &descriptor, at, rows),
                     };
                     if made.is_none() {
                         log_refused_texture(&TextureOverBuffer {
@@ -6146,7 +6164,10 @@ impl<P: Platform> GraphicsDecoder<P> {
                         let Some(ObjHandle::Buffer(buffer)) = self.named(m.buffer_obj_id) else {
                             return Err(DecodeError::BadReference.into());
                         };
-                        let made = buffer.new_texture_over_surface_plane(&descriptor, plane);
+                        let program = self.program_of(m.obj_id);
+                        let by = program.on(device);
+                        let made =
+                            buffer.new_texture_over_surface_plane_for(by, &descriptor, plane);
                         if made.is_none() {
                             log_refused_texture(&TextureOverBuffer {
                                 obj_id: m.obj_id,
@@ -6955,6 +6976,7 @@ impl<P: Platform> GraphicsDecoder<P> {
             return Ok(PipelineJob {
                 obj_id: m.obj_id,
                 seqno: m.header.seqno,
+                program: self.program_of(m.obj_id),
                 seen_from: self.table_clock(m.obj_id),
                 key: self.pipeline_key(message),
                 what,
@@ -7003,6 +7025,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         Ok(PipelineJob {
             obj_id: m.obj_id,
             seqno: m.header.seqno,
+            program: self.program_of(m.obj_id),
             seen_from: self.table_clock(m.obj_id),
             key: self.pipeline_key(message),
             what,
@@ -7115,6 +7138,7 @@ impl<P: Platform> GraphicsDecoder<P> {
         Ok(PipelineJob {
             obj_id: m.obj_id,
             seqno: m.header.seqno,
+            program: self.program_of(m.obj_id),
             seen_from: self.table_clock(m.obj_id),
             key: None,
             what,
@@ -7220,6 +7244,8 @@ pub(crate) struct PipelineJob<P: Platform> {
     pub(crate) obj_id: u64,
     /// The create's seqno, which its reply carries.
     pub(crate) seqno: u64,
+    /// Its context's program, which the pipeline is made for.
+    program: Arc<ContextProgram<P>>,
     /// The clock of the pipeline's context's table as the create was prepared, 0 where the
     /// context had no table: its entry's first clock of a view that names it, so a command buffer
     /// begun after the create and before the store names it once its walk has waited for it
@@ -7272,6 +7298,7 @@ impl<P: Platform> PipelineJob<P> {
         Some(PipelineJob {
             obj_id: self.obj_id,
             seqno: self.seqno,
+            program: Arc::clone(&self.program),
             seen_from: self.seen_from,
             key: self.key,
             what: self.what.clone(),
@@ -7889,14 +7916,15 @@ pub(crate) fn compile_pipeline<P: Platform>(
     job: PipelineJob<P>,
 ) -> RaiseResult<CompiledPipeline<P>> {
     let (obj_id, seqno, kind) = (job.obj_id, job.seqno, job.kind());
-    let made = told_apart(pipeline_made(device, (obj_id, seqno), job.shape))?;
+    let by = (device, job.program.on(device));
+    let made = told_apart(pipeline_made(by, (obj_id, seqno), job.shape))?;
     Ok(made.unwrap_or_else(|reason| CompiledPipeline::refused(obj_id, seqno, kind, reason)))
 }
 
 /// [`compile_pipeline`]'s pipeline of `shape`, for the create of `obj_id` and `seqno`, or why it is
 /// refused.
 fn pipeline_made<P: Platform>(
-    device: &P::Device,
+    (device, by): (&P::Device, Owner<'_, P>),
     (obj_id, seqno): (u64, u64),
     shape: PipelineShape<P>,
 ) -> Result<CompiledPipeline<P>, Stop<String>> {
@@ -7940,7 +7968,7 @@ fn pipeline_made<P: Platform>(
                 fragment_linked,
                 fields,
             };
-            let pipeline = state_made(device.new_render_pipeline_state_full(&desc))?;
+            let pipeline = state_made(device.new_render_pipeline_state_full_for(by, &desc))?;
             let reflection = render_reflection::<P>(&pipeline, seqno, obj_id);
             let handle = ObjHandle::RenderPipeline(pipeline);
             Ok(CompiledPipeline::made(obj_id, handle, reflection))
@@ -7982,7 +8010,7 @@ fn pipeline_made<P: Platform>(
                 fragment_linked,
                 fields,
             };
-            let pipeline = state_made(device.new_mesh_render_pipeline_state_full(&desc))?;
+            let pipeline = state_made(device.new_mesh_render_pipeline_state_full_for(by, &desc))?;
             let mut reflection = render_reflection::<P>(&pipeline, seqno, obj_id);
             reflection.kind = RGFX_PIPELINE_KIND_MESH;
             let mesh = mesh_reflection::<P>(&pipeline);
@@ -8006,7 +8034,7 @@ fn pipeline_made<P: Platform>(
                 libraries,
                 fields,
             };
-            let pipeline = state_made(device.new_compute_pipeline_state_full(&desc))?;
+            let pipeline = state_made(device.new_compute_pipeline_state_full_for(by, &desc))?;
             let reflection = compute_reflection::<P>(&pipeline, seqno, obj_id);
             let handle = ObjHandle::ComputePipeline(pipeline);
             Ok(CompiledPipeline::made(obj_id, handle, reflection))

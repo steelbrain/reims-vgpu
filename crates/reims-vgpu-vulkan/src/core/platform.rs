@@ -62,6 +62,9 @@ pub trait Platform: Sized + Send + Sync + 'static {
     // Metal objects.
     /// `id<MTLDevice>`.
     type Device: device::GpuDevice<Self>;
+    /// No Metal counterpart: one program of the device's, which what it makes is made for
+    /// ([`device::Owner`]).
+    type Program: Handle;
     /// `id<MTLCommandQueue>`.
     type CommandQueue: command::CommandQueue<Self>;
     /// `id<MTLCommandBuffer>`.

@@ -217,7 +217,7 @@ use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::{
     CommandBuffer as _, CommandQueue as _, CompletedInfo,
 };
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::platform::device::{GpuDevice as _, Owner};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, MonoTime};
 use reims_vgpu_vulkan::core::platform::os::vm::HostVm as _;
 use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder as _};
@@ -690,13 +690,16 @@ impl<P: Platform> Converter<P> {
         let label = Some(drawn.label());
         let [frame, color, table, frame_average, color_average] = &self.fragments;
         let plain = |fragment| {
-            device.new_render_pipeline_state(&RenderPipelineDesc {
-                label,
-                vertex: &self.vertex,
-                fragment,
-                color0_pixel_format: format,
-                resource_index: None,
-            })
+            device.new_render_pipeline_state_for(
+                Owner::Host,
+                &RenderPipelineDesc {
+                    label,
+                    vertex: &self.vertex,
+                    fragment,
+                    color0_pixel_format: format,
+                    resource_index: None,
+                },
+            )
         };
         let made = match drawn {
             Drawn::Frame => plain(frame),
@@ -704,16 +707,17 @@ impl<P: Platform> Converter<P> {
             Drawn::Color => plain(color),
             Drawn::ColorAverage => plain(color_average),
             Drawn::Table => plain(table),
-            Drawn::Cursor | Drawn::Overlay => {
-                device.new_render_pipeline_state_full(&FullRenderPipelineDesc {
+            Drawn::Cursor | Drawn::Overlay => device.new_render_pipeline_state_full_for(
+                Owner::Host,
+                &FullRenderPipelineDesc {
                     label,
                     fields: RenderFields {
                         colors: vec![(0, over(format))],
                         ..RenderFields::default()
                     },
                     ..FullRenderPipelineDesc::new(&self.vertex, Some(frame))
-                })
-            }
+                },
+            ),
         };
         let made = made.ok().flatten().filter(|p| p.finish().is_ok())?;
         pipelines.push(((drawn, format), made.clone_ref()));
@@ -921,7 +925,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
         presented: &Arc<Presented<P>>,
     ) -> Option<ScanoutDraw<P>> {
         let device = platform.metal_device(None)?;
-        let queue = device.new_command_queue()?;
+        let queue = device.new_command_queue_for(Owner::Host)?;
         Some(Self::made(
             platform, device, queue, region, shown, presented,
         ))
@@ -1067,7 +1071,8 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             resource_options: Some(IMPORT_OPTIONS),
             ..TextureDesc::default()
         });
-        let made = buffer.new_texture(&descriptor, offset, u64::from(scanout.stride));
+        let made =
+            buffer.new_texture_for(Owner::Host, &descriptor, offset, u64::from(scanout.stride));
         let Some(texture) = made else {
             reims_vgpu_vulkan::counted_warn!(
                 VIEW_REFUSED_CODE,
@@ -1909,7 +1914,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
             resource_options: options,
             ..TextureDesc::default()
         });
-        self.device.new_texture(&descriptor)
+        self.device.new_texture_for(Owner::Host, &descriptor)
     }
 
     /// The ramp a table of a surface of pixel format `format` is drawn from: a texture of that

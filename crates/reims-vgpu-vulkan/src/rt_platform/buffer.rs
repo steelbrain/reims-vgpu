@@ -296,7 +296,7 @@ use crate::answer::Most;
 use crate::core::host::HostPtr;
 use crate::core::num::{ToU64 as _, ToUsize as _};
 use crate::core::platform::Handle as _;
-use crate::core::platform::device::NoCopyDeallocator;
+use crate::core::platform::device::{NoCopyDeallocator, Owner};
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::made_again::{self, ImportCapture};
 use crate::core::platform::os::Clock as _;
@@ -3599,13 +3599,14 @@ impl RtObj<RtBuffer> {
     /// (`super::diag::Made::in_buffer`).
     pub(super) fn texture(
         &self,
+        by: Owner<'_, RtPlatform>,
         sel: &'static str,
         descriptor: &RtObj<TextureFields>,
         offset: u64,
         bytes_per_row: u64,
     ) -> Option<RtObj<RtTexture>> {
         let rows = (offset, bytes_per_row);
-        self.texture_taking(sel, descriptor, rows, texture::STORAGE_BITS)
+        self.texture_taking(by, sel, descriptor, rows, texture::STORAGE_BITS)
     }
 
     /// [`Self::texture`]'s, from `offset`, rows `bytes_per_row` apart, answering the buffer's
@@ -3613,6 +3614,7 @@ impl RtObj<RtBuffer> {
     /// `super::heap`), the descriptor's otherwise.
     pub(super) fn texture_taking(
         &self,
+        by: Owner<'_, RtPlatform>,
         sel: &'static str,
         descriptor: &RtObj<TextureFields>,
         (offset, bytes_per_row): (u64, u64),
@@ -3632,7 +3634,7 @@ impl RtObj<RtBuffer> {
             }
             made.new_texture(d, index, offset, bytes_per_row)
         };
-        self.texture_made(sel, descriptor, (offset, bytes_per_row), taken, over)
+        self.texture_made(by, sel, descriptor, (offset, bytes_per_row), taken, over)
     }
 
     /// rt's texture of a two-plane YCbCr format over plane 0 of the surface the buffer stands
@@ -3646,6 +3648,7 @@ impl RtObj<RtBuffer> {
     /// counted under rt's kind.
     fn ycbcr_texture(
         &self,
+        by: Owner<'_, RtPlatform>,
         sel: &'static str,
         descriptor: &RtObj<TextureFields>,
         planes: [(u64, u64); 2],
@@ -3654,7 +3657,8 @@ impl RtObj<RtBuffer> {
         let over = |made: &rt::Buffer, d: &rt::TextureDescriptor, index: Option<u32>| {
             made.new_ycbcr_texture(d, index, planes, conversion)
         };
-        let texture = self.texture_made(sel, descriptor, planes[0], texture::STORAGE_BITS, over);
+        let texture =
+            self.texture_made(by, sel, descriptor, planes[0], texture::STORAGE_BITS, over);
         if let Some(tex) = &texture {
             tex.set_two_plane();
         }
@@ -3665,6 +3669,7 @@ impl RtObj<RtBuffer> {
     /// from `offset`, rows `bytes_per_row` apart, as [`Self::texture_taking`] says.
     fn texture_made(
         &self,
+        by: Owner<'_, RtPlatform>,
         sel: &'static str,
         descriptor: &RtObj<TextureFields>,
         (offset, bytes_per_row): (u64, u64),
@@ -3677,7 +3682,10 @@ impl RtObj<RtBuffer> {
     ) -> Option<RtObj<RtTexture>> {
         // A deferred buffer's memory first: nil where rt refuses it, counted.
         let made = self.made(Some(MemoryFor::Texture))?;
-        let over = |d: &rt::TextureDescriptor, index: Option<u32>| over(made, d, index);
+        let program = self.device.rt_for(by);
+        let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
+            over(&made.in_program(program)?, d, index)
+        };
         let held = (self.options, taken);
         let in_buffer = InBuffer {
             bytes_per_row,
@@ -3727,7 +3735,9 @@ impl RtObj<RtBuffer> {
         let sel = "newTextureWithDescriptor:offset:bytesPerRow:";
         let d = rt_texture_descriptor(desc).map_err(|_| "descriptor")?;
         let made = self.made(Some(MemoryFor::Texture)).ok_or("memory")?;
-        let answer = made.new_texture_in_place_fenced(&d, None, offset, bytes_per_row, fence);
+        let answer = (made.in_program(self.device.rt_host())).and_then(|made| {
+            made.new_texture_in_place_fenced(&d, None, offset, bytes_per_row, fence)
+        });
         if let Err(rt::Error::Refused(rt::Refusal::RestoreFenceRefused { reason })) = &answer {
             return Err(*reason);
         }
@@ -3944,8 +3954,9 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
     /// `newTextureWithDescriptor:`'s, of the buffer's storage mode. Nil for a shape rt makes none
     /// of over a buffer (`over_buffer_shape`), without asking it, and where rt refuses it (rows or
     /// an offset off the format's texels), counted.
-    fn new_texture(
+    fn new_texture_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         descriptor: &RtObj<TextureFields>,
         offset: u64,
         bytes_per_row: u64,
@@ -3963,7 +3974,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                     return None;
                 }
                 let sel = "newTextureWithDescriptor:offset:bytesPerRow:";
-                self.texture(sel, descriptor, offset, bytes_per_row)
+                self.texture(by, sel, descriptor, offset, bytes_per_row)
             }
         )
     }
@@ -3978,8 +3989,9 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
     /// makes of levels no answer of Metal's makes for every GPU counts rt's note of them
     /// ([`gpu_defined_levels`]). Each make of a format Metal makes no texture over a buffer of
     /// counts its class's code ([`tiled_refused_code`]), whatever refuses it.
-    fn new_tiled_texture(
+    fn new_tiled_texture_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         descriptor: &RtObj<TextureFields>,
         offset: u64,
         bytes_per_row: u64,
@@ -3994,7 +4006,7 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
             ),
             || -> Option<RtObj<RtTexture>> {
                 let sel = "newTiledTextureWithDescriptor:offset:bytesPerRow:";
-                let (desc, rt_device) = (descriptor.desc(), self.device.rt());
+                let (desc, rt_device) = (descriptor.desc(), self.device.rt_for(by));
                 // Of a format Metal makes no texture over a buffer of, its class counted, whatever
                 // refuses the make.
                 if let Some(format) = crate::gpu::runtime_pixel_format(desc.pixel_format)
@@ -4016,7 +4028,8 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                 // makes them as each GPU of Metal's makes its own, rt's note of them.
                 let (own, noted) = (Cell::new(false), Cell::new(false));
                 let over = |d: &rt::TextureDescriptor, index: Option<u32>| {
-                    let texture = made.new_tiled_texture(d, index, offset, bytes_per_row);
+                    let texture = (made.in_program(rt_device))
+                        .and_then(|made| made.new_tiled_texture(d, index, offset, bytes_per_row));
                     if matches!(&texture, Err(error) if tiled_levels_gap(sel, d, error)) {
                         own.set(true);
                         return rt_device.new_texture(d, index);
@@ -4110,8 +4123,9 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
     /// bytes over plane 1; each nil where rt refuses it, counted under rt's kind. Metal makes such
     /// a texture over plane 1 too, which stays unbuilt, and of the sRGB twin `RGB10A8_2P_XR10_sRGB`
     /// (551), which rt makes none of. Without facts the texture is the buffer's.
-    fn new_texture_over_surface_plane(
+    fn new_texture_over_surface_plane_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         descriptor: &RtObj<TextureFields>,
         plane: SurfacePlane,
     ) -> Option<RtObj<RtTexture>> {
@@ -4147,10 +4161,10 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
                             (plane.offset, plane.bytes_per_row),
                             (facts.chroma_offset, facts.chroma_bytes_per_row),
                         ];
-                        return self.ycbcr_texture(sel, descriptor, planes, conversion);
+                        return self.ycbcr_texture(by, sel, descriptor, planes, conversion);
                     }
                 }
-                self.texture(sel, descriptor, plane.offset, plane.bytes_per_row)
+                self.texture(by, sel, descriptor, plane.offset, plane.bytes_per_row)
             }
         )
     }

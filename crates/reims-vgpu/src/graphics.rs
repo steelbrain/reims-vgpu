@@ -138,7 +138,7 @@ use reims_vgpu_vulkan::core::platform::blit::{BlitCmd, BlitEncoder as _};
 use reims_vgpu_vulkan::core::platform::command::{
     CommandBuffer as _, CommandQueue as _, CompletedInfo,
 };
-use reims_vgpu_vulkan::core::platform::device::{GpuDevice, SettleBounds};
+use reims_vgpu_vulkan::core::platform::device::{GpuDevice, Owner, SettleBounds};
 use reims_vgpu_vulkan::core::platform::event::SharedEvent as _;
 use reims_vgpu_vulkan::core::platform::made_again::{self, Number};
 use reims_vgpu_vulkan::core::platform::os::clock::{Clock as _, Deadline, MonoTime};
@@ -3708,7 +3708,8 @@ impl<P: Platform> ShownView<P> {
         if let Some(view) = self.0.get() {
             return Some(view);
         }
-        let view = texture.new_texture_view(raw_view_format(texture.pixel_format()))?;
+        let view =
+            texture.new_texture_view_for(Owner::Host, raw_view_format(texture.pixel_format()))?;
         // A lost device's lines name it so (`fault_walk::name_role`).
         fault_walk::name_role::<P>(Role::DisplayView, HostObject::Texture(&view));
         // A draw on another thread that made one first keeps its own: this one goes.
@@ -4037,7 +4038,10 @@ impl<P: Platform> Presented<P> {
                  refused: {refusal}"
             );
         }
-        (self.copies.get_or_init(|| device.new_command_queue())).as_ref()?;
+        (self
+            .copies
+            .get_or_init(|| device.new_command_queue_for(Owner::Host)))
+        .as_ref()?;
         let descriptor = platform.texture_descriptor(&TextureDesc {
             pixel_format: format,
             width,
@@ -4046,7 +4050,7 @@ impl<P: Platform> Presented<P> {
             resource_options: Some(COPY_STORAGE),
             ..TextureDesc::default()
         });
-        let made = refusing(|| Ok(device.new_texture(&descriptor)));
+        let made = refusing(|| Ok(device.new_texture_for(Owner::Host, &descriptor)));
         let texture = made.unwrap_or_else(|raise| {
             log::debug!(
                 kind:% = raise;
@@ -9427,7 +9431,7 @@ fn reserve_guest_texture_ids<P: Platform>(platform: &P, device: &P::Device, chec
         ..TextureDesc::default()
     });
     let made: Vec<P::Texture> = (0..RESERVATION_CHECKS)
-        .filter_map(|_| refusing(|| Ok(device.new_texture(&descriptor))).ok()?)
+        .filter_map(|_| refusing(|| Ok(device.new_texture_for(Owner::Host, &descriptor))).ok()?)
         .collect();
     if let Some(id) = made
         .iter()

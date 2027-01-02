@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use reims_vgpu_vulkan::core::host::HostPtr;
 use reims_vgpu_vulkan::core::platform::Platform;
-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+use reims_vgpu_vulkan::core::platform::device::{GpuDevice as _, Owner};
 use reims_vgpu_vulkan::core::platform::values::{PagesAccess, TextureDesc};
 use reims_vgpu_vulkan::core::sync::Mutex;
 use reims_vgpu_vulkan::core::work::SerialQueue;
@@ -226,7 +226,7 @@ pub trait ApiPlatform: Platform {
     /// default. `None` where the platform refuses it.
     fn own_texture(&self, device: &Self::Device, desc: &TextureDesc) -> Option<Self::Texture> {
         let descriptor = self.texture_descriptor(desc);
-        device.new_texture(&descriptor)
+        device.new_texture_for(Owner::Host, &descriptor)
     }
 
     /// A shape's image of `desc` on `device` (`graphics::decode::surface_shapes`): the texture that

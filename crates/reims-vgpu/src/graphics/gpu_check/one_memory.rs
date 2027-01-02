@@ -134,8 +134,10 @@ impl Memory {
             resource_options: Some(PRIVATE),
             ..TextureDesc::default()
         });
-        let texture = (self.buffer.new_texture(&desc, 0, u64::from(PITCH) * 4))
-            .ok_or("the GPU makes no texture over a buffer of a picture's size")?;
+        let texture = (self
+            .buffer
+            .new_texture_for(gpu.by(), &desc, 0, u64::from(PITCH) * 4))
+        .ok_or("the GPU makes no texture over a buffer of a picture's size")?;
         self.texture = Some(texture);
         self.in_place = (self.buffer).texture_lies_in_place(&desc, 0, u64::from(PITCH) * 4);
         Ok(())

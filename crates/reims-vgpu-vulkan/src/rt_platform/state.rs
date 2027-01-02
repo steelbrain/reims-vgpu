@@ -22,13 +22,14 @@
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::Handle;
+use crate::core::platform::device::Owner;
 use crate::core::platform::resource::SamplerState;
 use crate::core::platform::values::{DepthStencilDesc, SamplerDesc, StencilDesc};
 
-use super::RtObj;
 use super::device::RtDevice;
 use super::texture::refused_metal;
 use super::unbuilt::{RtRefusal, refused_as, rt_refused};
+use super::{RtObj, RtPlatform};
 
 /// `newSamplerStateWithDescriptor:`.
 const SAMPLER: &str = "newSamplerStateWithDescriptor:";
@@ -166,7 +167,11 @@ pub fn rt_depth_stencil_descriptor(
 
 /// `newSamplerStateWithDescriptor:` on `device` (the module's docs): nil, counted, where a value
 /// is one rt has none of, no index can be had, or rt refuses the state.
-pub fn new_sampler_state(device: &RtObj<RtDevice>, desc: &SamplerDesc) -> Option<RtObj<RtSampler>> {
+pub fn new_sampler_state(
+    device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
+    desc: &SamplerDesc,
+) -> Option<RtObj<RtSampler>> {
     let descriptor = match rt_sampler_descriptor(desc) {
         Ok(descriptor) => descriptor,
         Err(why) => return refused_metal(SAMPLER, &why),
@@ -189,7 +194,7 @@ pub fn new_sampler_state(device: &RtObj<RtDevice>, desc: &SamplerDesc) -> Option
             Err(_) => return refused_metal(SAMPLER, &format!("resource index {placed}")),
         },
     };
-    match device.rt().new_sampler_state(&descriptor, index) {
+    match device.rt_for(by).new_sampler_state(&descriptor, index) {
         Ok(made) => {
             super::precision::noted(SAMPLER, made.precision_note());
             Some(RtObj::new(RtSampler {

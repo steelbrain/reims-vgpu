@@ -64,6 +64,7 @@ use metal2vulkan::pipeline::{
 };
 use metal2vulkan_runtime as rt;
 
+use crate::core::platform::device::Owner;
 use crate::core::platform::resource::{RenderFunction, RenderPipeline};
 use crate::core::platform::types::{MtlSize, NsErrorText};
 use crate::core::platform::values::{
@@ -339,6 +340,7 @@ impl RtRenderPipeline {
 /// Metal's defaults elsewhere (the module's docs).
 pub fn of_value(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     desc: &RenderPipelineDesc<'_, RtPlatform>,
 ) -> Result<RtObj<RtRenderPipeline>, NsErrorText> {
     let (vertex, fragment) = (desc.vertex.stage(), desc.fragment.stage());
@@ -352,12 +354,13 @@ pub fn of_value(
     };
     d.color_attachments[0] =
         color_attachment(&color0).map_err(|why| refused(WITH_DESCRIPTOR, &why))?;
-    make(device, &d)
+    make(device, by, &d)
 }
 
 /// The state of core's whole descriptor `desc` (the module's docs).
 pub fn of_descriptor(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     desc: &FullRenderPipelineDesc<'_, RtPlatform>,
 ) -> Result<RtObj<RtRenderPipeline>, NsErrorText> {
     let mut vertex = desc.vertex.stage();
@@ -375,12 +378,13 @@ pub fn of_descriptor(
     let mut d = rt::RenderPipelineDescriptor::new(rt::StageSource::Function(vertex));
     d.fragment = fragment;
     fields(&mut d, &desc.fields).map_err(|why| refused(WITH_DESCRIPTOR, &why))?;
-    make(device, &d)
+    make(device, by, &d)
 }
 
 /// The mesh state of core's whole descriptor `desc` (the module's docs).
 pub fn of_mesh_descriptor(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     desc: &FullMeshRenderPipelineDesc<'_, RtPlatform>,
 ) -> Result<RtObj<RtRenderPipeline>, NsErrorText> {
     let mut d = rt::MeshPipelineDescriptor::new(mesh_stage(desc.mesh, &desc.mesh_linked)?);
@@ -391,7 +395,7 @@ pub fn of_mesh_descriptor(
         d.fragment = Some(mesh_stage(fragment, &desc.fragment_linked)?);
     }
     mesh_fields(&mut d, &desc.fields).map_err(|why| refused(WITH_MESH_DESCRIPTOR, &why))?;
-    make_mesh(device, &d)
+    make_mesh(device, by, &d)
 }
 
 /// `function` as a stage of a mesh descriptor, with the functions the stage links.
@@ -631,10 +635,12 @@ fn tessellation(t: &TessellationDesc) -> Result<Option<TessellationDescriptor>, 
 /// functions (`super::unbuilt::naming_functions`).
 fn make(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     descriptor: &rt::RenderPipelineDescriptor,
 ) -> Result<RtObj<RtRenderPipeline>, NsErrorText> {
     let mut taking = Taking::new(device);
-    let made = timed(|| (device.rt()).new_render_pipeline_state(descriptor, |all| taking.ids(all)));
+    let made =
+        timed(|| (device.rt_for(by)).new_render_pipeline_state(descriptor, |all| taking.ids(all)));
     let functions = names([
         ("vertex", Some(&descriptor.vertex)),
         ("fragment", descriptor.fragment.as_ref()),
@@ -738,11 +744,13 @@ impl std::fmt::Display for VertexInput<'_> {
 /// As [`make`], of a mesh descriptor.
 fn make_mesh(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     descriptor: &rt::MeshPipelineDescriptor,
 ) -> Result<RtObj<RtRenderPipeline>, NsErrorText> {
     let mut taking = Taking::new(device);
-    let made =
-        timed(|| (device.rt()).new_mesh_render_pipeline_state(descriptor, |all| taking.ids(all)));
+    let made = timed(|| {
+        (device.rt_for(by)).new_mesh_render_pipeline_state(descriptor, |all| taking.ids(all))
+    });
     if let Err(error) = &made {
         super::diag::keep_refused_mesh_render(WITH_MESH_DESCRIPTOR, error, descriptor);
     }

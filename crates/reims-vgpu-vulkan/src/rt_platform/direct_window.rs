@@ -664,7 +664,7 @@ impl DirectWindow {
             descriptor,
             index,
         };
-        let made = (self.device.rt().import_d3d11_surface(&[plane]))
+        let made = (self.device.rt_host().import_d3d11_surface(&[plane]))
             .map_err(|e| Refused(format!("import_d3d11_surface: {}", classed(&e))))
             .and_then(|surface| {
                 (surface.planes().first().cloned())

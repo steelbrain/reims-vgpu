@@ -3283,6 +3283,12 @@ fn no_message_a_context_sends_ends_the_host() {
                 taken.push(m);
             }
         }
+        // Whatever the messages made in the context is its program's.
+        let wrong = dec.misowned();
+        assert!(
+            wrong.is_empty(),
+            "case {case} of seed {seed}: made for another: {wrong:?}"
+        );
         // What lies over the context's block of the pool goes with the decoder, before the block.
         drop(dec);
         pool.give_back();

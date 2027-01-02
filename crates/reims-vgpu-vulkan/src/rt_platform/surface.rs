@@ -202,7 +202,7 @@ fn surface_memory(
     let mut spec = rt::SurfaceSpec::new(rt_handle(desc.handle), &specs);
     spec.pitch_multiple = desc.pitch_multiple;
     spec.start_multiple = desc.start_multiple;
-    let (surface, export) = match device.rt().new_exported_surface(&spec) {
+    let (surface, export) = match device.rt_host().new_exported_surface(&spec) {
         Ok(made) => made,
         Err(error) => {
             refused_by_rt(desc, &error);

@@ -78,6 +78,7 @@ use metal2vulkan::pipeline::{
 use metal2vulkan_runtime as rt;
 
 use crate::core::platform::compute::Dispatch;
+use crate::core::platform::device::Owner;
 use crate::core::platform::made_again::take_place;
 use crate::core::platform::resource::ComputePipeline;
 use crate::core::platform::stage::{self, Site, StageFills};
@@ -288,17 +289,19 @@ impl RtComputePipeline {
 /// Metal's defaults elsewhere.
 pub fn of_function(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     function: &RtObj<RtFunction>,
 ) -> Result<RtObj<RtComputePipeline>, NsErrorText> {
     let stage = function.stage();
     specialized(WITH_FUNCTION, &stage)?;
     let descriptor = rt::ComputePipelineDescriptor::new(rt::StageSource::Function(stage));
-    make(device, WITH_FUNCTION, &descriptor)
+    make(device, by, WITH_FUNCTION, &descriptor)
 }
 
 /// The state of core's whole descriptor `desc` (the module's docs).
 pub fn of_descriptor(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     desc: &FullComputePipelineDesc<'_, RtPlatform>,
 ) -> Result<RtObj<RtComputePipeline>, NsErrorText> {
     if let Some(library) = desc.libraries.preloaded.first() {
@@ -325,7 +328,7 @@ pub fn of_descriptor(
     d.support_indirect_command_buffers = fields.support_indirect_command_buffers;
     d.max_call_stack_depth = word(fields.max_call_stack_depth);
     d.open_cl_mode_enabled = fields.open_cl_mode;
-    make(device, WITH_DESCRIPTOR, &d)
+    make(device, by, WITH_DESCRIPTOR, &d)
 }
 
 /// Whether Metal makes a state of `stage` by the creator `sel`: none of a function made
@@ -410,6 +413,7 @@ fn stage_input(input: &StageInputDesc) -> Result<StageInputDescriptor, String> {
 /// each kind naming the kernel (`super::unbuilt::naming_functions`).
 fn make(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     sel: &'static str,
     descriptor: &rt::ComputePipelineDescriptor,
 ) -> Result<RtObj<RtComputePipeline>, NsErrorText> {
@@ -417,7 +421,7 @@ fn make(
     let started = trace::on().then(trace::now);
     let began = device.stage_fills().now();
     let made =
-        (device.rt()).new_compute_pipeline_state(descriptor, |samplers| taking.ids(samplers));
+        (device.rt_for(by)).new_compute_pipeline_state(descriptor, |samplers| taking.ids(samplers));
     if let Some(started) = started {
         // rtcpso: the nanoseconds rt's make of the state took
         trace::event("rtcpso", &[trace::now().saturating_sub(started)]);
@@ -431,7 +435,7 @@ fn make(
         if let Some(stage) = counted(UNFILLED_AT_MAKE, stage_of(error)) {
             let fills = device.stage_fills();
             let fill = fills.fill_since(stage.clone(), Site::Make, Some(began));
-            stage::refused_for(&fill, || guesses(device, descriptor, &stage));
+            stage::refused_for(&fill, || guesses(device, by, descriptor, &stage));
         }
     }
     let kernel = stage_function(&descriptor.kernel);

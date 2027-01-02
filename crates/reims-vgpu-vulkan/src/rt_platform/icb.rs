@@ -489,7 +489,7 @@ pub(super) fn kept(
     let length = icb.rt.records_length(size.min(READ_AT_ONCE));
     let bytes = super::buffer::scratch_of_length(device, "newBufferWithLength:options:", length, 0)
         .ok_or("the host has no memory to read an app's recorded GPU commands in")?;
-    let queue = device.rt().new_command_queue(1).map_err(unread)?;
+    let queue = device.rt_host().new_command_queue(1).map_err(unread)?;
     let mut kept: Vec<KeptCommands> = Vec::new();
     let mut first = 0;
     while first < size {

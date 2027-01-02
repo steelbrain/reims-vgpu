@@ -116,6 +116,7 @@ use ash::vk;
 use metal2vulkan_runtime as rt;
 
 use crate::core::num::{ToU64 as _, ToUsize as _};
+use crate::core::platform::device::Owner;
 use crate::core::platform::host_range::HostRange;
 use crate::core::platform::resource::{GpuResource, Texture};
 use crate::core::platform::texture_contents::{Contents, ContentsInfo};
@@ -375,6 +376,8 @@ impl Current {
 /// docs, "Retargets"): the texture it views, and the view's pixel format, type, levels, slices,
 /// swizzle where it states one, and index.
 struct Viewed {
+    /// rt's device as the view's owner's, whose view one made again is too (`super::program`).
+    by: rt::Device,
     of: Weak<RtTexture>,
     format: rt::PixelFormat,
     view_type: rt::TextureType,
@@ -615,6 +618,7 @@ impl RtObj<RtTexture> {
     )]
     fn view(
         &self,
+        by: Owner<'_, RtPlatform>,
         sel: &'static str,
         pixel_format: u64,
         texture_type: Option<u64>,
@@ -696,7 +700,9 @@ impl RtObj<RtTexture> {
             (Some(_), None) => last,
             _ => None,
         };
+        let by = self.device.rt_for(by);
         let viewed = views.is_some().then(|| Viewed {
+            by: by.clone(),
             of: self.downgrade(),
             format,
             view_type,
@@ -706,7 +712,7 @@ impl RtObj<RtTexture> {
             index,
         });
         let of = onto.as_ref().map_or_else(|| self.rt(), |onto| onto.rt());
-        let made = make_view(of, format, view_type, (levels, slices), channels, index);
+        let made = make_view(of, by, format, view_type, (levels, slices), channels, index);
         if let Err(error) = &made {
             super::unbuilt::refusal_detail(sel, error, Some(&asked));
         }
@@ -805,7 +811,7 @@ impl RtObj<RtTexture> {
                 parent
             };
             let range = (v.levels.clone(), v.slices.clone());
-            match make_view(of, v.format, v.view_type, range, v.channels, v.index) {
+            match make_view(of, &v.by, v.format, v.view_type, range, v.channels, v.index) {
                 Ok(texture) => made.push(texture),
                 Err(error) => {
                     rt_refused(RETARGET, &error);
@@ -839,15 +845,17 @@ const RETARGET: &str = "retargetViews (no Metal counterpart)";
 pub const RETARGETED_CODE: &str = "rt-texture-views-retargeted";
 
 /// The view of `of` rt makes in `format`, of `view_type`, over `levels` and `slices`, read
-/// through `channels` where given, at `index`.
+/// through `channels` where given, at `index`, made for the program of `by` (`super::program`).
 fn make_view(
     of: &rt::Texture,
+    by: &rt::Device,
     format: rt::PixelFormat,
     view_type: rt::TextureType,
     (levels, slices): (Range<u32>, Range<u32>),
     channels: Option<metal2vulkan::metal::TextureSwizzleChannels>,
     index: Option<u32>,
 ) -> Result<rt::Texture, rt::Error> {
+    let of = of.in_program(by)?;
     match channels {
         None => of.new_texture_view(format, view_type, levels, slices, index),
         Some(channels) => {
@@ -871,10 +879,26 @@ fn undo(
         let Some(v) = &view.viewed else { continue };
         let range = (v.levels.clone(), v.slices.clone());
         let again = if of_image(&v.of) {
-            make_view(image, v.format, v.view_type, range, v.channels, v.index)
+            make_view(
+                image,
+                &v.by,
+                v.format,
+                v.view_type,
+                range,
+                v.channels,
+                v.index,
+            )
         } else {
             let Some(of) = v.of.upgrade() else { continue };
-            make_view(of.rt(), v.format, v.view_type, range, v.channels, v.index)
+            make_view(
+                of.rt(),
+                &v.by,
+                v.format,
+                v.view_type,
+                range,
+                v.channels,
+                v.index,
+            )
         };
         match again {
             Ok(again) => view.rt.set(again),
@@ -894,13 +918,14 @@ fn undo(
 /// refusal's of no memory.
 pub fn make_or_cause(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     sel: &'static str,
     desc: &TextureDesc,
 ) -> Result<RtObj<RtTexture>, NilCause> {
     let options = desc.resource_options.unwrap_or(0);
     let cause = std::cell::Cell::new(NilCause::Other);
     let make = |d: &rt::TextureDescriptor, index: Option<u32>| {
-        let made = device.rt().new_texture(d, index);
+        let made = device.rt_for(by).new_texture(d, index);
         super::device::note_private_peak(&device.rt().counters().gauges());
         if let Err(error) = &made {
             cause.set(super::unbuilt::nil_cause(error));
@@ -927,13 +952,21 @@ pub fn make_or_cause(
 /// `sel`.
 pub(super) fn make_texture_buffer(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     sel: &'static str,
     descriptor: &RtObj<super::TextureFields>,
 ) -> Option<RtObj<RtTexture>> {
     let options = descriptor.desc().resource_options.unwrap_or(0);
     let raw = options & super::buffer::FIELDS;
     let place = |length| super::buffer::of_length(device, sel, length, raw);
-    make_texture_buffer_in(device, sel, descriptor, (Call::Plain, STORAGE_BITS), place)
+    make_texture_buffer_in(
+        device,
+        by,
+        sel,
+        descriptor,
+        (Call::Plain, STORAGE_BITS),
+        place,
+    )
 }
 
 /// The bytes a texture buffer of `desc` (rt's `d`) lies over on `device` ([`make_texture_buffer`]):
@@ -980,6 +1013,7 @@ pub(super) struct TexelRow {
 /// texture, counted under `sel`.
 pub(super) fn make_texture_buffer_in(
     device: &RtObj<RtDevice>,
+    by: Owner<'_, RtPlatform>,
     sel: &'static str,
     descriptor: &RtObj<super::TextureFields>,
     (call, taken): (Call, u64),
@@ -999,7 +1033,7 @@ pub(super) fn make_texture_buffer_in(
         }
     };
     let buffer = place(row.length)?;
-    let texture = buffer.texture_taking(sel, descriptor, (0, row.bytes_per_row), taken)?;
+    let texture = buffer.texture_taking(by, sel, descriptor, (0, row.bytes_per_row), taken)?;
     let _ = texture.held.set(buffer);
     Some(texture)
 }
@@ -1268,7 +1302,7 @@ impl RtObj<RtDevice> {
             Err(why) => return refused_metal(sel, &why),
         };
         let options = desc.resource_options.unwrap_or(0);
-        let made = self.rt().new_texture_for_views(&d);
+        let made = self.rt_host().new_texture_for_views(&d);
         let diag = |_: &Shape| Made::new(Call::SurfaceImage);
         for_views(answered(self, sel, desc, options, None, made, diag))
     }
@@ -1288,7 +1322,7 @@ impl RtObj<RtDevice> {
                 len: block.len,
             };
             // The texture holds the block from here: this handle goes at once.
-            let made = self.rt().new_heap_texture_for_views(&d, heap, 0);
+            let made = self.rt_host().new_heap_texture_for_views(&d, heap, 0);
             drop(block);
             made.map(|texture| (texture, heap.len))
         })();
@@ -1770,18 +1804,23 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         u64::from(self.rt().descriptor().mipmap_level_count)
     }
 
-    fn new_texture_view(&self, pixel_format: u64) -> Option<RtObj<RtTexture>> {
+    fn new_texture_view_for(
+        &self,
+        by: Owner<'_, RtPlatform>,
+        pixel_format: u64,
+    ) -> Option<RtObj<RtTexture>> {
         recorded!(
             ("newTextureViewWithPixelFormat:", self, pixel_format),
             || -> Option<RtObj<RtTexture>> {
                 let sel = "newTextureViewWithPixelFormat:";
-                self.view(sel, pixel_format, None, None, None, None, 0)
+                self.view(by, sel, pixel_format, None, None, None, None, 0)
             }
         )
     }
 
-    fn new_texture_view_at_index(
+    fn new_texture_view_at_index_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         pixel_format: u64,
         resource_index: u64,
     ) -> Option<RtObj<RtTexture>> {
@@ -1794,13 +1833,23 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
             ),
             || -> Option<RtObj<RtTexture>> {
                 let sel = "newTextureViewWithPixelFormat:resourceIndex:";
-                self.view(sel, pixel_format, None, None, None, None, resource_index)
+                self.view(
+                    by,
+                    sel,
+                    pixel_format,
+                    None,
+                    None,
+                    None,
+                    None,
+                    resource_index,
+                )
             }
         )
     }
 
-    fn new_swizzled_texture_subview_at_index(
+    fn new_swizzled_texture_subview_at_index_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         pixel_format: u64,
         texture_type: u64,
         levels: NsRange,
@@ -1824,6 +1873,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 let (levels, slices) = (Some(levels), Some(slices));
                 let (texture_type, swizzle) = (Some(texture_type), Some(swizzle));
                 self.view(
+                    by,
                     sel,
                     pixel_format,
                     texture_type,
@@ -1836,8 +1886,9 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
         )
     }
 
-    fn new_texture_subview_at_index(
+    fn new_texture_subview_at_index_for(
         &self,
+        by: Owner<'_, RtPlatform>,
         pixel_format: u64,
         texture_type: u64,
         levels: NsRange,
@@ -1859,6 +1910,7 @@ impl Texture<RtPlatform> for RtObj<RtTexture> {
                 let (levels, slices) = (Some(levels), Some(slices));
                 let texture_type = Some(texture_type);
                 self.view(
+                    by,
                     sel,
                     pixel_format,
                     texture_type,

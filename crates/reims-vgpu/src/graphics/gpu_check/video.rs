@@ -440,7 +440,8 @@ fn surface(gpu: &Gpu, video: &Video, codec: u32, pictures: &Pictures) -> Answer 
     };
     // What a kernel binds of a plane is a view of it, as for a guest's draws.
     let view = |plane: &Texture, format| {
-        (plane.new_texture_view(format)).ok_or("the GPU makes no view of a surface's plane")
+        (plane.new_texture_view_for(gpu.by(), format))
+            .ok_or("the GPU makes no view of a surface's plane")
     };
     let views = [view(luma, formats[0])?, view(chroma, formats[1])?];
     let planes = || {
