@@ -152,7 +152,16 @@ RgfxBlockShape rgfxBlockShapeOf(MTLPixelFormat f)
 	case MTLPixelFormatETC2_RGB8_sRGB:
 	case MTLPixelFormatETC2_RGB8A1:
 	case MTLPixelFormatETC2_RGB8A1_sRGB:
+	case MTLPixelFormatPVRTC_RGB_4BPP:
+	case MTLPixelFormatPVRTC_RGB_4BPP_sRGB:
+	case MTLPixelFormatPVRTC_RGBA_4BPP:
+	case MTLPixelFormatPVRTC_RGBA_4BPP_sRGB:
 		return {8, 4, 4};
+	case MTLPixelFormatPVRTC_RGB_2BPP:
+	case MTLPixelFormatPVRTC_RGB_2BPP_sRGB:
+	case MTLPixelFormatPVRTC_RGBA_2BPP:
+	case MTLPixelFormatPVRTC_RGBA_2BPP_sRGB:
+		return {8, 8, 4};
 	case MTLPixelFormatBC2_RGBA:
 	case MTLPixelFormatBC2_RGBA_sRGB:
 	case MTLPixelFormatBC3_RGBA:
@@ -234,8 +243,31 @@ RgfxBlockShape rgfxBlockShapeOf(MTLPixelFormat f)
 bool rgfxIsBlockOrSubsampled(MTLPixelFormat f)
 {
 	const RgfxBlockShape b = rgfxBlockShapeOf(f);
-	return b.width > 1 || b.height > 1 ||
-	       (f >= MTLPixelFormatPVRTC_RGB_2BPP && f <= MTLPixelFormatPVRTC_RGBA_4BPP_sRGB);
+	return b.width > 1 || b.height > 1;
+}
+
+// Whether `f` is a PVRTC format, whose blocks the CPU's copies hold in an order of their own
+// (rgfxPvrtcPlace).
+bool rgfxIsPvrtc(MTLPixelFormat f)
+{
+	return f >= MTLPixelFormatPVRTC_RGB_2BPP && f <= MTLPixelFormatPVRTC_RGBA_4BPP_sRGB;
+}
+
+// The place of block (`x`, `y`) of a PVRTC level of `across` x `down` blocks, powers of two, in
+// the bytes replaceRegion: and getBytes: move of it: by the bits of `y` and `x` in turn, the lowest
+// of `y` first, and the longer side's bits past the other's on top (an Apple M3 Max and an M4,
+// macOS 27.0.1: metal2vulkan's measurement).
+uint64_t rgfxPvrtcPlace(uint64_t x, uint64_t y, uint64_t across, uint64_t down)
+{
+	uint64_t place = 0;
+	unsigned at = 0;
+	for (uint64_t bit = 1; bit < across || bit < down; bit <<= 1) {
+		if (bit < down)
+			place |= static_cast<uint64_t>((y & bit) != 0) << at++;
+		if (bit < across)
+			place |= static_cast<uint64_t>((x & bit) != 0) << at++;
+	}
+	return place;
 }
 
 // A CPU copy's shape: the region's rows of blocks, each row's bytes, and its images (depth).
@@ -2969,6 +3001,20 @@ RGFX_ANSWERS(BOOL, isFramebufferOnly, _framebufferOnly)
 	uint64_t width = std::max<uint64_t>(1, _desc.width >> level);
 	uint64_t height = std::max<uint64_t>(1, _desc.height >> level);
 	uint64_t depth = std::max<uint64_t>(1, _desc.depth >> level);
+	// A PVRTC level's blocks lie in the caller's bytes in an order that no stride tells
+	// (rgfxPvrtcPlace), so Metal's validation takes a stride of 0 and a whole level alone. Without it
+	// Metal copies the same at the level's own stride, and at a longer one, or of a part of a level,
+	// by no rule known: refused.
+	const bool pvrtc = rgfxIsPvrtc(self.pixelFormat);
+	if (pvrtc && bytesPerRow == 0)
+		bytesPerRow = shape.rowBytes;
+	if (pvrtc && (region.size.width != width || region.size.height != height || shape.images != 1 ||
+	              bytesPerRow != shape.rowBytes)) {
+		static std::atomic<bool> logged{false};
+		rgfxNoteCopyRefused(logged, @"a CPU copy of a part of a PVRTC level, or with rows apart",
+		                    self);
+		return;
+	}
 	// One row has no next one for its stride to reach: a stride of 0, as apps give a 1D texture's
 	// copies, is the row's own bytes, as in a Managed texture's CPU copy (rgfxManagedCopy:).
 	if (bytesPerRow == 0 && shape.rows == 1 && shape.images == 1)
@@ -2984,6 +3030,32 @@ RGFX_ANSWERS(BOOL, isFramebufferOnly, _framebufferOnly)
 		return;
 	}
 	uint8_t *caller = static_cast<uint8_t *>(bytes);
+
+	if (pvrtc) {
+		// The blit's blocks lie row by row.
+		const uint64_t block = rgfxBlockShapeOf(self.pixelFormat).bytes;
+		const uint64_t across = shape.rowBytes / block;
+		std::vector<uint8_t> rows(shape.rowBytes * shape.rows);
+		auto each = [&](auto &&move) {
+			for (uint64_t y = 0; y < shape.rows; y++)
+				for (uint64_t x = 0; x < across; x++)
+					move(rows.data() + y * shape.rowBytes + x * block,
+					     caller + rgfxPvrtcPlace(x, y, across, shape.rows) * block);
+		};
+		if (!toBytes)
+			each([&](uint8_t *row, const uint8_t *in) { std::memcpy(row, in, block); });
+		if ([self rgfxCopyRegionByBlit:region
+		                   mipmapLevel:level
+		                         slice:slice
+		                         shape:shape
+		                         bytes:rows.data()
+		                   bytesPerRow:shape.rowBytes
+		                    imageBytes:rows.size()
+		                       toBytes:toBytes] &&
+		    toBytes)
+			each([&](const uint8_t *row, uint8_t *out) { std::memcpy(out, row, block); });
+		return;
+	}
 
 	if (_buffer != nil && level == 0) {
 		// Its first level lies in the buffer, rows _bufferBytesPerRow apart, and each slice of a

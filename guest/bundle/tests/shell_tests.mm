@@ -344,7 +344,8 @@ void syncAsCommitted(std::initializer_list<id> textures);
 // level 0 reads and writes the buffer's bytes inside its length in place, and those past it in
 // `tail`, from the length on, as metal2vulkan's runtime keeps them in a tail of the texture's own.
 // Texels are `texelBytes` long; `blits` counts its blits and `lastY`
-// and `lastRows` give the last one's first row and rows.
+// and `lastRows` give the last one's first row and rows. The blocks of a texture over no buffer,
+// each `blockRows` texels high, lie in `tail` row by row from its start.
 @class RgfxTailDevice;
 @interface RgfxTailStage : NSObject
 @property(nonatomic, strong) NSMutableData *bytes;
@@ -364,6 +365,7 @@ void syncAsCommitted(std::initializer_list<id> textures);
 @interface RgfxTailDevice : NSObject
 @property(nonatomic, strong) NSMutableData *tail;
 @property(nonatomic) NSUInteger texelBytes;
+@property(nonatomic) NSUInteger blockRows;
 @property(nonatomic) NSUInteger blits;
 @property(nonatomic) NSUInteger lastY;
 @property(nonatomic) NSUInteger lastRows;
@@ -395,6 +397,16 @@ void syncAsCommitted(std::initializer_list<id> textures);
 	CHECK(slice == 0);
 	const NSUInteger tb = _device.texelBytes;
 	uint8_t *staged = static_cast<uint8_t *>(stage.contents) + stageOffset;
+	if (t.buffer == nil) {
+		const NSUInteger row = size.width * tb;
+		for (NSUInteger y = 0; y < size.height / _device.blockRows; y++) {
+			uint8_t *in = static_cast<uint8_t *>(_device.tail.mutableBytes) + y * row;
+			uint8_t *at = staged + y * stageBpr;
+			std::memcpy(toTexture ? in : at, toTexture ? at : in, row);
+		}
+		_device.blits++;
+		return;
+	}
 	for (NSUInteger y = 0; y < size.height; y++) {
 		for (NSUInteger x = 0; x < size.width * tb; x++) {
 			const uint64_t o = t.bufferOffset + (origin.y + y) * t.bufferBytesPerRow +
@@ -4729,6 +4741,71 @@ void test_apple_textures_past_a_buffers_allocation_answer_nil()
 		free(app);
 	}
 	drainRing(fx.ring);
+}
+
+// replaceRegion: and getBytes: of a PVRTC texture hold a level's blocks in Metal's order for them,
+// by the bits of a block's row and column in turn, and the device's blit takes them row by row, in
+// a format of 2 and one of 4 bits a texel. A stride of 0 is what Metal's validation asks, and the
+// level's own says the same. A part of a level, and a longer stride, copy nothing.
+void test_pvrtc_cpu_copies_take_metals_order_of_blocks()
+{
+	Fixture fx;
+	@autoreleasepool {
+		RgfxTailDevice *device = [RgfxTailDevice new];
+		const struct {
+			MTLPixelFormat format;
+			NSUInteger blockWidth;
+			uint8_t secondRow[4]; // the places of its first four blocks
+			uint8_t last;
+		} cases[] = {
+		    {MTLPixelFormatPVRTC_RGB_4BPP, 4, {1, 3, 9, 11}, 63},
+		    {MTLPixelFormatPVRTC_RGBA_2BPP_sRGB, 8, {1, 3, 9, 11}, 31},
+		};
+		for (const auto &c : cases) {
+			const NSUInteger across = 32 / c.blockWidth, blocks = across * 8;
+			device.texelBytes = 8 / c.blockWidth;
+			device.blockRows = 4;
+			device.tail = [NSMutableData dataWithLength:blocks * 8];
+			const uint8_t *rows = static_cast<const uint8_t *>(device.tail.bytes);
+			MTLTextureDescriptor *desc =
+			    [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:c.format
+			                                                       width:32
+			                                                      height:32
+			                                                   mipmapped:NO];
+			desc.storageMode = MTLStorageModeShared;
+			RgfxTexture *t = [RgfxTexture textureWithDescriptor:desc
+			                                               heap:RGFX_OBJ_NONE
+			                                         heapOffset:0
+			                                             device:(id<MTLDevice>)device
+			                                         serializer:&fx.ser];
+			CHECK(t != nil && t.allocatedSize == blocks * 8);
+			// Each block's bytes are its place in the caller's.
+			std::vector<uint8_t> in(blocks * 8), out(blocks * 8);
+			for (size_t i = 0; i < in.size(); i++)
+				in[i] = static_cast<uint8_t>(i / 8);
+			const MTLRegion whole = MTLRegionMake2D(0, 0, 32, 32);
+			for (NSUInteger stride : {NSUInteger{0}, across * 8}) {
+				std::memset(device.tail.mutableBytes, 0xee, blocks * 8);
+				const NSUInteger blits = device.blits;
+				[t replaceRegion:whole mipmapLevel:0 withBytes:in.data() bytesPerRow:stride];
+				CHECK(device.blits == blits + 1);
+				CHECK(rows[0] == 0 && rows[7] == 0 && rows[8] == 2);
+				for (NSUInteger x = 0; x < 4; x++)
+					CHECK(rows[(across + x) * 8] == c.secondRow[x]);
+				CHECK(rows[blocks * 8 - 1] == c.last);
+				std::fill(out.begin(), out.end(), 0);
+				[t getBytes:out.data() bytesPerRow:stride fromRegion:whole mipmapLevel:0];
+				CHECK(out == in && device.blits == blits + 2);
+			}
+			const NSUInteger blits = device.blits;
+			[t replaceRegion:MTLRegionMake2D(0, 0, 32, 16)
+			     mipmapLevel:0
+			       withBytes:in.data()
+			     bytesPerRow:0];
+			[t replaceRegion:whole mipmapLevel:0 withBytes:in.data() bytesPerRow:across * 8 + 8];
+			CHECK(device.blits == blits);
+		}
+	}
 }
 
 // getBytes: and replaceRegion: of a texture over a buffer reach its bytes past the buffer's
@@ -30536,6 +30613,7 @@ int main(int argc, char **argv)
 		test_buffer_texture_buffers();
 		test_textures_past_a_buffers_allocation_answer_nil();
 		test_apple_textures_past_a_buffers_allocation_answer_nil();
+		test_pvrtc_cpu_copies_take_metals_order_of_blocks();
 		test_buffer_texture_copies_past_the_length_reach_the_tail();
 		test_invalid_texture_descriptors_end_the_process();
 		test_texture_descriptor_validation_as_the_x86_macs();

@@ -6907,7 +6907,8 @@ a texture's a Shared buffer of the slabs where the device takes
   `getBytes:` of a two-copy texture on shared memory, above. A format the
   layout has no block for (PVRTC) keeps no CPU copy: the texture is the
   platform's alone, one copy on any GPU, and the CPU reaches it through the
-  staging blits of a Shared texture's calls, which see the GPU's writes
+  staging blits of a Shared texture's calls (which put a PVRTC level's blocks
+  in rows, as the CPU's copies hold them in an order of their own), which see the GPU's writes
   with no synchronize, as the Intel 630's and the M3's Managed textures do
   (dgpu-oracle.md Q2). A depth or stencil texture in Managed storage ends the
   process first, as on both x86 oracles; an Apple GPU's rules make it, and
