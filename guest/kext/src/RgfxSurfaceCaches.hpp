@@ -577,6 +577,20 @@ inline RgfxCacheStep rgfxCacheNext(RgfxCacheTable &t, uint64_t key, uint64_t *of
 	return kRgfxCacheDownload;
 }
 
+// The block of surface `key` where its device cache holds writes the pages lack, `met` as the wait
+// for the GPU's writes ended, and its pages are named: the host may read the surface in the cache
+// (RGFX_FEATURE_EXT_VT_SOURCE_CACHES), with no download, which the next lock still asks. 0 where a
+// lock would ask none, or has more to do first.
+inline uint64_t rgfxCacheLends(RgfxCacheTable &t, uint64_t key, const RgfxCacheMet &met)
+{
+	const RgfxCachedSurface *c = rgfxCacheFind(t, key);
+	if (c == nullptr || c->made != met.made || c->copied >= met.writes || c->releasing)
+		return 0;
+	const bool named =
+	    c->deferral == kRgfxCacheNotDeferred || c->deferral == kRgfxCacheAttached;
+	return named ? c->offset : 0;
+}
+
 // The CPU locks that slept for a block's release's answer, a process taking the surface again
 // after its block was let go, and the longest of those waits, in mach_absolute_time's units: the
 // releases line's "lock waits on a release". The answer comes once the host's copy into the pages

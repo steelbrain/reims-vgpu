@@ -96,19 +96,20 @@ use reims_vgpu_graphics::wire::{
     RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES, RGFX_FEATURE_EXT_RESUMED,
     RGFX_FEATURE_EXT_SHARED_TEXTURE_NAMES, RGFX_FEATURE_EXT_STOP_REQUEST,
     RGFX_FEATURE_EXT_SURFACE_HOLD, RGFX_FEATURE_EXT_TEXTURE_CREATOR,
-    RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES, RGFX_FEATURE_HOST_TIME,
-    RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES, RGFX_FEATURE_IMPORT_ADDRESSES,
-    RGFX_FEATURE_IMPORT_ADDRESSES_LATER, RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS,
-    RGFX_FEATURE_MANAGED_AT_COPY, RGFX_FEATURE_MANAGED_BUFFER_SLABS,
-    RGFX_FEATURE_MANAGED_TEXTURE_SLABS, RGFX_FEATURE_MESH_PIPELINES, RGFX_FEATURE_OPENCL_MODE,
-    RGFX_FEATURE_PAGES_16K, RGFX_FEATURE_PAGES_BUFFERS, RGFX_FEATURE_PIPELINE_KEYS,
-    RGFX_FEATURE_POINTER_MOTION, RGFX_FEATURE_POOL, RGFX_FEATURE_POOL_ADDRESSES,
-    RGFX_FEATURE_PRIVATE_BLOCKS, RGFX_FEATURE_PRIVATE_RENDER_STATE, RGFX_FEATURE_QUEUE_BARRIER,
-    RGFX_FEATURE_QUIET_SCHEDULED, RGFX_FEATURE_RATE_MAPS, RGFX_FEATURE_READ_ONLY_PAGES,
-    RGFX_FEATURE_SCHEDULED_ASK, RGFX_FEATURE_SHARED_EVENT_NAMES, RGFX_FEATURE_SMALL_ID_CHUNKS,
-    RGFX_FEATURE_SUBMIT_ROOM, RGFX_FEATURE_SURFACE_CACHE, RGFX_FEATURE_SURFACE_CACHE_EVERY,
-    RGFX_FEATURE_SURFACE_DEFERRED, RGFX_FEATURE_SURFACE_DEFERRED_CARRY, RGFX_FEATURE_SURFACE_ORDER,
-    RGFX_FEATURE_SURFACE_PAGES, RGFX_FEATURE_SURFACE_REFILL, RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA,
+    RGFX_FEATURE_EXT_VT_SOURCE_CACHES, RGFX_FEATURE_FUNCTION_POINTERS, RGFX_FEATURE_GUEST_TIMES,
+    RGFX_FEATURE_HOST_TIME, RGFX_FEATURE_ICB_SLOTS, RGFX_FEATURE_ICB_SLOTS_IN_PAGES,
+    RGFX_FEATURE_IMPORT_ADDRESSES, RGFX_FEATURE_IMPORT_ADDRESSES_LATER,
+    RGFX_FEATURE_INDIRECT_COMMAND_BUFFERS, RGFX_FEATURE_MANAGED_AT_COPY,
+    RGFX_FEATURE_MANAGED_BUFFER_SLABS, RGFX_FEATURE_MANAGED_TEXTURE_SLABS,
+    RGFX_FEATURE_MESH_PIPELINES, RGFX_FEATURE_OPENCL_MODE, RGFX_FEATURE_PAGES_16K,
+    RGFX_FEATURE_PAGES_BUFFERS, RGFX_FEATURE_PIPELINE_KEYS, RGFX_FEATURE_POINTER_MOTION,
+    RGFX_FEATURE_POOL, RGFX_FEATURE_POOL_ADDRESSES, RGFX_FEATURE_PRIVATE_BLOCKS,
+    RGFX_FEATURE_PRIVATE_RENDER_STATE, RGFX_FEATURE_QUEUE_BARRIER, RGFX_FEATURE_QUIET_SCHEDULED,
+    RGFX_FEATURE_RATE_MAPS, RGFX_FEATURE_READ_ONLY_PAGES, RGFX_FEATURE_SCHEDULED_ASK,
+    RGFX_FEATURE_SHARED_EVENT_NAMES, RGFX_FEATURE_SMALL_ID_CHUNKS, RGFX_FEATURE_SUBMIT_ROOM,
+    RGFX_FEATURE_SURFACE_CACHE, RGFX_FEATURE_SURFACE_CACHE_EVERY, RGFX_FEATURE_SURFACE_DEFERRED,
+    RGFX_FEATURE_SURFACE_DEFERRED_CARRY, RGFX_FEATURE_SURFACE_ORDER, RGFX_FEATURE_SURFACE_PAGES,
+    RGFX_FEATURE_SURFACE_REFILL, RGFX_FEATURE_TEXTURE_DID_MODIFY_DATA,
     RGFX_FEATURE_UNCHANGING_PAGES, RGFX_FEATURE_UNSHARED_QUEUES, RGFX_FEATURE_UPLOADS_WRITTEN,
     RGFX_FEATURE_VT_MESSAGES, RGFX_PIECE_ABANDONED, RGFX_PRIVATE_HOLDS_BUFFERS,
     RGFX_RESOURCE_ID_SMALL_CHUNK, RGFX_RESOURCE_ID_SMALL_CHUNKS, RGFX_SCANOUTS_SPAN,
@@ -118,11 +119,11 @@ use reims_vgpu_graphics::wire::{
     RGFX_VIDEO_CODEC_HEVC, RGFX_VIDEO_CODEC_VP9, RGFX_VIDEO_DECODE, RGFX_VIDEO_ENCODE,
     RGFX_VIDEO_H264_BASELINE, RGFX_VIDEO_H264_HIGH, RGFX_VIDEO_H264_MAIN, RGFX_VIDEO_HEVC_MAIN,
     RGFX_VIDEO_HEVC_MAIN_10, RGFX_VIDEO_VP9_PROFILE_0, RGFX_VIDEO_VP9_PROFILE_2,
-    RGFX_VT_STATUS_MALFORMED, RgfxBlockGrant, RgfxBlockRelease, RgfxBufferOverPages,
-    RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry, RgfxCommandBufferPiece,
-    RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxLibraryLookup, RgfxMsgHeader,
-    RgfxPageRun, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake, RgfxScheduledAsk,
-    RgfxSharedEventName, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
+    RGFX_VT_STATUS_MALFORMED, RGFX_VT_STATUS_PAGES_FIRST, RgfxBlockGrant, RgfxBlockRelease,
+    RgfxBufferOverPages, RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry,
+    RgfxCommandBufferPiece, RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxLibraryLookup,
+    RgfxMsgHeader, RgfxPageRun, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake,
+    RgfxScheduledAsk, RgfxSharedEventName, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
 };
 use reims_vgpu_graphics::{
     CompleteAnswer, CompletionPoster, CursorImage, DoorbellAt, Host, Mode, PoolAnswer,
@@ -176,10 +177,10 @@ use crate::graphics::decode::surface_pages::{PagesOf, copy_room};
 use crate::graphics::decode::worker::{Job, Settle, Unsettled, Worker};
 use crate::graphics::decode::{
     AheadSinks, Begun, CacheImports, CompiledPipeline, CompletionSink, DecodeError, Decoders,
-    DrainAnswer, EncodeEntry, FinishedSink, GraphicsDecoder, IMPORT_WAIT, LetGoAfter, LibraryJob,
-    LibraryStart, MadeLibrary, PipelineJob, PipelineReply, ReflectionSink, ScheduledSink,
-    SignalSink, Sinks, SubmittedSink, SurfacePresent, Then, WantedSink, compile_refusing, complete,
-    make_library, refused_reply, refusing,
+    DrainAnswer, EncodeEntry, FinishedSink, GraphicsDecoder, IMPORT_WAIT, LentFrame, LetGoAfter,
+    LibraryJob, LibraryStart, MadeLibrary, PipelineJob, PipelineReply, ReflectionSink,
+    ScheduledSink, SignalSink, Sinks, SubmittedSink, SurfacePresent, Then, WantedSink,
+    compile_refusing, complete, make_library, refused_reply, refusing,
 };
 use crate::graphics::device_info::device_info;
 use crate::graphics::fault_walk::HostObject;
@@ -253,6 +254,7 @@ mod video_pass;
 mod videotoolbox;
 mod vt;
 mod vt_encode;
+mod vt_stage;
 mod walks;
 
 /// The helper program's trials of the driver's H.264 encoder and of its HEVC one (`vaapi`'s
@@ -1548,6 +1550,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     RGFX_FEATURE_EXT_SURFACE_HOLD
                 } else {
                     0
+                }
+                | if vt.encoders().is_empty() {
+                    0
+                } else {
+                    RGFX_FEATURE_EXT_VT_SOURCE_CACHES
                 };
             let host = Box::new(CallbackHost {
                 callbacks: config.callbacks,
@@ -8133,6 +8140,19 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
 
     fn vt_message(&self, message: VtMessage, answer: VtAnswer, link: VtLink) {
         let length = message.message.length;
+        let decoder = self.control.decoder();
+        // Where each surface whose cache the guest names holds its frame. One that can't be read
+        // so has the guest send the message again, its lends still held.
+        let views = decoder.lent_views();
+        let frames = (message.surfaces.iter())
+            .map(|surface| match surface.cache {
+                Some(block) => vt::lent_frame(&views, block, &surface.surface),
+                None => Some(LentFrame::Pages),
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(frames) = frames else {
+            return answer.answer(RGFX_VT_STATUS_PAGES_FIRST);
+        };
         let lends: Vec<u64> = (message.surfaces.iter())
             .map(|surface| surface.surface.lend)
             .collect();
@@ -8148,7 +8168,6 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
             }
             answer.answer(RGFX_VT_STATUS_MALFORMED);
         };
-        let decoder = self.control.decoder();
         let Some(surfaces) = (message.surfaces.into_iter())
             .map(|surface| with_table_runs(surface, |runs, n| decoder.guest_bytes(runs, n)))
             .collect::<Option<Vec<_>>>()
@@ -8162,9 +8181,15 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
         let Some(bytes) = decoder.guest_bytes(&message.runs, length) else {
             return refuse("its runs lie outside the guest RAM the host maps", answer);
         };
-        let lent: Vec<Arc<dyn paravirt::LentSurface>> = surfaces
-            .into_iter()
-            .map(|surface| Arc::new(GuestSurface::new(surface)) as Arc<dyn paravirt::LentSurface>)
+        let lent: Vec<Arc<dyn paravirt::LentSurface>> = (surfaces.into_iter().zip(frames))
+            .map(|(surface, frame)| {
+                let cached = match frame {
+                    LentFrame::Pages => None,
+                    LentFrame::Cache(planes) => Some(Box::new(planes) as _),
+                };
+                Arc::new(GuestSurface(surface, AtomicBool::new(false), cached))
+                    as Arc<dyn paravirt::LentSurface>
+            })
             .collect();
         let guest: Arc<dyn paravirt::Link> =
             Arc::new(GuestLink(link.clone(), Arc::clone(&self.vt_seen)));
@@ -8266,16 +8291,21 @@ fn runs_from(runs: &[(u64, u64)], mut from: u64) -> Vec<(u64, u64)> {
 }
 
 /// A surface a `VT_MESSAGE` lent, as the device read it: its record and its runs of guest RAM,
-/// which the host may write until it lets go of the lend, and whether the host let go of it.
-/// Dropped before that, it is a lend the host lost hold of with no `rels`, which the guest's kext
+/// which the host may write until it lets go of the lend, whether the host let go of it, and where
+/// its frame lies in its device cache ([`LentFrame::Cache`]), the planes there. Dropped before the
+/// host let go of it, it is a lend the host lost hold of with no `rels`, which the guest's kext
 /// holds to its stop: counted ([`VT_LENDS_DROPPED_HELD`]), each kind's first logged.
 #[derive(Debug)]
-struct GuestSurface(VtSurface, AtomicBool);
+struct GuestSurface(
+    VtSurface,
+    AtomicBool,
+    Option<Box<dyn std::any::Any + Send + Sync>>,
+);
 
 impl GuestSurface {
-    /// The surface `surface`, not let go of.
+    /// The surface `surface`, its frame in its pages, not let go of.
     fn new(surface: VtSurface) -> Self {
-        Self(surface, AtomicBool::new(false))
+        Self(surface, AtomicBool::new(false), None)
     }
 
     /// The surface [`paravirt::LentSurface::saved`] wrote as `bytes`, still lent.
@@ -8291,6 +8321,7 @@ impl GuestSurface {
             surface,
             runs: runs.iter().map(run).collect::<Option<_>>()?,
             table: false,
+            cache: None,
         };
         (rest.is_empty()).then(|| Arc::new(Self::new(surface)) as Arc<dyn paravirt::LentSurface>)
     }

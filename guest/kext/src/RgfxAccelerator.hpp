@@ -243,6 +243,11 @@ bool rgfxSurfaceCacheGeneration(uint32_t surfaceId, uint64_t *gen);
 // IOSurface (the contexts' lock order, RgfxAcceleratorContexts.cpp).
 bool rgfxSurfaceLocksAttach(RgfxAccelerator *accel, task_t task, uint32_t surfaceId, UInt64 phys,
                             void **surface, void **cache);
+// The region offset of the block of the IOSurface of ID `surfaceId` whose device cache holds what
+// the GPU wrote of it, newer than its pages, for the host to read it there
+// (RGFX_FEATURE_EXT_VT_SOURCE_CACHES), once the GPU's pending writes of it are done, as a lock
+// waits for them; 0 where a lock of it is to be taken instead. Under no lock of the kext's.
+UInt64 rgfxSurfaceLocksLend(uint32_t surfaceId);
 // The device raised its vector: the locks waiting for a surface look at the queues' completions
 // again.
 void rgfxSurfaceLocksWake();

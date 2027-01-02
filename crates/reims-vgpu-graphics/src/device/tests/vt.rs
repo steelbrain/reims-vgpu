@@ -180,6 +180,25 @@ fn a_vt_message_reaches_the_host_and_is_answered_in_order() {
     assert_eq!(message.surfaces[1].runs, vec![(0x100000, 0x4000)]);
 }
 
+/// A `VT_MESSAGE` that names a device cache has a word for each surface it lends after them all,
+/// 0 for one in its pages; in one that names none, each lies in its pages.
+#[test]
+fn a_vt_message_names_the_device_caches_of_the_surfaces_it_lends() {
+    let (mut rig, handed) = vt_rig();
+    take_and_start(&rig, RGFX_FEATURE_VT_MESSAGES);
+    let none = vt_message(64, &[(0x4000, 64)], &[3, 4]);
+    let mut second = none.clone();
+    second.extend_from_slice([0u64, 0x40000].as_bytes());
+    for (message, caches) in [(second, [None, Some(0x40000)]), (none, [None, None])] {
+        let seqno = rig.send(message);
+        vt_event(&mut rig);
+        assert_eq!(status(&mut rig), (seqno, -64));
+        let (message, _) = handed.lock().pop().unwrap();
+        let named: Vec<_> = message.surfaces.iter().map(|s| s.cache).collect();
+        assert_eq!(named, caches);
+    }
+}
+
 /// A `VT_MESSAGE` from a guest that did not take `VT_MESSAGES`, or one whose runs do not hold its
 /// length, is answered as one the device could not read, and never reaches the host.
 #[test]

@@ -52,8 +52,9 @@
 //!   whose settings the guest's session properties make, `Quality` onto the quality levels as
 //!   `quality` maps. Each source frame reaches the encoder as an x86 guest's frame does: written
 //!   by the runtime device's GPU from a Shared buffer over the IOSurface's pages, which the guest
-//!   lent, into an input of the encoder's; else, and where the write is declined (said once a
-//!   session), from the host's view of the pages, which the VA crate's encoder uploads.
+//!   lent, or from the stage's of a frame in its device cache (`super::super::vt_stage`), into an
+//!   input of the encoder's; else, and where the write is declined (said once a
+//!   session), from the host's view of either, which the VA crate's encoder uploads.
 //!   A change of the bitrate, frame rate or key-frame interval goes to the encoder from the next
 //!   frame; one that makes a new sequence, or changes the rate control's mode, makes a new
 //!   encoder before the first frame, and after it is answered as taken and left out, the running

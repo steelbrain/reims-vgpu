@@ -198,7 +198,8 @@ pub struct VtMessage {
 
 /// One surface a `VT_MESSAGE` lends: its record, and its runs of guest RAM, `(address, length)`,
 /// in order, which hold its `length` bytes from the first run's first byte, or where `table`, its
-/// run table's ([`RGFX_VT_SURFACE_RUN_TABLE`]), which the host reads from guest RAM.
+/// run table's ([`RGFX_VT_SURFACE_RUN_TABLE`]), which the host reads from guest RAM; and where its
+/// device cache holds writes its pages lack, the cache.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VtSurface {
     /// The record as the guest posted it.
@@ -207,6 +208,9 @@ pub struct VtSurface {
     pub runs: Vec<(u64, u64)>,
     /// Whether `runs` hold its run table.
     pub table: bool,
+    /// The region offset of the block whose device cache holds the surface, newer than its pages
+    /// ([`RGFX_FEATURE_EXT_VT_SOURCE_CACHES`]); `None` where the pages hold it.
+    pub cache: Option<u64>,
 }
 
 /// Runs of guest RAM, `(address, length)`, in order.
@@ -261,8 +265,13 @@ pub(crate) fn read_message(message: &Message) -> Option<VtMessage> {
             surface,
             runs,
             table,
+            cache: None,
         });
         rest = after;
+    }
+    // A cache for each surface, where the guest names any.
+    for (surface, cache) in surfaces.iter_mut().zip(rest.as_chunks().0) {
+        surface.cache = Some(u64::from_le_bytes(*cache)).filter(|&block| block != 0);
     }
     Some(VtMessage {
         message: command,

@@ -317,6 +317,17 @@
 //!   use that asks a refill of the generation the cache holds (Refill, above) fills the cache as
 //!   before, as the guest asks it of one use alone.
 //!
+//! - **Frames lent to the host's encoder.** A surface the guest's VideoToolbox lends as an
+//!   encoder's source, and names its cache of (`RGFX_FEATURE_EXT_VT_SOURCE_CACHES`), is read in
+//!   the cache ([`Caches::lent_frame`]): the guest takes no lock of it, whose download would take
+//!   the frame across the GPU's bus for the encoder to read back, and whose generation would have
+//!   the cache filled again at its next use. Each plane is read from the image of a shape that
+//!   covers it, which is current where it owes no fill ([`shapes`]' rules), and the cache stays
+//!   written: the next lock or the release copies it out as before. A frame the GPU wrote in place
+//!   over the pages is read there. Where neither holds (a plane no shape covers, a fill or a move
+//!   of a shape on its way, a texture over the buffer), the guest has the pages take the cache
+//!   first, by a lock.
+//!
 //! - **Written ranges.** The GPU's work writes the shapes' images, not the
 //!   cache's buffer, so the buffer differs from its pages only where the host's own copies wrote
 //!   it since the two last held the same bytes. Each cache keeps a record of those bytes
@@ -3357,6 +3368,24 @@ impl Fills {
         }
         true
     }
+}
+
+/// Where a frame lies that the guest lent the host's encoder, of a surface the GPU wrote last
+/// ([`Caches::lent_frame`]).
+pub(crate) enum LentFrame<P: Platform> {
+    /// In the surface's pages.
+    Pages,
+    /// In its device cache: luma's plane, then chroma's.
+    Cache([LentPlane<P>; 2]),
+}
+
+/// A plane of a [`LentFrame`], in an image of its cache's that holds it from its first texel on.
+pub(crate) struct LentPlane<P: Platform> {
+    pub(crate) image: P::Texture,
+    /// The bytes of one of the image's texels.
+    pub(crate) texel_bytes: u64,
+    /// Where the plane lies in the surface.
+    pub(crate) place: PagesPlane,
 }
 
 /// A present's wait for its surface's fill ([`Caches::fill_now`]): the present is shown once the
@@ -12421,6 +12450,33 @@ impl<P: Platform> Caches<P> {
         // CPU does not write while the command buffer whose encode reads them is in flight.
         unsafe { pages.copy(&[(span, buffer.contents().as_ptr::<u8>())], false) };
         Ok(buffer)
+    }
+
+    /// Where the frame lies that the guest lent the host's encoder of the block at `block`'s
+    /// surface, its planes at `planes` of it, as the command buffers that wrote it have finished
+    /// (the module doc, "Frames lent to the host's encoder"). `None` where its pages are to take
+    /// the cache first.
+    pub(crate) fn lent_frame(&self, block: u64, planes: [PagesPlane; 2]) -> Option<LentFrame<P>> {
+        let state = self.lock();
+        let cache = state.by_block.get(&block)?;
+        let landed = (cache.out.as_ref()).is_none_or(|out| out.landing.landed_whole());
+        if landed && cache.moves_none_out() {
+            return Some(LentFrame::Pages);
+        }
+        let filled = (state.last_fill(block)).is_none_or(|fill| fill.done());
+        if !filled || state.last_move(block).is_some() || cache.unshaped_live() {
+            return None;
+        }
+        let plane = |place: PagesPlane| {
+            let shape = (cache.shapes.iter()).find(|s| !s.owed && s.key.covers(&place))?;
+            Some(LentPlane {
+                image: shape.image.clone_ref(),
+                texel_bytes: shape.key.texel_bytes,
+                place,
+            })
+        };
+        let [luma, chroma] = planes;
+        Some(LentFrame::Cache([plane(luma)?, plane(chroma)?]))
     }
 
     /// Returns all currently tracked surface cache block offsets for pre-snapshot flushing.

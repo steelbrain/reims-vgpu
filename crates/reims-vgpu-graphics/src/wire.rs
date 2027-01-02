@@ -692,8 +692,9 @@ pub const RGFX_REG_GUEST_BUNDLE: u32 = 0x054;
 /// [`RGFX_FEATURE_EXT_TEXTURE_CREATOR`], [`RGFX_FEATURE_EXT_RESUMED`],
 /// [`RGFX_FEATURE_EXT_MANAGED_PLACE`], [`RGFX_FEATURE_EXT_PIPELINE_AWAIT`],
 /// [`RGFX_FEATURE_EXT_MANAGED_OWN_COPY`], [`RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES`],
-/// [`RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES`], [`RGFX_FEATURE_EXT_PAGES_NO_MEMORY`] and
-/// [`RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK`] where the host offers them; 0 from a host older than
+/// [`RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES`], [`RGFX_FEATURE_EXT_PAGES_NO_MEMORY`],
+/// [`RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK`] and [`RGFX_FEATURE_EXT_VT_SOURCE_CACHES`] where the host
+/// offers them; 0 from a host older than
 /// it, as at any offset a host does not know. A write is ignored. Bit 1 is offered by no host:
 /// hosts built before the hold word left the block's header offered `SURFACE_HOLD` there, with the
 /// word in the header, and kexts built before it take it; a write of it takes nothing, so such a
@@ -905,6 +906,13 @@ pub const RGFX_FEATURE_EXT_PAGES_NO_MEMORY: u32 = 1 << 15;
 /// whose message is too large: a pipeline of more linked functions than one ring message holds is
 /// then refused in the guest. Used with no take. Every host offers it.
 pub const RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK: u32 = 1 << 16;
+/// `FEATURES_EXT` bit 17, feature bit 81, `VT_SOURCE_CACHES`: a [`RGFX_CMD_VT_MESSAGE`] may name the
+/// block of a surface it lends whose device cache holds what the GPU wrote, newer than the
+/// surface's pages, and the host reads the frame there, in its GPU's own memory: an encoder's
+/// source then takes no copy into the pages and back. A guest without it, or on a host that does
+/// not offer it, has the pages take the cache before each lend. Used with no take. A host offers
+/// it where its encoders read a frame from the GPU's memory.
+pub const RGFX_FEATURE_EXT_VT_SOURCE_CACHES: u32 = 1 << 17;
 /// `GUEST_CLOCK`, WO: what the guest's kext does at a [`RGFX_EVT_RESUMED`]. An arm64 guest's kext
 /// writes [`RGFX_GUEST_CLOCK_SETS`] once a start, so the host knows that the guest makes up for time
 /// its counter does not count; and each kext writes [`RGFX_GUEST_CLOCK_SET`] or
@@ -1839,11 +1847,16 @@ pub const RGFX_CMD_SURFACE_DOWNLOAD: u32 = 0x2f7;
 /// IOSurfaces the message lends follow its runs, `surface_count` of them, each an
 /// [`RgfxVtSurface`] and then its own `run_count` runs, which hold its `length` bytes, or, with
 /// [`RGFX_VT_SURFACE_RUN_TABLE`], its run table; `surfaces` names each by its lend, in the same
-/// order, the rest 0. The kext holds each lent surface, its
+/// order, the rest 0. Where the host offers [`RGFX_FEATURE_EXT_VT_SOURCE_CACHES`], a `u64` for each
+/// surface may follow them all, in the same order: the region offset of the surface's block, whose
+/// device cache holds writes of the GPU's that the surface's pages lack, or 0 where the pages hold
+/// the surface. The kext names a cache only of a surface the host reads, once the command buffers
+/// that wrote it have finished. The kext holds each lent surface, its
 /// pages wired, until the host lets go of it with a `rels` naming its lend (the `VT_MESSAGE`
 /// event), and the host writes its pages only meanwhile. No command buffer waits for it, and it
 /// waits for none. Answered [`RGFX_EVT_VT_STATUS`] with its `seqno`: the status VideoToolbox's host
-/// side returns for the message, or [`RGFX_VT_STATUS_MALFORMED`] where the runs do not hold
+/// side returns for the message, [`RGFX_VT_STATUS_PAGES_FIRST`] where the host can't read a cache
+/// it names, or [`RGFX_VT_STATUS_MALFORMED`] where the runs do not hold
 /// `length` bytes of guest RAM, `length` is under the 48 bytes of a `vtpv` header or over
 /// [`RGFX_VT_MESSAGE_MAX`], the surfaces' records do not read, or a run table does not hold its
 /// surface's bytes; the host lets go of the surfaces of a message it does not take.
@@ -1867,6 +1880,11 @@ pub const RGFX_VT_HOST_MESSAGE_MAX: u32 = 0x4000;
 /// [`RgfxVtStatus::status`] for a `VT_MESSAGE` the device could not read: VideoToolbox's
 /// `kVTParameterErr`, as the guest's support framework answers a message it cannot send.
 pub const RGFX_VT_STATUS_MALFORMED: i32 = -12902;
+/// [`RgfxVtStatus::status`] for a `VT_MESSAGE` that names a device cache the host can't read the
+/// frame in ([`RGFX_FEATURE_EXT_VT_SOURCE_CACHES`]): it carried out nothing of the message and let
+/// go of none of its surfaces. The kext has the pages take the cache, as a CPU lock does, and sends
+/// the message again, naming none. No `OSStatus` of VideoToolbox's, which are 0 or negative.
+pub const RGFX_VT_STATUS_PAGES_FIRST: i32 = 1;
 
 /// Command `COMMAND_BUFFER` (a per-queue submission ring): one command buffer,
 /// its `obj_id` followed by the encoder-op byte stream (`RgfxCommandBuffer`).
@@ -3577,7 +3595,8 @@ pub struct RgfxSurfaceDownload {
 
 /// `VT_MESSAGE`: one message of the guest's VideoToolbox, `length` bytes in the guest RAM of the
 /// `run_count` [`RgfxPageRun`]s that follow, lending the `surface_count` IOSurfaces whose
-/// [`RgfxVtSurface`]s follow the runs.
+/// [`RgfxVtSurface`]s follow the runs, and after them, where the guest names any, each one's
+/// device cache ([`RGFX_FEATURE_EXT_VT_SOURCE_CACHES`]).
 #[repr(C)]
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
@@ -3659,7 +3678,7 @@ pub struct RgfxVtStatus {
     /// [`RGFX_EVT_VT_STATUS`], with the message's `seqno`.
     pub header: RgfxMsgHeader,
     /// The status VideoToolbox's host side returns for the message (an `OSStatus`: 0 for one it
-    /// took), or [`RGFX_VT_STATUS_MALFORMED`].
+    /// took), [`RGFX_VT_STATUS_MALFORMED`] or [`RGFX_VT_STATUS_PAGES_FIRST`].
     pub status: i32,
     /// Pads the message to a multiple of 8; 0.
     pub reserved_14: u32,

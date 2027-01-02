@@ -253,22 +253,40 @@ int main()
 		std::memcpy(&run, out + second_at + sizeof(record), sizeof(run));
 		check(record.run_count == (1 | RGFX_VT_SURFACE_RUN_TABLE) && run.address == 0xa0000,
 		      "the record keeps the flag, the table's run follows it");
+		// A surface the host is to read in its device cache: each one's follows them all.
+		lent[1].cache = 0x40000;
+		check(rgfxVtPackMessage(0x200, runs, 1, lent, 2, out, sizeof(out)) == expected + 16,
+		      "a message that names a cache has one for each surface");
+		uint64_t caches[2];
+		std::memcpy(caches, out + expected, sizeof(caches));
+		check(caches[0] == 0 && caches[1] == 0x40000, "0 for the surface in its pages");
+		check(rgfxVtPackMessage(0x200, runs, 1, lent, 2, out, expected + 15) == 0,
+		      "the caches are of its size");
+	}
+
+	// An encoder's source frame is the one surface the host reads alone.
+	{
+		uint8_t message[kRgfxVtHeaderBytes] = {0, 0, 0, 48, 'v', 't', 'p', 'v', 'e', 'f', 'r', 'm'};
+		check(rgfxVtLendsSource(message, sizeof(message)), "an efrm lends a source");
+		check(!rgfxVtLendsSource(message, sizeof(message) - 1), "a message short of its header");
+		check(!rgfxVtLendsSource(nullptr, sizeof(message)), "no message");
+		message[8] = 'd';
+		check(!rgfxVtLendsSource(message, sizeof(message)), "a dfrm lends an output");
 	}
 
 	// The room each surface a message lends has for its runs: what the message, its runs and the
 	// surfaces before it leave, shared evenly with those after it.
 	{
 		RgfxVtLent lent[2] = {};
-		const uint32_t max = 16384;
-		const uint32_t alone = (max - RGFX_VT_MESSAGE_RUNS_OFFSET - 16 - sizeof(RgfxVtSurface)) / 16;
+		const uint32_t max = 16384, surface = sizeof(RgfxVtSurface) + 8;
+		const uint32_t alone = (max - RGFX_VT_MESSAGE_RUNS_OFFSET - 16 - surface) / 16;
 		check(rgfxVtSurfaceRunsRoom(1, lent, 0, 0, max) == alone, "one surface takes the rest");
 		check(rgfxVtSurfaceRunsRoom(1, lent, 0, 1, max) ==
-		          ((max - RGFX_VT_MESSAGE_RUNS_OFFSET - 16) / 2 - sizeof(RgfxVtSurface)) / 16,
+		          ((max - RGFX_VT_MESSAGE_RUNS_OFFSET - 16) / 2 - surface) / 16,
 		      "two surfaces share it");
 		lent[0].record.run_count = 100 | RGFX_VT_SURFACE_RUN_TABLE;
 		check(rgfxVtSurfaceRunsRoom(1, lent, 1, 0, max) ==
-		          (max - RGFX_VT_MESSAGE_RUNS_OFFSET - 16 - 2 * sizeof(RgfxVtSurface) - 100 * 16) /
-		              16,
+		          (max - RGFX_VT_MESSAGE_RUNS_OFFSET - 16 - 2 * surface - 100 * 16) / 16,
 		      "the surface after one lent takes what it left");
 		check(rgfxVtSurfaceRunsRoom(1020, lent, 0, 0, max) == 0, "a message's runs fill it");
 		// A surface given its room packs into the message.
@@ -276,6 +294,7 @@ int main()
 		static RgfxPageRun many[1024];
 		lent[0].record.run_count = alone;
 		lent[0].runs = many;
+		lent[0].cache = 0x40000;
 		static uint8_t out[16384];
 		check(rgfxVtPackMessage(0x200, one, 1, lent, 1, out, max) != 0, "its room fits");
 		lent[0].record.run_count = alone + 1;

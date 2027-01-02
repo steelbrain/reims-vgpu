@@ -259,7 +259,7 @@ mod sequencer;
 pub(crate) mod shared_textures;
 pub(crate) mod shares;
 mod split;
-mod surface_cache;
+pub(crate) mod surface_cache;
 mod surface_order;
 pub(in crate::graphics) mod surface_pages;
 mod surface_shapes;
@@ -313,7 +313,7 @@ pub(crate) use surface_cache::LARGEST as surface_cache_largest;
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) use surface_cache::exported::{video_planes, video_surface};
 pub(crate) use surface_cache::shapes::ShapesLive;
-pub(crate) use surface_cache::{CacheLive, CachesLive, FillHook, FillWait};
+pub(crate) use surface_cache::{CacheLive, CachesLive, FillHook, FillWait, LentFrame, LentPlane};
 // The VA-API arm's test of a tile in a video cache makes the cache as long as the caches do.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use surface_cache::video_cache_length;
@@ -1791,6 +1791,12 @@ impl<P: Platform> Clone for LentViews<P> {
 }
 
 impl<P: Platform> LentViews<P> {
+    /// Where the frame lies that the guest lent of the block at `block`'s surface, its planes at
+    /// `planes` of it ([`Caches::lent_frame`]).
+    pub(crate) fn frame(&self, block: u64, planes: [PagesPlane; 2]) -> Option<LentFrame<P>> {
+        self.shared.surface_caches.lent_frame(block, planes)
+    }
+
     /// A view of the surface of `length` bytes in the guest RAM runs `runs`
     /// ([`surface_pages::SurfaceViews::lent_view`]); `Err` says why not.
     pub(crate) fn view(&self, runs: &[(u64, u64)], length: u64) -> Result<LentView, String> {

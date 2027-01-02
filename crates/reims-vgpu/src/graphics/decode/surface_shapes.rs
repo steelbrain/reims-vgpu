@@ -4627,6 +4627,85 @@ mod tests {
         assert!(r.dec.surface_caches.surface_targets(OTHER).is_some());
     }
 
+    /// Where a frame lies that the guest lent the host's encoder of [`BLOCK`]'s surface, its planes
+    /// at `planes` ([`super::super::surface_cache::Caches::lent_frame`]): the images it is read in,
+    /// none where that is its pages.
+    #[cfg(unix)]
+    fn lent_in(r: &Rig, planes: [PagesPlane; 2]) -> Option<Vec<u64>> {
+        use super::super::surface_cache::LentFrame;
+        let frame = r.dec.surface_caches.lent_frame(BLOCK, planes)?;
+        Some(match frame {
+            LentFrame::Pages => Vec::new(),
+            LentFrame::Cache(planes) => planes.iter().map(|p| p.image.id().0).collect(),
+        })
+    }
+
+    /// A frame the GPU wrote and the guest lends the host's encoder is read in the images of its
+    /// planes, nothing copied for it, and the cache stays written: the next lock's download takes
+    /// it into the pages. One that a fill from the pages is on its way into, or of a plane no shape
+    /// holds whole, is not read there: the guest has the pages take it (`surface_cache`'s module
+    /// doc, "Frames lent to the host's encoder").
+    #[cfg(unix)]
+    #[test]
+    fn a_frame_lent_the_encoder_is_read_in_its_planes_images() {
+        let mut r = video_shaped();
+        let planes = nv12_planes();
+        let images = [plane_texture(&mut r, 21, 0), plane_texture(&mut r, 22, 1)];
+        write(&mut r, 0x100, 21, (480, 16));
+        write(&mut r, 0x101, 22, (240, 8));
+        complete_staged(&r);
+
+        let mark = r.p.call_log().mark();
+        assert_eq!(lent_in(&r, planes), Some(images.to_vec()));
+        let [luma, chroma] = planes;
+        for other in [
+            PagesPlane {
+                offset: chroma.offset + 512,
+                ..chroma
+            },
+            PagesPlane {
+                bytes_per_row: 1024,
+                ..chroma
+            },
+            PagesPlane { rows: 9, ..chroma },
+            PagesPlane {
+                row_bytes: 512,
+                ..chroma
+            },
+        ] {
+            assert_eq!(lent_in(&r, [luma, other]), None, "{other:?}");
+        }
+        assert!(r.p.call_log().since(mark).is_empty(), "nothing copied");
+
+        let mark = r.p.call_log().mark();
+        let done = download(&r, BLOCK);
+        let back: Vec<u64> = (written_back(&r.p.call_log().since(mark)).iter())
+            .map(|w| w.0)
+            .collect();
+        assert_eq!(back, images, "both planes' writes go out");
+        complete_staged(&r);
+        assert!(done.load(Ordering::SeqCst));
+
+        // The CPU writes the next frame, which a use fills the cache from.
+        use_surfaces(&mut r, 1, 0x102, &[(BLOCK, 2, false)]);
+        assert_eq!(lent_in(&r, planes), None, "not while it is filled");
+        complete_staged(&r);
+        assert_eq!(lent_in(&r, planes), Some(images.to_vec()));
+    }
+
+    /// A frame the GPU wrote through an image in place over the pages is lent the host's encoder
+    /// there, where it lies (`shapes`, "In place").
+    #[cfg(unix)]
+    #[test]
+    fn a_frame_written_in_place_is_lent_in_its_pages() {
+        let mut r = shaped_staged();
+        in_place(&r, |_| None);
+        writable_at(&mut r, 25, 0);
+        shader_writes(&mut r, 0x100, 25);
+        complete_staged(&r);
+        assert_eq!(lent_in(&r, nv12_planes()), Some(Vec::new()));
+    }
+
     /// The planes of a recording on an RTX 3090 (job 81235, a macOS 26.7.2 guest's screen
     /// recording, 2026-12-02): a 3648x2038 NV12 picture, its luma 3648x2038 `R8` and its chroma
     /// 1824x1019 `RG8`, each row 3648 bytes, the planes' rows allocated to 2048 and 1024, the

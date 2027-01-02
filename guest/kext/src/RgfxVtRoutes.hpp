@@ -12,7 +12,8 @@
  *
  * A message lends the host IOSurfaces by record (RgfxVtSurface, rgfxVtPackMessage), each named by
  * a lend of the kext's, which the host's `rels` names as it lets go of the surface
- * (rgfxVtReleasedLends).
+ * (rgfxVtReleasedLends). An encoder's source (rgfxVtLendsSource), which the host reads, may be
+ * read in the surface's device cache, which the message then names.
  *
  * Header-only and free of kernel types, so tests/vt_routes_test.cpp checks it on the Mac.
  */
@@ -148,6 +149,15 @@ private:
 	bool broken = false;
 };
 
+// Whether the surface the guest's `message` of `length` bytes lends is an encoder's source, an
+// `efrm`'s, which the host reads alone: what every other message lends it may write.
+static inline bool rgfxVtLendsSource(const uint8_t *message, uint64_t length)
+{
+	return message && length >= kRgfxVtHeaderBytes &&
+	       rgfxVtBe32(message + 4) == rgfxVtFourCc("vtpv") &&
+	       rgfxVtBe32(message + kRgfxVtTypeAt) == rgfxVtFourCc("efrm");
+}
+
 // The `-uui` the kext sends the host as a client lets go of `uuid`, as Apple's kext writes it:
 // a bare 48-byte `vtpv` header with no flags, the UUID, and no reply.
 static inline void rgfxVtForgetMessage(uint8_t out[kRgfxVtHeaderBytes],
@@ -178,10 +188,12 @@ static inline uint32_t rgfxVtReleasedLends(const uint8_t *message, uint32_t leng
 }
 
 // One surface a message lends, as the kext read it of its IOSurface, and its runs: its own, or
-// those of its run table (RGFX_VT_SURFACE_RUN_TABLE in the record's `run_count`).
+// those of its run table (RGFX_VT_SURFACE_RUN_TABLE in the record's `run_count`); and the block
+// whose device cache the host is to read it in, or 0 for its pages.
 struct RgfxVtLent {
 	RgfxVtSurface record;
 	const RgfxPageRun *runs;
+	uint64_t cache;
 };
 
 // How many runs follow a surface's record: `run_count` without RGFX_VT_SURFACE_RUN_TABLE.
@@ -189,6 +201,9 @@ static inline uint32_t rgfxVtSurfaceRuns(const RgfxVtSurface &record)
 {
 	return record.run_count & ~static_cast<uint32_t>(RGFX_VT_SURFACE_RUN_TABLE);
 }
+
+// The bytes a surface takes of a VT_MESSAGE beside its runs: its record and its cache.
+constexpr uint32_t kRgfxVtSurfaceBytes = sizeof(RgfxVtSurface) + sizeof(uint64_t);
 
 // The runs the next surface a VT_MESSAGE of `max` bytes lends may carry after its record: the
 // message's own `count` runs and the `lentCount` surfaces lent before it take their bytes, and it
@@ -199,21 +214,21 @@ static inline uint32_t rgfxVtSurfaceRunsRoom(uint32_t count, const RgfxVtLent *l
 {
 	uint64_t used = RGFX_VT_MESSAGE_RUNS_OFFSET + uint64_t(count) * sizeof(RgfxPageRun);
 	for (uint32_t i = 0; i < lentCount; i++)
-		used += sizeof(RgfxVtSurface) +
+		used += kRgfxVtSurfaceBytes +
 		        uint64_t(rgfxVtSurfaceRuns(lent[i].record)) * sizeof(RgfxPageRun);
 	if (used >= max)
 		return 0;
 	// Not 0: `uint64_t(after) + 1`, in 64 bits.
 	const uint64_t share = (max - used) / (uint64_t(after) + 1);
-	if (share <= sizeof(RgfxVtSurface))
+	if (share <= kRgfxVtSurfaceBytes)
 		return 0;
-	return static_cast<uint32_t>((share - sizeof(RgfxVtSurface)) / sizeof(RgfxPageRun));
+	return static_cast<uint32_t>((share - kRgfxVtSurfaceBytes) / sizeof(RgfxPageRun));
 }
 
 // The bytes of a VT_MESSAGE of a message of `length` bytes in `runs` (`count` of them), lending
 // `lentCount` surfaces, into `out` of `max` bytes: its struct, its runs, then each surface's record
-// and runs (or its run table's), `surfaces` naming each surface's lend. Its size, or 0 where it
-// does not fit.
+// and runs (or its run table's), `surfaces` naming each surface's lend, and where the host is to
+// read any in its cache, each one's. Its size, or 0 where it does not fit.
 static inline uint32_t rgfxVtPackMessage(uint64_t length, const RgfxPageRun *runs, uint32_t count,
                                          const RgfxVtLent *lent, uint32_t lentCount, uint8_t *out,
                                          uint32_t max)
@@ -221,9 +236,13 @@ static inline uint32_t rgfxVtPackMessage(uint64_t length, const RgfxPageRun *run
 	if (lentCount > RGFX_VT_MESSAGE_SURFACES)
 		return 0;
 	uint64_t size = RGFX_VT_MESSAGE_RUNS_OFFSET + uint64_t(count) * sizeof(RgfxPageRun);
-	for (uint32_t i = 0; i < lentCount; i++)
+	bool caches = false;
+	for (uint32_t i = 0; i < lentCount; i++) {
 		size += sizeof(RgfxVtSurface) +
 		        uint64_t(rgfxVtSurfaceRuns(lent[i].record)) * sizeof(RgfxPageRun);
+		caches = caches || lent[i].cache != 0;
+	}
+	size += caches ? lentCount * sizeof(uint64_t) : 0;
 	if (size > max)
 		return 0;
 	RgfxVtMessage head = {};
@@ -243,6 +262,8 @@ static inline uint32_t rgfxVtPackMessage(uint64_t length, const RgfxPageRun *run
 		memcpy(at, lent[i].runs, rgfxVtSurfaceRuns(lent[i].record) * sizeof(RgfxPageRun));
 		at += rgfxVtSurfaceRuns(lent[i].record) * sizeof(RgfxPageRun);
 	}
+	for (uint32_t i = 0; caches && i < lentCount; i++)
+		memcpy(at + i * sizeof(uint64_t), &lent[i].cache, sizeof(uint64_t));
 	return static_cast<uint32_t>(size);
 }
 

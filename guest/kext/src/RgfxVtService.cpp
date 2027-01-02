@@ -7,6 +7,7 @@
 #include "RgfxVtService.hpp"
 
 #include "ReimsGraphics.hpp"
+#include "RgfxAccelerator.hpp"
 #include "RgfxIOSurfaceKPI.hpp"
 #include "RgfxPagesBlock.hpp"
 #include "RgfxSurfaceBlocks.hpp"
@@ -351,10 +352,32 @@ void AppleVideoToolboxParavirtualizationDriver::deliver(const volatile uint8_t *
 }
 
 
-IOReturn AppleVideoToolboxParavirtualizationDriver::lend(task_t task, uint32_t surfaceId,
-                                                         RgfxVtSurface *record, RgfxPageRun *runs,
-                                                         uint32_t max)
+// Has the pages of `surface` hold it, for the host to write them or read them: a read-write CPU
+// lock of it, as a process's, puts what the GPU wrote of it there, moves its seed, and has a device
+// cache of it filled from its pages again at its next use (RgfxAcceleratorLocks.cpp).
+static void lockOnce(OSObject *surface)
 {
+	uint32_t seed = 0;
+	if (rgfxIOSurfaceLock(surface, 0, &seed) == kIOReturnSuccess)
+		rgfxIOSurfaceUnlock(surface, 0, &seed);
+}
+
+void AppleVideoToolboxParavirtualizationDriver::intoPages(task_t task, RgfxVtLent &lent)
+{
+	lent.cache = 0;
+	if (OSObject *surface =
+	        rgfxIOSurfaceRootLookupSurface(surfaceRoot, lent.record.surface_id, task)) {
+		lockOnce(surface);
+		surface->release();
+	}
+}
+
+IOReturn AppleVideoToolboxParavirtualizationDriver::lend(task_t task, uint32_t surfaceId,
+                                                         bool source, RgfxVtSurface *record,
+                                                         RgfxPageRun *runs, uint32_t max,
+                                                         uint64_t *cache)
+{
+	*cache = 0;
 	if (!surfaceRoot)
 		return kIOReturnNotReady;
 	OSObject *surface = rgfxIOSurfaceRootLookupSurface(surfaceRoot, surfaceId, task);
@@ -363,13 +386,13 @@ IOReturn AppleVideoToolboxParavirtualizationDriver::lend(task_t task, uint32_t s
 	IOMemoryDescriptor *memory =
 	    isSurface(surface) ? OSDynamicCast(IOMemoryDescriptor, rgfxIOSurfaceMemory(surface))
 	                       : nullptr;
-	// The host writes the surface's pages (a decoder's output) or reads them: a read-write CPU
-	// lock of it first, as a process's, puts what the GPU wrote of it in its pages, moves its
-	// seed, and has a device cache of it filled from its pages again at its next use
-	// (RgfxAcceleratorLocks.cpp). Nothing uses the surface on the GPU while it is lent.
-	uint32_t seed = 0;
-	if (memory && rgfxIOSurfaceLock(surface, 0, &seed) == kIOReturnSuccess)
-		rgfxIOSurfaceUnlock(surface, 0, &seed);
+	// The host writes the surface (a decoder's output) or reads it (an encoder's source), which it
+	// may do in the device cache the GPU wrote it in, with no lock of it. Nothing uses the surface
+	// on the GPU while it is lent.
+	if (memory && source)
+		*cache = rgfxSurfaceLocksLend(surfaceId);
+	if (memory && !*cache)
+		lockOnce(surface);
 	const uint64_t base = memory ? rgfxIOSurfaceBaseOffset(surface) : 0;
 	const uint64_t length = memory ? rgfxIOSurfaceAllocSize(surface) : 0;
 	if (!memory || !length || base + length > memory->getLength()) {
@@ -814,6 +837,8 @@ IOReturn AppleVideoToolboxParavirtualizationUserClient::sendMessage(IOExternalMe
 	} else {
 		const uint32_t n = rgfxVtMessageRuns(runs, runCount, length, message,
 		                                     runCapacity < kVtRunsMax ? runCapacity : kVtRunsMax);
+		const bool source =
+		    rgfxVtLendsSource(static_cast<const uint8_t *>(buffer->getBytesNoCopy()), length);
 		uint32_t used = 0;
 		bool lending = n != 0;
 		bool posted = false;
@@ -829,8 +854,8 @@ IOReturn AppleVideoToolboxParavirtualizationUserClient::sendMessage(IOExternalMe
 			                                      ReimsGraphics::kLifecycleMessageMax);
 			room = room < kVtRunsMax - used ? room : kVtRunsMax - used;
 			RgfxVtLent &l = lent[lentCount];
-			lending = room && service->lend(task, id, &l.record, surfaceRuns + used, room) ==
-			                      kIOReturnSuccess;
+			lending = room && service->lend(task, id, source, &l.record, surfaceRuns + used, room,
+			                                &l.cache) == kIOReturnSuccess;
 			if (lending) {
 				l.runs = surfaceRuns + used;
 				used += rgfxVtSurfaceRuns(l.record);
@@ -841,6 +866,14 @@ IOReturn AppleVideoToolboxParavirtualizationUserClient::sendMessage(IOExternalMe
 			r = kIOReturnNoMemory;
 		} else if (lending) {
 			r = service->send(message, n, length, lent, lentCount, &status, &posted);
+			// A cache the host can't read, which carried out nothing of the message.
+			if (r == kIOReturnSuccess && status == RGFX_VT_STATUS_PAGES_FIRST) {
+				for (uint32_t i = 0; i < lentCount; i++) {
+					if (lent[i].cache)
+						service->intoPages(task, lent[i]);
+				}
+				r = service->send(message, n, length, lent, lentCount, &status, &posted);
+			}
 		}
 		// What was lent of a message never posted goes back at once; once posted, the host lets
 		// go of each with a `rels`.

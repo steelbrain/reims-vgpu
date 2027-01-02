@@ -342,6 +342,7 @@ fn surface(n: u64, (width, height): (u32, u32), luma_at: u64, ram: u64, page: u6
         },
         runs: vec![(ram + n * SLOT, length.next_multiple_of(page))],
         table: false,
+        cache: None,
     }
 }
 
@@ -1035,6 +1036,7 @@ impl<'a> Guest<'a> {
             surface: surface.surface,
             runs: surface.runs.clone(),
             table: false,
+            cache: None,
         };
         let lend = lent.surface.lend;
         // The fill the guest left must still be there: nothing wrote it while the guest had it.

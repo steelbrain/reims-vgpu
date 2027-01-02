@@ -12,9 +12,10 @@
 //!   frame, a forced one, the first past the key-frame interval in frames or in time, and the
 //!   next frame after one NVENC did not take or whose sample failed are IDR pictures.
 //! - **A frame** reaches NVENC as an x86 guest's does: copied by the runtime device's GPU from a
-//!   Shared buffer over the IOSurface's pages, which the guest lent, into memory NVENC reads
+//!   Shared buffer over the IOSurface's pages, which the guest lent, or from the stage's of a frame
+//!   in its device cache (`super::super::super::vt_stage`), into memory NVENC reads
 //!   (`super::fill`); else, and where the copy or NVENC's read of it is declined (said once a
-//!   session), from the host's view of the pages, which NVENC's input buffer takes by the CPU's
+//!   session), from the host's view of either, which NVENC's input buffer takes by the CPU's
 //!   copy. NVENC encodes the same bytes either way.
 //! - **Its samples** ([`Samples`]) are NVENC's access units, each with its parameter sets taken
 //!   out into the configuration record ([`Record`]): the record of the sets NVENC gives as it is

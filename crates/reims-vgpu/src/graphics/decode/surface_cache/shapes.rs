@@ -490,7 +490,7 @@ use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
 use reims_vgpu_vulkan::core::platform::render::{RenderCmd, RenderEncoder as _};
 use reims_vgpu_vulkan::core::platform::resource::Texture as _;
 use reims_vgpu_vulkan::core::platform::types::{ClearColor, MtlOrigin, MtlSize, PixelFormatInfo};
-use reims_vgpu_vulkan::core::platform::values::{AttachmentDesc, RenderPassDesc};
+use reims_vgpu_vulkan::core::platform::values::{AttachmentDesc, PagesPlane, RenderPassDesc};
 use reims_vgpu_vulkan::core::platform::{Encoded, Platform};
 
 use super::fold;
@@ -827,6 +827,17 @@ impl ShapeKey {
             .saturating_add((rows - 1).saturating_mul(self.bytes_per_row))
             .saturating_add(row);
         self.offset..end
+    }
+
+    /// Whether the shape's image holds the surface's plane at `place` whole, from its first texel
+    /// on, in whole texels.
+    pub(crate) fn covers(&self, place: &PagesPlane) -> bool {
+        self.offset == place.offset
+            && self.bytes_per_row == place.bytes_per_row
+            && self.texel_bytes != 0
+            && place.row_bytes.is_multiple_of(self.texel_bytes)
+            && place.row_bytes <= self.width.saturating_mul(self.texel_bytes)
+            && place.rows <= self.height
     }
 
     /// Whether the shape's rows cross the end of a staging piece of `piece` bytes only between
