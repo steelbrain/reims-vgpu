@@ -5110,6 +5110,10 @@ a `VirtualMac2,1` with 27.3). System Settings has a MacBook's Battery page on
   or a suspend. A mouse's, a headset's or a UPS's battery
   is none of the host's own, and several are told as one. Its serial number,
   maker and model are never read.
+- **The log** says at info whether the host has a battery, whether the guest's
+  driver takes the bit as it starts, what it is told first, and a battery that
+  comes or goes, each with its values. `reims-ctl report` goes by these lines to
+  say why macOS shows none.
 - **The wire.** `FEATURES_EXT` bit 18, `BATTERY`, taken in
   `DRIVER_FEATURES_EXT`. Where the guest took it, the device posts `BATTERY`
   (0x10c, `RgfxBattery`) onto the control completion ring at a refresh of

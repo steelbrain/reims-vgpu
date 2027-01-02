@@ -1,6 +1,14 @@
 //! The host's battery as the guest is told it ([`RGFX_FEATURE_EXT_BATTERY`];
 //! docs/graphics-kext/design.md, "The host's battery"): what the host says it is, what the guest's
 //! driver has been told since its start, and so whether a `BATTERY` is due.
+//!
+//! The log says, at info, what a report of a macOS that shows no battery is read by (reims-ctl's
+//! `logs/battery.rs`, which finds the lines by their words): as macOS's driver starts, or comes out
+//! of a snapshot, whether it takes the battery, and then what it is told first, and where a battery
+//! comes or goes. What the menu bar then shows the host can't know, and the lines don't say. The
+//! firmware's drivers, which take no feature but [`RGFX_FEATURE_MULTI_DISPLAY`], have none.
+
+use std::fmt;
 
 use crate::wire::*;
 
@@ -20,6 +28,24 @@ pub struct Battery {
     pub minutes: Option<u32>,
 }
 
+/// As the log has it: `57 %, in use, 192 min to empty`.
+impl fmt::Display for Battery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let power = match (self.on_power, self.charging, self.full) {
+            (_, true, _) => "charging",
+            (true, _, true) => "on power, full",
+            (true, ..) => "on power, not charging",
+            (false, ..) => "in use",
+        };
+        write!(f, "{} %, {power}", self.percent)?;
+        match self.minutes {
+            Some(minutes) if self.charging => write!(f, ", {minutes} min to full"),
+            Some(minutes) => write!(f, ", {minutes} min to empty"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// What the guest's driver has been told of the host's battery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Told {
@@ -35,6 +61,12 @@ pub(crate) struct BatteryTold {
     /// What the host last said; the outer `None` until it says anything.
     now: Option<Option<Battery>>,
     told: Told,
+    /// Whether the log's last line of what the driver was told had a battery; `None` before its
+    /// first since the driver's start.
+    said: Option<bool>,
+    /// The lines.
+    #[cfg(test)]
+    pub(crate) lines: Vec<String>,
 }
 
 impl Default for BatteryTold {
@@ -42,6 +74,9 @@ impl Default for BatteryTold {
         Self {
             now: None,
             told: Told::Is(None),
+            said: None,
+            #[cfg(test)]
+            lines: Vec::new(),
         }
     }
 }
@@ -56,11 +91,34 @@ impl BatteryTold {
     /// A reset: the next driver shows none.
     pub(crate) fn reset(&mut self) {
         self.told = Told::Is(None);
+        self.said = None;
+    }
+
+    /// A driver that took `taken` and `taken_ext` is ready, or goes on after a load: the log says
+    /// whether it takes the battery, where it is macOS's.
+    pub(crate) fn driver_ready(&mut self, taken: u64, taken_ext: u32) {
+        if taken & !RGFX_FEATURE_MULTI_DISPLAY == 0 && taken_ext == 0 {
+            return;
+        }
+        self.say(if taken_ext & RGFX_FEATURE_EXT_BATTERY != 0 {
+            "the guest's driver takes the host's battery".to_owned()
+        } else {
+            "the guest's driver doesn't take the host's battery: it is from before reims-vgpu \
+             told one"
+                .to_owned()
+        });
+    }
+
+    fn say(&mut self, line: String) {
+        log::info!("{line}");
+        #[cfg(test)]
+        self.lines.push(line);
     }
 
     /// The guest goes on after a suspend, of its VM's or its host's: it is told again.
     pub(crate) fn resumed(&mut self) {
         self.told = Told::Unknown;
+        self.said = None;
     }
 
     /// What the guest has to be told, where it has not been.
@@ -71,6 +129,14 @@ impl BatteryTold {
     /// The guest was told `battery`.
     pub(crate) fn told(&mut self, battery: Option<Battery>) {
         self.told = Told::Is(battery);
+        if self.said.replace(battery.is_some()) != Some(battery.is_some()) {
+            self.say(match battery {
+                Some(battery) => {
+                    format!("the guest's driver was told the host's battery: {battery}")
+                }
+                None => "the guest's driver was told that the host has no battery".to_owned(),
+            });
+        }
     }
 }
 

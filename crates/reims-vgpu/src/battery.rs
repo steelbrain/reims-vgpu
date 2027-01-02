@@ -145,18 +145,12 @@ fn watch(
 }
 
 /// The log's line of whether the host has a battery: as a VM starts, and where one comes or goes.
+/// Whether macOS's driver is told of it is the device's to say (`reims_vgpu_graphics::battery`).
+/// reims-ctl's report finds both by their words (its `logs/battery.rs`).
 fn say(battery: Option<Battery>) {
     match battery {
-        Some(battery) => log::info!(
-            "the host has a battery, and the guest shows it: {} %, {}",
-            battery.percent,
-            if battery.on_power {
-                "on power"
-            } else {
-                "in use"
-            }
-        ),
-        None => log::info!("the host has no battery"),
+        Some(battery) => log::info!("the host has a battery: {battery}"),
+        None => log::info!("the host has no battery that runs it"),
     }
 }
 

@@ -534,6 +534,20 @@ mod tests {
         }
     }
 
+    /// The library's own sources have the words its lines are found by, in the modules their
+    /// targets name.
+    #[test]
+    fn the_library_writes_the_lines_the_section_reads() {
+        let reads = include_str!("../../../reims-vgpu/src/battery.rs");
+        for words in [HAS, HAS_NONE, NOT_READ] {
+            assert!(reads.contains(&format!("\"{words}")), "{words}");
+        }
+        let tells = include_str!("../../../reims-vgpu-graphics/src/battery.rs");
+        for words in [TAKES, TAKES_NOT, TOLD, TOLD_NONE] {
+            assert!(tells.contains(&format!("\"{words}")), "{words}");
+        }
+    }
+
     /// The driver is read from the image of the VM itself, and the logs of its last two starts.
     #[test]
     fn a_report_reads_the_vm_s_own_driver_and_its_last_two_logs() {

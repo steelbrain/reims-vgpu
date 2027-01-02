@@ -171,3 +171,94 @@ fn display_0_waits_with_no_timer_while_no_battery_is_due() {
     rig.refresh();
     assert_eq!(due(), None, "told");
 }
+
+/// The log's lines of `rig`'s battery since the last look.
+fn said(rig: &Rig) -> Vec<String> {
+    std::mem::take(&mut rig.device.shared.battery.lock().lines)
+}
+
+/// The log says whether macOS's driver takes the battery as it starts, what it is told first, and a
+/// battery that goes, but no change of its charge: a report of a macOS that shows none goes by it
+#[test]
+fn the_log_says_what_a_driver_takes_and_is_told_first() {
+    let mut rig = Rig::with_host(Box::new(Offers(true)));
+    take_and_start(&rig, RGFX_FEATURE_EXT_BATTERY);
+    let takes = "the guest's driver takes the host's battery";
+    assert_eq!(said(&rig), [takes]);
+    rig.device.set_battery(Some(in_use(57)));
+    assert_eq!(said(&rig), [""; 0], "no refresh yet");
+    rig.refresh();
+    told(&mut rig);
+    let was_told = "the guest's driver was told the host's battery: 57 %, in use, 192 min to empty";
+    assert_eq!(said(&rig), [was_told]);
+    rig.device.set_battery(Some(in_use(56)));
+    rig.refresh();
+    told(&mut rig);
+    assert_eq!(said(&rig), [""; 0], "its charge alone");
+    rig.device.set_battery(None);
+    rig.refresh();
+    told(&mut rig);
+    let none = "the guest's driver was told that the host has no battery";
+    assert_eq!(said(&rig), [none]);
+    // macOS starts again.
+    rig.device.set_battery(Some(in_use(57)));
+    rig.device
+        .mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_RESET);
+    (rig.produced, rig.consumed, rig.seqno) = (0, 0, 0);
+    take_and_start(&rig, RGFX_FEATURE_EXT_BATTERY);
+    rig.refresh();
+    told(&mut rig);
+    assert_eq!(said(&rig), [takes, was_told]);
+}
+
+/// A kext from before the bit is said to take none, and the firmware's drivers, which start before
+/// macOS's, are not taken for one
+#[test]
+fn the_log_tells_an_older_driver_from_the_firmware_s() {
+    let rig = Rig::with_host(Box::new(Offers(true)));
+    take_and_start(&rig, 0);
+    assert_eq!(said(&rig), [""; 0], "the firmware's");
+    let rig = Rig::with_host(Box::new(Offers(true)));
+    take_and_start(&rig, RGFX_FEATURE_EXT_RESUMED);
+    let older = "the guest's driver doesn't take the host's battery: it is from before reims-vgpu \
+                 told one";
+    assert_eq!(said(&rig), [older]);
+}
+
+/// A guest that goes on after a suspend starts no driver, and the log of its new run says all the
+/// same what its driver takes and is told
+#[test]
+fn the_log_of_a_resumed_guest_says_what_its_driver_takes() {
+    let saver = Rig::with_host(Box::new(Offers(true)));
+    take_and_start(&saver, RGFX_FEATURE_EXT_BATTERY);
+    let mut loader = Rig::with_host(Box::new(Offers(true)));
+    load(&saver, &mut loader);
+    assert_eq!(
+        said(&loader),
+        ["the guest's driver takes the host's battery"]
+    );
+    loader.device.set_battery(Some(in_use(57)));
+    loader.refresh();
+    told(&mut loader);
+    assert_eq!(said(&loader).len(), 1);
+}
+
+#[test]
+fn a_battery_reads_as_what_it_does() {
+    let battery = |on_power, charging, full, minutes| {
+        let battery = Battery {
+            on_power,
+            charging,
+            full,
+            percent: 80,
+            minutes,
+        };
+        battery.to_string()
+    };
+    assert_eq!(battery(false, false, false, None), "80 %, in use");
+    let charges = "80 %, charging, 40 min to full";
+    assert_eq!(battery(true, true, false, Some(40)), charges);
+    assert_eq!(battery(true, false, true, None), "80 %, on power, full");
+    let held = "80 %, on power, not charging";
+    assert_eq!(battery(true, false, false, None), held);
+}

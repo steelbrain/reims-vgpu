@@ -3512,6 +3512,7 @@ impl Device {
                     let taken = self.shared.driver_features.load(Ordering::Acquire);
                     let taken_ext = self.shared.driver_features_ext.load(Ordering::Acquire);
                     self.shared.host.driver_ready(taken, taken_ext);
+                    self.shared.battery.lock().driver_ready(taken, taken_ext);
                 }
                 self.shared
                     .status
@@ -4682,7 +4683,13 @@ impl Shared {
         self.driver_features_ext
             .store(snap.driver_features_ext, Ordering::Release);
         // It shows the battery of the host it was saved on.
-        self.battery.lock().resumed();
+        {
+            let mut battery = self.battery.lock();
+            battery.resumed();
+            if snap.status == RGFX_STATUS_DRIVER_READY {
+                battery.driver_ready(snap.driver_features, snap.driver_features_ext);
+            }
+        }
         if snap.driver_features != 0 || snap.driver_features_ext != 0 {
             self.host
                 .driver_ready(snap.driver_features, snap.driver_features_ext);
