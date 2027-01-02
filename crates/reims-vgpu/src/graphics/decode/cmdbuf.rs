@@ -17882,7 +17882,9 @@ pub(super) mod tests {
     }
 
     /// The pixels of a target that blended draws fill one over another in one pass, drawn whole,
-    /// and then with the pass cut at a quarter of the GPU time that took; and how many cuts.
+    /// and then with the pass cut at a quarter of the GPU time that took; and how many cuts. Those
+    /// for the time of its walk count too: a busy machine's walk is long, and each cut for that
+    /// begins the estimate of the GPU's time again.
     #[allow(clippy::disallowed_methods)] // test scaffolding: a bound on the GPU's real work
     fn a_slow_pass_whole_and_cut<P: crate::platform::ApiPlatform>() -> ([Vec<u8>; 2], u64) {
         use reims_vgpu_vulkan::core::platform::resource::Buffer as _;
@@ -17985,7 +17987,7 @@ pub(super) mod tests {
 
         let rate = Arc::clone(&dec.queue_counts(1).expect("queue 1").rate);
         rate.drawn.most.store(1, Ordering::Relaxed);
-        let cuts = counted(PASS_SLOW_CUTS);
+        let cuts = counted(PASS_CUTS);
         let mut run = |id, even| {
             EVEN_CUTS.set(even);
             let message = command_buffer_on(1, id, &ops);
@@ -18004,7 +18006,7 @@ pub(super) mod tests {
             pixels
         };
         let pixels = [run(20, Some(0)), run(21, None)];
-        (pixels, counted(PASS_SLOW_CUTS) - cuts)
+        (pixels, counted(PASS_CUTS) - cuts)
     }
 
     /// A pass cut by its GPU time leaves the pixels it leaves whole.
@@ -18012,7 +18014,7 @@ pub(super) mod tests {
     fn on_vulkan_a_slow_pass_draws_the_same_cut_as_whole() {
         let ([whole, cut], cuts) = a_slow_pass_whole_and_cut::<reims_vgpu_vulkan::RtPlatform>();
         println!("{cuts} cuts");
-        assert!(cuts >= 2, "{cuts} cuts at a quarter of its time");
+        assert!(cuts >= 2, "{cuts} cuts at a quarter of its time or sooner");
         assert!(whole.iter().any(|&byte| byte != whole[0]), "nothing drawn");
         assert!(whole == cut, "other pixels");
     }
