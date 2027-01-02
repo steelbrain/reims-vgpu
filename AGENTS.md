@@ -307,9 +307,9 @@ Three tiers:
   branch or a bundle of chosen commits. The commit is on the remote's
   `development` before reims-vgpu's `development` is pushed. The pin moves
   forward to a newer development commit in a merge batch of its own, with
-  one merge's checks for the move, never a check per runtime commit: when
-  something we wait on is in it, else once a day at most, but the fix of a
-  regression metal2vulkan caused is pinned at once. Until then, develop
+  one merge's checks for the move, never a check per runtime commit: as
+  soon as it brings something users get or a lane waits on, and at once for
+  the fix of a regression metal2vulkan caused. Until then, develop
   against a local checkout of it ([docs/development.md](docs/development.md),
   "A local metal2vulkan"). A regression a move brings is fixed forward on
   development, in metal2vulkan or here. Holding, dropping or rolling back the
