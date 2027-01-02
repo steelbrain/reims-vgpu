@@ -47,7 +47,7 @@ use std::process::{Command, Stdio};
 
 pub const REPO: &str = "https://github.com/steelbrain/reims-util";
 /// The commit [`install`] installs.
-pub const REV: &str = "18fa104d6bcc957a6d761aa4a17b405949f6655f";
+pub const REV: &str = "7b660665d54b72c7ea1f5255a4c5c577a9a49a06";
 
 /// The reims-util binary: `REIMS_CTL_UTIL`, else the one beside reims-ctl, where both are
 /// installed, else the first on PATH.
@@ -137,7 +137,7 @@ pub fn before_update_opencore(stale: Option<&str>) -> String {
     stale.map(|n| format!("{n}; then ")).unwrap_or_default()
 }
 
-/// `reims-util --version`: "reims-util 2026-12-30.18fa104", the version of the commit it was built
+/// `reims-util --version`: "reims-util 2027-01-02.7b66066", the version of the commit it was built
 /// from.
 pub fn version(bin: &Path) -> Option<String> {
     let o = ask(Command::new(bin).arg("--version")).ok()?;
