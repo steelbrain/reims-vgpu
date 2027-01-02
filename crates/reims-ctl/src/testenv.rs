@@ -104,13 +104,14 @@ pub(crate) use share_turns;
 
 /// The programs on PATH that reims-ctl asks of the host's hardware, but for `vulkaninfo`, whose
 /// name a test gives a report (logs.rs): of its GPUs and displays, `nvidia-smi` through NVIDIA's
-/// driver, `nmcli` and `iw` of its Wi-Fi, `bluetoothctl` and `busctl` of its Bluetooth, and
-/// `journalctl` and `systemctl` of the services that share the two.
+/// driver, `pmset` of a Mac's battery, `nmcli` and `iw` of its Wi-Fi, `bluetoothctl` and `busctl` of
+/// its Bluetooth, and `journalctl` and `systemctl` of the services that share the two.
 #[cfg(unix)]
-const HOST_TOOLS: [&str; 10] = [
+const HOST_TOOLS: [&str; 11] = [
     "nvidia-smi",
     "lspci",
     "system_profiler",
+    "pmset",
     "nmcli",
     "iw",
     "bluetoothctl",

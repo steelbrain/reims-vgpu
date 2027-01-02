@@ -32,7 +32,8 @@
 //! - the library's log (`REIMS_VGPU_LOG`) in QEMU's, whose lines have their times: with logs on at
 //!   their level, with the serial console; with logs off its warnings, its GPU's name, how
 //!   its window presents, the size of what it shows and the rate it refreshes at, its check of
-//!   NVIDIA's video and the first times a game took the pointer ([`LOGS_OFF`]).
+//!   NVIDIA's video, the first times a game took the pointer, and the host's battery and whether
+//!   macOS's driver was told of it ([`LOGS_OFF`]).
 //!
 //! On Windows the machine runs on WHPX, the Windows Hypervisor Platform, and its RAM is shared
 //! memory of QEMU's RAM backend (`memory-backend-ram,share=on`), which reims-vgpu's QEMU makes a
@@ -512,14 +513,18 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
 /// window from one whose window was made small later; the rate each display refreshes at, a line at
 /// each change of it, by which the frames of a minute are read; and when each of the first ten locks
 /// of the host's pointer by a game began and ended, so a report of a pointer that would not leave
-/// the window says whether one held it. They go into QEMU's log beside QEMU's own errors. The pick
+/// the window says whether one held it; and whether the host has a battery, whether macOS's driver
+/// takes it and what it was first told, a few lines a start of macOS, by which a report says why
+/// macOS shows none ([`crate::logs`]). They go into QEMU's log beside QEMU's own errors. The pick
 /// is what `show` names ([`crate::runtime::picked_gpu`]).
 const LOGS_OFF: &str = "warn,reims_vgpu_vulkan::device_choice=info,\
                         reims_vgpu_vulkan::rt_swapchain=info,\
                         reims_vgpu_graphics::size_log=info,\
                         reims_vgpu_graphics::rate_log=info,\
                         reims_vgpu::graphics::nvidia::landing_check=info,\
-                        reims_vgpu_window::game=info";
+                        reims_vgpu_window::game=info,\
+                        reims_vgpu::battery=info,\
+                        reims_vgpu_graphics::battery=info";
 
 /// A VM's RAM of `mem`, QEMU's size, where its library needs it shared: what the machine's
 /// options name it by, and the object that makes it. A shared memfd on Linux
@@ -3343,8 +3348,8 @@ pub(crate) mod tests {
     }
 
     /// With logs off the library still logs its warnings, its pick of a GPU, how its window
-    /// presents, the size of what it shows and the rate it refreshes at, its check of NVIDIA's video
-    /// and a game's locks of the pointer; with logs on, at their level.
+    /// presents, the size of what it shows and the rate it refreshes at, its check of NVIDIA's video,
+    /// a game's locks of the pointer and the host's battery; with logs on, at their level.
     #[test]
     fn the_librarys_warnings_are_logged_with_logs_off() {
         let mut vm = q35_vm();
@@ -3364,7 +3369,9 @@ pub(crate) mod tests {
              reims_vgpu_graphics::size_log=info,\
              reims_vgpu_graphics::rate_log=info,\
              reims_vgpu::graphics::nvidia::landing_check=info,\
-             reims_vgpu_window::game=info"
+             reims_vgpu_window::game=info,\
+             reims_vgpu::battery=info,\
+             reims_vgpu_graphics::battery=info"
         );
         vm.config.logs = Logs {
             enabled: true,

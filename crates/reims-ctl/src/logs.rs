@@ -22,7 +22,8 @@
 //! ([`facts`]). system.txt says too which firmware the VM boots, what kind of address the host's
 //! name servers have, what the PCI devices are that the VM is given, and on a Linux host what it
 //! has taken out of memory, how far its processors are in demand, what a running VM has in swap and
-//! what file system the VM's disk is on. gpu-check.txt says whether the host's GPU and driver answer right, checked by the VM's own QEMU
+//! what file system the VM's disk is on; and on every host what battery it has, and where its way to
+//! macOS's menu bar ended in the VM's last two starts ([`mod@battery`]). gpu-check.txt says whether the host's GPU and driver answer right, checked by the VM's own QEMU
 //! ([`mod@gpu_check`]).
 //! guest-panic.txt, where there is one, is the text of the last panic of its kernel that an x86-64
 //! VM's macOS left in the firmware's variables ([`crate::firmware_vars::last_panic`]). wireless.txt says how the
@@ -32,6 +33,7 @@
 //! OpenCore identity, USB and disk serials, and secret environment values) are replaced with
 //! stand-ins, and system.txt leaves out the host name, user id and display serial numbers.
 
+mod battery;
 mod facts;
 mod gpu_check;
 mod kernel;
@@ -181,6 +183,7 @@ fn bundle_with(vm: &Vm, host: Host, vulkaninfo: &str, radios: &wireless::Host) -
                 "passed-through PCI devices",
                 facts::passed_through(Path::new("/"), &commands).filter(|_| host.os == Os::Linux),
             ),
+            ("battery", Some(battery::report(vm, host))),
         ]);
     let mut state = run.state;
     state.extend(aes_in_log(&runtime::run_log(&vm.qemu_log())));
@@ -2615,6 +2618,7 @@ Graphics/Displays:
                 "{section}"
             );
         }
+        assert!(contains_bytes(system, b"\n== battery\nthis computer:\n"));
         // Where this host can run the VM, and so has a command for it.
         assert_eq!(
             entries.iter().any(|(n, _)| n.ends_with("/launch.sh")),

@@ -693,7 +693,7 @@ pub const FATAL: &str = "reims-vgpu: fatal: ";
 
 /// The lines of the last run in `log`, a VM's QEMU log: after the `----` that ends the command a
 /// start writes to the log ([`start`]), each start's log a new file; and the lines before it.
-fn last_run(log: &str) -> (Vec<&str>, Vec<&str>) {
+pub(crate) fn last_run(log: &str) -> (Vec<&str>, Vec<&str>) {
     let lines: Vec<&str> = log.lines().collect();
     match lines.iter().rposition(|l| l.trim() == "----") {
         Some(i) => (lines[..i].to_vec(), lines[i + 1..].to_vec()),
