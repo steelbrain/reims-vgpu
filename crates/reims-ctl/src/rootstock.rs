@@ -10,9 +10,9 @@
 //! VMs run on TCG.
 
 /// The release's archive.
-pub const URL: &str = "https://github.com/steelbrain/rootstock/releases/download/v0.1.0-beta.7/rootstock-0.1.0-beta.7-x86_64.tar.gz";
+pub const URL: &str = "https://github.com/steelbrain/rootstock/releases/download/v0.1.0-beta.8/rootstock-0.1.0-beta.8-x86_64.tar.gz";
 /// Its SHA-256.
-pub const SHA256: &str = "9369a987f7b4985a7fe230709f3ace4109da30d3cb661b32ba4cd7336417782e";
+pub const SHA256: &str = "41943bb3621f4534d96f26d9165a2cf9047f11f43d51900a63a376a0a23cc1e8";
 /// The version of what the monitor and QEMU share, which QEMU's `accel/rootstock` has to be of too.
 pub const ABI: u32 = 8;
 
