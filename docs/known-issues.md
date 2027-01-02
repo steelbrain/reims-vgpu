@@ -127,6 +127,19 @@ you can clear them:
 reims-ctl set mac --env REIMS_VGPU_READBACK_PRESENT= --env REIMS_VGPU_FORCE_SCANOUT_DRAW=
 ```
 
+## On Windows, WSM hides the window of every VM
+
+If WSM (Windows Subsystem for macOS) is on your PC, your VM's window can vanish as it opens, though
+the VM runs. WSM runs its own macOS VM out of sight: several times a second it moves the windows of
+every program called `qemu-system-x86_64.exe` off the screen, and your VM runs in a program of that
+name too. So the window goes back as soon as you move it on screen, with reims-vgpu's graphics or
+with `--graphics vmware-svga`, and a VM of another app that runs QEMU is hidden the same way. We read
+this in the source of WSM 0.3.0.
+
+Quit WSM, and end its background service, `wsmd.exe`, in Task Manager if it still runs. Then shut
+your VM down and start it again. WSM can start with Windows, so turn that off in its settings if you
+want it to stay out. While you use WSM, `reims-ctl view NAME` shows your VM's screen in a terminal.
+
 ## Video on Windows
 
 We've found three bugs when a guest plays 4K H.264 video on a Windows host. We test that on an
