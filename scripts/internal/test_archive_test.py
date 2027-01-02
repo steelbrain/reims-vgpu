@@ -3,6 +3,7 @@
 Radeon under a kernel that its tests could lock up runs without those. Stand-ins for dispatch.sh and potluck note
 what they were given. xtask's tests run it."""
 
+import json
 import os
 import re
 import shutil
@@ -200,6 +201,38 @@ echo "job $2 is running"
         self.assertIn("is taken back: later is held by lane early", ran.stdout + ran.stderr)
         self.assertEqual((said / "asked").read_text().count("cancel "), 1)
 
+    def test_the_tests_at_rest_give_way_to_each_job_of_ours_with_a_card(self):
+        """Their build's 9 GiB kept a boot of a branch to be landed waiting, and their cards' jobs gave way to the
+        landing's own checks alone (2027-01-02)."""
+        job = lambda id, node, runs=False, gpus=(), **labels: {
+            "id": id, "node": node if runs else None,
+            "spec": {"on": {} if runs else {"node": node}, "request": {"gpus": list(gpus)}, "labels": labels}}
+        theirs = job("c-1", "b", gpus=["1002:1900"], lane="pin")
+        for running, queued, left in (
+                ([], [job("c-2", "b", gpus=["1002:1900"], lane="pin", **{"sent-by": "1"})], "build: waits: {} pin c-2"),
+                ([], [job("c-3", "b", lane="land-boots")], "build: waits: {} land-boots c-3"),
+                ([job("c-4", "b", True, ["1002:1900"], lane="pin", **{"sent-by": "1"})], [], "1-1002-1900-b: waits: {} pin c-4"),
+                ([], [theirs, job("c-5", "c", gpus=["1002:1900"], lane="pin", **{"sent-by": "1"}),
+                      job("c-6", "b", lane="pin", **{"sent-by": "1"})], None)):
+            said = self.root / "said"
+            shutil.rmtree(said, ignore_errors=True)
+            said.mkdir()
+            (said / "first").write_text(json.dumps({"running": running, "queued": queued}))
+            self.put(self.root / "bin/potluck", """#!/bin/sh
+case $1 in
+  wait) echo "     Summary [ 1.000s] 1 test run: 1 passed, 0 skipped" ;;
+  why) echo "job $2 is running" ;;
+  status) echo >> "$SAID/looks"
+    if [ "$(wc -l < "$SAID/looks")" -lt 12 ]; then cat "$SAID/first"; else echo '{"queued": [], "running": []}'; fi ;;
+esac
+""")
+            ran = subprocess.run([self.main / "scripts/internal/test-archive.sh", "--build-on", "b", "--alone", "1002:1900/b"],
+                                 env={**self.env, "ASKS_AGAIN": "0", "LANE": "land-tests-at-rest"},
+                                 capture_output=True, text=True, cwd=self.main, timeout=60)
+            told = ran.stdout + ran.stderr
+            self.assertEqual(ran.returncode, 0, told)
+            self.assertEqual(re.findall(r"\S+: waits: .*", told), [left.format("its machine is left to")] if left else [], told)
+
     def test_a_job_for_a_whole_machine_gives_way_to_a_landings_check(self):
         """The tests at rest waited for two machines to empty, and while they did nothing else began there (2027-01-02)."""
         self.put(self.root / "bin/potluck", """#!/bin/sh
@@ -231,11 +264,10 @@ exit 0
                              capture_output=True, text=True, cwd=self.main, timeout=60)
         told = ran.stdout + ran.stderr
         self.assertEqual(ran.returncode, 0, told)
-        self.assertIn("1-1002-1900-b: waits: its machine is left to land-ctl-tests c-1", told)
+        self.assertIn("build: waits: its machine is left to land-ctl-tests c-1", told)
         self.assertRegex(told, r"job j-\d+ is taken back: its machine is left to land-lints c-2")
         self.assertEqual((said / "asked").read_text().count("cancel "), 1)
         sent = [x.read_bytes().split(b"\0") for x in said.glob("*.sent")]
-        # The build, which shares its machine, waits for nobody.
         self.assertEqual(sorted(b"--exclusive" in x for x in sent), [False, True, True])
 
     def test_a_machine_that_was_let_go_is_asked_again(self):

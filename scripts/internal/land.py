@@ -698,7 +698,7 @@ def kept(status):
     """The machines left to a job that waits to have one alone, if it is as urgent as a landing's: each job
     that starts there meanwhile keeps it waiting, and behind one that holds the line none starts. And those on
     which one measures time, where dispatch.sh refuses a landing's. Not those of tests-at-rest, whose job is taken
-    back where a landing's check comes to wait (test-archive.sh)."""
+    back where another of ours comes to wait (test-archive.sh)."""
     measured = {n["facts"]["node"] for n in status["nodes"] if timed(status, n["facts"]["node"], "land", 5)}
     return measured | {machine_of(j) for j in status["queued"] if j["spec"]["priority"] >= 5
             and (j["spec"]["request"]["exclusive"] or j["spec"].get("hold_line"))

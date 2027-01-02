@@ -17,7 +17,8 @@
 # device run once more in a job of their own on that card, a Radeon, with the machine to itself: one at a time,
 # each from the card's lowest clock (at-rest.sh). Work beside them keeps the clock up, and some faults show only
 # from rest (docs/lessons.md). While that job waits it keeps others from the machine, so it waits for none that a
-# landing's check waits for or runs on. It runs from a clean
+# landing's check, a boot or another job of ours with a card waits for or runs on. Where every card is given with
+# --alone, nor does the build go where one waits. It runs from a clean
 # checkout, at its HEAD, prints each card's result and fails where the build or a card's tests did.
 # A test that lacks what it needs on a card says so (`skipped: WHY`, `WHY: skipped`, `WHY; unchecked`)
 # and passes: the result has how many did, and the reasons. One whose process died by a signal is
@@ -261,7 +262,7 @@ usage() {
   exit 2
 }
 build_on= repeat=
-cards=() ignored=() alone=() whole=()
+cards=() ignored=() alone=() whole=() comes_last=
 while [ $# -gt 0 ]; do
   case $1 in
     --build-on) build_on=${2:-}; shift; shift || usage ;;
@@ -295,11 +296,11 @@ script=scripts/internal/test-archive.sh
 
 # send NAME PLACE DISPATCH-ARGS...: dispatches a job to PLACE (NODE, CARD/NODE or CARD), and leaves its
 # id in $id and what the dispatch said in $out/NAME.json. 64 where a lane holds the machine (hold.py) or measures time there,
-# and for a job that wants the machine to itself, where a landing's check waits or runs.
+# and for a job that comes last, where another of ours waits or runs (ours).
 send() {
   local name=$1 place=$2 on=(--on linux)
   shift 2
-  landing "$place" > "$out/$name.err"
+  ours "$place" > "$out/$name.err"
   [ ! -s "$out/$name.err" ] || return 64
   case $place in *:*) on+=(--gpu "${place%%/*}") ;; esac
   case $place in
@@ -414,31 +415,35 @@ job() {
   return $state
 }
 
-# held PLACE: who else than this run's lane holds its machine, or the check that a job for the whole of it gives way to.
+# held PLACE: who else than this run's lane holds its machine, or the job of ours that this one gives way to there.
 held() {
   ! git config land.hold > /dev/null || scripts/internal/hold.py --against "${1##*/}" "${LANE:-test-archive}"
-  landing "$1"
+  ours "$1"
 }
 
-# landing PLACE: the check of a landing that waits or runs on its machine, where this job wants that to itself.
-landing() {
-  [ ${#whole[@]} = 0 ] || potluck status --json 2> /dev/null | python3 -I -c '
+# ours PLACE: a landing's check or a job of ours with a card that waits for the machine of a job that comes last
+# (comes_last=waiting), or runs on it too (comes_last=there). dispatch.sh gives each job of ours the label sent-by.
+ours() {
+  [ -z "$comes_last" ] || potluck status --json 2> /dev/null | python3 -I -c '
 import json, sys
-place, own = sys.argv[1:]
+place, own, last = sys.argv[1:]
 try:
     status = json.load(sys.stdin)
 except ValueError:
     sys.exit()
-for job in status["queued"] + status["running"]:
-    lane = (job["spec"].get("labels") or {}).get("lane", "")
-    if lane.startswith("land-") and lane != own and place in (job.get("node"), (job["spec"].get("on") or {}).get("node")):
-        sys.exit(print("its machine is left to", lane, job["id"]))' "${1##*/}" "${LANE:-test-archive}"
+for job in status["queued"] + (status["running"] if last == "there" else []):
+    labels, card = job["spec"].get("labels") or {}, (job["spec"].get("request") or {}).get("gpus")
+    lane = labels.get("lane", "")
+    if (lane.startswith("land-") or card and "sent-by" in labels) and lane != own and place in (
+            job.get("node"), (job["spec"].get("on") or {}).get("node")):
+        sys.exit(print("its machine is left to", lane or "a job of no lane", job["id"]))' "${1##*/}" "${LANE:-test-archive}" "$comes_last"
 }
 
 # gave_way NAME: why the job NAME was not run to its end where it gave way to the machine's owner.
 gave_way() { sed -n 's/^yield-job: \(NOT RUN: .*\)$/\1/p' "$out/$1.log" 2> /dev/null | tail -1; }
 
 start=$(date +%s)
+[ "${#alone[@]}" != "${#cards[@]}" ] || comes_last=waiting
 job build "$build_on" --timeout 30m --ram "${BUILD_RAM:-9}" --cpu 16 ${CARRY:+--carry "$CARRY"} -- \
   bash -lc "exec $script --job build '$dir'"
 rc=$?
@@ -458,9 +463,9 @@ for card in "${cards[@]}"; do
   number=$((number + 1))
   name=$number-${card//[^A-Za-z0-9]/-}
   if [ -n "${alone[number - 1]:-}" ]; then
-    more=" --alone" whole=(--exclusive)
+    more=" --alone" whole=(--exclusive) comes_last=there
   else
-    more= whole=()
+    more= whole=() comes_last=
     [ -z "$repeat" ] || [ $number != $repeats ] || more=$(printf ' %q' --repeat "$repeat")
     for tests in ${ignored[@]+"${ignored[@]}"}; do
       case $card in "${tests%%=*}":*) more+=$(printf ' %q' --ignored "${tests#*=}") ;; esac
