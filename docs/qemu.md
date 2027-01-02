@@ -5039,8 +5039,8 @@ lacks one of them.
 - **The boot.** The script boots APFS clones of the guest's disks (`cp -c`;
   `cp --reflink=always` on Linux) in its log directory and removes them at
   the end, with 8 GiB, 4 CPUs, the device, `REIMS_VGPU_WINDOW=0` and
-  `REIMS_VGPU_LOG=info`, and forwards SSH from port 10090 (`-p`). Under TCG
-  and KVM the guest's RAM is a shared memfd, as `reims-ctl` gives its VMs on Linux:
+  `REIMS_VGPU_LOG=info`, and forwards SSH from port 10090 (`-p`). Under TCG,
+  Rootstock and KVM the guest's RAM is a shared memfd, as `reims-ctl` gives its VMs on Linux:
   `-machine vmapple,...,memory-backend=ram,dump-guest-core=off` and
   `-object memory-backend-memfd,id=ram,size=8G,share=on`. Under HVF the RAM
   stays QEMU's own, which the device maps with no file on macOS ("The
@@ -5060,7 +5060,8 @@ lacks one of them.
 - **The checks**, each a line with PASS or FAIL and what it found, then the
   verdict. The header of `firmware/ambrosia/check-boot.sh` says what each one
   reads and why, and what makes a reading fail as unread. Under TCG the
-  guest's commands and the waits have 5 times their HVF limits.
+  guest's commands and the waits have 5 times their HVF limits, and under
+  Rootstock twice.
 With the module's bundle alone (`make bundle`, no `Kernel` > `Add`), `kexts`,
 `windowserver-metal` and `metal-app` fail, as they need the kexts, and the
 other checks pass.
@@ -5071,6 +5072,16 @@ are `guest/prebuilt-arm64e` (`make -C guest prebuilt-arm64e`):
 `GRAFT=guest/prebuilt-arm64e/Graft-arm64e.kext`,
 `REIMS_GRAPHICS=guest/prebuilt-arm64e/ReimsGraphics.kext` and
 `RGFXGATE=guest/prebuilt-arm64e/RgfxGate.kext`.
+
+**A Rootstock run** (`-r`) boots the guest on an x86-64 Linux host as
+`reims-ctl` does where Rootstock can run the VM, and so is the one that checks
+what users there get; a TCG run checks what they get where it can't. It needs
+what a TCG run needs (below), a QEMU configured with `--enable-rootstock`, and
+Rootstock's monitor in that QEMU's data folder, where
+`scripts/rootstock.sh monitor crates/reims-ctl/src/rootstock.rs DIR` puts the
+pinned release's. Its limits are twice HVF's, 180 s to SSH. The `accelerator`
+check of every run prints what QEMU says it runs the guest on, and fails where
+that isn't what the run asked for.
 
 **A TCG run** (`-t`) runs on a Linux member. What it needs:
 - **A node** with copies of the arm64 guests, each with its `vm.toml`. The

@@ -2,7 +2,7 @@
 # Boots one arm64 macOS guest on Ambrosia with a configuration bundle, ours by default, and checks
 # the boot as Ambrosia's done list has it: one line a check, then the verdict.
 #
-#   firmware/ambrosia/check-boot.sh -f AMBROSIA [-q QEMU] [-t | -k] [-b BUNDLE] [-T TOOLS] [-p PORT]
+#   firmware/ambrosia/check-boot.sh -f AMBROSIA [-q QEMU] [-r | -t | -k] [-b BUNDLE] [-T TOOLS] [-p PORT]
 #                                   [-o OUT] [-e ECID] VM_DIR
 #
 #   VM_DIR   the guest: disk.img, aux.img.trimmed (or aux.img, which a trimmed copy is made of),
@@ -14,6 +14,11 @@
 #   -f FILE  Ambrosia's image: target/ambrosia.bin after its `make`, or a release's ambrosia.bin
 #   -q FILE  our QEMU's qemu-system-aarch64 with reims-graphics-pci (docs/qemu.md, "arm64 guests:
 #            the device on Ambrosia"); default $QEMU
+#   -r       Rootstock, on an x86-64 Linux host, as reims-ctl runs an arm64 VM there, in place of HVF:
+#            what its users get, where -t is what they get where Rootstock can't run the VM. QEMU
+#            finds the monitor, rootstock.bin, in its data folder (scripts/rootstock.sh puts it
+#            there), and ends where it has none. It takes its GPU as -t does, and what it
+#            translates is kept in the boot's clones, so each boot is a first one.
 #   -t       TCG, for a Linux member, in place of HVF (docs/qemu.md, "arm64 guests: the boot
 #            check of our configuration", says what such a run needs). The device runs on the GPU
 #            MESA_VK_DEVICE_SELECT names, else on the one GPU a potluck job holds (POTLUCK_GPUS);
@@ -33,7 +38,7 @@
 # The guest runs with 8 GiB and 4 CPUs, as Ambrosia's tested boots do, with QEMU's
 # REIMS_VGPU_WINDOW=0 (no window on the host) and REIMS_VGPU_LOG=info with the display's flips
 # (reims_vgpu::graphics::shown at debug).
-# Under TCG and KVM, on Linux, its RAM is a shared memfd, as reims-ctl's VMs on Linux have it. The
+# Under Rootstock, TCG and KVM, on Linux, its RAM is a shared memfd, as reims-ctl's VMs on Linux have it. The
 # device maps the memfd-backed main RAM in place and leaves out vmapple's firmware and configuration
 # regions, which have no file behind them and hold no IOSurface, so every surface still maps in place
 # (docs/qemu.md, "arm64 guests: the boot check of our configuration").
@@ -41,6 +46,9 @@
 # GUEST_PASS (default aneesiqbal, as every owner VM), and copy the probes into ~/ambrosia-check.
 #
 # The checks, each PASS or FAIL with what it found:
+#   accelerator
+#              QEMU runs the guest on the accelerator asked for, as its own QMP query-accelerators
+#              names it. A QEMU that doesn't say fails.
 #   firmware   Ambrosia entered the kernel. Where it stops the boot instead ("bad configuration:
 #              ...", "boot failed: ...", docs/running.md in Ambrosia), this fails with its line,
 #              QEMU is stopped, and the guest's checks fail as not run.
@@ -48,8 +56,10 @@
 #              entry that finds nothing stops no boot (Ambrosia's Expect would), and what it is
 #              for is then missing: config.plist's refuses Intel programs, which panic a VM's kernel.
 #   console    Ambrosia logged the module's early console.
-#   ssh        the guest took an SSH login within 90 s of QEMU's start under HVF and KVM, 450 s under
-#              TCG.
+#   ssh        the guest took an SSH login within 90 s of QEMU's start under HVF and KVM, 180 s under
+#              Rootstock and 450 s under TCG. Rootstock's cold starts of 26.6.2 and 27.3 took 33 to
+#              62 s (Radeon 780M, 2027-01-01).
+#              Under Rootstock the guest's commands and the other waits have twice their HVF limits.
 #              Under TCG every command the checks run in the guest, each SSH login the boot waits
 #              on, and the wait for the desktop have 5 times their HVF limits.
 #              A check whose reading in the guest printed nothing (its command failed or ran
@@ -73,7 +83,9 @@
 #              tenth dropped or unanswered; a line without one of those counts fails. Under TCG it
 #              passes on OK, frames presented and at most 3 unanswered; its drops and rates are
 #              printed but not judged, as the emulated CPU sets the rate WindowServer composites
-#              at, and pacing is judged under HVF and KVM only. Beside the probe's line, the
+#              at, and so under Rootstock: pacing is judged under HVF and KVM only. One run on
+#              Rootstock presented 601 frames at 60.0 a second and dropped none (26.6.2,
+#              Radeon 780M, 2027-01-01). Beside the probe's line, the
 #              host's count of display flips during the probe's call, WindowServer's own present
 #              rate, to read its drops against. A probe that falls short while Setup Assistant
 #              runs fails as unread, naming it: its full-screen window covers the probe's, whose
@@ -178,12 +190,13 @@ s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("127.0.0.1", int(sys.argv[1])))' "$1" 2> /dev/null
 }
 
-firmware= qemu=${QEMU:-} tcg=0 kvm=0 bundle=$here/build/Config.cpio tools=$here/build/guest-tools
+firmware= qemu=${QEMU:-} rootstock=0 tcg=0 kvm=0 bundle=$here/build/Config.cpio tools=$here/build/guest-tools
 port=10090 out= ecid=
-while getopts f:q:tkb:T:p:o:e:h opt; do
+while getopts f:q:rtkb:T:p:o:e:h opt; do
   case $opt in
   f) firmware=$OPTARG ;;
   q) qemu=$OPTARG ;;
+  r) rootstock=1 ;;
   t) tcg=1 ;;
   k) kvm=1 ;;
   b) bundle=$OPTARG ;;
@@ -198,12 +211,18 @@ shift $((OPTIND - 1))
 [[ $# -eq 1 ]] || usage
 # scripts/internal/dispatch.sh sets it in a job on a machine where none may (land.no-vm).
 [[ -z ${LAND_NO_VM:-} ]] || die "no job of ours starts a VM on $LAND_NO_VM without its owner's own word"
-((tcg + kvm < 2)) || die "-t and -k each name the accelerator: give one"
+((rootstock + tcg + kvm < 2)) || die "-r, -t and -k each name the accelerator: give one"
 vm=$1
 GUEST_USER=${GUEST_USER:-aneesiqbal} GUEST_PASS=${GUEST_PASS:-aneesiqbal}
 
 ram=8G
-if ((tcg)); then
+if ((rootstock)); then
+  [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die "-r is Rootstock on an x86-64 Linux host"
+  [[ -r /dev/kvm && -w /dev/kvm ]] || die "can't open /dev/kvm: join its group (usually kvm) and log in again"
+fi
+# Whether the host's CPU is not the guest's, so that the guest's pace is not judged (the header's metal-app).
+emulated=$((rootstock + tcg))
+if ((emulated)); then
   # The GPU the run is given (the header's -t). A potluck job's lease lists each GPU it holds as
   # vendor:device@bus, and an --exclusive job's lists every GPU of its node.
   if [[ -z ${MESA_VK_DEVICE_SELECT:-} ]]; then
@@ -214,11 +233,16 @@ if ((tcg)); then
       die "the job holds several GPUs ($gpu), as an --exclusive job does: name one in MESA_VK_DEVICE_SELECT (vendor:device!)"
     export MESA_VK_DEVICE_SELECT="${gpu%%@*}!"
   fi
+  machine=",memory-backend=ram,dump-guest-core=off"
+  mem=(-m "$ram" -object "memory-backend-memfd,id=ram,size=$ram,share=on")
+fi
+if ((rootstock)); then
+  # Its store is added once the boot has a place for it.
+  accel_name=Rootstock accel=(-accel rootstock) limit=180 desktop_wait=120 slow=2
+elif ((tcg)); then
   accel_name=TCG accel=(-accel tcg,thread=multi) limit=450 desktop_wait=300 slow=5
   # As reims-ctl gives it, only where the host has no pointer authentication either.
   [[ $(uname -m) != x86_64 ]] || accel+=(-cpu max,pauth-null=on)
-  machine=",memory-backend=ram,dump-guest-core=off"
-  mem=(-m "$ram" -object "memory-backend-memfd,id=ram,size=$ram,share=on")
 elif ((kvm)); then
   [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || die "-k is KVM on an arm64 Linux host"
   [[ -r /dev/kvm && -w /dev/kvm ]] || die "can't open /dev/kvm: join its group (usually kvm) and log in again"
@@ -567,6 +591,8 @@ fi
 
 # --- the boot -----------------------------------------------------------------------------------
 
+# As reims-ctl gives it (crates/reims-ctl/src/engine.rs). A comma ends an option's value, so QEMU takes it doubled.
+((!rootstock)) || accel=(-accel "rootstock,store=${clone//,/,,}/translated-code")
 t0=$(now)
 REIMS_VGPU_WINDOW=0 REIMS_VGPU_LOG=info,reims_vgpu::graphics::shown=debug "$qemu" "${accel[@]}" \
   -M "vmapple,uuid=$ecid$machine" "${mem[@]}" -smp 4 -bios "$firmware" \
@@ -587,7 +613,7 @@ qpid=$!
 
 # --- the checks ---------------------------------------------------------------------------------
 
-names=(firmware patches console ssh sip boot-args kexts windowserver-metal metal-app sole-holder bundle-install amfi-map
+names=(accelerator firmware patches console ssh sip boot-args kexts windowserver-metal metal-app sole-holder bundle-install amfi-map
   page-count ax-matrix icc amfi-refuse poweroff screen no-fatal)
 # What a check reports beside its verdict, printed under it: neither a pass nor a failure.
 findings=()
@@ -720,6 +746,30 @@ desktop_ready() {
   done
   rm -f "$out/screen.last"
 }
+
+# What QEMU runs the guest on, against the accelerator asked for. Prints what it found, and returns 0 where they are
+# one.
+#   accelerator_is ASKED ANSWER    ANSWER being QMP's to query-accelerators
+accelerator_is() {
+  local used
+  used=$(sed -n 's/.*"enabled": *"\([a-z]*\)".*/\1/p' <<< "$2")
+  if [[ -z $used ]]; then
+    echo "unread: QEMU does not say which accelerator it uses, and $1 was asked for"
+  else
+    echo "QEMU runs the guest on $used$([[ $used == "$1" ]] || echo ", and $1 was asked for")"
+  fi
+  [[ $used == "$1" ]]
+}
+# QEMU answers once it has made the machine, and not at all where it ended first.
+enabled=
+for _ in $(seq 60); do
+  enabled=$(qmp '{"execute": "query-accelerators"}' 2> /dev/null)
+  [[ -z $enabled ]] && kill -0 "$qpid" 2> /dev/null || break
+  sleep 0.5
+done
+asked=${accel[1]%%,*}
+if said=$(accelerator_is "$asked" "$enabled"); then verdict accelerator PASS "$said"; else verdict accelerator FAIL "$said"; fi
+echo "check-boot: $(detail accelerator)"
 
 # The boot, up to the SSH limit: Ambrosia's stop line, QEMU's exit, or the guest's login.
 stop= ssh_s= in_kernel=
@@ -885,7 +935,7 @@ if [[ -n $ssh_s ]]; then
     flips=$(tail -n +"$((q0 + 1))" "$out/qemu.log" | grep -c -E 'the display shows IOSurface [1-9]') secs=$((SECONDS - probe_t0))
     ws_say="WindowServer: $flips display flips in the probe's ${secs} s call ($(perl -e 'printf "%.1f", $ARGV[0] / ($ARGV[1] || 1)' "$flips" "$secs")/s); $ready_say before it"
     [[ -n $p0 ]] && ws_say="$ws_say; host over it: $(host_pressure_say "$p0" "$(host_pressure)" "$secs")"
-    if probe_passes "$probe" "$tcg"; then
+    if probe_passes "$probe" "$emulated"; then
       verdict metal-app PASS "${probe#present_probe: }; $ws_say"
     elif [[ -n $cover_say ]]; then
       verdict metal-app FAIL "unread: $cover_say; ${probe:-present_probe printed no result line}; $ws_say"

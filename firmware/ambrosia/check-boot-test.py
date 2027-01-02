@@ -252,6 +252,11 @@ def reading(name, *args):
     return p.stdout.strip() + p.stderr.strip(), p.returncode
 
 
+def answer(accelerator):
+    """What the script's qmp prints of QEMU's answer to query-accelerators."""
+    return json.dumps({"return": {"enabled": accelerator, "present": ["qtest", "rootstock", "tcg"]}})
+
+
 STAMP = "2026-01-02T03:04:05.678901Z reims-vgpu INFO reims_vgpu::graphics: "
 budget = STAMP + logged("crates/reims-vgpu/src/graphics.rs", "IOSurface device caches: {} MiB at most")
 made = STAMP + logged("crates/reims-vgpu/src/graphics/decode/mod.rs", "IOSurface device caches: {} made;")
@@ -291,6 +296,14 @@ READINGS = [
     ("a log with the library's lines", ("library_lines", [budget, made]), "2", 0),
     ("a log with none of the library's lines", ("library_lines", ["qemu: no device", "reims-vgpu: x"]),
      "0", 1),
+    ("QEMU on the accelerator asked for", ("accelerator_is", "rootstock", answer("rootstock")),
+     "QEMU runs the guest on rootstock", 0),
+    ("QEMU on TCG where Rootstock was asked for", ("accelerator_is", "rootstock", answer("tcg")),
+     "QEMU runs the guest on tcg, and rootstock was asked for", 1),
+    ("a QEMU that doesn't say its accelerator", ("accelerator_is", "tcg", '{"error": {"class": "CommandNotFound"}}'),
+     "unread: QEMU does not say which accelerator it uses, and tcg was asked for", 1),
+    ("a QEMU that ended first", ("accelerator_is", "tcg", ""),
+     "unread: QEMU does not say which accelerator it uses, and tcg was asked for", 1),
     ("a desktop's picture", ("desktop_colours", "245310 0.0412"), "", 0),
     ("a picture before the Dock and the wallpaper", ("desktop_colours", "10211 0.9460"), "", 1),
     ("a picture before the wallpaper", ("desktop_colours", "20733 0.8700"), "", 1),
