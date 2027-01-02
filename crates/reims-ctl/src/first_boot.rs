@@ -201,6 +201,8 @@ const CRASHED: &str = "eraser-crash";
 
 /// What [`wait`] needs of the VM's QEMU, apart so its tests run without one.
 pub trait Boots {
+    /// Whether the CPU of `vm`, whose first boot runs, is emulated ([`crate::engine::emulated`]).
+    fn emulated(&self, vm: &Vm) -> bool;
     /// Waits for the running first boot's end: QEMU's SHUTDOWN reason, [`CRASHED`], or `None`
     /// where QEMU ended without either.
     fn end(&mut self, vm: &Vm) -> Result<Option<String>>;
@@ -242,7 +244,7 @@ pub fn wait_on(
 ) -> Result<Option<Started>> {
     let name = vm.name();
     let mut early = 0;
-    progress(&waiting(vm));
+    progress(&waiting(vm, boots.emulated(vm)));
     loop {
         let end = match boots.end(vm) {
             Ok(end) => end,
@@ -322,20 +324,23 @@ pub fn wait_on(
 
 /// The one line said while `vm`'s first boot runs: what it does, that it is to be left alone until
 /// macOS's setup appears, with what one that is cut off costs, which is a new restore where the file
-/// system kept no clone of the restored disk; and that `reims-ctl start` finishes the VM where the
-/// wait ends first.
-fn waiting(vm: &Vm) -> String {
+/// system kept no clone of the restored disk; that the boot is slow where the VM's CPU is `emulated`,
+/// and nowhere else; and that `reims-ctl start` finishes the VM where the wait ends first.
+fn waiting(vm: &Vm, emulated: bool) -> String {
     let name = vm.name();
     let cut = match vm.dir.join(EACS_DISK).is_file() {
         true => "it starts over if it is cut off",
         false => "if it is cut off, macOS may have to be installed again",
     };
+    let slow = match emulated {
+        true => "; this computer has to emulate the VM's CPU, so that boot takes far longer",
+        false => "",
+    };
     format!(
         "its first boot runs: macOS makes its Data volume and then resets the VM on its own, \
-         after which this command finishes the VM and starts it again; where TCG emulates the \
-         VM's CPU, that boot takes far longer. Leave the VM running, and its window open, until \
-         macOS's setup appears: {cut}. If this command ends first, reims-ctl start {name} \
-         finishes the VM"
+         after which this command finishes the VM and starts it again{slow}. Leave the VM \
+         running, and its window open, until macOS's setup appears: {cut}. If this command ends \
+         first, reims-ctl start {name} finishes the VM"
     )
 }
 
@@ -382,6 +387,11 @@ struct Qemu<'a> {
 }
 
 impl Boots for Qemu<'_> {
+    fn emulated(&self, vm: &Vm) -> bool {
+        let engine = crate::engine::of(vm, self.host);
+        crate::engine::emulated(vm.config.profile, self.host, engine.as_deref())
+    }
+
     fn end(&mut self, vm: &Vm) -> Result<Option<String>> {
         let mut qmp = qmp::Qmp::connect(&socket(vm), CONNECT_WAIT)?;
         if reads_console(vm, self.host) {
@@ -499,6 +509,10 @@ mod tests {
     }
 
     impl Boots for Fake {
+        fn emulated(&self, _: &Vm) -> bool {
+            false
+        }
+
         fn end(&mut self, _: &Vm) -> Result<Option<String>> {
             Ok(self.ends.remove(0).map(String::from))
         }
@@ -590,14 +604,14 @@ mod tests {
         assert_eq!(
             said,
             [
-                waiting(&vm()),
+                waiting(&vm(), false),
                 ended_with("guest-reset"),
                 again.into(),
                 started_again("t", 100),
                 ended_with("guest-panic")
             ]
         );
-        for said in [waiting(&vm()), started_again("t", 100)] {
+        for said in [waiting(&vm(), false), started_again("t", 100)] {
             assert!(
                 said.ends_with("reims-ctl start t finishes the VM"),
                 "{said}"
@@ -634,7 +648,7 @@ mod tests {
             assert_eq!(
                 said,
                 [
-                    waiting(&vm()),
+                    waiting(&vm(), false),
                     format!(
                         "its first boot ended before it finished ({why}): reims-ctl start t \
                          finishes it"
@@ -668,13 +682,43 @@ mod tests {
             dir: dir.0.clone(),
             ..vm()
         };
+        let said = || waiting(&vm, false);
         let leave = "Leave the VM running, and its window open, until macOS's setup appears: ";
         let installed =
             format!("{leave}if it is cut off, macOS may have to be installed again. If");
-        assert!(waiting(&vm).contains(&installed), "{}", waiting(&vm));
+        assert!(said().contains(&installed), "{}", said());
         std::fs::write(vm.dir.join(EACS_DISK), "").unwrap();
         let over = format!("{leave}it starts over if it is cut off. If");
-        assert!(waiting(&vm).contains(&over), "{}", waiting(&vm));
+        assert!(said().contains(&over), "{}", said());
+    }
+
+    /// A first boot is said to be slow where the VM's CPU is emulated, and nothing is said of
+    /// emulation anywhere else: not on an arm64 host, nor where an accelerator of QEMU's own runs
+    /// the VM. Each first boot said "where TCG emulates the VM's CPU" once, on every computer.
+    #[test]
+    fn a_first_boot_speaks_of_emulation_only_where_there_is_any() {
+        use crate::host::{Arch, Os};
+        let slow = |said: &str| said.contains("emulate") && said.contains("takes far longer");
+        assert!(slow(&waiting(&vm(), true)));
+        let fast = waiting(&vm(), false);
+        assert!(
+            !["TCG", "emulat", "longer"].iter().any(|w| fast.contains(w)),
+            "{fast}"
+        );
+        for (os, arch, emulated) in [
+            (Os::Mac, Arch::Aarch64, false),
+            (Os::Linux, Arch::Aarch64, false),
+            (Os::Linux, Arch::X86_64, true),
+        ] {
+            let host = Host { os, arch };
+            let (headless, extras) = (true, &StartExtras::default());
+            let qemu = Qemu {
+                host,
+                headless,
+                extras,
+            };
+            assert_eq!(qemu.emulated(&vm()), emulated, "{host}");
+        }
     }
 
     /// A first boot whose eraser crashed is started again, said and counted as one whose EACS
@@ -713,7 +757,7 @@ mod tests {
         assert_eq!(
             said,
             [
-                waiting(&vm),
+                waiting(&vm, false),
                 again(2),
                 started_again("t", 100),
                 again(3),
