@@ -1229,6 +1229,31 @@ class Here(unittest.TestCase):
         self.assertIn("wait -q --max-wait 30s a-2", said)
         self.assertEqual((self.root / f"{'0' * 12}-ctl-lints.on").read_text(), "node=n1")
 
+    def test_a_leg_that_still_waits_goes_to_a_machine_that_came_free_since(self):
+        landing, sent, clock = self.landing(), [], [1000.0]
+        landing.waits = lambda job: True
+        landing.state = lambda job: "running" if job == "a-2" else "queued"
+
+        def send(words, copy):
+            sent.append((clock[0], words, copy))
+            # n2 refuses it once, as dispatch.sh does for a job that measures time there.
+            return (None if words == ["node=n2"] and len(sent) == 1 else "a-2"), mock.Mock()
+
+        def sleep(seconds):
+            clock[0] += seconds
+            self.assertLess(clock[0], 2000, "it never asked n2 again")
+
+        machines = lambda *_: [["node=n0"]] + [["node=n2"]] * (clock[0] < 1001 or clock[0] >= 1120)
+        with mock.patch.object(land, "machines_of", machines), mock.patch.object(time, "sleep", sleep), \
+                mock.patch.object(time, "time", lambda: clock[0]), \
+                mock.patch.object(land, "git", lambda *_, **__: types.SimpleNamespace(stdout="")):
+            self.assertEqual(landing.first("lints", {"a-1": ["node=n0"]}, "lints", send), ("a-2", ["node=n2"]))
+        self.assertEqual([(words, copy) for _, words, copy in sent], [(["node=n2"], "-2"), (["node=n2"], "-3")])
+        self.assertTrue(1120 <= sent[1][0] <= 1140, sent)
+        # The job left behind is cancelled, and the one that runs is not.
+        said = (self.root / "potluck.said").read_text().splitlines()
+        self.assertEqual([line for line in said if "cancel" in line], ["cancel a-1"])
+
     def test_the_lints_find_their_tools_on_a_machine_without_them(self):
         landing, sent = self.landing(), []
         landing.send = lambda line, answer: sent.append(line[-1]) or ("a-1", mock.Mock())

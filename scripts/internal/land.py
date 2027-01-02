@@ -79,7 +79,8 @@ Exit: 0 landed (or green, without --push); 1 a red leg, or a push refused; 2 not
 
 Machines: git's configuration names those that a leg of each kind may take, one value each, in the order to
 try them. A landing takes the first with room. Where none has any, the leg queues on each of them, and the
-first to start it runs it. One that a queued job wants to itself is left to that where there is another:
+first to start it runs it. One that a queued job wants to itself is left to that where there is another, and a leg
+that still waits asks for it again every two minutes:
   git config --add land.linux "node=NAME"
   git config --add land.nvidia "node=NAME gpu=ID"
 The kinds are linux; lints (a Linux machine with cbindgen); amd, nvidia, intel; atrest, a Radeon that shares its
@@ -103,6 +104,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -797,6 +799,8 @@ KACHE = re.compile(r"^kache: the existing OUT_DIR for \S+ links to a sealed buil
 # that a lane holds (land.hold) or measures time on (timed=yes), and the seconds until the leg asks again.
 FULL, ASKS_AGAIN = re.compile(r"^dispatch: refused: (?:.*\(land\.(?:onejob|atmost)\), and (.*? there)"
                               r"|(.* is held by .*) \(land\.hold\)|(.* measures time .*) \(timed=yes\))\.", re.M), 15
+# The seconds a leg stands in the queue before it looks for machines that have come free for it since.
+LOOKS_AGAIN = 120
 
 
 GREEN = "green"  # the directory beside the landings' with what Landing.record() names
@@ -924,16 +928,26 @@ class Landing:
 
     def first(self, name, copies, kind, send):
         """(job, words) of the first job to start: that of COPIES ({job: words}), or one of those that SEND queues
-        on every other machine of KIND, as nobody knows which has room first. The rest are cancelled then."""
-        for n, other in enumerate(machines_of(kind, self.repo), 2):
-            if other not in copies.values() and not self.stopping.is_set():
-                job, _ = send(other, f"-{n}")
-                if job:
-                    copies[job] = other
-        if len(copies) > 1:
-            say(f"{name}: queued on {len(copies)} machines: {', '.join(f'{j} ({w[0]})' for j, w in copies.items())}")
-        asked = told = time.time()
+        on every other machine of KIND, as nobody knows which has room first. The rest are cancelled then. A machine
+        left out, as another job had it to itself or dispatch.sh refused it, is asked again every LOOKS_AGAIN."""
+        number = itertools.count(2)  # no two copies answer in one file
+
+        def spread():
+            before = len(copies)
+            for other in machines_of(kind, self.repo):
+                if other not in copies.values() and not self.stopping.is_set():
+                    job, _ = send(other, f"-{next(number)}")
+                    if job:
+                        copies[job] = other
+            if len(copies) > before:
+                say(f"{name}: queued on {len(copies)} machines: {', '.join(f'{j} ({w[0]})' for j, w in copies.items())}")
+
+        spread()
+        asked = told = looked = time.time()
         while not self.stopping.is_set():
+            if time.time() - looked >= LOOKS_AGAIN:
+                looked = time.time()
+                spread()
             states = {job: "cancelled" if self.take_back(name, job, copies[job]) else self.state(job) for job in copies}
             started = [job for job in copies if states[job] not in ("queued", "cancelled")]
             if started or all(state == "cancelled" for state in states.values()):
