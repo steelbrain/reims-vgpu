@@ -6,7 +6,8 @@
 // methods a consumer overrides, start/stop/free, and note_vbl_ISR.
 // Each carries the signature its symbol in the arm64 kernel collections of
 // macOS 13.6 to 27.3 names; the parameter types are named only to produce
-// those manglings and declared no further.
+// those manglings and declared no further. get_displayed_surface's was read from
+// macOS 14.6.1 on.
 //
 // No symbol encodes a return type, so where nothing says what a method returns
 // it returns graft_iomfb_word, a 64-bit word that holds whatever the class's
@@ -153,6 +154,7 @@ public:
     virtual graft_iomfb_word set_block(task *owner, uint32_t type, uint32_t offset,
                                        const uint64_t *scalars, uint32_t count, const uint8_t *data,
                                        size_t size);
+    virtual graft_iomfb_word get_displayed_surface(task *owner, uint32_t *port, uint32_t layer);
     virtual graft_iomfb_word do_power_state_change_gated();
 
     // A non-virtual method a consumer may call. Graft resolves its symbol in the

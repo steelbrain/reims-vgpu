@@ -5,6 +5,26 @@ Each release of Graft, newest first. A version is the kext's
 that lists `ai.aneesiqbal.graft` 0.1.0 in its `OSBundleLibraries` loads with
 each later release that keeps it.
 
+## 0.5.1
+
+**Upgrading**
+
+- No consumer or client needs a rebuild. To override `get_displayed_surface`, a
+  synthesized display declares it against this release's SDK. The kexts do not
+  change, and Graft still declares `OSBundleCompatibleVersion` 0.1.0.
+- The arm64 boot firmware hands over nothing new.
+
+**The SDK**
+
+- The `IOMobileFramebufferLegacy` stand-in declares `get_displayed_surface`, so
+  a synthesized display can override it. WindowServer asks a display, as it
+  starts, for the surface the display shows. The live class answers with the
+  surface of its last swap, and so with none at a boot, and WindowServer then
+  begins in a mode that can have another scale than the display's own: on a
+  display that is not HiDPI, the boot logo was twice as large for some seconds.
+  A display that answers with its boot picture keeps the logo's size. The
+  method's symbol is the same on macOS 14.6.1 to 27.3.1.
+
 ## 0.5.0
 
 **Upgrading**

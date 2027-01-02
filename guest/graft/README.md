@@ -42,20 +42,35 @@ own.
 
 ## Status
 
-This is release 0.5.0. It passes the host tests and the build checks
-([CONTRIBUTING.md](CONTRIBUTING.md#checks)). A class a consumer derives from can
-name a sibling, a concrete Apple subclass, and Graft then checks at bind that
-each method the class leaves pure is still in the slot the consumer implements
-it in ([docs/manifest.md](docs/manifest.md#siblings)). The manifest format
-changed, so every bound consumer is rebuilt with this release's SDK.
+This is release 0.5.1. It passes the host tests and the build checks
+([CONTRIBUTING.md](CONTRIBUTING.md#checks)). The SDK's
+`IOMobileFramebufferLegacy` stand-in declares `get_displayed_surface`, so a
+synthesized arm64 display can answer WindowServer, which asks as it starts for
+the surface the display shows. A display that answers with its boot picture
+keeps the boot logo's size where the live class's answer, none, let it double
+for some seconds. Both kexts are byte for byte release 0.5.0's but for the
+version they carry and the build UUID.
 
-reims-vgpu verified it on x86-64 macOS 26.7.2 with SIP on, with a kext that
+reims-vgpu verified the declaration with its display driver, built against
+release 0.5.0's SDK with this one line added, on arm64 macOS 14.6.1, 15.6.1,
+26.6.2 and 27.3. Graft bound the driver on each, and its display drew the
+desktop. The boot logo kept its size, but at a display's very first start on
+macOS 14.6.1, and where the user had chosen a size of other pixels than the
+display starts with.
+
+In release 0.5.0 a class a consumer derives from can name a sibling, a concrete
+Apple subclass, and Graft then checks at bind that each method the class leaves
+pure is still in the slot the consumer implements it in
+([docs/manifest.md](docs/manifest.md#siblings)). The manifest format changed, so
+every bound consumer is rebuilt with that release's SDK or a later one.
+
+reims-vgpu verified 0.5.0 on x86-64 macOS 26.7.2 with SIP on, with a kext that
 derives from two classes whose siblings are in a boot-collection kext that was
 not loaded. Graft found the kext's method in every pure slot of both classes,
 bound it and opened its gate, and the kext ran. Built with two of those methods
 declared in the wrong order, it was refused by class, slot and both methods'
 names, and the guest went on to its desktop.
-On arm64e macOS 27.3 its display driver, rebuilt with this release's SDK, bound
+On arm64e macOS 27.3 its display driver, rebuilt with 0.5.0's SDK, bound
 and drew as with release 0.4.1, beside a client that was not rebuilt. That
 driver names no sibling on a class it derives from, so the check itself has not
 run in an arm64e guest.
