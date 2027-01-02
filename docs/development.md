@@ -73,7 +73,8 @@ scripts/internal/           what developing the project runs
                             (rootstock_pin_test.py is its test, as land.py's)
   dispatch.sh               potluck's dispatch for a job that names its machine,
                             and to no machine that takes no job of ours; one
-                            that asks for no GPU is shown none
+                            that asks for no GPU is shown none, and where no
+                            VM may start the job has to say it starts none
                             (dispatch_test.py is its test, as land.py's)
   hold.py                   holds a machine for one lane's measurement, for 3
                             hours at most: dispatch.sh sends it no other job

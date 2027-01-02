@@ -196,6 +196,8 @@ while getopts f:q:tkb:T:p:o:e:h opt; do
 done
 shift $((OPTIND - 1))
 [[ $# -eq 1 ]] || usage
+# scripts/internal/dispatch.sh sets it in a job on a machine where none may (land.no-vm).
+[[ -z ${LAND_NO_VM:-} ]] || die "no job of ours starts a VM on $LAND_NO_VM without its owner's own word"
 ((tcg + kvm < 2)) || die "-t and -k each name the accelerator: give one"
 vm=$1
 GUEST_USER=${GUEST_USER:-aneesiqbal} GUEST_PASS=${GUEST_PASS:-aneesiqbal}

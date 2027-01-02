@@ -289,7 +289,7 @@ dir=$root/${commit:0:12}-$(date +%s)-$$
 out=${OUT:-target/test-archive}
 mkdir -p "$out"
 common=(--json --kill-on-stall --without-submodule vendor/qemu --priority "${PRIORITY:-3}"
-  --label "lane=${LANE:-test-archive}")
+  --label "lane=${LANE:-test-archive}" --label vm=no)
 script=scripts/internal/test-archive.sh
 
 # send NAME PLACE DISPATCH-ARGS...: dispatches a job to PLACE (NODE, CARD/NODE or CARD), and leaves its

@@ -846,7 +846,7 @@ class Landing:
             key = hashlib.sha256(" ".join([*words, text]).encode()).hexdigest()[:8]
             return self.send([*dispatch_line(leg, step, words, self.options.priority), *extra, *carry,
                               "--key", f"land-{tip[:12]}-{name}-{number}-{key}{again}", "--label", f"land={name}",
-                              "--label", f"lane=land-{name}",
+                              "--label", f"lane=land-{name}", "--label", "vm=no",
                               "--", "bash", "-lc", text], log.with_suffix(f".dispatch{copy}"))
 
         job, sent = send(words)

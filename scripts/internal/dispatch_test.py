@@ -99,6 +99,24 @@ class Dispatch(unittest.TestCase):
         self.assertIn("land.never", self.refused("--on", "node=theirs", "--", "true"))
         self.assertIn("land.never", self.refused("--workspace", "theirs-w3", "--gpu", "any", "--", "true"))
 
+    def test_a_machine_where_no_vm_may_start_takes_a_job_that_says_it_starts_none(self):
+        self.git("config", "--add", "land.no-vm", "Pair")
+        for place in (["--on", "node=pair"], ["--workspace", "pair-w3"]):
+            for label in ([], ["--label", "vm=yes"], ["--label", "lane=vm=no"], ["--label=vm=no", "--label", "vm=boot"]):
+                said = self.refused(*place, "--gpu", "2080", *label, "--", "true")
+                self.assertIn("(land.no-vm)", said)
+                self.assertIn("--label vm=no", said)
+            for label in (["--label", "vm=no"], ["--label=vm=no"]):
+                sent = self.sent(*place, "--gpu", "2080", *label, "--", "true")
+                self.assertEqual(self.given(sent)["LAND_NO_VM"], place[1].removeprefix("node=").removesuffix("-w3"))
+        self.assertNotIn("LAND_NO_VM", self.given(self.sent("--on", "node=plain", "--", "true")))
+
+    def test_a_guests_boot_starts_nothing_where_no_vm_may(self):
+        boot = HERE.parents[1] / "firmware/ambrosia/check-boot.sh"
+        ran = subprocess.run([boot, self.root], env={**self.env, "LAND_NO_VM": "pair"}, capture_output=True, text=True)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("starts a VM on pair", ran.stderr)
+
     def test_a_call_from_another_repository_goes_by_the_scripts_own_settings(self):
         other = self.root / "kit"
         other.mkdir()

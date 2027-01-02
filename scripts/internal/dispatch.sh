@@ -71,6 +71,15 @@
 #
 # A job with a card has the first N, and one without the N after them.
 #
+# A machine on which no job of ours may start a VM, unless its owner has said so himself, is one value each:
+#
+#   git config --add land.no-vm NAME
+#
+# A job for it is refused but with the label vm=no, by which whoever sends it says that it starts none. Where its
+# owner allows one, he has the setting taken out for it. The job finds the machine's name in LAND_NO_VM, and what
+# boots a guest starts nothing where that is set (firmware/ambrosia/check-boot.sh), so that a wrong label starts none
+# either.
+#
 # A machine that a lane measures on is held for it, for 3 hours at most:
 #
 #   scripts/internal/hold.py NAME LANE 90m
@@ -105,7 +114,7 @@ own() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$here" "$@"; }
 settings() { own config --get-all "$1"; }
 
 never=$(settings land.never) || refuse "git's configuration of $here names no land.never (or none): the machines that take no job of ours"
-nodes=() gpus=() system='' exclusive='' drivers='' ram='' key='' workspace='' lane='' priority=3 beside=''
+nodes=() gpus=() system='' exclusive='' drivers='' ram='' key='' workspace='' lane='' vm='' priority=3 beside=''
 options=()
 while [ $# -gt 0 ]; do
   value=
@@ -141,7 +150,7 @@ while [ $# -gt 0 ]; do
     --ram | --ram=*) ram=$value ;;
     --key | --key=*) key=$value ;;
     --priority | --priority=*) priority=$value ;;
-    --label | --label=*) case $value in lane=*) lane=${value#lane=} ;; esac ;;
+    --label | --label=*) case $value in lane=*) lane=${value#lane=} ;; vm=*) vm=${value#vm=} ;; esac ;;
     --env | --env=*) case $value in VK_DRIVER_FILES=*) drivers=own ;; esac ;;
   esac
   options+=("$1")
@@ -171,6 +180,12 @@ for node in "${nodes[@]}"; do
   if grep -qixF -- "$node" <<< "$never"; then
     refuse "$node takes no job of ours (land.never)"
   fi
+done
+for node in "${nodes[@]}"; do
+  grep -qixF -- "$node" <<< "$(settings land.no-vm)" || continue
+  [ "$vm" = no ] || refuse "no job of ours starts a VM on $node without its owner's own word (land.no-vm). One that" \
+    "starts none says so with --label vm=no; send a VM to another machine"
+  options+=(--env "LAND_NO_VM=$node")
 done
 if settings land.hold > /dev/null; then
   for node in "${nodes[@]}"; do
