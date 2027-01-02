@@ -340,6 +340,9 @@ class Dispatch(unittest.TestCase):
         for words in (["--on", "node=desk"], ["--on", "node=plain", "--label", "lane=early"],
                       ["--on", "node=plain", "--label=lane=early-2"], [*ours, "--key", "k7"]):
             self.sent(*words, "--", "true")
+        # One that has the machine and hasn't begun there: potluck has no start of it yet.
+        self.status([{**runs(7, lane="early", timed="yes"), "started_at": None}])
+        self.assertIn("a-7 of lane early, which measures time and runs there since 02:42", self.refused(*ours, "--", "true"))
         # One that waits, unless ours goes before it.
         self.status(queued=[job(8, lane="early", timed="yes")])
         for priority in [], ["--priority", "3"], ["--priority=2"]:

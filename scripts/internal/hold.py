@@ -91,7 +91,9 @@ def timed(status, machine, lane, priority, beside=""):
                 continue
             if owner and is_of(lane, owner) or state == "queued" and job["spec"]["priority"] < priority:
                 continue
-            since = datetime.fromtimestamp(job["started_at" if state == "running" else "submitted_at"] / 1000)
+            # One that has its machine and hasn't begun yet, as while its files go there, has no start.
+            at = job["started_at"] if state == "running" else None
+            since = datetime.fromtimestamp((job["submitted_at"] if at is None else at) / 1000)
             return (f"{machine} has job {job['id']} of {f'lane {owner}' if owner else 'no named lane'}, which measures time "
                     f"and {'runs' if state == 'running' else 'waits'} there since {since:%H:%M}")
     return None
