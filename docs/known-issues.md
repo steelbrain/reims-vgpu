@@ -1247,10 +1247,12 @@ as a trackpad's:
   VM's window has the keyboard, and where the desktop passes these on to apps. GNOME and KDE Plasma act
   on them themselves, and the guest gets none there.
 
-These work in our tests on Sway, with simulated touchpad input. On one laptop with Sway, scrolling
-worked and none of the others did, and we don't know why yet. If that's you too, run
-`reims-ctl set <vm> --logs`, restart the VM, try each gesture over the window, and send us what
-`reims-ctl report <vm>` makes: its log says where each gesture went. A pinch reaches only the app in
+These work in our tests on Sway, with simulated touchpad input. In one user's VM with macOS 15.8.5,
+scrolling worked and none of the others did. They worked once that VM was updated to macOS 26.7.5,
+on the same laptop. We don't know why: with macOS 15.8.5 they work here. macOS 14 and 15 also miss some
+pinches in our tests, a sixth to a third of them, and 26 misses none. If gestures don't work on
+macOS 26, run `reims-ctl set <vm> --logs`, restart the VM, try each gesture over the window, and send
+us what `reims-ctl report <vm>` makes: its log says where each gesture went. A pinch reaches only the app in
 front, so click its window first. Where a sideways swipe doesn't go back or forward, use the browser's
 buttons, or Command-[ and Command-].
 
