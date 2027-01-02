@@ -872,7 +872,7 @@ then the VM's edit form). To see whether this happened since the VM started, run
 Terminal:
 
 ```sh
-log show --last boot --predicate 'eventMessage CONTAINS "makes no buffer over"'
+/usr/bin/log show --last boot --predicate 'eventMessage CONTAINS "makes no buffer over"'
 ```
 
 The host's memory can run short too. Where a program lays a buffer over a file it reads, as many a

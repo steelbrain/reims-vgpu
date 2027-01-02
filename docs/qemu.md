@@ -640,7 +640,7 @@ that allows dtrace, `keepsyms=1`, and `OSBundleForceDTraceInit` (true) in the
 `Info.plist` of the ReimsGraphics.kext that OpenCore injects, which `make -C
 guest/kext DTRACE=1 BUILD=build/dtrace` builds. **Not measured**: whether the
 three give our global functions their probes. If they do, the command above
-lists about 314 entry probes, and `log show --last boot --predicate
+lists about 314 entry probes, and `/usr/bin/log show --last boot --predicate
 'eventMessage CONTAINS "OSBundleForceDTraceInit"'` prints no line.
 
 ## Linux hosts
@@ -1170,7 +1170,7 @@ which the display stood still. To see what a boot compiled, read the service's
 lines for QEMU's pid:
 
 ```sh
-log show --last 10m --info --debug --predicate \
+/usr/bin/log show --last 10m --info --debug --predicate \
   'process == "MTLCompilerService" AND eventMessage CONTAINS "qemu_system"'
 ```
 
@@ -4721,10 +4721,11 @@ not tried. An x86-64 guest gets none of this.
 Not **measured** by us: a whole sign-in, which needs an account, and so whether push notifications
 reach the VM. Without an account `apsd` connects to nothing, and whether it has its certificate goes
 by the serial number (above).
-To see how a guest fares, which needs no account (the second command prints the address):
+To see how a guest fares, which needs no account (the second command prints the address; zsh has a
+`log` of its own, so the first names macOS's by its path):
 
 ```sh
-log show --last boot --info --predicate 'process == "akd"' | grep ADIProvisioning
+/usr/bin/log show --last boot --info --predicate 'process == "akd"' | grep ADIProvisioning
 ioreg -p IODeviceTree -n chosen -r -d 1 | grep mac-address-wifi0
 ```
 
