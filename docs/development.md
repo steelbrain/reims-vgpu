@@ -496,7 +496,12 @@ nightly:
   a scheduled run would delete. It also builds the commit as a user does, with no version given, by
   `scripts/install-ctl.sh` and then by that install's `reims-ctl update`, and fails unless their
   `reims-ctl --version` prints the archive's line. Only the run on
-  the schedule, on master, publishes and deletes.
+  the schedule, on master, and an extra release's publish, and only the first deletes.
+- An extra release, between two scheduled ones, is made by hand, and rarely, by a push of master's head to
+  `steelbrain/release-now`: `git push origin refs/remotes/origin/master:refs/heads/steelbrain/release-now`
+  (`.github/workflows/extra-release.yml`). It makes the nightly and the weekly of that commit, each
+  where it has none yet, on any day, and deletes nothing. It fails at once for any other commit. Only
+  who may push to this repository can start it: a pull request's run, or a fork's, makes none here.
 - A push to `steelbrain/release-rehearsal` rehearses a publish for real: it makes the nightly's
   release under the tag `rehearsal-<version>`, which the prune and the weekly's notes never take,
   reads it back (a pre-release, its files at their sizes, its tag at the commit, one archive

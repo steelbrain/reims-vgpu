@@ -54,7 +54,8 @@
 #       or false: whether the day's second scheduled run has nothing to make up for.
 #   .github/release.sh prune-selftest
 #       The nightlies prune deletes, the last weekly, weekly-due and nightly-out on listings of
-#       weeklies and nightlies of every kind, against their answers, and what publish says of
+#       weeklies and nightlies of every kind, against their answers, in which runs publish makes a
+#       release, and what it says of
 #       GitHub's refusal on a repository whose workflow files moved and on one where they did not.
 #   .github/release.sh publish nightly|weekly VERSION COMMIT DIR [--dry-run]
 #       Publishes the release of COMMIT with the files in DIR (the four archives, Reims OS's ISO,
@@ -79,7 +80,8 @@
 #
 # A platform is install-ctl.sh's: linux-x86_64, linux-arm64, macos-arm64 or windows-x86_64.
 # publish and prune change GitHub's releases only in the workflow's run on its schedule, on
-# master (GITHUB_EVENT_NAME and GITHUB_REF, which GitHub sets), whose steps alone run them without
+# master (GITHUB_EVENT_NAME and GITHUB_REF, which GitHub sets), and publish in an extra release's too,
+# a push to steelbrain/release-now; those runs' steps alone run them without
 # --dry-run; anywhere else they stop before any change. rehearse and rehearsal-cleanup change them
 # only in its run on a push to steelbrain/release-rehearsal, and stop anywhere else. A rehearsal's
 # tag, rehearsal-VERSION, is neither a weekly's nor a nightly's, so prune and the weekly's notes
@@ -1258,6 +1260,7 @@ CASES
 1796904000 false
 CASES
   refused_selftest
+  publishing_selftest
   echo "prune-selftest: ok"
 }
 
@@ -1271,6 +1274,35 @@ rehearsing() {
 scheduled() {
   [[ ${GITHUB_EVENT_NAME:-} == schedule && ${GITHUB_REF:-} == refs/heads/master ]] ||
     die "$1 changes releases only in the release workflow's run on its schedule, on master; this is ${GITHUB_EVENT_NAME:-no workflow run} on ${GITHUB_REF:-no ref}: give --dry-run"
+}
+
+# publishing: stops publish unless this runs in the workflow's run on its schedule, on master, or in an
+# extra release's, a push to steelbrain/release-now.
+publishing() {
+  case "${GITHUB_EVENT_NAME:-} ${GITHUB_REF:-}" in
+    "schedule refs/heads/master" | "push refs/heads/steelbrain/release-now") ;;
+    *) die "publish makes releases only in the release workflow's run on its schedule, on master, or in an extra release's, a push to steelbrain/release-now; this is ${GITHUB_EVENT_NAME:-no workflow run} on ${GITHUB_REF:-no ref}: give --dry-run" ;;
+  esac
+}
+
+# publishing in each kind of run that there is, and that there could be.
+publishing_selftest() {
+  local event ref want got
+  while read -r event ref want; do
+    if (GITHUB_EVENT_NAME=$event GITHUB_REF=$ref publishing) 2>/dev/null; then got=yes; else got=no; fi
+    echo "  publishes on $event of $ref: $got"
+    [[ $got == "$want" ]] || die "prune-selftest: publish on $event of $ref: $got, not $want"
+  done <<'CASES'
+schedule refs/heads/master yes
+push refs/heads/steelbrain/release-now yes
+workflow_dispatch refs/heads/master no
+workflow_dispatch refs/heads/development no
+push refs/heads/master no
+push refs/heads/development no
+push refs/heads/steelbrain/release-rehearsal no
+pull_request refs/pull/1/merge no
+pull_request_target refs/heads/master no
+CASES
 }
 
 # refused COMMIT SAID: why GitHub refused a release of COMMIT with SAID, gh's error, where it is that
@@ -1329,7 +1361,7 @@ run() {
 publish() { # nightly|weekly VERSION COMMIT DIR [--dry-run]
   local kind=$1 version=$2 commit=$3 dir=$4 dry='' tag files notes args last said why
   [[ ${5:-} == --dry-run ]] && dry=1
-  [[ -n $dry ]] || scheduled publish
+  [[ -n $dry ]] || publishing
   files=("$dir"/*)
   [[ -f $dir/SHA256SUMS && ${#files[@]} -ge 2 ]] || die "$dir holds no archives and SHA256SUMS"
   notes=$(mktemp)

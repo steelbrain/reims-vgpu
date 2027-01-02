@@ -1,0 +1,23 @@
+# An extra release between two scheduled ones (docs/development.md, "Releases"), made by hand and rarely:
+# each one is decided for itself, and the branch goes once it is out. A push of master's head
+# to steelbrain/release-now publishes that commit's nightly and weekly, each where it has none yet.
+# release.yml does the work, and stops where the commit is not master's head. A workflow of its own, as
+# release.yml's pushes are chosen by the files they change, and a branch made at master's head changes
+# none. Only who may push to this repository can start it; a pull request starts nothing here.
+
+name: Extra release
+
+on:
+  push:
+    branches: [steelbrain/release-now]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release
+    # release.yml's publish job alone asks for the writing.
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml

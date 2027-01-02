@@ -1,6 +1,8 @@
 # Releases of reims-vgpu's binaries and of Reims OS (docs/development.md, "Releases"): at 08:00 UTC
-# each day, on master's head, and at 12:00 UTC where that made no nightly. Only those two runs, on
-# master, publish and delete. A push that changes this file, .github/release.sh, os/,
+# each day, on master's head, and at 12:00 UTC where that made no nightly. Between them, a push to
+# steelbrain/release-now makes an extra release of master's head (extra-release.yml, which calls this
+# workflow): the nightly and the weekly, each where the commit has none yet. Only those runs publish,
+# and only the scheduled ones delete. A push that changes this file, .github/release.sh, os/,
 # scripts/install-ctl.sh, scripts/install.ps1, QEMU or the release of Rootstock that goes with it
 # on any other branch runs all of it as a test, and prints what a scheduled run would do; a push to
 # steelbrain/release-rehearsal also publishes a release for real, reads it back and deletes it.
@@ -21,7 +23,7 @@ on:
     # The day's second run (the version job's SECOND names this line).
     - cron: '0 12 * * *'
   push:
-    branches-ignore: [master]
+    branches-ignore: [master, steelbrain/release-now]
     paths:
       - .github/workflows/release.yml
       - .github/release.sh
@@ -31,13 +33,16 @@ on:
       - scripts/rootstock.sh
       - crates/reims-ctl/src/rootstock.rs
       - vendor/qemu
+  # extra-release.yml's run.
+  workflow_call:
 
 permissions:
   contents: read
 
-# One run a ref at a time; a new one waits for the one in progress to end.
+# One run a ref at a time; a new one waits for the one in progress to end. An extra release counts as
+# master's, so a scheduled run that begins meanwhile finds its tags.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref == 'refs/heads/steelbrain/release-now' && 'refs/heads/master' || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -52,6 +57,7 @@ jobs:
       weekly: ${{ steps.version.outputs.weekly }}
       build: ${{ steps.version.outputs.build }}
       publish: ${{ steps.version.outputs.publish }}
+      extra: ${{ steps.version.outputs.extra }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,11 +70,13 @@ jobs:
       # Mondays, and on any day once the newest weekly is more than 7 days old (release.sh
       # weekly-due), so a week whose Monday run failed still gets one. A scheduled run with none
       # due builds nothing; a test builds all the same. The day's second scheduled run ends here
-      # where the day's nightly is out (release.sh nightly-out).
+      # where the day's nightly is out (release.sh nightly-out). An extra release has both due, on any
+      # day, and is of master's head alone.
       - name: The version, and the releases due
         id: version
         env:
           SCHEDULED: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/master' }}
+          EXTRA: ${{ github.event_name == 'push' && github.ref == 'refs/heads/steelbrain/release-now' }}
           SECOND: ${{ github.event_name == 'schedule' && github.event.schedule == '0 12 * * *' }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -79,6 +87,11 @@ jobs:
           listing=$(gh release list --limit 1000 --json tagName,isPrerelease,isDraft,publishedAt)
           weekly=$(.github/release.sh weekly-due "$now" <<< "$listing")
           nightly=true
+          if [ "$EXTRA" = true ]; then
+            head=$(git ls-remote origin refs/heads/master | cut -f1)
+            [ "$commit" = "$head" ] || { echo "::error::an extra release is of master's head, $head, and this is $commit"; exit 1; }
+            weekly=true
+          fi
           [ -z "$(git ls-remote --tags --refs origin "refs/tags/nightly-$version")" ] || nightly=false
           [ -z "$(git ls-remote --tags --refs origin "refs/tags/$version")" ] || weekly=false
           build=true publish=true
@@ -86,8 +99,8 @@ jobs:
             echo "today's nightly is out: this second run of the day has nothing to do"
             nightly=false weekly=false publish=false
           fi
-          if [ "$SCHEDULED" = true ] && [ "$nightly" = false ] && [ "$weekly" = false ]; then build=false; fi
-          echo "version $version of $commit: nightly due $nightly, weekly due $weekly, build $build, scheduled on master $SCHEDULED, the day's second run $SECOND"
+          if { [ "$SCHEDULED" = true ] || [ "$EXTRA" = true ]; } && [ "$nightly" = false ] && [ "$weekly" = false ]; then build=false; fi
+          echo "version $version of $commit: nightly due $nightly, weekly due $weekly, build $build, scheduled on master $SCHEDULED, extra $EXTRA, the day's second run $SECOND"
           {
             echo "version=$version"
             echo "commit=$commit"
@@ -95,6 +108,7 @@ jobs:
             echo "weekly=$weekly"
             echo "build=$build"
             echo "publish=$publish"
+            echo "extra=$EXTRA"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -200,12 +214,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
-      # Off the schedule on master: this commit built as a user builds it, with no version given,
+      # Where no release is made: this commit built as a user builds it, with no version given,
       # by install-ctl.sh and by that install's `reims-ctl update`; their reims-ctl must
       # print the archive's version line.
       - name: A user's install and update print the archive's version
         timeout-minutes: 40
-        if: ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/master') }}
+        if: ${{ !((github.event_name == 'schedule' && github.ref == 'refs/heads/master') || needs.version.outputs.extra == 'true') }}
         env:
           ARCHIVE: ${{ steps.pack.outputs.archive }}
         run: .github/release.sh routes "$ARCHIVE" "$PLATFORM" "$REIMS_VGPU_VERSION" "$RUNNER_TEMP/stage"
@@ -430,12 +444,13 @@ jobs:
           cat SHA256SUMS
           ls -l
 
-      # Only on the schedule on master: the publishing and the deleting.
+      # Only on the schedule on master, and for an extra release: the publishing. And on the schedule
+      # alone, the deleting.
       - name: Publish the nightly
-        if: github.event_name == 'schedule' && github.ref == 'refs/heads/master' && needs.version.outputs.nightly == 'true'
+        if: ((github.event_name == 'schedule' && github.ref == 'refs/heads/master') || needs.version.outputs.extra == 'true') && needs.version.outputs.nightly == 'true'
         run: .github/release.sh publish nightly "$VERSION" "$COMMIT" dist
       - name: Publish the weekly
-        if: github.event_name == 'schedule' && github.ref == 'refs/heads/master' && needs.version.outputs.weekly == 'true'
+        if: ((github.event_name == 'schedule' && github.ref == 'refs/heads/master') || needs.version.outputs.extra == 'true') && needs.version.outputs.weekly == 'true'
         run: .github/release.sh publish weekly "$VERSION" "$COMMIT" dist
       - name: Delete the nightlies older than 7 days
         if: github.event_name == 'schedule' && github.ref == 'refs/heads/master'
@@ -443,7 +458,7 @@ jobs:
 
       # Everywhere else: what a scheduled run would do, printed.
       - name: What a scheduled run would publish and delete
-        if: ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/master') }}
+        if: ${{ !((github.event_name == 'schedule' && github.ref == 'refs/heads/master') || needs.version.outputs.extra == 'true') }}
         run: |
           .github/release.sh publish nightly "$VERSION" "$COMMIT" dist --dry-run
           .github/release.sh publish weekly "$VERSION" "$COMMIT" dist --dry-run
