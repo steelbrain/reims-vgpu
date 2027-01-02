@@ -1275,19 +1275,20 @@ pub fn check_serial(serial: &str) -> Result<()> {
     let ok = (1..=31).contains(&serial.len()) && serial.bytes().all(|b| b.is_ascii_alphanumeric());
     if !ok {
         bail!(
-            "a serial number is 1 to 31 letters and digits, such as REIMS4K7PXW2M9Q, or new for a \
+            "a serial number is 1 to 31 letters and digits, such as REIMS4K7PXW2, or new for a \
              random one, not {serial:?}"
         );
     }
     Ok(())
 }
 
-/// A serial number of a VM's own: `REIMS` and 10 letters and digits from the OS's random source,
-/// without I, O, 0 and 1, which look alike. At 15 characters it is longer than a Mac's, which has
-/// 14 at most, so it is no real Mac's.
+/// A serial number of a VM's own: `REIMS` and 7 letters and digits from the OS's random source,
+/// without I, O, 0 and 1, which look alike. A Mac's has neither I nor O, by public descriptions of
+/// Apple's format, so it is no real Mac's. Its 12 characters are what macOS's push service takes:
+/// it refused the 15 that reims-ctl made before (docs/qemu.md, "arm64 guests: the serial number").
 pub fn random_serial() -> String {
     const OF: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut b = [0u8; 10];
+    let mut b = [0u8; 7];
     getrandom::fill(&mut b).expect("the OS's random source");
     let own = b.iter().map(|x| char::from(OF[usize::from(x % 32)]));
     "REIMS".chars().chain(own).collect()
@@ -4807,7 +4808,8 @@ pub(crate) mod tests {
         let (a, b) = (random_serial(), random_serial());
         assert_ne!(a, b);
         for s in [&a, &b] {
-            assert!(s.len() == 15 && s.starts_with("REIMS"), "{s}");
+            // macOS's push service takes 12 characters of this form, and refuses 15.
+            assert!(s.len() == 12 && s.starts_with("REIMS"), "{s}");
             assert!(!s[5..].contains(['I', 'O', '0', '1']), "{s}");
             check_serial(s).unwrap();
         }

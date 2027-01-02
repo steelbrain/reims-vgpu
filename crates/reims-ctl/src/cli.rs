@@ -3870,6 +3870,26 @@ fn apply_set(
     Ok(())
 }
 
+/// What `set --serial` says of the number it changed in an arm64 VM's settings, from those `before` to
+/// those `now`: the one macOS read until then, [`vm::QEMU_SERIAL`] where the settings named none, and
+/// how to set it back. None where it stays.
+fn serial_said(before: &vm::VmConfig, now: &vm::VmConfig) -> Option<String> {
+    let of = |c: &vm::VmConfig| -> Option<String> {
+        let saved = c.vmapple.as_ref()?.serial.clone();
+        let given = c.serial_in_extra_args().map(String::from);
+        Some((given.or(saved)).unwrap_or_else(|| vm::QEMU_SERIAL.into()))
+    };
+    let (had, has) = (of(before)?, of(now)?);
+    let name = &now.name;
+    (had != has).then(|| {
+        format!(
+            "{name}: its serial number was {had} and is now {has}. macOS reads it when the VM is \
+             shut down and started again, not at a restart. reims-ctl set {name} --serial {had} \
+             sets the old one back"
+        )
+    })
+}
+
 fn set(a: SetArgs, host: Host) -> Result<()> {
     let vm = Registry::load()?.open(&a.name)?;
     // Asked before the VM is held for the change: the host's Vulkan drivers and QEMU can take
@@ -3909,6 +3929,11 @@ fn set(a: SetArgs, host: Host) -> Result<()> {
         ""
     };
     println!("{}: saved{note}", vm.name());
+    if a.serial.is_some()
+        && let Some(n) = serial_said(&before, &vm.config)
+    {
+        println!("{n}");
+    }
     if a.settings.memory.is_some()
         && let Some(n) = memory_said(&vm, host)
     {
@@ -7001,12 +7026,21 @@ mod tests {
             let said = describe(&Vm::load(&dir).unwrap(), host, None);
             said.into_iter().find(|(k, _)| k == "serial").unwrap().1
         };
+        let settings = || Vm::load(&dir).unwrap().config;
+        let first = settings();
         set_to(&["--cpus", "3"]).unwrap();
         assert_eq!(saved(), None);
         assert_eq!(said(), "1234, QEMU's own");
+        assert_eq!(serial_said(&first, &settings()), None);
         set_to(&["--serial", "MYMAC01"]).unwrap();
         assert_eq!(saved().as_deref(), Some("MYMAC01"));
         assert_eq!(said(), "MYMAC01");
+        assert_eq!(
+            serial_said(&first, &settings()).unwrap(),
+            "t: its serial number was 1234 and is now MYMAC01. macOS reads it when the VM is shut \
+             down and started again, not at a restart. reims-ctl set t --serial 1234 sets the old \
+             one back"
+        );
         for bad in ["", "A-1", "A B", &"Z".repeat(32)] {
             let e = format!("{:#}", set_to(&["--serial", bad]).unwrap_err());
             assert!(e.contains("1 to 31 letters and digits"), "{bad}: {e}");
@@ -7015,6 +7049,19 @@ mod tests {
         set_to(&["--serial", "new"]).unwrap();
         let new = saved().unwrap();
         assert!(new.starts_with("REIMS"), "{new}");
+
+        // Back to either of those an earlier reims-ctl left: none saved, and so 1234, and one of 15
+        // characters.
+        for old in ["1234", "REIMSM9EDU3QQMX"] {
+            set_to(&["--serial", old]).unwrap();
+            assert_eq!(saved().as_deref(), Some(old));
+            let before = settings();
+            set_to(&["--serial", "new"]).unwrap();
+            let line = serial_said(&before, &settings()).unwrap();
+            let back = format!("reims-ctl set t --serial {old} sets the old one back");
+            assert!(line.ends_with(&back), "{line}");
+        }
+        let new = saved().unwrap();
 
         set_to(&["--extra-args", "-global vmapple-cfg.serial=MINE1"]).unwrap();
         assert_eq!(said(), "MINE1, from its extra args");
