@@ -915,6 +915,14 @@ With an Intel GPU, render on the processor with every build. When we last tried 
 November on an Iris Xe under Linux, the host's graphics driver needed more memory to prepare most of
 Blender's largest GPU programs than we let it take. We haven't tried on an Intel GPU since.
 
+## Blender's Cycles can't render on the GPU on an Apple silicon guest
+
+On an Apple silicon (arm64) guest on a Linux or Windows computer, Blender's Preferences > System
+lists no graphics card for Cycles, and its renders run on the processor. Blender for Apple silicon
+renders only on GPUs that have Apple's name, and the guest's GPU has the name of your card. We saw
+this with Blender 5.3.1 on a Radeon 780M. Blender's window and its Solid view do draw on the card.
+To render with Cycles on an AMD card, use an Intel (x86-64) guest and Blender 3.6, as above.
+
 ## An app that computes on the GPU could show garbage or hang on an Intel or AMD GPU
 
 On a Linux host with an Intel or AMD GPU, an app that uses the GPU to compute, and not only to draw,
