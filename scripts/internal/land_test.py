@@ -7,6 +7,7 @@ holds the landing meanwhile. How a leg waits for a machine of one job. And a leg
 the landing is stopped, and a second call beside it. Which legs a landing takes from another that was green on the
 same files, and which paths ask for the Mac's. xtask's tests run it."""
 
+import ast
 import contextlib
 import importlib.util
 import io
@@ -40,6 +41,15 @@ CHEAP = ["lints", "docs"]
 def held(machine, lane="early"):
     """land.hold's value where LANE holds MACHINE for an hour."""
     return f"{machine} {lane} {(datetime.now().astimezone() + timedelta(hours=1)).isoformat(timespec='seconds')}"
+
+
+class Scripts(unittest.TestCase):
+    def test_each_reads_on_python_3_9(self):
+        """A job on a Mac can find Apple's Python alone, which is 3.9: a `match` in cancel.py and hold.py ended
+        every script that reads them there (01-02)."""
+        for script in sorted(Path(__file__).parent.glob("[!.]*.py")):
+            with self.subTest(script.name):
+                ast.parse(script.read_text(), script.name, feature_version=(3, 9))
 
 
 class Origin(unittest.TestCase):

@@ -63,10 +63,10 @@ def main(lane, jobs):
 
 
 if __name__ == "__main__":
-    match sys.argv[1:]:
-        case [lane, "--sent", *files] if files and re.fullmatch(r"\w[\w.-]*", lane):
-            sys.exit(main(lane, [job for file in files for job in sent(Path(file).read_text(errors="replace"))]))
-        case [lane, *jobs] if jobs and all(re.fullmatch(r"\w[\w.-]*", word) for word in (lane, *jobs)):
-            sys.exit(main(lane, jobs))
-        case _:
-            sys.exit(__doc__)
+    words = sys.argv[1:]
+    lane, jobs = (words[0], words[1:]) if words else ("", [])
+    if jobs[:1] == ["--sent"] and jobs[1:] and re.fullmatch(r"\w[\w.-]*", lane):
+        sys.exit(main(lane, [job for file in jobs[1:] for job in sent(Path(file).read_text(errors="replace"))]))
+    if jobs and all(re.fullmatch(r"\w[\w.-]*", word) for word in words):
+        sys.exit(main(lane, jobs))
+    sys.exit(__doc__)

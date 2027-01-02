@@ -126,49 +126,52 @@ def tidy():
 
 
 def main(words):
-    match words:
-        case []:
-            for _, machine, lane, end in holds():
-                print(f"{machine} is held by lane {lane} until {end:%H:%M}")
-        case ["--against", machine, lane]:
-            print(against(machine, lane) or "", end="")
-        case ["--timed", machine, lane, priority, key, beside]:
-            status = potluck()
-            # A call that joins the job of its key sends none.
-            joins = key and any(job["spec"].get("key") == key for job in status["running"] + status["queued"])
-            print("" if joins else timed(status, machine, lane, int(priority), beside) or "", end="")
-        case ["--end", machine, lane]:
-            ended = [value for value, held, holder, _ in holds() if (held.lower(), holder) == (machine.lower(), lane)]
-            for value in ended:
-                drop(value)
-            if not ended:
-                sys.exit(f"hold: lane {lane} holds no {machine}")
-        case [machine, lane, time] if not machine.startswith("-"):
-            asked = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?", time)
-            time = timedelta(hours=int(asked[1] or 0), minutes=int(asked[2] or 0)) if asked else timedelta()
-            if not timedelta() < time <= MOST:
-                sys.exit("hold: a hold's time is like 45m or 1h30m, 3h at most")
-            if not re.fullmatch(r"\S+", lane) or not re.fullmatch(r"\S+", machine):
-                sys.exit("hold: a machine and a lane are one word each")
-            tidy()
-            known, others = there(machine, lane)
-            if not known:
-                sys.exit(f"hold: potluck has no machine {machine}")
-            before = [value for value, held, holder, _ in holds() if (held.lower(), holder) == (machine.lower(), lane)]
-            end = datetime.now().astimezone() + time
-            value = f"{machine} {lane} {end.isoformat(timespec='seconds')}"
-            git("config", "--add", "land.hold", value)
-            for old in before:
-                if old != value:
-                    drop(old)
-            # Read back, as another lane may have set one meanwhile: the first counts.
-            if other := against(machine, lane):
-                drop(value)
-                sys.exit(f"hold: {other}")
-            print(f"{machine} is held by lane {lane} until {end:%H:%M}. `hold.py --end {machine} {lane}` ends it before")
-            print("\n".join(others) if others else "  no other job runs or waits there")
-        case _:
-            sys.exit(__doc__)
+    if not words:
+        for _, machine, lane, end in holds():
+            print(f"{machine} is held by lane {lane} until {end:%H:%M}")
+    elif words[0] == "--against" and len(words) == 3:
+        _, machine, lane = words
+        print(against(machine, lane) or "", end="")
+    elif words[0] == "--timed" and len(words) == 6:
+        _, machine, lane, priority, key, beside = words
+        status = potluck()
+        # A call that joins the job of its key sends none.
+        joins = key and any(job["spec"].get("key") == key for job in status["running"] + status["queued"])
+        print("" if joins else timed(status, machine, lane, int(priority), beside) or "", end="")
+    elif words[0] == "--end" and len(words) == 3:
+        _, machine, lane = words
+        ended = [value for value, held, holder, _ in holds() if (held.lower(), holder) == (machine.lower(), lane)]
+        for value in ended:
+            drop(value)
+        if not ended:
+            sys.exit(f"hold: lane {lane} holds no {machine}")
+    elif len(words) == 3 and not words[0].startswith("-"):
+        machine, lane, time = words
+        asked = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?", time)
+        time = timedelta(hours=int(asked[1] or 0), minutes=int(asked[2] or 0)) if asked else timedelta()
+        if not timedelta() < time <= MOST:
+            sys.exit("hold: a hold's time is like 45m or 1h30m, 3h at most")
+        if not re.fullmatch(r"\S+", lane) or not re.fullmatch(r"\S+", machine):
+            sys.exit("hold: a machine and a lane are one word each")
+        tidy()
+        known, others = there(machine, lane)
+        if not known:
+            sys.exit(f"hold: potluck has no machine {machine}")
+        before = [value for value, held, holder, _ in holds() if (held.lower(), holder) == (machine.lower(), lane)]
+        end = datetime.now().astimezone() + time
+        value = f"{machine} {lane} {end.isoformat(timespec='seconds')}"
+        git("config", "--add", "land.hold", value)
+        for old in before:
+            if old != value:
+                drop(old)
+        # Read back, as another lane may have set one meanwhile: the first counts.
+        if other := against(machine, lane):
+            drop(value)
+            sys.exit(f"hold: {other}")
+        print(f"{machine} is held by lane {lane} until {end:%H:%M}. `hold.py --end {machine} {lane}` ends it before")
+        print("\n".join(others) if others else "  no other job runs or waits there")
+    else:
+        sys.exit(__doc__)
 
 
 if __name__ == "__main__":
