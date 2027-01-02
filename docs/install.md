@@ -26,7 +26,7 @@ x86-64 Linux host runs arm64 VMs as well. If its QEMU has
 [Rootstock](https://github.com/steelbrain/rootstock), which translates arm64 programs for an x86-64
 CPU, it runs macOS 14, 15, 26 and 27. We've tried 14.6.1 and 15.6.1 on it on one kind of CPU, an AMD
 Zen 4, and on no Intel CPU yet. Of the prebuilt releases, the nightlies from 30 December 2026 and the
-weekly ones from 4 January 2027 have Rootstock; for a nightly, end the install command below with
+weekly ones from 2 January 2027 have Rootstock; for a nightly, end the install command below with
 `| sh -s -- --channel nightly`, or run `reims-ctl update --channel nightly` if you have reims-ctl.
 Rootstock tests a CPU that nobody has tried yet before it runs on it, and `reims-ctl doctor` gives
 its answer for yours. Everything else runs with QEMU emulating the CPU (TCG), which is much slower;
@@ -34,7 +34,7 @@ we've checked macOS 14, 15 and 26 that way.
 
 On a Windows PC, Rootstock runs by itself too, as a trial, in the prebuilt releases from the nightly
 published on 31 December 2026 on; with an AMD processor, from the nightly published on 1 January 2027
-or the weekly release of 4 January 2027 on. We've tried it on one PC, with an Intel processor and Intel
+or the weekly release of 2 January 2027 on. We've tried it on one PC, with an Intel processor and Intel
 graphics. A contributor has tried it on one with an AMD Ryzen 5 7600 and Windows 11, where macOS 27.3.1
 came to its desktop. Reports from other PCs are welcome (`reims-ctl report`). It needs the
 [Windows Hypervisor Platform](#install) turned on. Where Rootstock can't run a VM, QEMU emulates the

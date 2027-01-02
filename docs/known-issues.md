@@ -468,7 +468,7 @@ microphone.
 Where QEMU emulates its CPU, as on an x86-64 computer where Rootstock doesn't run it, an
 Apple silicon VM has neither a speaker nor a microphone. On Rootstock and on an arm64 Linux host it
 has both, and we haven't tried to record there. Prebuilt releases before the nightly of 30 December
-2026 and the weekly one of 4 January 2027 have no Rootstock, and emulate every version on x86-64
+2026 and the weekly one of 2 January 2027 have no Rootstock, and emulate every version on x86-64
 Linux too.
 `reims-ctl show` says what a VM has.
 
@@ -899,14 +899,13 @@ On an Apple silicon (arm64) guest, things can be black or missing in an app that
 apps can bring their textures in compressed formats that Apple's GPUs read, such as ASTC and ETC2,
 and NVIDIA's and AMD's graphics cards can't read them.
 
-From the nightly release of December 31 on, our virtual GPU unpacks ordinary ASTC textures: flat
-pictures with 8 bits a color. In Maps on macOS 27.3, two buildings in Berlin that were all black from
-close up in the map view on an NVIDIA RTX 2080 are drawn in full with it, and an AMD Radeon 780M
-draws them in full too. To get it before the next weekly release, run `reims-ctl update --channel
-nightly`, then shut the VM down and start it again. From the nightly release of January 3 on, it
-also unpacks ETC2 textures, and ASTC ones on cubes, which apps use for skies and reflections, and 3D
-ones. An unpacked texture takes several times the memory on your graphics card, so an app with many
-of them fills the card sooner. ASTC textures in HDR are still missing.
+The weekly release of January 2 (2027-01-02.25b83da) and newer ones unpack most of them: ETC2
+textures, and ASTC ones with 8 bits a color, flat, 3D or on cubes, which apps use for skies and
+reflections. To get it, run `reims-ctl update`, then shut the VM down and start it again. In Maps on
+macOS 27.3, two buildings in Berlin that were all black from close up in the map view on an NVIDIA
+RTX 2080 are drawn in full with it, and an AMD Radeon 780M draws them in full too. An unpacked
+texture takes several times the memory on your graphics card, so an app with many of them fills the
+card sooner. ASTC textures in HDR are still missing.
 
 A game made with Godot and exported for Apple silicon alone carries ETC2 textures, so with an older
 release it can start with textures missing. One exported for both kinds of Mac, as Godot's export
@@ -928,12 +927,12 @@ the weekly release of December 28 (2026-12-28.5b25cbd). The weekly release of De
 have the problem. We haven't tried those builds with an NVIDIA GPU, so you may see it there too.
 
 With an AMD GPU, the nightly release of December 29 (2026-12-29.18e7a27) fixes it. We rendered a
-scene with the fix on a Radeon 780M. To get it before the next weekly release, run
-`reims-ctl update --channel nightly`, then shut the VM down and start it again. The first GPU render
-of a scene prepares Blender's GPU programs and can take several minutes to begin, longer while your
-computer is busy. Later renders of that scene start much sooner, also after you quit Blender and
-open it again. If you stay on an affected build, render on the processor: in Blender's Render
-Properties, set "Device" to "CPU".
+scene with the fix on a Radeon 780M. The weekly release of January 2 has it too: run
+`reims-ctl update`, then shut the VM down and start it again. The first GPU render of a scene prepares
+Blender's GPU programs and can take several minutes to begin, longer while your computer is busy.
+Later renders of that scene start much sooner, also after you quit Blender and open it again. If you
+stay on an affected build, render on the processor: in Blender's Render Properties, set "Device" to
+"CPU".
 
 With an Intel GPU, render on the processor with every build. When we last tried a GPU render, in
 November on an Iris Xe under Linux, the host's graphics driver needed more memory to prepare most of
@@ -956,10 +955,10 @@ is in Mesa, the host's graphics driver, from 26.2.0 to 26.2.6 and in 26.3.0. Whe
 multiplies numbers and the result can be too large for 32 bits, those versions can leave out a check
 the program makes on it. NVIDIA GPUs aren't affected.
 
-Builds from December 30 on write such a multiplication in a form that keeps the check. To get one
-before the next weekly release, run `reims-ctl update --channel nightly`, then shut the VM down and
-start it again. If you stay on an older build, update Mesa to 26.2.7 or a newer 26.2 version, or to
-26.3.1 or newer.
+Builds from December 30 on write such a multiplication in a form that keeps the check, the weekly
+release of January 2 among them. To get one, run `reims-ctl update`, then shut the VM down and start
+it again. If you stay on an older build, update Mesa to 26.2.7 or a newer 26.2 version, or to 26.3.1
+or newer.
 
 We found this with small test programs on an Intel GPU, and for AMD GPUs by reading the code that
 Mesa makes of them. Nobody has reported it from a real app. If an app still does this with a newer
@@ -1041,8 +1040,7 @@ itself, its window says why: your disk is full, or the GPU has stopped.
 
 In release 2026-12-22.6f5b0c8 and older ones, an Intel Mac guest can also freeze for good when its
 display changes size, for example as you resize the window: turn the VM off with
-`reims-ctl stop NAME --force` and run `reims-ctl update`, or `reims-ctl update --channel nightly`
-if no newer weekly release is out yet.
+`reims-ctl stop NAME --force` and run `reims-ctl update`.
 
 On Linux and Windows the window has the whole keyboard, so in full screen it can look as if your
 computer hangs. It doesn't: **Ctrl+Alt+Super** (**Ctrl+Alt+Win** on Windows) gives your computer its
@@ -1105,9 +1103,8 @@ macOS then refuses new folders in Users and in Volumes, so discs, disk images an
 don't show up in Finder either. We saw all this on macOS 13.7.8. With the online installer, which is
 the default, macOS 13 makes the home folder.
 
-Before you make a new VM, run `reims-ctl update`, or `reims-ctl update --channel nightly` if no newer
-weekly release is out yet. An offline installer you already downloaded is mended as you create the
-VM, with no new download.
+Before you make a new VM, run `reims-ctl update`. An offline installer you already downloaded is
+mended as you create the VM, with no new download.
 
 You can repair an installed VM, and keep the account you made:
 
@@ -1549,11 +1546,12 @@ it to reims-vgpu's graphics.
 
 ## An Apple silicon VM needs a reims-ctl update before you can sign in to an Apple Account
 
-With a reims-ctl from before January 3, 2027, signing in to an Apple Account in an Apple silicon VM
-fails: with one from before January 2 already before macOS asks for your password, and with one from
-January 2 after it, where macOS's log has `AAAbsintheError=-44006`. Run `reims-ctl update`, shut the
-VM down and start it again: a restart inside macOS isn't enough, nor is resuming a suspended VM. You
-don't need to install macOS again.
+With a reims-ctl older than the weekly release of January 2, 2027 (2027-01-02.25b83da), signing in
+to an Apple Account in an Apple silicon VM fails: with the nightly of the same day,
+2027-01-02.8e181f9, after macOS asked for your password, where its log has `AAAbsintheError=-44006`,
+and with an older one already before that. Run `reims-ctl update`, shut the VM down and start it
+again: a restart inside macOS isn't enough, nor is resuming a suspended VM. You don't need to
+install macOS again.
 
 We have tested the two steps that failed, which needs no account, and not a whole sign-in, which needs
 one. So a later step may still fail. Messages, FaceTime and push notifications aren't tested either,

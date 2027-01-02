@@ -87,12 +87,12 @@ interface) open until then; if it's closed first, `reims-ctl start` finishes the
 
 On an x86-64 Linux host, macOS 14, 15, 26 and 27 run on Rootstock, where it runs on your CPU. Where
 it doesn't, they are emulated, several times slower. A prebuilt release has Rootstock
-from the nightly of 30 December 2026 or the weekly release of 4 January 2027 on, and
+from the nightly of 30 December 2026 or the weekly release of 2 January 2027 on, and
 `reims-ctl update --channel nightly` takes the nightly; an earlier one emulates every version.
 [install.md](install.md) says more, and `reims-ctl show mac` says what runs a VM.
 
 On Windows, Rootstock needs the Windows Hypervisor Platform. A prebuilt release has it there from the
-weekly release of 4 January 2027 on. Of the nightlies, those published from 31 December 2026 on have it
+weekly release of 2 January 2027 on. Of the nightlies, those published from 31 December 2026 on have it
 for a PC with an Intel processor, and those from 1 January 2027 on for one with an AMD processor too.
 `reims-ctl doctor` says whether that is on and whether Rootstock runs on your CPU. If it doesn't, the VM
 is emulated, and a start says why. A VM on Rootstock takes more memory there than its RAM: one with 6 GB
