@@ -3,8 +3,9 @@
 //! table names (`files`), dma-bufs of host memory lent to the device (`device_lend`), what
 //! the window system's Vulkan extensions take here (`crate::os`'s `wsi`: the surface
 //! extensions), the heap a heavy pipeline make left free handed back to Linux (`heap_trim`),
-//! the program's code kept in memory (`code`), and the pages of the GPU's memory mapped ahead of
-//! their first use (`first_touch`). No Objective-C runs here, so core's autorelease pools do nothing.
+//! the program's code kept in memory (`code`), the pages of the GPU's memory mapped ahead of
+//! their first use (`first_touch`), and whose work the kernel ended as it reset a GPU
+//! (`gpu_resets`). No Objective-C runs here, so core's autorelease pools do nothing.
 
 mod budget;
 mod clock;
@@ -12,6 +13,7 @@ mod code;
 mod device_lend;
 mod dma_buf;
 mod first_touch;
+mod gpu_resets;
 mod heap_trim;
 mod hints;
 mod import;
@@ -89,7 +91,8 @@ pub type OsVm = LinuxVm;
 
 /// Installs what the process's platform needs before it runs, once: the soft limit of open files
 /// raised to the hard limit, as each range a view can be made of holds a file open
-/// (`memfd_create`). A limit left lower is logged.
+/// (`memfd_create`). A limit left lower is logged. And each reset of a GPU is told from now on
+/// (`gpu_resets`).
 pub fn install_process_services() {
     static RAISED: std::sync::Once = std::sync::Once::new();
     RAISED.call_once(|| {
@@ -112,6 +115,7 @@ pub fn install_process_services() {
                 std::io::Error::last_os_error()
             );
         }
+        gpu_resets::tell();
     });
 }
 
