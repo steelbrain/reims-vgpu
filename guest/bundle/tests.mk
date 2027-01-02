@@ -92,6 +92,7 @@ SER_TESTBIN   = $(BUILD)/serializer_tests
 AIR_TESTBIN   = $(BUILD)/air_arguments_test
 SHELL_TESTBIN = $(BUILD)/shell_tests
 INHERIT_TESTBIN = $(BUILD)/inherited_tests
+GODOT_CALLER = $(BUILD)/godot_caller.dylib
 MEMBERS_TESTBIN = $(BUILD)/protocol_members_tests
 TOOLS_TESTBIN = $(BUILD)/metal_tools_tests
 VIDEO_TESTBIN = $(BUILD)/video_h264_tests
@@ -261,10 +262,16 @@ $(AIR_TESTBIN): $(AIR_TESTOBJS) tests/air_arguments_test.cpp $(HEADERS) $(MK)
 # Loads the bundle and checks, at run time, that every creator of the device's base classes is
 # answered by the device or listed as left to the base (tests/inherited_tests.mm).
 
-$(INHERIT_TESTBIN): tests/inherited_tests.mm $(MK)
+$(INHERIT_TESTBIN): tests/inherited_tests.mm $(GODOT_CALLER) $(MK)
 	@mkdir -p $(@D)
 	$(CXX) -arch $(ARCH) $(CXXFLAGS) $(OBJCXXFLAGS) tests/inherited_tests.mm -framework Foundation \
 		-o $@
+
+# The image it loads in place of a Godot game's executable.
+$(GODOT_CALLER): tests/godot_caller.mm $(MK)
+	@mkdir -p $(@D)
+	$(CXX) -arch $(ARCH) $(CXXFLAGS) $(OBJCXXFLAGS) -dynamiclib tests/godot_caller.mm \
+		-framework Foundation -o $@
 
 # --- the protocol members' check (x86_64, Rosetta) ----------------------------
 # Loads the bundle and checks every member of every Metal protocol its classes adopt, with each
@@ -356,7 +363,7 @@ test: $(SER_TESTBIN) $(AIR_TESTBIN) $(SHELL_TESTBIN) $(TEST_LIBS) $(INHERIT_TEST
 		RGFX_ORACLE_FNREFLECT_SRC=tools/oracle/oracle_fnreflect.metal \
 		RGFX_GL_LOWERING_DIGEST=$(GL_LOWERING_DIGEST) \
 		arch -$(ARCH) $(SHELL_TESTBIN)
-	arch -$(ARCH) $(INHERIT_TESTBIN) $(BUNDLEBIN)
+	arch -$(ARCH) $(INHERIT_TESTBIN) $(BUNDLEBIN) $(GODOT_CALLER)
 	arch -$(ARCH) $(MEMBERS_TESTBIN) $(BUNDLEBIN) tests/protocol_members.txt \
 		tests/protocol_members_releases.txt src
 	RGFX_PIPELINE_REFUSALS=$(BUILD)/pipeline_refusals.metallib \

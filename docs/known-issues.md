@@ -892,7 +892,9 @@ close up in the map view on an NVIDIA RTX 2080 are drawn in full with it, and an
 draws them in full too. To get it before the next weekly release, run `reims-ctl update --channel
 nightly`, then shut the VM down and start it again. An unpacked texture takes several times the
 memory on your graphics card, so an app with many of them fills the card sooner. ETC2 textures, and
-ASTC ones in HDR or on cubes, are still missing.
+ASTC ones in HDR or on cubes, are still missing. So a game made with Godot and exported for Apple
+silicon alone can start with textures missing, as it carries ETC2 ones. One exported for both kinds
+of Mac, as Godot's export does by default, carries textures every graphics card reads.
 
 ## A Cycles render on the GPU never starts in Blender 3.6
 

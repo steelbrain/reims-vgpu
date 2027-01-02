@@ -22,7 +22,8 @@
 // (checkName), the other name MPS's code gets (checkMpsName) and the other class name the OpenGL
 // renderer's gets (checkGLClassName); what an arm64 guest's WindowServer is told before it records
 // a screen (checkRecordingFormats); what Metal's table of formats tells MPS of the sRGB ones there
-// (checkSRGBWrites); its default sample positions (checkSamplePositions); and that each call Metal's device ends the process at for its argument
+// (checkSRGBWrites); the families it answers Godot (checkGodotsFamilies); its default sample
+// positions (checkSamplePositions); and that each call Metal's device ends the process at for its argument
 // ends it, in a process of its own (`inherited_tests --dies CASE BUNDLE`), with SIGABRT and
 // Metal's words on stderr.
 #import <Foundation/Foundation.h>
@@ -825,6 +826,70 @@ void checkWindowServerQuestions(const char *bundle)
 }
 #endif
 
+// What Godot's Metal renderer is told of the GPU families, and nothing else is
+// (src/RgfxGodotCaller.hpp): an image with the class GodotApplication, `godot`, that asks for Apple9
+// first, as the renderer does, an arm64 guest's yes to Apple1 to Apple5 and no to every other, as no
+// caps are loaded; this program no to all, before the class is there and after. Where the image asks
+// for Apple1 first (`library`, in a process of its own), as the ANGLE and the MoltenVK in a Godot
+// build do, no to all too.
+// It holds the answer until every program of an arm64 guest gets those families from the host
+// (crates/reims-vgpu/src/graphics/device_info.rs): then it goes with src/RgfxGodotCaller.hpp.
+void checkGodotsFamilies(Class device, const char *godot, bool library)
+{
+	id d = ((id(*)(id, SEL))objc_msgSend)((id)device, sel_registerName("alloc"));
+	const auto ask = reinterpret_cast<BOOL (*)(id, SEL, NSInteger)>(objc_msgSend);
+	const auto checkOwn = [&](const char *when) {
+		for (NSInteger family : {1001, 1004, 1005, 1006, 1007})
+			if (ask(d, sel_registerName("supportsFamily:"), family))
+				fail([NSString stringWithFormat:@"%s Godot's class is there, this program is told yes to "
+				                                @"family %ld",
+				                                when, (long)family]);
+	};
+	checkOwn("before");
+	void *image = dlopen(godot, RTLD_NOW);
+	const auto asks =
+	    image ? reinterpret_cast<BOOL (*)(id, NSInteger)>(dlsym(image, "godotAsksFamily")) : nullptr;
+	if (asks == nullptr) {
+		fail([NSString stringWithFormat:@"cannot load %s: %s", godot, dlerror()]);
+		return;
+	}
+#if defined(__arm64__)
+	const NSInteger last = library ? 0 : 1005;
+#else
+	const NSInteger last = 0; // an x86-64 guest's Godot runs on another renderer
+#endif
+	(void)asks(d, 5001); // no Apple family: it decides nothing
+	for (NSInteger i = 0; i < 2 * 9; i++) {
+		const NSInteger family = library ? 1001 + i % 9 : 1009 - i % 9;
+		const bool told = asks(d, family);
+		if (told != (family <= last))
+			fail([NSString stringWithFormat:@"%s is told %s to family %ld",
+			                                library ? "a library in a Godot build" : "Godot's renderer",
+			                                told ? "yes" : "no", (long)family]);
+	}
+	for (NSInteger family : {1010, 1011, 2002, 5001, 5002})
+		if (asks(d, family))
+			fail([NSString stringWithFormat:@"Godot is told yes to family %ld", (long)family]);
+	checkOwn("after");
+}
+
+// checkGodotsFamilies where a library in the Godot build asks: this binary run again, as the bundle
+// notes what is asked first once a process.
+void checkGodotsLibraries(const char *bundle, const char *godot)
+{
+	char self[4096];
+	uint32_t size = sizeof self;
+	char *args[] = {self, const_cast<char *>("--godot-library"), const_cast<char *>(bundle),
+	                const_cast<char *>(godot), nullptr};
+	pid_t pid = 0;
+	int status = 0;
+	fflush(stdout);
+	if (_NSGetExecutablePath(self, &size) != 0 ||
+	    posix_spawn(&pid, self, nullptr, nullptr, args, environ) != 0 ||
+	    waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		fail(@"--godot-library failed");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -838,6 +903,14 @@ int main(int argc, char **argv)
 					d.call(device);
 			return 0; // it went on: the check fails
 		}
+		if (argc == 4 && strcmp(argv[1], "--godot-library") == 0) {
+			Class device = dlopen(argv[2], RTLD_NOW) != nullptr ? objc_getClass("RgfxMetalDevice") : Nil;
+			if (device == Nil)
+				fail(@"--godot-library cannot load the bundle");
+			else
+				checkGodotsFamilies(device, argv[3], true);
+			return g_failures == 0 ? 0 : 1;
+		}
 #if defined(__arm64__)
 		if (argc == 3 && strcmp(argv[1], "--window-server") == 0) {
 			setprogname("WindowServer");
@@ -849,8 +922,8 @@ int main(int argc, char **argv)
 			return g_failures == 0 ? 0 : 1;
 		}
 #endif
-		if (argc != 2) {
-			fprintf(stderr, "usage: inherited_tests BUNDLE\n");
+		if (argc != 3) {
+			fprintf(stderr, "usage: inherited_tests BUNDLE GODOT_CALLER\n");
 			return 2;
 		}
 		if (dlopen(argv[1], RTLD_NOW) == nullptr) {
@@ -879,6 +952,8 @@ int main(int argc, char **argv)
 		checkLayerQuestions(device, false);
 		checkWindowServerQuestions(argv[1]);
 #endif
+		checkGodotsFamilies(device, argv[2], false);
+		checkGodotsLibraries(argv[1], argv[2]);
 		for (const Death &d : kDeaths)
 			checkDies(d, argv[1]);
 		NSDictionary<NSString *, NSValue *> *ours = ownMethods(device);

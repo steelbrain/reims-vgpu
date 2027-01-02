@@ -50,6 +50,7 @@
 #include "RgfxKnownPipelines.hpp"
 #include "RgfxLibraryStream.hpp"
 #include "RgfxGLCaller.hpp"
+#include "RgfxGodotCaller.hpp"
 #include "RgfxMpsCaller.hpp"
 #include "RgfxPipelineAwaits.hpp"
 #include "RgfxRegion.hpp"
@@ -2083,6 +2084,10 @@ static bool rgfxAsksOfLayers(MTLGPUFamily family, const void *caller)
 	// (RgfxFormatTable.hpp says why). Held by checkSRGBWrites (tests/inherited_tests.mm).
 	if (rgfxTableWritesSRGB(self, _caps, static_cast<int64_t>(gpuFamily), __builtin_frame_address(0),
 	                        rgfxCalledByMps))
+		return YES;
+	// An odd behaviour: YES to Godot's Metal renderer for Apple1 to Apple5 (RgfxGodotCaller.hpp says
+	// why, and when it goes). Held by checkGodotsFamilies (tests/inherited_tests.mm).
+	if (rgfxGodotAsksFamily(static_cast<int64_t>(gpuFamily), __builtin_return_address(0)))
 		return YES;
 #endif
 	// By raw value: the blob lists every family of the host's SDK and -1009, the device-info

@@ -309,7 +309,16 @@ It was built in stages, which the sections are named after:
      them. The table asks a device for its families alone, so the bundle's
      `supportsFamily:` answers by who reads the table, for those formats
      (`RgfxMetalDevice.mm`, `RgfxFormatTable.hpp`). Each is told only what the
-     host does, and no other question of an Apple family is answered yes.
+     host does, and no other question of an Apple family is answered yes but
+     those of the next item.
+   - In an arm64 guest Godot's Metal renderer, and no other program, is told
+     Apple1 to Apple5, the families of Apple's own virtual Mac
+     (`RgfxGodotCaller.hpp`, 2027-01-01). It starts on no device short of
+     Apple4, and of what other programs turn to at those families it uses
+     nothing the device gets wrong or refuses but ETC2 textures on a host's
+     GPU without them: it reads no colour attachment in a fragment function
+     and makes no tile pipeline. It goes when every program of an arm64 guest
+     is answered those families.
    - Mac1, Mac2, Common1 to Common3 and Metal3 keep the platform's answer for
      now, though their rows need some of the same pieces: argument encoders
      for Mac1, Mac2 and Metal3, and the heaps, sample positions and IO
