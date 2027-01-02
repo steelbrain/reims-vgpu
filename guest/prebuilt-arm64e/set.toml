@@ -57,6 +57,16 @@ Comment = "The Wi-Fi adapter on QEMU's reims-wlan device"
 sha256 = "913ce2c3c3c7e4bc112cc6498a8195a1247211ce219d57b991d17ba060946c00"
 
 [[kext]]
+BundlePath = "ReimsWlan27.kext"
+ExecutablePath = "Contents/MacOS/ReimsWlan"
+PlistPath = "Contents/Info.plist"
+Arch = "arm64e"
+MinKernel = "27.3.0"
+MaxKernel = "27.3.99"
+Comment = "The Wi-Fi adapter on QEMU's reims-wlan device, for macOS 27"
+sha256 = "ec8648ec0449558b8b716d4a8e1e1585feb01fbf88b42fc8d81ee04044bbbf25"
+
+[[kext]]
 BundlePath = "ReimsWlan15.kext"
 ExecutablePath = "Contents/MacOS/ReimsWlan"
 PlistPath = "Contents/Info.plist"
