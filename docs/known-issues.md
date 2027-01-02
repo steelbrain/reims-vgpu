@@ -896,6 +896,14 @@ ASTC ones in HDR or on cubes, are still missing. So a game made with Godot and e
 silicon alone can start with textures missing, as it carries ETC2 ones. One exported for both kinds
 of Mac, as Godot's export does by default, carries textures every graphics card reads.
 
+## A Godot game's 3D objects can be black at its first start on an NVIDIA GPU
+
+On an Apple silicon (arm64) guest with an NVIDIA GPU, objects in a game made with Godot can be drawn
+all black the first time you start it, and stay black until you quit it. Quit the game and start it
+again: in our tests its second start drew them right. We saw this on an RTX 2080 with a small 3D
+scene of our own in Godot 4.8's Forward+ renderer, and not with its Mobile renderer or in the game
+Thrive.
+
 ## A Cycles render on the GPU never starts in Blender 3.6
 
 With an AMD or Intel GPU, a render with Cycles on the graphics card in Blender 3.6 waits for ever
@@ -920,8 +928,9 @@ Blender's largest GPU programs than we let it take. We haven't tried on an Intel
 On an Apple silicon (arm64) guest on a Linux or Windows computer, Blender's Preferences > System
 lists no graphics card for Cycles, and its renders run on the processor. Blender for Apple silicon
 renders only on GPUs that have Apple's name, and the guest's GPU has the name of your card. We saw
-this with Blender 5.3.1 on a Radeon 780M. Blender's window and its Solid view do draw on the card.
-To render with Cycles on an AMD card, use an Intel (x86-64) guest and Blender 3.6, as above.
+this with Blender 5.3.1 on a Radeon 780M and an RTX 2080. Blender's window and its Solid view do
+draw on the card. To render with Cycles on an AMD card, use an Intel (x86-64) guest and Blender 3.6,
+as above.
 
 ## An app that computes on the GPU could show garbage or hang on an Intel or AMD GPU
 
