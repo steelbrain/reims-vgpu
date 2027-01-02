@@ -311,6 +311,12 @@ and another where it stops after that (`reims-vgpu-window`'s `told`):
   a frame: its swapchain was not made, or ended again and again, or the GPU's device was lost;
 - `reims-vgpu: window stopped: display <n>: <why>; it keeps its last frame, and the VM runs on`
   where it draws no more after its first frame: the GPU's device was lost;
+- `reims-vgpu: window off screen: display <n>: Windows or another program moved it off every
+  screen: at <x>,<y>, <w>x<h>, not minimized<styles>, with <no | an> owner`, on a Windows host, the
+  first time the window stands on no screen though it isn't minimized, before its first frame or
+  after it. `<styles>` are those of a window hidden on purpose that it has then: `, a tool window`,
+  `, takes no activation`, `, passes clicks on`. It is drawn as before, and the library doesn't move
+  it back;
 - `reims-vgpu: no window: display <n>'s window has not opened yet: it opens once a screen is on;
   if a screen is on and it does not, this GPU may not show a window on this desktop` where SDL's
   opening of the window has not returned 10 s after it began: SDL waits for the window system to
@@ -341,8 +347,9 @@ the windows open through Wayland, or where it can show each frame in turn alone,
 draws no title bars, through SDL's own pick (Wayland, or XWayland where the compositor has no
 fifo-v1); where it does not, the windows open through X11. These lines are written whatever
 `REIMS_VGPU_LOG` says. reims-ctl's start reads them from QEMU's log, and says a VM's window is open
-only after the first; while the VM runs on, its `show` and its pane say where the window stopped or
-its desktop ended, and what brings the picture back. For a VM without a window they say that the GPU
+only after the first, where none says that it is off screen; while the VM runs on, its `show` and its
+pane say where the window stopped, was moved off screen or its desktop ended, and what brings the
+picture back. For a VM without a window they say that the GPU
 was lost, from the platform's own line of it (`...: every command buffer fails from here on, ...`).
 
 ### The guest drivers' lines

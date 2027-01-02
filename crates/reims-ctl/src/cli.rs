@@ -2923,12 +2923,15 @@ fn start_and_wait(
 /// What a start from the command line says of the VM's window after its pid
 /// ([`runtime::Started::window`]): nothing where it shows the screen or where none opens here, as
 /// on a host where no window can open; else that it runs headless, why it shows none, as
-/// reims-vgpu said (a GPU that presents to no window system of the desktop), or that it has not
-/// shown yet, and the command that shows the screen in the terminal.
+/// reims-vgpu said (a GPU that presents to no window system of the desktop), that it was moved off
+/// every screen, or that it has not shown yet, and the command that shows the screen in the terminal.
 fn window_line(name: &str, window: &runtime::StartWindow) -> Option<String> {
     let view = format!("`reims-ctl view {name}` shows its screen in the terminal");
     match window {
         runtime::StartWindow::Open | runtime::StartWindow::None(None) => None,
+        runtime::StartWindow::OffScreen => {
+            Some(format!("{} {view}", runtime::off_screen_advice(name)))
+        }
         runtime::StartWindow::Headless => Some(format!("{name}: headless, with no window: {view}")),
         runtime::StartWindow::None(Some(why)) => Some(format!("{name}: no window: {why}; {view}")),
         runtime::StartWindow::NotShown => {
@@ -5268,6 +5271,11 @@ mod tests {
         assert_eq!(
             window_line("t", &StartWindow::None(Some("this GPU cannot".into()))),
             Some(format!("t: no window: this GPU cannot; {view}"))
+        );
+        let off = window_line("t", &StartWindow::OffScreen).unwrap();
+        assert!(
+            off.contains("off the screen") && off.ends_with(view),
+            "{off}"
         );
         assert_eq!(
             window_line("t", &StartWindow::NotShown),

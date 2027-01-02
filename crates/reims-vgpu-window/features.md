@@ -94,6 +94,15 @@ Unset or unparsable values give the defaults below.
   `test: native::sdl_thread::ui::a_window_sdl_cannot_make_is_told_so_as_its_opening_returns`,
   `test: reims-ctl::runtime::a_no_window_reason_names_the_gpu_the_desktop_is_drawn_on`,
   `manual` (the not-opened line, on a session whose screens are off)
+- On a Windows host, a window that Windows or another program moved off every
+  screen without minimizing it writes `reims-vgpu: window off screen: display
+  N:` once to QEMU's stderr, with its place and size, whether it was made a
+  tool window, one that takes no activation or one that passes clicks on, and
+  whether a window owns it. It isn't moved back, as the other program would
+  move it again. reims-ctl's start, `show` and interface tell the person.
+  `test: native::windows::a_window_moved_off_every_screen_is_told_and_a_minimized_one_is_not`,
+  `test: told::the_window_s_lines_start_as_the_host_reads_them`,
+  `test: reims-ctl::runtime::a_window_off_every_screen_is_told_with_what_moves_it`
 - A new window shows its mode a guest pixel per host point, shrunk to fit
   the screen's visible area, on whole pixels, a multiple of 16 wide and even
   high (the steps of the guest's modes, below): on a Retina screen the

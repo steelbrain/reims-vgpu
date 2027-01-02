@@ -18,6 +18,9 @@
 //!
 //! - [`STOPPED`], once a window, where it showed frames and draws no more: its GPU's device was lost.
 //!   The window keeps its last frame, and the VM runs on.
+//! - [`OFF_SCREEN`], once a window, on Windows, where Windows or another program moved it off every
+//!   screen without minimizing it (`crate::native`'s `windows`, "Off every screen"). It is drawn on,
+//!   and nobody sees it.
 //!
 //! A no-window line ends with the reason, in words for the person at the host, and, where the window system
 //! named the GPU the host's desktop is drawn on ([`desktop_is_on`]: on Linux under Wayland, the
@@ -37,6 +40,11 @@ pub(crate) const NONE: &str = "reims-vgpu: no window: ";
 /// How a window's line starts that it draws no more after its first frame:
 /// `reims-vgpu: window stopped: display <n>: <why>`.
 pub(crate) const STOPPED: &str = "reims-vgpu: window stopped: ";
+
+/// How a window's line starts that it stands on no screen, and not for being minimized:
+/// `reims-vgpu: window off screen: display <n>: <how it stands>`.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const OFF_SCREEN: &str = "reims-vgpu: window off screen: ";
 
 /// How a no-window line names the GPU the desktop is drawn on, before its DRM node's
 /// `<major>:<minor>`: `...; the desktop is drawn on DRM node 226:128`.
@@ -88,6 +96,12 @@ pub(crate) fn stopped(display: u64, why: &str) {
     write(&stopped_line(display, why));
 }
 
+/// Display `display`'s window stands on no screen, `how` Windows has it.
+#[cfg(target_os = "windows")]
+pub(crate) fn off_screen(display: u64, how: &str) {
+    write(&off_screen_line(display, how));
+}
+
 /// Display `display`'s window has not opened within [`OPEN_WAIT`]: the host is told so, and
 /// true; false, and nothing written, where the host was told already that no window opens at all
 /// ([`none`]), as no opening is under way then.
@@ -126,6 +140,14 @@ fn empty_line(display: u64, why: &str, desktop: Option<(u32, u32)>) -> String {
 /// [`stopped`]'s line.
 fn stopped_line(display: u64, why: &str) -> String {
     format!("{STOPPED}display {display}: {why}; it keeps its last frame, and the VM runs on\n")
+}
+
+/// [`off_screen`]'s line.
+#[cfg(any(target_os = "windows", test))]
+fn off_screen_line(display: u64, how: &str) -> String {
+    format!(
+        "{OFF_SCREEN}display {display}: Windows or another program moved it off every screen: {how}\n"
+    )
 }
 
 /// [`not_opened`]'s line, naming `desktop` where it is known.
@@ -167,6 +189,11 @@ mod tests {
              for it\n"
         );
         assert_eq!(none_line("why", None), "reims-vgpu: no window: why\n");
+        assert_eq!(
+            off_screen_line(0, "at -32000,-32000"),
+            "reims-vgpu: window off screen: display 0: Windows or another program moved it off \
+             every screen: at -32000,-32000\n"
+        );
         assert_eq!(
             stopped_line(0, "its GPU's device is lost"),
             "reims-vgpu: window stopped: display 0: its GPU's device is lost; it keeps its last \

@@ -1689,6 +1689,21 @@ const CLOCK_WAIT: Duration = Duration::from_secs(3);
 /// runs on (docs/api.md, "The window's lines").
 const WINDOW_STOPPED: &str = "reims-vgpu: window stopped: ";
 
+/// How the library's line starts that Windows or another program moved a display's window off every
+/// screen, where it is drawn and nobody sees it (docs/api.md, "The window's lines").
+const WINDOW_OFF_SCREEN: &str = "reims-vgpu: window off screen: ";
+
+/// What to tell of the VM `name` whose window was moved off every screen ([`WINDOW_OFF_SCREEN`]).
+/// It names the one program known to do it: WSM 0.3.0 moves each window of every process named
+/// `qemu-system-x86_64.exe` to -32000,-32000, every 400 ms (read from its source, 2027-01-02).
+pub fn off_screen_advice(name: &str) -> String {
+    format!(
+        "Another program, or Windows, moved {name}'s window off the screen. WSM (Windows Subsystem \
+         for macOS) does that to every VM's window while it runs. If you have it, quit it with its \
+         background service, wsmd.exe, then shut {name} down and start it again."
+    )
+}
+
 /// What the library's line says where the GPU's device was lost, with a window or without one: the
 /// VM runs on, and nothing it draws is done (docs/api.md, "The window's lines").
 const GPU_LOST: &str = "every command buffer fails from here on";
@@ -1727,6 +1742,8 @@ pub struct GuestDrivers {
     pub bundle: Option<String>,
     /// A display's window draws no more, or went with its desktop, and the VM runs on.
     pub window_stopped: bool,
+    /// A display's window was moved off every screen, and is drawn there.
+    pub window_off_screen: bool,
     /// The GPU's device was lost, and the VM runs on.
     pub gpu_lost: bool,
     /// The GPU asked for, by its IDs or address, that was not found, and the one the VM runs on.
@@ -1751,9 +1768,10 @@ type Set = fn(&mut GuestDrivers, &str);
 /// line that holds several is the first's here. [`LogRead::scan`] searches the log for these and
 /// for [`RUN`], and [`GuestDrivers::take`] knows no others, so none is read that is not searched
 /// for.
-const MARKS: [(&str, Set); 12] = [
+const MARKS: [(&str, Set); 13] = [
     (DRIVERS_LEFT, |d, _| d.left = true),
     (WINDOW_STOPPED, |d, _| d.window_stopped = true),
+    (WINDOW_OFF_SCREEN, |d, _| d.window_off_screen = true),
     (DESKTOP_ENDED, |d, _| d.window_stopped = true),
     (GPU_LOST, |d, _| d.gpu_lost = true),
     (DRIVER_UPDATED, |d, _| d.driver_updated = true),
@@ -1968,8 +1986,8 @@ fn clock_behind(name: &str) -> String {
 /// What to tell where `said` is what the library said of `name`'s current run (`running`) or its
 /// last: its kexts of another build, where its OpenCore image still holds them (`kexts_old`, as
 /// it does until reims-ctl makes it again), and how to give it this reims-ctl's; or its Metal
-/// bundle not used, and what lets RgfxGate replace it. And a GPU lost, or a window that stopped,
-/// while the VM runs on, with what brings its picture back.
+/// bundle not used, and what lets RgfxGate replace it. And a GPU lost, or a window that stopped or
+/// was moved off every screen, while the VM runs on, with what brings its picture back.
 fn guest_drivers_advice(
     name: &str,
     said: &GuestDrivers,
@@ -1987,6 +2005,8 @@ fn guest_drivers_advice(
             "{name}'s window no longer shows macOS, which runs on. To get the picture back, run \
              reims-ctl stop {name}, then start it again."
         ));
+    } else if said.window_off_screen && running {
+        w.push(off_screen_advice(name));
     }
     if said.driver_updated && running {
         w.push(format!(
@@ -3320,6 +3340,9 @@ pub enum StartWindow {
     /// It shows the VM's screen: QEMU's own window opened, or the library's presented its first
     /// frame.
     Open,
+    /// The library's presented its first frame, but Windows or another program had moved it off
+    /// every screen ([`off_screen_advice`]).
+    OffScreen,
     /// None shows the screen: the start opens none here (`None`: no window system), or the
     /// library said why (`Some`, its words).
     None(Option<String>),
@@ -5626,7 +5649,7 @@ pub fn desktop_named(
 
 /// What the library's lines in `log`, QEMU's log, say since the start's `----` of the windows of a
 /// VM of `displays` displays (docs/api.md, "The window's lines"): open once any window presented
-/// its first frame; none, with the reason, where no window opens at all, or once every display's
+/// its first frame, or off screen where one was moved there by then; none, with the reason, where no window opens at all, or once every display's
 /// window stays empty; `None` until one of those.
 pub fn window_said(log: &str, displays: u32) -> Option<StartWindow> {
     let lines: Vec<&str> = log.lines().collect();
@@ -5635,9 +5658,15 @@ pub fn window_said(log: &str, displays: u32) -> Option<StartWindow> {
         None => &lines[..],
     };
     let mut empty = Vec::new();
+    let mut off_screen = false;
     for line in run {
+        off_screen |= line.contains(WINDOW_OFF_SCREEN);
         if line.contains(WINDOW_SHOWN) {
-            return Some(StartWindow::Open);
+            return Some(if off_screen {
+                StartWindow::OffScreen
+            } else {
+                StartWindow::Open
+            });
         }
         if let Some(i) = line.find(NO_WINDOW) {
             let why = line[i + NO_WINDOW.len()..].trim_end().to_string();
@@ -6275,6 +6304,32 @@ mod tests {
         }
     }
 
+    /// A window moved off every screen before its first frame is told at the start, and while the
+    /// VM runs, naming what is known to do it; one moved there later is told while the VM runs;
+    /// the next run's log says nothing.
+    #[test]
+    fn a_window_off_every_screen_is_told_with_what_moves_it() {
+        let head = "reims-ctl 0.1.0 started t at now\nqemu-system-x86_64\n----\n";
+        let off = "reims-vgpu: window off screen: display 0: Windows or another program moved it \
+                   off every screen: at -32000,-32000, 1760x1023, not minimized, with no owner\n";
+        let shown = "reims-vgpu: window shown: display 0\n";
+        for (log, window) in [
+            (format!("{head}{off}{shown}"), StartWindow::OffScreen),
+            (format!("{head}{shown}{off}"), StartWindow::Open),
+        ] {
+            assert_eq!(window_said(&log, 1), Some(window));
+            let said = guest_drivers_said(&log);
+            let told = guest_drivers_advice("t", &said, true, false);
+            assert_eq!(told, [off_screen_advice("t")]);
+            assert!(told[0].contains("wsmd.exe"), "{told:?}");
+            assert!(guest_drivers_advice("t", &said, false, false).is_empty());
+            let next = format!("{log}{head}");
+            assert_eq!(guest_drivers_said(&next), GuestDrivers::default());
+            assert_eq!(window_said(&next, 1), None);
+        }
+        assert_eq!(window_said(&format!("{head}{off}"), 1), None, "not yet");
+    }
+
     /// A VM whose GPU was lost is told of while it runs, once, with a window or without one
     #[test]
     fn a_vm_whose_gpu_was_lost_is_told_of_while_it_runs() {
@@ -6413,6 +6468,7 @@ mod tests {
         for line in [
             format!("  {DRIVERS_LEFT}unavailable"),
             format!("{WINDOW_STOPPED}one"),
+            format!("{WINDOW_OFF_SCREEN}one"),
             GPU_LOST.to_string(),
             DRIVER_UPDATED.to_string(),
             format!("{NOT_ASKED_FOR}a{RUNS_ON}b"),

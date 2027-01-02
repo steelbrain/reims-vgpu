@@ -154,6 +154,15 @@
 //!   only a process with a visible window hold the session's end so: a VM without one ends with
 //!   it. The message is sent, not posted, so SDL's message hook does not get it, and the window's
 //!   procedure is ours in front of SDL's.
+//! - **Off every screen** ([`off_every_screen`]). Windows keeps a minimized window at -32000,-32000,
+//!   and a program can put any window of the desktop there or elsewhere off the screens, and again
+//!   each time it comes back: one that runs macOS apps over this library does so to each window of
+//!   every process named `qemu-system-x86_64.exe`, its own VM's or not, every 400 ms, and makes it a
+//!   tool window that takes no activation and passes clicks on (read from its published source,
+//!   2027-01-02). The VM runs on and its window is drawn, where nobody sees it. So the first time a
+//!   window stands on no screen and isn't minimized, the host is told, with those styles and the
+//!   window's owner (`crate::told`). Windows names nobody for a move. The window is not moved
+//!   back: the two would take turns for as long as both ran.
 //! - **The touchpad's gestures** go on the guest's trackpad, where Windows tells the window its
 //!   fingers ([`touchpad`]).
 
@@ -194,7 +203,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     DEVMODEW, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS,
-    EnumDisplaySettingsW, GetMonitorInfoW, MONITORINFOEXW,
+    EnumDisplaySettingsW, GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFOEXW,
+    MonitorFromWindow,
 };
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -210,12 +220,14 @@ use windows_sys::Win32::UI::Input::{
 };
 use windows_sys::Win32::UI::Shell::TaskbarList;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CallWindowProcW, GWLP_WNDPROC, GetForegroundWindow, GetWindowInfo, HC_ACTION,
-    HCBT_ACTIVATE, HCBT_DESTROYWND, HHOOK, IDCANCEL, IDOK, KBDLLHOOKSTRUCT, MB_DEFBUTTON2,
-    MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND, MSG as WinMsg, MessageBoxW, PostMessageW,
-    SetDlgItemTextW, SetWindowLongPtrW, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT,
-    WH_KEYBOARD_LL, WINDOWINFO, WM_COMMAND, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_KEYDOWN,
-    WM_KEYUP, WM_QUERYENDSESSION, WM_SIZING, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDPROC,
+    CallNextHookEx, CallWindowProcW, GW_OWNER, GWL_EXSTYLE, GWLP_WNDPROC, GetForegroundWindow,
+    GetSystemMetrics, GetWindow, GetWindowInfo, GetWindowLongPtrW, GetWindowRect, HC_ACTION,
+    HCBT_ACTIVATE, HCBT_DESTROYWND, HHOOK, IDCANCEL, IDOK, IsIconic, IsWindowVisible,
+    KBDLLHOOKSTRUCT, MB_DEFBUTTON2, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND,
+    MSG as WinMsg, MessageBoxW, PostMessageW, SM_CMONITORS, SetDlgItemTextW, SetWindowLongPtrW,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WH_KEYBOARD_LL, WINDOWINFO, WM_COMMAND,
+    WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_KEYDOWN, WM_KEYUP, WM_QUERYENDSESSION, WM_SIZING,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WNDPROC, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows_sys::core::{BOOL, GUID, HRESULT};
 
@@ -283,6 +295,46 @@ pub(super) unsafe fn is_arranged(window: *mut SDL_Window) -> bool {
     };
     // SAFETY: the window's handle, on the thread that made it, or none.
     !hwnd.is_null() && unsafe { call(hwnd) } != FALSE
+}
+
+/// How Windows has the window `hwnd`, where it shows, isn't minimized and stands on no screen (the
+/// module doc, "Off every screen"): its place and size, the styles that hide it from a person, and
+/// whether a window owns it. `None` for any other window, and where Windows has no screen at all.
+///
+/// # Safety
+///
+/// None of its own: Windows refuses a handle that is no window's.
+pub(super) unsafe fn off_every_screen(hwnd: *mut c_void) -> Option<String> {
+    let mut at = RECT::default();
+    // SAFETY: each asks of a window by its handle, which Windows checks, or of the system.
+    let (away, style, owner) = unsafe {
+        let away = IsWindowVisible(hwnd) != FALSE
+            && IsIconic(hwnd) == FALSE
+            && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null()
+            && GetSystemMetrics(SM_CMONITORS) > 0
+            && GetWindowRect(hwnd, &mut at) != FALSE;
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        (away, style, GetWindow(hwnd, GW_OWNER))
+    };
+    let styles = [
+        (WS_EX_TOOLWINDOW, "a tool window"),
+        (WS_EX_NOACTIVATE, "takes no activation"),
+        (WS_EX_TRANSPARENT, "passes clicks on"),
+    ]
+    .into_iter()
+    .filter(|(bit, _)| style & bit != 0)
+    .map(|(_, says)| format!(", {says}"))
+    .collect::<String>();
+    let owner = if owner.is_null() { "no" } else { "an" };
+    away.then(|| {
+        format!(
+            "at {},{}, {}x{}, not minimized{styles}, with {owner} owner",
+            at.left,
+            at.top,
+            at.right - at.left,
+            at.bottom - at.top
+        )
+    })
 }
 
 /// The handle of SDL's window `window`, or null where SDL names none.
@@ -1568,7 +1620,7 @@ mod tests {
             SDL_CreateWindow, SDL_DestroyWindow, SDL_GetPrimaryDisplay, SDL_INIT_VIDEO, SDL_Init,
             SDL_Quit, SDL_WINDOW_HIDDEN,
         };
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_IMMENABLED};
+        use windows_sys::Win32::UI::WindowsAndMessaging::SM_IMMENABLED;
 
         use crate::sdl::{c_string, sdl_error};
 
@@ -1803,6 +1855,60 @@ mod tests {
             (100, 100, 1001, 777)
         );
         // SAFETY: the window made above, on this thread.
+        unsafe { DestroyWindow(hwnd) };
+    }
+
+    /// A window another program parks off the screens, as it would be seen there: shown, its size
+    /// kept, a tool window nothing reaches, is told with its place and styles. One on a screen, a
+    /// hidden one and a minimized one, which Windows itself keeps at -32000,-32000, are not.
+    #[test]
+    fn a_window_moved_off_every_screen_is_told_and_a_minimized_one_is_not() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+            SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ShowWindow,
+        };
+        let hwnd = hidden_window();
+        // SAFETY: the window made above, on this thread.
+        let away = || unsafe { off_every_screen(hwnd) };
+        let put = |x, y| {
+            let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            // SAFETY: as above.
+            assert_ne!(
+                unsafe { SetWindowPos(hwnd, null_mut(), x, y, 0, 0, flags) },
+                0
+            );
+        };
+        let show = |how| {
+            // SAFETY: as above; whether it was visible before is not read.
+            unsafe { ShowWindow(hwnd, how) };
+        };
+        put(-32000, -32000);
+        assert_eq!(away(), None, "hidden");
+        put(100, 100);
+        show(SW_SHOWNOACTIVATE);
+        assert_eq!(away(), None, "on a screen");
+        put(-32000, -32000);
+        let plain = "at -32000,-32000, 1200x800, not minimized, with no owner";
+        assert_eq!(away().as_deref(), Some(plain));
+        put(100, 100);
+        show(SW_SHOWMINNOACTIVE);
+        assert_eq!(away(), None, "minimized");
+        show(SW_RESTORE);
+        // SAFETY: as above.
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let hides = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | hides as isize);
+        }
+        put(-32000, -32000);
+        assert_eq!(
+            away().as_deref(),
+            Some(
+                "at -32000,-32000, 1200x800, not minimized, a tool window, takes no activation, \
+                 passes clicks on, with no owner"
+            )
+        );
+        // SAFETY: as above.
         unsafe { DestroyWindow(hwnd) };
     }
 

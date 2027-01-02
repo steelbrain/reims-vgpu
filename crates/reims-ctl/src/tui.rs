@@ -2212,6 +2212,10 @@ impl App {
                 StartWindow::NotShown => {
                     format!("{} is running; its window has not shown yet", vm.name())
                 }
+                StartWindow::OffScreen => {
+                    heed.push(runtime::off_screen_advice(vm.name()));
+                    format!("{} is running; its window is off the screen", vm.name())
+                }
                 StartWindow::Headless | StartWindow::None(None) => {
                     format!("{} is running without a window", vm.name())
                 }
@@ -4975,12 +4979,17 @@ fn watch_first_boot(vm: Vm, host: Host, tx: Sender<Msg>) {
 /// The line a start from this interface ends with: QEMU's pid, and that the VM's window is open
 /// once it shows the VM's screen ([`runtime::Started::window`]); else that it runs without one, as
 /// on a host where no window can open, with why where reims-vgpu said (as for a GPU that presents
-/// to no window system of the desktop), or that its window has not shown yet, and the key that
-/// shows its screen in this terminal.
+/// to no window system of the desktop), that its window was moved off every screen, or has not
+/// shown yet, and the key that shows its screen in this terminal.
 fn started_line(name: &str, pid: i32, window: &StartWindow) -> String {
     let view = VmCommand::View.key();
     match window {
         StartWindow::Open => format!("{name}: running (pid {pid}); its window is open"),
+        StartWindow::OffScreen => format!(
+            "{name}: running (pid {pid}); its window is off the screen; {view} shows its screen in \
+             this terminal. {}",
+            runtime::off_screen_advice(name)
+        ),
         StartWindow::Headless => format!(
             "{name}: running headless (pid {pid}), with no window; {view} shows its screen in \
              this terminal"
@@ -9148,6 +9157,14 @@ mod tests {
             started_line("t", 42, &StartWindow::None(Some(why.into()))),
             format!(
                 "t: running (pid 42) without a window ({why}); v shows its screen in this terminal"
+            )
+        );
+        assert_eq!(
+            started_line("t", 42, &StartWindow::OffScreen),
+            format!(
+                "t: running (pid 42); its window is off the screen; v shows its screen in this \
+                 terminal. {}",
+                runtime::off_screen_advice("t")
             )
         );
         assert_eq!(

@@ -137,6 +137,9 @@ pub(crate) struct State {
     /// [`resized`]): what a resize's end tells which edges the person moved by.
     #[cfg(target_os = "windows")]
     placed: Option<((i32, i32), (i32, i32))>,
+    /// The host was told that the window stands on no screen ([`moved`]).
+    #[cfg(target_os = "windows")]
+    off_screen_told: bool,
     /// SDL's window is X11's: a window that keeps a shape takes whole steps of it once a drag
     /// ends ([`resized`]).
     #[cfg(target_os = "linux")]
@@ -388,6 +391,8 @@ pub(in crate::native) fn open_for(
             full_screen,
             #[cfg(target_os = "windows")]
             placed: place(sdl),
+            #[cfg(target_os = "windows")]
+            off_screen_told: false,
             #[cfg(target_os = "linux")]
             x11,
             #[cfg(target_os = "linux")]
@@ -536,13 +541,23 @@ fn place(sdl: *mut SDL_Window) -> Option<((i32, i32), (i32, i32))> {
 
 /// The window moved. Where its content's size is still the one last known, the whole window
 /// moved, and where it is now is kept; where the size changed, the person moved an edge, and the
-/// place is left for the resize's own event ([`resized`]) to read the move from. On Windows alone.
+/// place is left for the resize's own event ([`resized`]) to read the move from. The first time it
+/// stands on no screen, not minimized, the host is told (`told::OFF_SCREEN`). On Windows alone.
 #[cfg(windows)]
 pub(crate) fn moved(shell: &mut Shell) {
     let now = place(shell.sdl);
     match (shell.os.placed, now) {
         (Some((_, was)), Some((_, size))) if was != size => {}
         _ => shell.os.placed = now,
+    }
+    if !shell.os.off_screen_told
+        // SAFETY: the window is SDL's, open, on this thread, which made it.
+        && let Some(how) = unsafe {
+            super::super::windows::off_every_screen(super::super::windows::handle_of(shell.sdl))
+        }
+    {
+        shell.os.off_screen_told = true;
+        told::off_screen(shell.window.port(), &how);
     }
 }
 
