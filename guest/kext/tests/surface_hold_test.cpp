@@ -73,13 +73,18 @@ int main()
 	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES) ==
 	          RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES,
 	      "the pieces taken where offered, by both kexts");
+	// The host's battery (bit 18), taken where offered by both kexts (RgfxBattery.hpp).
+	check(RGFX_FEATURE_EXT_BATTERY == (1u << 18), "the host's battery is bit 18");
+	check(rgfxDriverFeaturesExt(RGFX_FEATURE_EXT_BATTERY) == RGFX_FEATURE_EXT_BATTERY,
+	      "the host's battery taken where offered, by both kexts");
 	check(rgfxDriverFeaturesExt(~0u) ==
 	          (RGFX_FEATURE_EXT_SURFACE_HOLD | RGFX_FEATURE_EXT_DISPLAY_RATE |
 	           RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT |
 	           RGFX_FEATURE_EXT_TEXTURE_CREATOR |
 	           RGFX_FEATURE_EXT_RESUMED |
 	           RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY |
-	           RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES),
+	           RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES |
+	           RGFX_FEATURE_EXT_BATTERY),
 	      "no unknown bit taken");
 	// Displays connected or not (bit 4): the x86-64 kext takes it only where BAR 5 maps the
 	// scanouts' whole span, where the displays after display 0 then scan out; the arm64e kext

@@ -5116,7 +5116,9 @@ a `VirtualMac2,1` with 27.3). System Settings has a MacBook's Battery page on
   power daemon keeps showing the last it read of a power source that goes or
   that says it has no battery (measured on macOS 26.7.2). So where the battery
   is taken out, or the VM goes on on a host without one, it says that the
-  battery is full and the Mac on power, until macOS starts again.
+  battery is full and the Mac on power, until macOS starts again. For its first
+  two minutes it tells the daemon again each 20 s: macOS 11's shows a battery
+  that came while it ran only from the next message on (measured on 11.7.10).
 - **Nothing sleeps or shuts down for it.** The host decides when its VM stops. A
   Mac sleeps by force at a low level only as its battery's driver sends the
   kernel a power emergency (read from the kernel's source), which the kext never

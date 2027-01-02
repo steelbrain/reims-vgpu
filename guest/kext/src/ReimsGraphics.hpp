@@ -62,6 +62,7 @@ typedef graft_iomfb_word RgfxIOMFBWord;
 #include <kern/thread_call.h>
 
 #include "RgfxAnswerWait.hpp"
+#include "RgfxBattery.hpp"
 #include "RgfxBootConsole.hpp"
 #include "RgfxBootPicture.hpp"
 #include "RgfxCursorSlot.hpp"
@@ -96,6 +97,7 @@ inline IOReturn rgfxWaitReturn(RgfxWaitEnd end)
 class RgfxAccelerator;
 class RgfxPointerDevice;
 class RgfxTrackpadDevice;
+class RgfxBatterySource;
 class AppleVideoToolboxParavirtualizationDriver;
 
 // The service the kext publishes, once a boot, where the host asks the guest to shut down
@@ -915,6 +917,21 @@ private:
 	void pointerTouches(const volatile UInt8 *payload, UInt32 size);
 	void nameScrollDevices(bool trackpad);
 	static void makeTrackpad(thread_call_param_t framebuffer, thread_call_param_t);
+	// The host's battery (RgfxBattery.hpp), display 0's alone: what the host said of it last, which
+	// handleEvent's BATTERY stores on the work loop; the thread call that has macOS told, off the
+	// work loop, made before the driver is ready; and the power source, which the first battery
+	// publishes and only the call touches until the stop has waited for it.
+	RgfxBatteryWord batteryWord;
+	thread_call_t batteryCall;
+	RgfxBatterySource *batterySource;
+	// The thread call's own: how often it still runs with no word of the host's (kRgfxBatteryLooks).
+	uint32_t batteryLooks;
+	// Display 0 stops, and the thread call enters itself no more.
+	bool batteryStops;
+	void startBattery();
+	void stopBattery();
+	void batteryTold(const volatile UInt8 *payload, UInt32 size);
+	static void showBattery(thread_call_param_t framebuffer, thread_call_param_t);
 	// The x86-64 kext's precise scroller beside the mouse (RgfxPointerDevice.hpp), made and
 	// stopped with it and stored as it is, and null in the arm64e kext; and handleEvent's SCROLL and SCROLL_STEP, which hand
 	// the mouse the event's notches, whole or to glide, and the scroller its distance, on the work

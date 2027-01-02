@@ -6,6 +6,7 @@
 #include "ReimsGraphics.hpp"
 #include "RgfxAccelerator.hpp"
 #include "RgfxAnswerLook.hpp"
+#include "RgfxBatterySource.hpp"
 #include "RgfxBootConsole.hpp"
 #include "RgfxCompletionArm.hpp"
 #include "RgfxControlRing.hpp"
@@ -1463,6 +1464,10 @@ void ReimsGraphics::handleEvent(UInt32 type, UInt64 seqno, const volatile UInt8 
 		// (RgfxTrackpad.hpp).
 		pointerTouches(payload, size);
 		return;
+	case RGFX_EVT_BATTERY:
+		// The host's battery, for the guest's menu bar (RgfxBattery.hpp).
+		batteryTold(payload, size);
+		return;
 	case RGFX_EVT_VT_MESSAGE:
 		// The host's side's message, for the guest's VideoToolbox (RgfxVtService.hpp).
 		vtMessage(payload, size);
@@ -1805,6 +1810,80 @@ void ReimsGraphics::pointerTouches(const volatile UInt8 *payload, UInt32 size)
 	if (call && !trackpadAsked) {
 		trackpadAsked = true;
 		thread_call_enter(call);
+	}
+}
+
+// Display 0's start, before the driver is ready: the call that shows the host's battery, one run of
+// it at a time, entered again by what the host says meanwhile.
+void ReimsGraphics::startBattery()
+{
+	if (!batteryCall)
+		batteryCall = thread_call_allocate_with_options(
+		    showBattery, this, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
+	if (!batteryCall)
+		IOLog("ReimsGraphics: no thread call to show the host's battery\n");
+}
+
+// handleEvent's BATTERY, on the device's work loop, or on the thread of a caller that waits for an
+// answer and holds locks of its own: macOS is told on the thread call.
+void ReimsGraphics::batteryTold(const volatile UInt8 *payload, UInt32 size)
+{
+	RgfxBatteryWord word = 0;
+	if (!rgfxBatteryRead(payload, size, &word)) {
+		static char unread;
+		if (rgfxFirstCalls(&unread, size, 1))
+			IOLog("ReimsGraphics: a BATTERY of %u bytes says nothing\n", size);
+		return;
+	}
+	__atomic_store_n(&batteryWord, word, __ATOMIC_RELEASE);
+	if (batteryCall)
+		thread_call_enter(batteryCall);
+}
+
+// The thread call: the power source says what the host said last. The first battery publishes it, and
+// it says it some times more over the next minutes (kRgfxBatteryLooks).
+void ReimsGraphics::showBattery(thread_call_param_t framebuffer, thread_call_param_t)
+{
+	auto *me = static_cast<ReimsGraphics *>(framebuffer);
+	const RgfxBatteryWord word = __atomic_load_n(&me->batteryWord, __ATOMIC_ACQUIRE);
+	if (me->batterySource) {
+		me->batterySource->say(word);
+		if (me->batteryLooks)
+			me->batterySource->tellAgain();
+	} else if (rgfxBatteryPublishes(word, false)) {
+		me->batterySource = RgfxBatterySource::withProvider(me, word);
+		me->batteryLooks = me->batterySource ? kRgfxBatteryLooks : 0;
+		static char told;
+		if (rgfxFirstCalls(&told, me->batterySource != nullptr, 1))
+			IOLog("ReimsGraphics: the host's battery is %s\n",
+			      me->batterySource ? "the guest's"
+			                        : "not shown: its power source did not start");
+	}
+	if (me->batteryLooks == 0 || __atomic_load_n(&me->batteryStops, __ATOMIC_ACQUIRE))
+		return;
+	me->batteryLooks--;
+	uint64_t deadline;
+	clock_interval_to_deadline(kRgfxBatteryLookSeconds, kSecondScale, &deadline);
+	thread_call_enter_delayed(me->batteryCall, deadline);
+}
+
+// Display 0's stop, once the work loop hands the device nothing more.
+void ReimsGraphics::stopBattery()
+{
+	if (batteryCall) {
+		// A run that had begun may have entered the next, which the second cancel ends: that one
+		// enters none.
+		__atomic_store_n(&batteryStops, true, __ATOMIC_RELEASE);
+		thread_call_cancel_wait(batteryCall);
+		thread_call_cancel_wait(batteryCall);
+		thread_call_free(batteryCall);
+		batteryCall = nullptr;
+	}
+	if (batterySource) {
+		batterySource->end();
+		batterySource->terminate();
+		batterySource->release();
+		batterySource = nullptr;
 	}
 }
 
@@ -2724,6 +2803,7 @@ bool ReimsGraphics::start(IOService *provider)
 	              "the VideoToolbox ring lies in the rings' mapping");
 	vtConsumed = load64(ring(RGFX_VT_RING_OFFSET) + kRingConsumer);
 	armedAt = kRgfxNotArmed;
+	startBattery();
 	writeRegister(RGFX_REG_STATUS, RGFX_STATUS_DRIVER_READY);
 	ready = true;
 	msix->enable();
@@ -2825,6 +2905,7 @@ fail:
 	stopMobile();
 #endif
 	quiesce();
+	stopBattery();
 #if defined(__arm64e__)
 	freeMobileChanges();
 #endif
@@ -2892,6 +2973,7 @@ void ReimsGraphics::stop(IOService *provider)
 #endif
 	quiesce();
 	stopPointerDevice();
+	stopBattery();
 	stopVtService();
 #if defined(__arm64e__)
 	freeMobileChanges();

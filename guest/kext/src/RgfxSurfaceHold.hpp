@@ -59,9 +59,10 @@ constexpr uint32_t kRgfxHoldWaitMs = 1;
 // kexts, with which the host picks which Managed textures are two copies and the bundle asks it
 // which a texture is (rgfxManagedPlaceKextWord); MANAGED_OWN_COPY (bit 12), both kexts, with
 // which the host may make two copies of one later, as the bundle answers the ID of a view of it
-// where MANAGED_PLACE was taken (-[RgfxTexture rgfxShaderIndex]); and COMMAND_BUFFER_PIECES
+// where MANAGED_PLACE was taken (-[RgfxTexture rgfxShaderIndex]); COMMAND_BUFFER_PIECES
 // (bit 13), both kexts, with which the bundle sends a long command buffer's first ops before its
-// commit (rgfxPiecesKextWord). Bit 1, the hold with its word in
+// commit (rgfxPiecesKextWord); and BATTERY (bit 18), both kexts, by which the host says what its
+// battery is (RgfxBattery.hpp). Bit 1, the hold with its word in
 // the block's header, which hosts built before the word moved offer, is never taken, so such a host
 // gives this kext no hold. A host that offers no DISPLAY_RATE lists its screen's rate alone, and is
 // told none; one that offers no QUEUE_COUNT is sent no count, and makes each queue as it did before
@@ -74,7 +75,7 @@ inline uint32_t rgfxDriverFeaturesExt(uint32_t offered, uint64_t scanoutsBar = 0
 	                   RGFX_FEATURE_EXT_STOP_REQUEST | RGFX_FEATURE_EXT_QUEUE_COUNT |
 	                   RGFX_FEATURE_EXT_TEXTURE_CREATOR | kRgfxResumedTaken |
 	                   RGFX_FEATURE_EXT_MANAGED_PLACE | RGFX_FEATURE_EXT_MANAGED_OWN_COPY |
-	                   RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES;
+	                   RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES | RGFX_FEATURE_EXT_BATTERY;
 	if (!RGFX_GUEST_ARM64 && scanoutsBar >= RGFX_SCANOUTS_SPAN)
 		carried |= RGFX_FEATURE_EXT_DISPLAY_CONNECT;
 	return offered & carried;

@@ -81,12 +81,12 @@ HEADERS = $(wildcard src/*.hpp src/shim/*/*.h src/shim/*/*/*.h)
 
 # The Stage-2 framebuffer (ReimsGraphics), the Stage-3 Metal accelerator
 # (RgfxAccelerator) and its region-map + doorbell user client, the guest's own mouse for
-# POINTER_MOTION (RgfxPointerDevice), the guest's trackpad (RgfxTrackpadDevice), the pointer's
-# moves (ReimsGraphicsPointer) and scroll events (RgfxPointerScroll), on x86-64 the device control
-# (RgfxDeviceControl) and the guest PAT's entry 2 (RgfxPat), the VideoToolbox
-# service (RgfxVtService), and on arm64e the front end (ReimsGraphicsMobile), all one kext: the
-# objects both architectures build, with each architecture's own (OBJECTS_x86_64,
-# OBJECTS_arm64e) third in the link.
+# POINTER_MOTION (RgfxPointerDevice), the guest's trackpad (RgfxTrackpadDevice), the host's battery
+# (RgfxBatterySource), the pointer's moves (ReimsGraphicsPointer) and scroll events
+# (RgfxPointerScroll), on x86-64 the device control (RgfxDeviceControl) and the guest PAT's entry 2
+# (RgfxPat), the VideoToolbox service (RgfxVtService), and on arm64e the front end
+# (ReimsGraphicsMobile), all one kext: the objects both architectures build, with each
+# architecture's own (OBJECTS_x86_64, OBJECTS_arm64e) third in the link.
 OBJECTS_x86_64 = $(BUILD)/obj/RgfxDeviceControl.o $(BUILD)/obj/ReimsGraphicsPointer.o \
 	$(BUILD)/obj/RgfxPat.o
 OBJECTS_arm64e = $(BUILD)/obj/ReimsGraphicsMobile.o $(BUILD)/obj/ReimsGraphicsPointer.o
@@ -98,6 +98,7 @@ OBJECTS = $(BUILD)/obj/ReimsGraphics.o \
 	$(BUILD)/obj/RgfxPointerReporting.o \
 	$(BUILD)/obj/RgfxPointerScroll.o \
 	$(BUILD)/obj/RgfxTrackpadDevice.o \
+	$(BUILD)/obj/RgfxBatterySource.o \
 	$(BUILD)/obj/RgfxAcceleratorUserClient.o \
 	$(BUILD)/obj/RgfxDisplayPipeUserClient.o \
 	$(BUILD)/obj/kmod_info.o \
