@@ -24,6 +24,12 @@ POTLUCK = """#!/bin/sh
 [ "$1" = wait ] && echo "     Summary [ 1.000s] 1 test run: 1 passed, 0 skipped"
 exit 0
 """
+# What cancel.py asks for: every job that was sent, with its lane.
+STATUS = """
+[ "$1" = status ] && { printf '{"queued": [], "running": ['; c=
+  for job in "$SAID"/*.sent; do job=${job##*/}; printf '%s{"id": "j-%s", "spec": {"labels": {"lane": "test-archive"}}}' "$c" "${job%.sent}"; c=,; done
+  echo ']}'; exit 0; }
+"""
 
 
 @unittest.skipIf(sys.platform == "win32", "a landing's tests are not sent from Windows")
@@ -40,7 +46,8 @@ class Carried(unittest.TestCase):
         self.put(self.root / "bin/potluck", POTLUCK)
         self.rev = self.repository(self.runtime)
         self.put(self.main / "scripts/internal/dispatch.sh", DISPATCH)
-        shutil.copy(HERE / "test-archive.sh", self.main / "scripts/internal")
+        for name in "test-archive.sh", "cancel.py":
+            shutil.copy(HERE / name, self.main / "scripts/internal")
         self.pins(self.rev)
         self.repository(self.main)
         self.git(self.main, "config", "land.archives", "/share/archives")
@@ -165,7 +172,7 @@ echo "job $2 is queued"
     echo "dispatch: refused: held is held by lane early until 02:30 (${WHY:-land.hold}). Send yours" >&2; exit 64
   fi ;; esac
 echo '"""))
-        self.put(self.root / "bin/potluck", """#!/bin/sh
+        self.put(self.root / "bin/potluck", f"#!/bin/sh{STATUS}" + """
 echo "$*" >> "$SAID/asked"
 [ "$1" = wait ] && echo "     Summary [ 1.000s] 1 test run: 1 passed, 0 skipped"
 [ "$1" = why ] || exit 0

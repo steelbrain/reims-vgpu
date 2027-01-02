@@ -117,6 +117,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # beside this script, in a checkout that jobs are sent from
+from cancel import sent as jobs_sent  # noqa: E402
 from hold import against, timed  # noqa: E402
 
 KINDS = {"mac": "macos gpu=apple", "linux": "linux", "lints": "linux", "amd": "linux gpu=amd", "conformance": "linux gpu=amd"}
@@ -265,7 +266,7 @@ RULES = [(re.compile(pattern), legs) for pattern, legs in (
     # The records of the prebuilt ROM and kext sets, which prove that they build, and README.md.
     (r"^(guest/|firmware/|README\.md$)", ("lints",)),
     # This script and those beside it, whose tests xtask's run.
-    (r"^scripts/internal/(land|dispatch|hold|without-card|tidy_disk|keep_qemu|dev[-_]env|mini[-_]base|test[-_]archive|at-rest|windows[-_](gpu|tests))", ("lints",)),
+    (r"^scripts/internal/(land|dispatch|hold|cancel|without-card|tidy_disk|keep_qemu|dev[-_]env|mini[-_]base|test[-_]archive|at-rest|windows[-_](gpu|tests))", ("lints",)),
 )]
 # Paths that ask for no leg by themselves. A path neither here nor in a rule takes every library leg.
 NONE = re.compile(r"^(docs/|os/|assets/|scripts/|\.github/|LICENSES?|vendor/qemu$|\.git[a-z]+$|[^/]+\.md$"
@@ -961,7 +962,7 @@ class Landing:
         return job in self.back
 
     def drop(self, job):
-        subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
+        cancel([job])
         with self.lock:
             self.live.discard(job)
 
@@ -1057,8 +1058,7 @@ class Landing:
                 while run.poll() is None:
                     if self.stopping.is_set():
                         end_group(run)
-                        for job in jobs_of(log):
-                            subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
+                        cancel(jobs_of(log))
                     time.sleep(1)
             code = run.returncode
             if code and not self.stopping.is_set() and mended(log):
@@ -1175,8 +1175,16 @@ class Landing:
     def cancel(self):
         self.stopping.set()
         with self.lock:
-            for job in self.live:
-                subprocess.run(["potluck", "cancel", job], capture_output=True, stdin=subprocess.DEVNULL)
+            cancel(self.live)
+
+
+def cancel(jobs):
+    """Cancels JOBS, of which one that carries no landing's label is refused (cancel.py)."""
+    if jobs:
+        ran = subprocess.run([str(Path(__file__).resolve().parent / "cancel.py"), "land", *jobs], capture_output=True,
+                             text=True, stdin=subprocess.DEVNULL)
+        for line in ran.stderr.splitlines():
+            say(line)
 
 
 def release(workspace):
@@ -1207,12 +1215,11 @@ def end_group(run):
 
 
 def jobs_of(log):
-    """The jobs a script run here sent: those LOG names, and those of the dispatches' answers beside it, where
-    test-archive.sh leaves them, one sent as the script ended among them."""
-    jobs = re.findall(r": job (\S+)$", log.read_text(errors="replace"), re.M)
-    for answer in sorted(log.with_suffix("").glob("*.json")):
-        jobs += re.findall(r'"job": ?"([\w-]+)"', answer.read_text(errors="replace"))
-    return list(dict.fromkeys(jobs))
+    """The jobs a script run here sent: those of the dispatches' answers in LOG and beside it, where
+    test-archive.sh leaves them, one sent as the script ended among them. The log's other text names other
+    lanes' jobs too, as dispatch.sh's refusals do."""
+    answers = [log, *sorted(log.with_suffix("").glob("*.json"))]
+    return jobs_sent("\n".join(answer.read_text(errors="replace") for answer in answers))
 
 
 def reds(log):

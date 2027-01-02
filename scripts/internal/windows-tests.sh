@@ -337,7 +337,7 @@ test=$(dispatch test --key "$key-test-$build" --workspace "$workspace" --gpu "$g
   --timeout 20m --hold "$hold" -- --job test ${after[@]+"${after[@]}"} "${job_args[@]}" -- "$@") || exit 1
 echo "windows-tests: tests $test queued in $workspace, key $key-test-$build (log $out/$head-test.log)"
 if ! wait_job "$build" "$out/$head-build.log"; then
-  potluck cancel "$test" > /dev/null 2>&1
+  scripts/internal/cancel.py "${LANE:-windows-tests}" "$test" > /dev/null
   build_failed
 fi
 wait_job "$test" "$out/$head-test.log"

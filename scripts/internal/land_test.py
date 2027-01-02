@@ -1081,7 +1081,10 @@ class Here(unittest.TestCase):
         (self.root / "tree").mkdir()
         potluck = self.root / "bin/potluck"
         potluck.parent.mkdir()
-        potluck.write_text(f'#!/bin/sh\necho "$*" >> {self.root}/potluck.said\n')
+        # Its status has every job these tests send.
+        live = json.dumps({"running": [{"id": f"a-{n}", "spec": {"labels": {"lane": "land-cards"}}} for n in range(1, 4)],
+                           "queued": []})
+        potluck.write_text(f'#!/bin/sh\n[ "$1" != status ] || {{ echo \'{live}\'; exit; }}\necho "$*" >> {self.root}/potluck.said\n')
         potluck.chmod(0o755)
         for patch in (mock.patch.dict(os.environ, PATH=f"{potluck.parent}:{os.environ['PATH']}"),
                       mock.patch.object(land.Landing, "head", lambda _: "0" * 40),
@@ -1114,7 +1117,9 @@ class Here(unittest.TestCase):
         answers = self.root / f"{'0' * 12}-cards"
         answers.mkdir()
         thread, codes = self.begin(landing, f"""
-            echo 'test-archive: 1-a: job a-1'
+            echo '{{"job":"a-1"}}'
+            echo 'dispatch: refused: n0 has job a-3 of lane early (timed=yes)'
+            echo 'test-archive: 1-a: job a-3'
             echo '{{"job":"a-2"}}' > '{answers}/1-a-or-1.json'
             sleep 300 &
             echo $! > '{self.root}/background'

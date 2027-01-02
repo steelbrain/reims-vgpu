@@ -93,6 +93,11 @@ starts none.
   measurement no other job of ours may start beside holds the machine for
   it, `scripts/internal/hold.py MACHINE LANE 90m`, and ends the hold
   (`--end MACHINE LANE`) as its last job ends.
+- Cancel a job with `scripts/internal/cancel.py LANE JOB`, never with
+  `potluck cancel`, which ends another lane's or project's as readily. It looks
+  up the job's `lane=` label and refuses one that isn't LANE's. Take the id from
+  potluck's own answer, the field `job` of `dispatch.sh --json` (`--sent FILE`
+  reads it there): a refusal's text names the job that is in the way.
 - A job that asks for no `--gpu` finds no Vulkan driver and no CUDA card, as
   `dispatch.sh` starts it, so a test in it that needs a card fails at once. A
   card that no job may touch is one value of git's `land.never-gpu`: a job with

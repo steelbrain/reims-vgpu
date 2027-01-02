@@ -370,7 +370,7 @@ job() {
         "" | *queued*)
           if state=$(held "${places[n]}") && [ -n "$state" ]; then
             say "$name: job ${ids[n]} is taken back: $state"
-            potluck cancel "${ids[n]}" > /dev/null 2>&1
+            scripts/internal/cancel.py "${LANE:-test-archive}" "${ids[n]}" > /dev/null
             ids[n]= back=yes
           else
             waiting=$((waiting + 1))
@@ -388,7 +388,7 @@ job() {
     sleep $((SECONDS - began < 60 ? 3 : 15)) # a job may wait an hour, and each look starts three programs a copy
   done
   for n in "${!ids[@]}"; do
-    [ "$n" = "$at" ] || [ -z "${ids[n]}" ] || potluck cancel "${ids[n]}" > /dev/null 2>&1
+    [ "$n" = "$at" ] || [ -z "${ids[n]}" ] || scripts/internal/cancel.py "${LANE:-test-archive}" "${ids[n]}" > /dev/null
   done
   echo "${places[at]}" > "$out/$name.place"
   [ ${#ids[@]} = 1 ] || say "$name: ${places[at]} has room"

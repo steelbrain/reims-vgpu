@@ -79,6 +79,9 @@ scripts/internal/           what developing the project runs
   hold.py                   holds a machine for one lane's measurement, for 3
                             hours at most: dispatch.sh sends it no other job
                             (dispatch_test.py tests it too)
+  cancel.py                 cancels jobs of the lane that it is given, and
+                            refuses any other's (cancel_test.py is its test,
+                            as land.py's)
   mac-lints.sh              clippy for the Mac, and reims-ctl's
                             lints for the Mac, Windows and arm64 Linux, on Linux
   conformance.sh            the video decoders' conformance suite in a job,
