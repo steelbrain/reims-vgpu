@@ -11,6 +11,7 @@
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use reims_vgpu_graphics::trip::now_ns;
 use reims_vgpu_video::core::device_memory::{DeviceMemory, HostView, MemoryIdentity, MemoryLife};
 use reims_vgpu_video::core::surfaces::SurfaceError;
 use reims_vgpu_vulkan::core::num::ToUsize as _;
@@ -24,6 +25,10 @@ use super::decode::LentPlane;
 use super::decode::surface_cache::STORAGE_PRIVATE;
 use super::video_blit::{Blits, Unblitted, blits};
 use super::video_host::queue_in;
+
+/// Counts the nanoseconds of the frames' copies, each from its make to its wait's end. No
+/// degradation.
+const STAGE_NS: &str = "vt-encode-stage-ns";
 
 /// `MTLResourceStorageModeShared`, in `MTLResourceOptions`.
 const STORAGE_SHARED: u64 = 0;
@@ -84,6 +89,7 @@ impl<P: Platform> Stage<P> {
             let why = format!("no buffer of {length} bytes");
             return Err(Unblitted::Declined(why));
         };
+        let began = now_ns();
         blits::<P>(
             queue,
             "a frame's copy out of its surface's device cache",
@@ -93,6 +99,8 @@ impl<P: Platform> Stage<P> {
                     .try_for_each(|plane| copy(blits, plane, buffer))
             },
         )?;
+        let took = now_ns().saturating_sub(began);
+        reims_vgpu_vulkan::answer::count_measure_by(STAGE_NS, took);
         Ok(Staged {
             device,
             queue,
