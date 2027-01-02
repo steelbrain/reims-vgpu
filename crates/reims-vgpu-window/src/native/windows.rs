@@ -1882,14 +1882,19 @@ mod tests {
             // SAFETY: as above; whether it was visible before is not read.
             unsafe { ShowWindow(hwnd, how) };
         };
+        // Windows makes a window no larger than its screens, so its size is asked.
+        let mut made = RECT::default();
+        // SAFETY: as above.
+        assert_ne!(unsafe { GetWindowRect(hwnd, &mut made) }, 0);
+        let size = format!("{}x{}", made.right - made.left, made.bottom - made.top);
         put(-32000, -32000);
         assert_eq!(away(), None, "hidden");
         put(100, 100);
         show(SW_SHOWNOACTIVATE);
         assert_eq!(away(), None, "on a screen");
         put(-32000, -32000);
-        let plain = "at -32000,-32000, 1200x800, not minimized, with no owner";
-        assert_eq!(away().as_deref(), Some(plain));
+        let at = format!("at -32000,-32000, {size}, not minimized");
+        assert_eq!(away(), Some(format!("{at}, with no owner")));
         put(100, 100);
         show(SW_SHOWMINNOACTIVE);
         assert_eq!(away(), None, "minimized");
@@ -1902,11 +1907,10 @@ mod tests {
         }
         put(-32000, -32000);
         assert_eq!(
-            away().as_deref(),
-            Some(
-                "at -32000,-32000, 1200x800, not minimized, a tool window, takes no activation, \
-                 passes clicks on, with no owner"
-            )
+            away(),
+            Some(format!(
+                "{at}, a tool window, takes no activation, passes clicks on, with no owner"
+            ))
         );
         // SAFETY: as above.
         unsafe { DestroyWindow(hwnd) };
