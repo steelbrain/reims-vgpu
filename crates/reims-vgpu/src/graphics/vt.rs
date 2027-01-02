@@ -64,13 +64,13 @@ use reims_vgpu_vulkan::core::num::{ToU64 as _, ToUsize as _};
 use reims_vgpu_vulkan::core::platform::values::PagesPlane;
 use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
 
-use super::GuestSurface;
 use super::decode::{
     GraphicsVideo, GuestDecoder, GuestEncoder, GuestOutput, GuestSource, LentFrame, LentPlane,
     LentView, LentViews,
 };
 use super::video_host::{STALL_HOLD, hold_while_kept, kept_since};
 use super::vt_stage::Stage;
+use super::{GuestSurface, VtSurface};
 
 /// Counted at each VideoToolbox picture whose decode failed while the hardware's work into the
 /// guest's surface ran past its deadline, its answer held until the device is done with the work
@@ -697,14 +697,15 @@ fn answered_once_written<T>(
     decoded
 }
 
-/// Where the frame of the surface `record` describes lies, which the guest lent and named the
+/// Where the frame of `surface`, its own runs read, lies, which the guest lent and named the
 /// device cache at `block` of ([`LentViews::frame`]). `None` where its pages are to take the cache
 /// first, as those of a surface no encoder reads are.
 pub(super) fn lent_frame<P: Platform>(
     views: &LentViews<P>,
     block: u64,
-    record: &RgfxVtSurface,
+    surface: &VtSurface,
 ) -> Option<LentFrame<P>> {
+    let record = &surface.surface;
     let layout = layout_of(record).ok()?;
     let sample = PixelFormat::from_fourcc(layout.pixel_format)?.bytes_per_sample();
     let [luma, chroma] = layout.planes[..] else {
@@ -717,7 +718,7 @@ pub(super) fn lent_frame<P: Platform>(
         rows: plane.height.into(),
     };
     let planes = [place(luma, sample), place(chroma, 2 * sample)];
-    views.frame(block, record.length, planes)
+    views.frame(block, (&surface.runs, record.length), planes)
 }
 
 /// The layout of the surface `record` describes, as the kext read it of the IOSurface: its

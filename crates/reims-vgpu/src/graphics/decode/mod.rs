@@ -1792,14 +1792,21 @@ impl<P: Platform> Clone for LentViews<P> {
 
 impl<P: Platform> LentViews<P> {
     /// Where the frame lies that the guest lent of the block at `block`'s surface, of `length`
-    /// bytes, its planes at `planes` of it ([`Caches::lent_frame`]).
+    /// bytes in the guest RAM runs `runs`, its planes at `planes` of it ([`Caches::lent_frame`]).
     pub(crate) fn frame(
         &self,
         block: u64,
-        length: u64,
+        (runs, length): (&[(u64, u64)], u64),
         planes: [PagesPlane; 2],
     ) -> Option<LentFrame<P>> {
-        (self.shared.surface_caches).lent_frame(block, length, planes)
+        let &(address, length_of_run) = runs.first()?;
+        let run = RgfxPageRun {
+            address,
+            length: length_of_run,
+        };
+        let pages = (self.shared.surface_views.lock()).host_pages_through(&[run], 1)?;
+        let &(first, _) = pages.first()?;
+        (self.shared.surface_caches).lent_frame(block, (first, length), planes)
     }
 
     /// A view of the surface of `length` bytes in the guest RAM runs `runs`

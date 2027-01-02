@@ -324,9 +324,11 @@
 //!   the cache filled again at its next use. Each plane is read from the image of a shape that
 //!   covers it, which is current where it owes no fill ([`shapes`]' rules), and the cache stays
 //!   written: the next lock or the release copies it out as before. A frame the GPU wrote in place
-//!   over the pages is read there. Where neither holds (a plane no shape covers, a fill or a move
-//!   of a shape on its way, a texture over the buffer), the guest has the pages take the cache
-//!   first, by a lock.
+//!   over the pages is read there. The guest holds the surface's pages from before it names the
+//!   cache, and no lock of the block: a block let go of and taken for another surface meanwhile
+//!   is of other pages than the lent surface's, and is not read. Where the frame can't be read so
+//!   (a plane no shape covers, a fill or a move of a shape on its way, a texture over the buffer),
+//!   the guest has the pages take the cache first, by a lock.
 //!
 //! - **Written ranges.** The GPU's work writes the shapes' images, not the
 //!   cache's buffer, so the buffer differs from its pages only where the host's own copies wrote
@@ -12455,17 +12457,22 @@ impl<P: Platform> Caches<P> {
     /// Where the frame lies that the guest lent the host's encoder of the block at `block`'s
     /// surface, its planes at `planes` of it, as the command buffers that wrote it have finished
     /// (the module doc, "Frames lent to the host's encoder"), the surface of `length` bytes as the
-    /// guest lent it. `None` where its pages are to take the cache first, as where the cache is not
-    /// of so many bytes or a plane does not lie in them: both are the guest's words, which size the
-    /// buffer the frame is copied into (`super::super::vt_stage`).
+    /// guest lent it, whose first page is the host's at `first`. `None` where its pages are to take
+    /// the cache first, as where the cache is of a surface of other pages, or not of so many bytes,
+    /// or a plane does not lie in them: the last two are the guest's words, which size the buffer
+    /// the frame is copied into (`super::super::vt_stage`).
     pub(crate) fn lent_frame(
         &self,
         block: u64,
-        length: u64,
+        (first, length): (HostPtr, u64),
         planes: [PagesPlane; 2],
     ) -> Option<LentFrame<P>> {
         let state = self.lock();
         let cache = state.by_block.get(&block)?;
+        let own = (cache.pages.as_ref()).and_then(|pages| pages.runs.first());
+        if own.is_none_or(|(own, _)| own.addr() != first.addr()) {
+            return None;
+        }
         let lies_in = |p: &PagesPlane| p.end().is_some_and(|end| end <= length);
         if length > cache.length || !planes.iter().all(lies_in) {
             return None;

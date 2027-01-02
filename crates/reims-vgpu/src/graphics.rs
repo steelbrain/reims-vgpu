@@ -8141,25 +8141,13 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
     fn vt_message(&self, message: VtMessage, answer: VtAnswer, link: VtLink) {
         let length = message.message.length;
         let decoder = self.control.decoder();
-        // Where each surface whose cache the guest names holds its frame. One that can't be read
-        // so has the guest send the message again, its lends still held.
-        let views = decoder.lent_views();
-        let frames = (message.surfaces.iter())
-            .map(|surface| match surface.cache {
-                Some(block) => vt::lent_frame(&views, block, &surface.surface),
-                None => Some(LentFrame::Pages),
-            })
-            .collect::<Option<Vec<_>>>();
-        let Some(frames) = frames else {
-            reims_vgpu_vulkan::answer::count_measure(vt::VT_SOURCES_PAGES_FIRST);
-            return answer.answer(RGFX_VT_STATUS_PAGES_FIRST);
-        };
         let lends: Vec<u64> = (message.surfaces.iter())
             .map(|surface| surface.surface.lend)
             .collect();
-        count_lent(lends.len());
-        // Refused: the lends go back, as for a message the device could not read.
+        // Refused: the lends go back, as for a message the device could not read. Each is counted as
+        // the message is refused or taken, not where the guest sends it again with them.
         let refuse = |why: &str, answer: VtAnswer| {
+            count_lent(lends.len());
             vt_message_refused(length, why);
             if !lends.is_empty() {
                 let release = paravirt::surface_release(&lends);
@@ -8179,9 +8167,23 @@ impl<P: ApiPlatform> Host for CallbackHost<P> {
                 answer,
             );
         };
+        // Where each surface whose cache the guest names holds its frame. One that can't be read
+        // so has the guest send the message again, its lends still held.
+        let views = decoder.lent_views();
+        let frames = (surfaces.iter())
+            .map(|surface| match surface.cache {
+                Some(block) => vt::lent_frame(&views, block, surface),
+                None => Some(LentFrame::Pages),
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(frames) = frames else {
+            reims_vgpu_vulkan::answer::count_measure(vt::VT_SOURCES_PAGES_FIRST);
+            return answer.answer(RGFX_VT_STATUS_PAGES_FIRST);
+        };
         let Some(bytes) = decoder.guest_bytes(&message.runs, length) else {
             return refuse("its runs lie outside the guest RAM the host maps", answer);
         };
+        count_lent(lends.len());
         let lent: Vec<Arc<dyn paravirt::LentSurface>> = (surfaces.into_iter().zip(frames))
             .map(|(surface, frame)| {
                 let cached = match frame {
