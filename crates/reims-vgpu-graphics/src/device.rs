@@ -306,6 +306,7 @@ use crate::ops::{RGFX_COMMAND_BUFFER_OPS_OFFSET, RgfxCommandBuffer, ends_in_ask}
 use crate::rate_log::{Chosen, Rate, RateLog};
 use crate::region::Region;
 use crate::ring::{Consumer, Message, Posted, Producer, RingAt, reached, sized};
+use crate::size_log::{SizeLog, Sizes};
 use crate::snapshot::{
     DeviceSnapshot, DisplayPointerSnapshot, DisplaySnapshot, PointerSnapshot, QueueSnapshot,
 };
@@ -2749,6 +2750,8 @@ pub(crate) struct Display {
     pub(crate) lowered_mhz: AtomicU32,
     /// What the log was last told of the rate it refreshes at.
     pub(crate) rate_log: RateLog,
+    /// What the log was last told of the sizes of the guest's picture and its window.
+    pub(crate) size_log: SizeLog,
     /// It is plugged in: always, but on a device with a connected state ([`Shared::connect`]),
     /// where the host plugs it in and out ([`Device::set_connected`]).
     pub(crate) connected: AtomicBool,
@@ -3018,6 +3021,7 @@ impl Device {
                 state: Mutex::new(DisplayState::default()),
                 lowered_mhz: AtomicU32::new(0),
                 rate_log: RateLog::default(),
+                size_log: SizeLog::default(),
                 connected: AtomicBool::new(mask & (1 << i) != 0),
                 owed: Arc::default(),
                 woken: Condvar::new(),
@@ -5854,6 +5858,13 @@ impl Shared {
         }
     }
 
+    /// The number of `display`, one of the device's.
+    fn id_of(&self, display: &Display) -> usize {
+        (self.displays.iter())
+            .position(|d| std::ptr::eq(d, display))
+            .unwrap_or(0)
+    }
+
     /// The modes `display` offers its guest now
     /// ([`offered_modes`](crate::display::offered_modes)): first its screen's
     /// ([`Screen::mode`]), sized to its scanout room on a device of more than one display, then
@@ -5868,10 +5879,7 @@ impl Shared {
     /// alone, set rate or none, as its refreshes run at the screen's.
     pub(crate) fn offered_modes(&self, display: &Display) -> Vec<Mode> {
         let screen = &display.screen;
-        let id = (self.displays.iter())
-            .position(|d| std::ptr::eq(d, display))
-            .unwrap_or(0);
-        let room = self.room(id as u32);
+        let room = self.room(self.id_of(display) as u32);
         let told = self.driver_took(RGFX_FEATURE_DISPLAY_SCALE);
         let step = screen.shape_step();
         if !self.driver_took_ext(RGFX_FEATURE_EXT_DISPLAY_RATE) {
@@ -5899,15 +5907,20 @@ impl Shared {
     /// last told among them, and otherwise of its screen's mode ([`Screen::mode`]). A rate the
     /// display no longer offers (the window moved to a screen that lists it not) gives way to
     /// the screen's at the refresh that finds the change. Once the guest set a rate, the log has
-    /// the one the display refreshes at, and each change of it ([`RateLog`]).
+    /// the one the display refreshes at, and each change of it ([`RateLog`]), and the sizes of
+    /// what it shows ([`SizeLog`]).
     pub(crate) fn refresh_period_ns(&self, display: &Display) -> u64 {
         let screen = display.screen.mode();
-        let (set, offered) = {
+        let (set, offered, scanout) = {
             let state = display.state.lock();
             let offered = |rate: u32| {
                 (state.told.as_ref()).is_some_and(|told| told.iter().any(|m| m.refresh_mhz == rate))
             };
-            (state.rate_mhz, state.rate_mhz.is_some_and(offered))
+            (
+                state.rate_mhz,
+                state.rate_mhz.is_some_and(offered),
+                state.scanout,
+            )
         };
         let Some(set) = set else {
             return screen.period_ns();
@@ -5919,6 +5932,15 @@ impl Shared {
         if (display.rate_log).differs(mode.refresh_mhz, screen.refresh_mhz) {
             self.say_rate(display, mode.refresh_mhz, screen.refresh_mhz, set);
         }
+        if let Some(scanout) = scanout
+            && display.screen.settled()
+        {
+            let sizes = Sizes {
+                guest: (scanout.width, scanout.height),
+                window: (screen.width, screen.height),
+            };
+            (display.size_log).found(self.id_of(display), sizes, now_ns());
+        }
         mode.period_ns()
     }
 
@@ -5929,9 +5951,7 @@ impl Shared {
         if !display.screen.settled() {
             return;
         }
-        let id = (self.displays.iter())
-            .position(|d| std::ptr::eq(d, display))
-            .unwrap_or(0);
+        let id = self.id_of(display);
         let chosen = match display.screen.fixed_rate() {
             _ if at != set => Chosen::Neither(set),
             Some(fixed) => Chosen::Settings(fixed),

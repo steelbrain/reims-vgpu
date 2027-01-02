@@ -1887,6 +1887,52 @@ fn the_log_has_the_rate_a_display_refreshes_at_and_each_change() {
     assert_eq!(said(&rig), [""; 0], "a reset");
 }
 
+/// The log has the size of what a display shows once the guest drives it, and each change of it or
+/// of its window's: nothing before the guest set a rate, as the firmware's drivers never do, nor
+/// while its screen's modes are not its own
+#[test]
+fn the_log_has_the_size_a_display_shows_and_each_change() {
+    let mut rig = rig_of_rates(true);
+    rig.send(get_displays());
+    rig.event().unwrap();
+    // Refreshes at sizes that have stood long enough, and the lines said since the last such.
+    let said = |rig: &Rig| {
+        let log = &rig.device.shared.displays[0].size_log;
+        refresh_period(rig);
+        log.let_stand();
+        refresh_period(rig);
+        std::mem::take(&mut *log.lines.lock())
+    };
+    let set = |rig: &mut Rig, message: Vec<u8>| {
+        let s = rig.send(message);
+        assert_eq!(rig.complete(), (s, RGFX_STATUS_OK));
+    };
+    let show = |rig: &mut Rig, width: u32, height: u32| {
+        set(
+            rig,
+            scanout(width, height, width * 4, RGFX_ALLOCATIONS_OFFSET),
+        );
+    };
+    let window = |rig: &Rig, width: u32, height: u32| {
+        let mut mode = rig.mode.lock();
+        (mode.width, mode.height) = (width, height);
+    };
+    window(&rig, 1280, 720);
+    show(&mut rig, 1280, 720);
+    assert_eq!(said(&rig), [""; 0], "no rate set yet");
+    set(&mut rig, display_rate(0, 120_000));
+    assert_eq!(said(&rig), ["display 0 shows the guest's 1280x720"]);
+    assert_eq!(said(&rig), [""; 0], "the same");
+    window(&rig, 1920, 1080);
+    rig.settled.store(false, Ordering::SeqCst);
+    assert_eq!(said(&rig), [""; 0], "not settled");
+    rig.settled.store(true, Ordering::SeqCst);
+    let scaled = "display 0 shows the guest's 1280x720, scaled to 1920x1080";
+    assert_eq!(said(&rig), [scaled]);
+    show(&mut rig, 1920, 1080);
+    assert_eq!(said(&rig), ["display 0 shows the guest's 1920x1080"]);
+}
+
 /// The option ROM and Ambrosia's module, which never take `DISPLAY_RATE`, are offered each size at
 /// the screen's rate alone, whatever other rates the screen lists, and their display refreshes at
 /// the screen's rate

@@ -31,8 +31,8 @@
 //!   output is the virtio device;
 //! - the library's log (`REIMS_VGPU_LOG`) in QEMU's, whose lines have their times: with logs on at
 //!   their level, with the serial console; with logs off its warnings, its GPU's name, how
-//!   its window presents, its check of NVIDIA's video and the first times a game took the pointer
-//!   ([`LOGS_OFF`]).
+//!   its window presents, the size of what it shows, its check of NVIDIA's video and the first times
+//!   a game took the pointer ([`LOGS_OFF`]).
 //!
 //! On Windows the machine runs on WHPX, the Windows Hypervisor Platform, and its RAM is shared
 //! memory of QEMU's RAM backend (`memory-backend-ram,share=on`), which reims-vgpu's QEMU makes a
@@ -507,12 +507,15 @@ pub fn invocation(vm: &Vm, ctx: &Ctx) -> Result<Invocation> {
 /// `REIMS_VGPU_LOG` with logs off: the library's warnings, which GPU it picked and, on an NVIDIA
 /// GPU, its driver's version and whether decoded pictures are read right on it, a few lines a
 /// start; the present mode a window's swapchain takes and whether the driver tells when a frame is
-/// shown, a line each a window and no line a frame, which a report of stutter is read by; and when
-/// each of the first ten locks of the host's pointer by a game began and ended, so a report of a
-/// pointer that would not leave the window says whether one held it. They go into QEMU's log
-/// beside QEMU's own errors. The pick is what `show` names ([`crate::runtime::picked_gpu`]).
+/// shown, a line each a window and no line a frame, which a report of stutter is read by; the size
+/// of what a display shows, a line at each change of it, which tells a guest started in a small
+/// window from one whose window was made small later; and when each of the first ten locks of the
+/// host's pointer by a game began and ended, so a report of a pointer that would not leave the
+/// window says whether one held it. They go into QEMU's log beside QEMU's own errors. The pick is
+/// what `show` names ([`crate::runtime::picked_gpu`]).
 const LOGS_OFF: &str = "warn,reims_vgpu_vulkan::device_choice=info,\
                         reims_vgpu_vulkan::rt_swapchain=info,\
+                        reims_vgpu_graphics::size_log=info,\
                         reims_vgpu::graphics::nvidia::landing_check=info,\
                         reims_vgpu_window::game=info";
 
@@ -3337,9 +3340,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// With logs off the library still logs its warnings, its pick of a GPU, how its
-    /// window presents, its check of NVIDIA's video and a game's locks of the pointer; with logs on,
-    /// at their level.
+    /// With logs off the library still logs its warnings, its pick of a GPU, how its window
+    /// presents, the size of what it shows, its check of NVIDIA's video and a game's locks of the
+    /// pointer; with logs on, at their level.
     #[test]
     fn the_librarys_warnings_are_logged_with_logs_off() {
         let mut vm = q35_vm();
@@ -3356,6 +3359,7 @@ pub(crate) mod tests {
             level(&vm),
             "warn,reims_vgpu_vulkan::device_choice=info,\
              reims_vgpu_vulkan::rt_swapchain=info,\
+             reims_vgpu_graphics::size_log=info,\
              reims_vgpu::graphics::nvidia::landing_check=info,\
              reims_vgpu_window::game=info"
         );

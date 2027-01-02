@@ -321,6 +321,13 @@ where core may use `unsafe` and which lints it denies.
     `display 0 refreshes at 60.00 Hz, which the VM's settings set (its
     screen's is 120.00 Hz)`, or `which the guest chose`.
 
+    So has the size of what a display shows, from then on and at each change
+    of it or of its window's that stands for three seconds
+    (`crates/reims-vgpu-graphics/src/size_log.rs`): `display 0 shows the
+    guest's 1824x1032`, and where the guest has another resolution than its
+    window, `display 0 shows the guest's 1280x720, scaled to 1824x1032`. A VM
+    of reims-ctl's has these lines with its logs off too.
+
     The same look writes the compute pipelines the guest's dispatches waited
     5 ms or more for, the eight worst and how many more
     (`rt_platform::variant_waits`): `reims-vgpu: dispatches waited 5 ms or

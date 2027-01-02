@@ -38,6 +38,7 @@ pub mod ops;
 mod rate_log;
 pub mod region;
 mod ring;
+mod size_log;
 pub mod snapshot;
 pub mod threads;
 // The trip line's histograms are a host diagnostic: cbindgen leaves the module out of the wire header.
