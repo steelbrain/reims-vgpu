@@ -49,8 +49,8 @@ and moves origin's development and master to it.
   --green LEG=JOB
                 a job that a lane ran by itself checked what LEG would: it ended green, and the commit it ran
                 has every file that this landing changes as the tip has it. Cargo.toml and Cargo.lock may name
-                another commit of metal2vulkan there, of the same tree: one tested before it was public, as
-                another commit then is. Its commit is potluck's record of
+                another commit of metal2vulkan there, of which our build takes the same (taken_of()): one tested
+                before it was public, as another commit then is. Its commit is potluck's record of
                 it or, of an older job, its log's line `COMMIT <sha>` or `test-archive: run <sha>`
   --checked TIP every leg of an earlier call, without --push, was green at TIP: a leg it ran runs again only
                 where the tree to be pushed is not TIP's, and then the cheap ones always, and another where
@@ -1799,15 +1799,86 @@ def commit_of(job, tree):
     return found and (git("rev-parse", "-q", "--verify", f"{found[1]}^{{commit}}", cwd=tree, check=False).stdout.strip() or None)
 
 
+# The tables of a workspace's manifest that a crate inherits single keys from: a new key is no crate's that was there.
+BY_KEY = ("workspace.package", "workspace.dependencies")
+# What of it reaches no crate that another repository builds: cargo takes profiles from the building workspace alone.
+NOT_TAKEN = re.compile(r"profile\b|workspace: (members|default-members|exclude)$")
+# A string that leads out of its directory, in Rust or as a path in a crate's manifest.
+OUTSIDE = {".rs": re.compile(r'"([^"\n]*\.\./[^"\n]*|[^"\n]*/\.\.)"'),
+           ".toml": re.compile(r'^(?:build|path)\s*=\s*"([^"\n]*\.\.[^"\n]*)"', re.M)}
+# Files of a crate's that are not built where another depends on it.
+OWN_TESTS = re.compile(r"(^|/)(tests|examples|benches)/|(^|/)tests?\.rs$")
+
+
+def manifest(text):
+    """{"TABLE: KEY": its value} of a Cargo.toml's TEXT, without comments."""
+    table, key, found = "", "", {}
+    for line in text.splitlines():
+        line = re.sub(r"""^((?:[^#"']|"[^"]*"|'[^']*')*)#.*""", r"\1", line).strip()
+        head, entry = re.fullmatch(r"\[+([^\[\]]+)\]+", line), re.match(r"([\w.\"'-]+)\s*=", line)
+        open_still = key and found[key].count("[") + found[key].count("{") > found[key].count("]") + found[key].count("}")
+        if open_still:
+            found[key] += " " + line
+        elif head:
+            table, key = head[1], ""
+        elif entry:
+            key = f"{table}: {entry[1]}"
+            found[key] = line
+    return found
+
+
+def taken_of(beside, rev, names):
+    """What a build that has the crates NAMES takes of metal2vulkan's repository BESIDE at REV: {what: its git id or its
+    text}. Each crate's directory; what its sources name outside it, but for its tests and examples, which are not
+    built; and what the workspace's Cargo.toml has for a crate to inherit."""
+    paths = git("ls-tree", "-r", "--name-only", rev, cwd=beside).splitlines()
+    show = lambda path: git("show", f"{rev}:{path}", cwd=beside)
+    crates = {}
+    for path in paths:
+        if path.endswith("/Cargo.toml") and (name := manifest(show(path)).get("package: name")):
+            crates[name.partition("=")[2].strip(" \"")] = path.rpartition("/")[0]
+    taken = {directory: directory for name, directory in crates.items() if name in names}
+    named = git("grep", "-I", "-E", "-e", r"\.\.", rev, "--", *taken, cwd=beside, check=False).stdout if taken else ""
+    for path, line in re.findall(rf"^{rev}:([^:]+):(.*)$", named, re.M):
+        directory = next(d for d in sorted(crates.values(), key=len, reverse=True) if path.startswith(f"{d}/"))
+        if directory not in taken or OWN_TESTS.search(path[len(directory) + 1:]):
+            continue
+        for out in OUTSIDE[Path(path).suffix].findall(line) if Path(path).suffix in OUTSIDE else ():
+            for start in path.rpartition("/")[0], directory:  # include_str!, and a join to CARGO_MANIFEST_DIR
+                at = os.path.normpath(f"{start}/{out.lstrip('/')}")
+                if at != directory and not at.startswith((f"{directory}/", "..")):  # ".." is out of the repository
+                    taken[at] = f"{at}, which {path} names"
+    parts = {}
+    for at, said in taken.items():
+        parts[said] = git("ls-tree", rev, *([] if at == "." else ["--", at]), cwd=beside)
+    return parts | {f"Cargo.toml's {key}": value for key, value in manifest(show("Cargo.toml") if "Cargo.toml" in paths else "").items()
+                    if not NOT_TAKEN.match(key)}
+
+
 def same_runtime(main, tree, ran):
-    """Whether Cargo.toml and Cargo.lock at RAN differ from TREE's by the commit of metal2vulkan that they name alone,
-    and that one has the other's tree in its checkout beside MAIN."""
+    """(what of the runtime's commit a job ran that is the same in the one TREE pins, or None; else what differs). The
+    commits are those that Cargo.toml and Cargo.lock name at RAN and in TREE, which may differ in nothing else."""
     was, now, beside = pin(tree, ran), pin(tree, "HEAD"), Path(main).parent / "metal2vulkan"
-    if not (was and now and beside.is_dir()):
-        return False
-    trees = [git("rev-parse", "-q", "--verify", f"{rev}^{{tree}}", cwd=beside, check=False).stdout.strip() for rev in (was, now)]
-    return trees[0] == trees[1] != "" and all(
-        git("show", f"{ran}:{file}", cwd=tree).replace(was, now) == git("show", f"HEAD:{file}", cwd=tree) for file in PINS)
+    have = [git("rev-parse", "-q", "--verify", f"{rev}^{{tree}}", cwd=beside, check=False).stdout.strip() if rev else ""
+            for rev in (was, now)] if beside.is_dir() else ["", ""]
+    if not all(have):
+        return None, "metal2vulkan's commits are not in its checkout beside this one"
+    if any(git("show", f"{ran}:{file}", cwd=tree).replace(was, now) != git("show", f"HEAD:{file}", cwd=tree) for file in PINS):
+        return None, "more than metal2vulkan's commit"
+    if have[0] == have[1]:
+        return "whose tree is the same", ""
+    names = set(re.findall(r'^name = "([^"]+)"', git("show", "HEAD:Cargo.lock", cwd=tree), re.M))
+    old, new = (taken_of(beside, rev, names) for rev in (was, now))
+    crates = sorted(what for what in old if what.startswith("crates/") and ", which " not in what)
+    other = sorted(what for what in {**old, **new} if old.get(what) != new.get(what)
+                   and not (what not in old and what.startswith(tuple(f"Cargo.toml's {table}:" for table in BY_KEY))))
+    if other or not crates:
+        return None, f"metal2vulkan's {', '.join(other[:5]) or 'crates, of which Cargo.lock names none'}"
+    apart = git("diff", "--name-only", was, now, cwd=beside).splitlines()
+    places = sorted({"/".join(path.split("/")[:2]) for path in apart})
+    inherited, read = (sum(1 for what in old if old[what] and about in what) for about in ("Cargo.toml's ", ", which "))
+    return (f"of which our build takes the same: {', '.join(crates)}, by git's ids, {read} files that they "
+            f"read outside, and {inherited} entries of its Cargo.toml. Only these differ there: {', '.join(places[:12])}"), ""
 
 
 PINS = ("Cargo.toml", "Cargo.lock")
@@ -1825,12 +1896,13 @@ def take_green(tree, plan, greens, main):
         if not ran:
             stop(f"--green {leg}={job}: neither potluck nor its log (`COMMIT <sha>`, `test-archive: run <sha>`) says which commit it ran")
         other = git("diff", "--name-only", ran, "HEAD", "--", *plan.paths, cwd=tree).splitlines()
-        renamed = bool(other) and set(other) <= set(PINS) and same_runtime(main, tree, ran)
-        if other and not renamed:
-            stop(f"--green {leg}={job}: it ran {ran[:12]}, whose {', '.join(other[:5])} is not what lands")
+        same, differs = same_runtime(main, tree, ran) if other and set(other) <= set(PINS) else (None, "")
+        if other and not same:
+            stop(f"--green {leg}={job}: it ran {ran[:12]}, whose {', '.join(other[:5])} is not what lands"
+                 + (f": {differs} differs" if differs else ""))
         if leg in plan.legs:
             say(f"{leg}: green in {job}, which ran {ran[:12]} with the same {len(plan.paths)} files" + (
-                f", but for the commit of metal2vulkan, {pin(tree, ran)[:12]}, whose tree is the same" if renamed else ""))
+                f", but for the commit of metal2vulkan, {pin(tree, ran)[:12]}, {same}" if same else ""))
         plan.legs = [name for name in plan.legs if name != leg]
     return plan
 

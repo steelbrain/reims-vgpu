@@ -682,6 +682,75 @@ class GreenElsewhere(FixBranch):
             else:
                 self.assertIn("Cargo.toml", self.refused(*words, branch))
 
+    def test_one_of_a_runtime_that_differs_in_what_our_build_does_not_take_is_taken(self):
+        """A package of its own landed in metal2vulkan between the commit that was tested and the public one, which our
+        build takes nothing of (2027-01-02)."""
+        beside = self.main.parent / "metal2vulkan"
+        beside.mkdir()
+        self.git("init", "-q", cwd=beside)
+        workspace = """[workspace]
+members = [
+    "crates/rt",
+    "crates/air", # the front end
+]
+resolver = "2"
+[workspace.package]
+edition = "2021" # every crate's
+[workspace.dependencies]
+ash = { version = "0.38", features = [
+    "std",
+] }
+[profile.dev]
+debug = 1
+"""
+        crate = '[package]\nname = "{}"\nedition.workspace = true\n'
+        first = {"Cargo.toml": workspace, "README.md": "a", "tables/t.bin": "a", "crates/rt/Cargo.toml": crate.format("rt"),
+                 "crates/rt/src/lib.rs": 'const T: &[u8] = include_bytes!("../../../tables/t.bin"); // ../../../README.md\n',
+                 "crates/rt/src/tests.rs": 'include_str!("../../tools/list.txt")\n', "crates/rt/examples/a.rs": '"../../README.md"',
+                 "crates/air/Cargo.toml": crate.format("air"), "crates/air/src/lib.rs": "// one\n",
+                 "crates/tools/Cargo.toml": crate.format("tools"), "crates/tools/list.txt": "a"}
+
+        def runtime(**files):
+            self.git("checkout", "-q", "--orphan", f"b{len(files)}-{os.urandom(4).hex()}", cwd=beside)
+            for path, text in {**first, **{path.replace("__", "/"): text for path, text in files.items()}}.items():
+                (beside / path).parent.mkdir(parents=True, exist_ok=True)
+                (beside / path).write_text(text)
+            self.git("add", "-A", cwd=beside)
+            self.git("commit", "-q", "-m", "one", cwd=beside)
+            return self.git("rev-parse", "HEAD", cwd=beside)
+
+        tested = runtime()
+        files = lambda rev: {"Cargo.toml": f'metal2vulkan = {{ git = "file://{beside}", rev = "{rev}" }}\n',
+                             "Cargo.lock": '[[package]]\nname = "rt"\n\n[[package]]\nname = "air"\n'}
+        self.git("checkout", "-q", "-b", "pinned", "origin/development")
+        self.commit("a pin", files("0" * 40))
+        self.git("push", "-q", "origin", "HEAD:development", "HEAD:master")
+        self.git("checkout", "-q", "-b", "trial")
+        self.commit("the next one", files(tested))
+        self.record = self.git("rev-parse", "HEAD")
+        words = "--no-boot", "a test", "--green", "tests-gpus=n-123456"
+        new = {"crates__capi__Cargo.toml": crate.format("capi"), "crates__capi__capi.h": "// C\n", "README.md": "b",
+               "crates__tools__list.txt": "b", "docs__C.md": "how",
+               "Cargo.toml": workspace.replace('"crates/rt"', '"crates/capi",\n    "crates/rt"').replace("debug = 1", "debug = 2")
+               .replace("[profile", 'cbindgen = "0.29"\n[profile')}
+        for at, (more, differs) in enumerate([
+                ({}, None), ({"crates__air__src__lib.rs": "// two\n"}, "crates/air"),
+                ({"tables__t.bin": "b"}, "tables/t.bin, which crates/rt/src/lib.rs names"),
+                ({"Cargo.toml": workspace.replace("2021", "2024")}, "Cargo.toml's workspace.package: edition"),
+                ({"Cargo.toml": workspace.replace('"std",', '"std", "loaded",')}, "Cargo.toml's workspace.dependencies: ash"),
+                ({"Cargo.toml": workspace.replace("[profile", '[workspace.lints.rust]\nunused = "deny"\n[profile')},
+                 "Cargo.toml's workspace.lints.rust: unused")]):
+            self.git("checkout", "-q", "-b", f"pin{at}", "pinned")
+            self.commit("the next one", files(runtime(**{**new, **more})))
+            if differs:
+                self.assertIn(f"metal2vulkan's {differs} differs", self.refused(*words, f"pin{at}"))
+                continue
+            self.assertEqual(self.land(*words, f"pin{at}"), 0)
+            self.assertNotIn("tests-gpus", self.runs[0])
+            for said in ("takes the same: crates/air, crates/rt, by git's ids, 1 files that they read outside, and 3 entries",
+                         "Only these differ there: Cargo.toml, README.md, crates/capi, crates/tools, docs/C.md"):
+                self.assertIn(said, self.said)
+
     def test_a_skip_names_no_job(self):
         self.assertIn("--green LEG=JOB", self.refused("--skip", "ctl-tests=green in 123456", "fix"))
 
