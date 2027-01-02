@@ -1290,6 +1290,21 @@ class Here(unittest.TestCase):
         self.assertEqual(said, ["videotoolbox: goes to node=other: a runs there", "videotoolbox: job a-1 (node=other)"])
         self.assertEqual((self.root / f"{'0' * 12}-videotoolbox.on").read_text(), "node=other")
 
+    def test_a_leg_that_every_machine_refuses_asks_each_once_and_then_waits(self):
+        """Two machines with a timed job each had a leg go from one to the other every two seconds (01-02)."""
+        landing, run, said, left = self.one_job("a runs", "b runs", "c runs", "c runs", "b runs", "c runs", None)
+        pauses = []
+        landing.stopping = types.SimpleNamespace(wait=lambda s: pauses.append(s), is_set=lambda: False)
+        machines = [["node=n0"], ["node=n1"]]
+        with mock.patch.object(land, "place", lambda *_, full: (next((m for m in machines if m not in full), machines[0]), False)):
+            self.assertEqual(run(), 0)
+        self.assertEqual(pauses, [1, 1, 0.01, 1, 0.01, 1])
+        self.assertEqual(said, ["videotoolbox: goes to node=n0: a runs there", "videotoolbox: goes to node=n1: b runs there",
+                                "videotoolbox: waits for its turn: c runs there", "videotoolbox: goes to node=n0: c runs there",
+                                "videotoolbox: waits for its turn: b runs there", "videotoolbox: goes to node=n1: c runs there",
+                                "videotoolbox: job a-1 (node=n1)"])
+        self.assertEqual(left, [])
+
     def test_a_leg_waits_for_its_turn_on_a_machine_of_one_job(self):
         _, run, said, left = self.one_job("a runs", "a runs", "b waits", None)
         self.assertEqual(run(), 0)

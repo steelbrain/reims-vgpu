@@ -855,7 +855,7 @@ class Landing:
                               "--", "bash", "-lc", text], log.with_suffix(f".dispatch{copy}"))
 
         job, sent = send(words)
-        told = None
+        told, refused_by = set(), []  # the lines said, and the machines that refused since the last pause
         while not job:
             said = log.with_suffix(".dispatch").read_text()
             log.write_text(said)
@@ -864,15 +864,18 @@ class Landing:
                 return 2, log, None
             ahead = refused[1] or refused[2] or refused[3]
             # A leg's first step may go to another machine of its kind, which has no such turn to wait for.
-            other = place(leg.kind, max(s.ram for s in leg.steps), self.repo, full=[words])[0]
-            moves = number == 1 and other != words and any(w.startswith("node=") for w in other)
+            refused_by.append(words)
+            other = place(leg.kind, max(s.ram for s in leg.steps), self.repo, full=refused_by)[0]
+            moves = number == 1 and other not in refused_by and any(w.startswith("node=") for w in other)
+            line = f"goes to {' '.join(other)}: {ahead}" if moves else f"waits for its turn: {ahead}"
+            if line not in told:
+                told.add(line)
+                say(f"{name}: {line}")
             if moves:
-                say(f"{name}: goes to {' '.join(other)}: {ahead}")
                 words = other
                 (self.out / f"{tip[:12]}-{name}.on").write_text(" ".join(words))
-            elif ahead != told:
-                told = ahead
-                say(f"{name}: waits for its turn: {told}")
+            else:
+                refused_by = []
             if self.stopping.wait(1 if moves else ASKS_AGAIN):
                 return 130, log, None
             job, sent = send(words)
