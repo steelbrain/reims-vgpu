@@ -69,7 +69,7 @@ scripts/internal/           what developing the project runs
                             only a lane's clone has; tidy_disk.py runs it
                             (keep_qemu_test.py is its test, as land.py's)
   rootstock_pin.py          moves the release of Rootstock that installs take
-                            to its newest, once a day at most
+                            to its newest published one
                             (rootstock_pin_test.py is its test, as land.py's)
   dispatch.sh               potluck's dispatch for a job that names its machine,
                             and to no machine that takes no job of ours; one
@@ -249,7 +249,7 @@ that was suspended comes back on what it ran on. `crates/reims-ctl/src/engine.rs
 That accelerator is Rootstock's: `scripts/install-ctl.sh` configures QEMU with it where QEMU's source
 has it for the host's system, Linux or Windows, and puts the monitor of the release that `crates/reims-ctl/src/rootstock.rs` names beside it.
 That is always a published release of Rootstock's, never a commit, and
-`scripts/internal/rootstock_pin.py` moves it to the newest, once a day at most. It checks the archive
+`scripts/internal/rootstock_pin.py` moves it to the newest published one. It checks the archive
 against the release's `SHA256SUMS`, and that its monitor speaks the version of `vendor/qemu`'s half,
 and it commits nothing.
 

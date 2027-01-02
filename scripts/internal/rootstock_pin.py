@@ -1,20 +1,16 @@
 #!/usr/bin/env python3
 """Moves the pin of Rootstock's release (crates/reims-ctl/src/rootstock.rs) to its newest one.
 
-  scripts/internal/rootstock_pin.py [--again] [TAG]
+  scripts/internal/rootstock_pin.py [TAG]
 
 It takes the newest release of https://github.com/steelbrain/rootstock, or that of TAG, checks its
 archive against the SHA256SUMS beside it, and the version of what its monitor shares with QEMU against
 the one of vendor/qemu at HEAD, and writes the archive's address, its SHA-256 and that version into the
 one file that names them. It commits nothing.
 
-A release is pinned once a day at most: it refuses where the last commit that changed the pin is of
-today, but with --again.
-
 Exit: 0 moved, or at the newest already; 1 refused, the file as it was.
 """
 
-import datetime
 import hashlib
 import io
 import json
@@ -88,18 +84,13 @@ def moved(text, url, sum_, abi):
 
 
 def main(args):
-    again = "--again" in args
-    tags = [a for a in args if a != "--again"]
     root = Path(git("rev-parse", "--show-toplevel").stdout.strip())
     pin = root / PIN
-    last = git("log", "-1", "--format=%cs", "-G", "^pub const (URL|SHA256)", "--", PIN, cwd=root).stdout.strip()
-    if last == datetime.date.today().isoformat() and not again:
-        raise Refused("the pin moved today already (--again moves it once more)")
     at = git("rev-parse", "HEAD:vendor/qemu", cwd=root).stdout.strip()
     header = git("show", f"{at}:{HEADER}", cwd=root / "vendor/qemu")
     if header.returncode:
         raise Refused(f"vendor/qemu at {at} has no {HEADER}, or isn't checked out here")
-    name, url, sums = newest(json.loads(fetch(RELEASES)), tags[0] if tags else None)
+    name, url, sums = newest(json.loads(fetch(RELEASES)), args[0] if args else None)
     sum_, abi = checked(name, fetch(url), fetch(sums).decode(), header.stdout)
     text = pin.read_text()
     now = moved(text, url, sum_, abi)
