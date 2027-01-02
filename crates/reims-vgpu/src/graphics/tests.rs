@@ -19211,7 +19211,7 @@ fn a_private_give_is_held_by_the_giver_s_objects_alone() {
 fn rt_s_window_has_a_sink_on_vulkan() {
     use reims_vgpu_vulkan::RtPlatform;
     let refused = || {
-        (reims_vgpu_vulkan::answer::counts().into_iter())
+        (reims_vgpu_vulkan::answer::degradations().into_iter())
             .filter(|(c, _)| c.starts_with("rt-"))
             .collect::<Vec<_>>()
     };

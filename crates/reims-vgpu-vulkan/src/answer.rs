@@ -591,11 +591,18 @@ pub fn counted(code: &str) -> u64 {
         .map_or(0, |(_, n)| n)
 }
 
+/// [`counts`] with the degradations alone: for a test that nothing was refused, as a measure may
+/// count how long a busy host took.
+#[cfg(any(test, feature = "testkit"))]
+pub fn degradations() -> Vec<(String, u64)> {
+    let [degradations, _] = counts_by_sort();
+    degradations
+}
+
 /// How many times this process counted `code` as a degradation, 0 where it counted it as a measure.
 #[cfg(test)]
 pub(crate) fn degraded(code: &str) -> u64 {
-    let [degradations, _] = counts_by_sort();
-    (degradations.into_iter())
+    (degradations().into_iter())
         .find(|(c, _)| c == code)
         .map_or(0, |(_, n)| n)
 }
