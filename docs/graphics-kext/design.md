@@ -5096,9 +5096,10 @@ a `VirtualMac2,1` with 27.3). System Settings has a MacBook's Battery page on
 - **The host.** The library reads the battery on a thread of its own
   (`crates/reims-vgpu/src/battery.rs`), which sleeps between its reads: on Linux
   `/sys/class/power_supply`, woken by the kernel's uevents; on macOS IOKit's
-  power sources, woken by `notify`; on Windows `GetSystemPowerStatus`, each
-  10 s. While there is a battery it also reads each 30 s, and as the VM goes on
-  after the host's sleep or a suspend. A mouse's, a headset's or a UPS's battery
+  power sources, woken by `notify`; on Windows `GetSystemPowerStatus`, woken by
+  Windows' own call as the computer is plugged in or unplugged. While there is a
+  battery it also reads each 30 s, and as the VM goes on after the host's sleep
+  or a suspend. A mouse's, a headset's or a UPS's battery
   is none of the host's own, and several are told as one. Its serial number,
   maker and model are never read.
 - **The wire.** `FEATURES_EXT` bit 18, `BATTERY`, taken in

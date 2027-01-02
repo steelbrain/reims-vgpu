@@ -731,6 +731,10 @@ The Rust API is owned Rust types over the device, which the C API wraps one to o
 - **The display thread.** The device's cursor callbacks run on the process's display thread
   (`platform.rs`, D49): one `SerialQueue` made at the process's first device whose host takes the
   cursor.
+- **The host's battery.** Each device on the process's platform has a thread (`reims-vgpu.battery`,
+  `battery.rs`) that reads the host's battery and tells the device of each change, which tells the
+  guest ([graphics-kext/design.md](graphics-kext/design.md), "The host's battery"). It sleeps
+  between its reads, and ends with the device, waited for by nothing.
 - **The process's platform.** `singleton.rs` makes the one platform on first use: it installs the
   panic hook (6.5), then the stderr logger if `REIMS_VGPU_LOG` asks for it (14). The platform is
   `RtPlatform`, an `ApiPlatform` (`platform/rt.rs`).

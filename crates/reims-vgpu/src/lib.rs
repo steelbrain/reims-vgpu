@@ -17,6 +17,7 @@
 // Tests start threads of their own (`clippy.toml`).
 #![cfg_attr(test, allow(clippy::disallowed_types))]
 
+mod battery;
 /// The unit tests' allocator, which counts a thread's allocations where a test asks.
 #[cfg(test)]
 mod counted;

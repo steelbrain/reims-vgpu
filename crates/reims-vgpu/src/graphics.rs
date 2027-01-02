@@ -88,7 +88,7 @@ use reims_vgpu_graphics::wire::{
     RGFX_DISPLAYS_MAX, RGFX_EVT_COMPLETE, RGFX_FEATURE_BUFFER_ESCAPED, RGFX_FEATURE_CB_SUBMITTED,
     RGFX_FEATURE_COMMIT_ORDER, RGFX_FEATURE_CURSOR_COLOR, RGFX_FEATURE_DISPLAY_COLOR,
     RGFX_FEATURE_DISPLAY_POWER, RGFX_FEATURE_DISPLAY_SCALE, RGFX_FEATURE_DOORBELL_ASKS,
-    RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES,
+    RGFX_FEATURE_DOORBELL_PAGES, RGFX_FEATURE_DYNAMIC_LIBRARIES, RGFX_FEATURE_EXT_BATTERY,
     RGFX_FEATURE_EXT_COMMAND_BUFFER_PIECES, RGFX_FEATURE_EXT_DISPLAY_RATE,
     RGFX_FEATURE_EXT_MANAGED_OWN_COPY, RGFX_FEATURE_EXT_MANAGED_PLACE,
     RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK, RGFX_FEATURE_EXT_PAGES_NO_MEMORY,
@@ -159,6 +159,7 @@ use reims_vgpu_window::{FrameSink, Window, WindowConfig, geometry};
 use zerocopy::{FromBytes, IntoBytes};
 
 use crate::DefaultPlatform;
+use crate::battery::BatteryWatch;
 use crate::cursor::{CursorGlyph, CursorGlyphFn, CursorMoveFn, CursorShowFn};
 use crate::entry;
 use crate::error::Error;
@@ -781,6 +782,8 @@ pub struct GraphicsDevice<P: ApiPlatform = DefaultPlatform> {
     platform: PhantomData<fn() -> P>,
     /// What a device made to load a snapshot puts off until its load.
     awaits: Awaits<P>,
+    /// What reads the host's battery for the guest, on the process's own platform.
+    battery: Option<BatteryWatch>,
     /// The guest, which what writes its memory back as it found it holds meanwhile.
     _guest: reims_vgpu_vulkan::guest_hold::Guest,
     /// The threads that stand ready for what the guest asks, on the process's own platform.
@@ -1545,6 +1548,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                 | RGFX_FEATURE_EXT_RENDER_BARRIER_RESOURCES
                 | RGFX_FEATURE_EXT_PAGES_NO_MEMORY
                 | RGFX_FEATURE_EXT_MESSAGE_IN_BLOCK
+                | RGFX_FEATURE_EXT_BATTERY
                 | managed_features(unified_memory)
                 | if offers_hold {
                     RGFX_FEATURE_EXT_SURFACE_HOLD
@@ -1715,9 +1719,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
             (control.decoder()).set_surface_hold_wake(Arc::new(move |block| waker.lowered(block)));
             desktop.set_windows(by_display);
             let _ = pointer.set(device.pointer_link());
-            if P::is_process(&platform) {
+            let battery = if P::is_process(&platform) {
                 start_counts_thread();
-            }
+                BatteryWatch::start(device.battery_link())
+            } else {
+                None
+            };
             LIVE.fetch_add(1, Ordering::SeqCst);
             Ok(GraphicsDevice {
                 windows: Mutex::new(windows),
@@ -1745,6 +1752,7 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                     blocks: AtomicBool::new(config.loads_snapshot),
                     video: Mutex::new(awaited_video),
                 },
+                battery,
                 _guest: guest,
                 _ready: ready,
             })
@@ -1812,9 +1820,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
 
     /// Tells the guest to set its clock forward to the machine's (the wire's `RESUMED`), where its
     /// driver took the bit and has started, as a load of the VM tells it: the host slept, or the
-    /// VM was stopped and runs again. Waits for nothing.
+    /// VM was stopped and runs again. The guest is told the host's battery again with it, read anew.
+    /// Waits for nothing.
     pub fn resumed(&self) {
         self.device.resumed();
+        if let Some(battery) = &self.battery {
+            battery.read_again();
+        }
     }
 
     /// The host stopped the VM as its disk is full (`full`), or the VM runs again: the device's

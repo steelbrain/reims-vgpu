@@ -48,7 +48,23 @@ windows-sys = { workspace = true, features = [
     "Win32_System_IO",
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
+    # The host's battery (`battery/windows.rs`), and with it what Windows tells of its changes.
+    "Win32_System_Power",
+    "Win32_System_SystemServices",
+    "Win32_UI_WindowsAndMessaging",
     "Win32_System_Threading",
+] }
+
+# The host's battery (`battery`): the kernel's uevents on Linux, IOKit's power sources on macOS.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { workspace = true, features = [
+    "CFArray",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
 ] }
 
 [dev-dependencies]

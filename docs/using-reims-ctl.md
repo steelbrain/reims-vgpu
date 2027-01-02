@@ -232,6 +232,10 @@ as with webcams: where you have two microphones of the same model, the host can 
 when you unplug and replug one or restart the computer, so a pinned name may come to mean the other;
 set it again from `reims-ctl audio-devices` if that happens.
 
+On a laptop, macOS in the VM shows your computer's battery in its menu bar: how full it is, and
+whether it is plugged in. The VM doesn't sleep or shut down by itself when the battery runs low;
+that stays up to your computer.
+
 If you installed the services that share your computer's Bluetooth and Wi-Fi card with VMs, and they
 are from an earlier version than `reims-ctl`, both interfaces offer to update them as they open. The
 window's **Update now** has your desktop ask for your password, or opens a terminal that does where
