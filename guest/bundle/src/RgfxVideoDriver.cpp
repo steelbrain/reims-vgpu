@@ -923,6 +923,30 @@ void notSent(std::atomic<bool> &said, const char *why)
 		os_log_error(rgfxLog(), "RGFX: video: a picture not sent: %{public}s", why);
 }
 
+// Logs `param`, a context parameter the driver has no value for and refuses (GetContextParameter):
+// each once a process. One is known, 2, a 32-bit value: the side in pixels of the blocks macOS's
+// HEVC encoder plug-in plans a QP for, which it asks as a session starts. Refused, the plug-in takes
+// its own 32. Answered success with nothing written, it took what its stack held: a session that set
+// no bitrate got blocks of less than 16, and planned a QP for each on the CPU, 45 ms a frame of
+// 1920x1080.
+void contextParamRefused(const ContextParam &param)
+{
+	const std::pair<uint32_t, uint64_t> kind(param.id, param.sub_id);
+	// Never destroyed, as another thread may ask while the process exits.
+	static std::mutex &lock = *new std::mutex;
+	static auto &said = *new std::vector<std::pair<uint32_t, uint64_t>>;
+	{
+		std::lock_guard<std::mutex> hold(lock);
+		if (said.size() >= 64 || std::find(said.begin(), said.end(), kind) != said.end())
+			return;
+		said.push_back(kind);
+	}
+	os_log(rgfxLog(),
+	       "RGFX: video: context parameter 0x%x refused, which the driver has no value for: "
+	       "function 0x%x, sub-ID 0x%llx",
+	       param.id, param.function_id, (unsigned long long)param.sub_id);
+}
+
 // Logs command `c` (null: none), which the driver carries out nowhere: each function and sub-ID once
 // a process.
 void notCarriedOut(const Command *c)
@@ -2629,13 +2653,12 @@ uint64_t answer(int entry, uint64_t a0, uint64_t a1, uint64_t a2)
 			return kBadArgument;
 		for (uint32_t i = 0; i < l->count; i++) {
 			ContextParam &param = l->params[i];
-			// A parameter the driver does not know is left as it came, and the list is answered
-			// success. What AMD's driver answers for one has not been measured, and no guest was
-			// seen asking: 63 H.264 encode sessions and the decodes of their streams asked no
-			// GetContextParameter at all (measured on a macOS 26.7.2 guest, RTX 3090 host,
-			// 2026-12-03).
-			if (param.id != kParamTileInfo)
-				continue;
+			// A parameter the driver writes nothing for is refused: answered success, its asker
+			// takes its own memory for the value (contextParamRefused).
+			if (param.id != kParamTileInfo) {
+				contextParamRefused(param);
+				return kUnsupported;
+			}
 			const uint32_t codec = decodedCodec(param.sub_id);
 			// The tile parameter is refused where the driver cannot write it whole: not a
 			// decoder's, no record, or no decoder of the codec on the host (no device of ours in

@@ -1474,8 +1474,7 @@ struct ContextParamList {
 };
 
 // Each decoder's tile parameter (0xb) is answered whole, from the host decoder's caps and the
-// device's plane alignment, with no alignment or size 0 (H.264's canvas row alone is 0); a
-// parameter the driver does not know is left as it came, and the list is answered success.
+// device's plane alignment, with no alignment or size 0 (H.264's canvas row alone is 0).
 void checkTileInfo()
 {
 	for (uint64_t codec : {kCodecH264, kCodecHevc}) {
@@ -1500,14 +1499,6 @@ void checkTileInfo()
 		CHECK(tile[3] <= tile[5] && tile[4] <= tile[6], "a least tile past the largest");
 		CHECK(tile[7] == 0xabcd, "the tile parameter wrote past its 28 bytes");
 	}
-	uint32_t other[8];
-	for (uint32_t &t : other)
-		t = 0xabcd;
-	ContextParam param = {kFunctionDecode, 0, kCodecHevc, 0, 0, nullptr, 5, 0, other};
-	ContextParamList list = {1, 0, &param};
-	CHECK(call(kGetContextParameter, &list) == kOk, "an unknown context parameter refused");
-	for (uint32_t t : other)
-		CHECK(t == 0xabcd, "an unknown context parameter written");
 }
 
 // The tile parameter the driver cannot write whole is refused, its record as it came, never
@@ -1735,6 +1726,34 @@ constexpr uint64_t kProcessFrameStatistics = 0x1000;
 constexpr uint64_t kBadArgument = 5;
 enum { kAllocatePixelBufferPool = 8, kQueryCommandStatus = 11 };
 constexpr uint32_t kQueryDone = 1;
+
+// A context parameter the driver has no value for is refused, its record as it came, and never
+// answered success unwritten, which its asker takes for the value: of an encoder's too, where
+// macOS's HEVC encoder plug-in asks the size of its QP blocks (2), and read its own stack as one.
+void checkContextParamRefused()
+{
+	const struct {
+		uint32_t function;
+		uint64_t codec;
+	} askers[] = {{kFunctionEncode, kEncodeHevc}, {kFunctionEncode, kEncodeH264},
+	              {kFunctionDecode, kCodecHevc}, {kFunctionDecode, kCodecH264}};
+	for (const auto &asker : askers) {
+		for (uint32_t id = 0; id < 0x20; id++) {
+			if (id == kParamTileInfo)
+				continue;
+			uint32_t value[8];
+			for (uint32_t &v : value)
+				v = 0xabcd;
+			ContextParam param = {asker.function, 0, asker.codec, 0, 0, nullptr, id, 0, value};
+			ContextParamList list = {1, 0, &param};
+			CHECK(call(kGetContextParameter, &list) == kUnsupported,
+			      "context parameter 0x%x of function %u answered success unwritten", id,
+			      asker.function);
+			for (uint32_t v : value)
+				CHECK(v == 0xabcd, "context parameter 0x%x refused and written", id);
+		}
+	}
+}
 
 struct Query {
 	void *token;
@@ -3147,6 +3166,7 @@ int main(int argc, char **argv)
 	RUN(checkNoZeroAnswers);
 	RUN(checkTileInfo);
 	RUN(checkTileInfoRefused);
+	RUN(checkContextParamRefused);
 	RUN(checkLayoutFromHost);
 	RUN(checkLayoutInPlace);
 	RUN(checkEncodeListed);

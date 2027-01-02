@@ -1501,16 +1501,23 @@ It was built in stages, which the sections are named after:
         a second 1.7% to 3.0% over the limit (**measured**, Main and Main 10, RX
         7900 XTX, RTX 3090, Iris Xe; [video/bugs.md](../video/bugs.md) B100).
       - **What the driver does not take.** The plug-in writes a QP for each
-        32×32 CTU before each frame (pool 27, one 32-bit value a CTU, within
-        a few steps of the frame's QP); the host codes the frame's QP
-        alone. The frame statistics record the plug-in hands the driver
-        (`+0x3b8`) is not supplied: it stays as the plug-in zeroes it. Of
-        its values, the plug-in's rate control reads one, a measure of the
-        picture's complexity per 16×16 block, which neither VA-API nor NVENC
-        reports; with none, it chooses each QP from the bits the frames
-        before came to, and lands a session's average bit rate within 6% of
-        the one asked on two of the three GPUs below. The record's per-CTU
-        statistics steer only the QP map, which the host does not take.
+        32×32 CTU before each frame (pool 27, one 32-bit value a CTU, within a
+        few steps of the frame's QP); the host codes the frame's QP alone. It
+        asks the driver for those blocks' side as a session starts
+        (GetContextParameter 2, a 32-bit count of pixels), and the driver
+        refuses the question, as it does every context parameter it has no
+        value for, whereupon the plug-in takes 32. Answered success with
+        nothing written, it took what its stack held: a session that set no bit
+        rate planned blocks of under 16 pixels on the CPU, and made 18 frames a
+        second at 1080p (**measured**, macOS 26.7.2, Radeon 780M). The frame
+        statistics record the plug-in hands the driver (`+0x3b8`) is not
+        supplied: it stays as the plug-in zeroes it. Of its values, the
+        plug-in's rate control reads one, a measure of the picture's complexity
+        per 16×16 block, which neither VA-API nor NVENC reports; with none, it
+        chooses each QP from the bits the frames before came to, and lands a
+        session's average bit rate within 6% of the one asked on two of the
+        three GPUs below. The record's per-CTU statistics steer only the QP
+        map, which the host does not take.
       - The route is macOS 26.7.1's plug-in's, booted on 26.7.2. On an Iris Xe
         host, a session requiring hardware was made on `hevc.gva`, and its 10
         frames at 1080p were coded on iHD, with the keyframes where the session
